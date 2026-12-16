@@ -1,5 +1,7 @@
 # TeamForge 当前状态
 
+**发布前的实地验证：** r11 ZIP 已通过自动验证，只能验证该版本内的 M1–M4。它不包含之后的源码修复或新的 [Test Lab 编辑对比](TEST_LAB.md#compare-selected-edits-between-editors)。如需一次完成包含编辑对比的实地验证，请待包含该功能且通过 ZIP 核验的新 Windows 候选版本发布后，在两台电脑上使用同一版本。核对两端 ZIP 的 SHA-256，并按[实地检查清单](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)实际检查常规编辑、保存后重新打开、重新连接、Coordinator 重启及保留原有 Active 副本。不要合并不同候选版本的观察结果。发布仍处于 **FIELD BLOCKED**。
+
 **2026-12-11 后续源码检查点（不是发布版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍处于开放状态。当前源码与测试证据涵盖以下不同的工作流程：
 
 | 常规 Unity 操作 | 当前支持范围 | 已验证范围 |
@@ -12,7 +14,7 @@
 
 > 2026-12-11 源码更新（不是新发行版）：#1153 在各 Editor 之间共享 GameObject 的启用复选框，并在持久恢复时保留；#1155 会拒绝无法表示未启用对象的旧版 Hierarchy Editor。借助 #1154 和 #1157，含最多 512 个 Box/SphereCollider 的真实已保存 Scene 可以加入 Collider 协作；此前约 250 个 Collider 或约 1,200 个渲染对象就会被拒绝。#1156 让一个 Session 可共享约 1,500 个（原为 512 个）不同对象的移动，并将持久检查点上限提高到 8 MiB。由于 Hierarchy 同步在一个 Session 中最多容纳 2,048 个 GameObject，超过此数的 Scene 仍无法加入 Collider 协作。依据仅为 Node 测试和单个 Editor 加 Node Peer 的 Unity CI。本更新优先于下方较旧的内容。状态仍为 FIELD BLOCKED。[STATUS.md](STATUS.md)
 
-> 2026-12-10 源码更新（不是新发行版）：M1–M5 集成候选 #620 和 #817 均未合并即关闭（2026-12-05、2026-12-08），因此 main 中没有运行中的 M4→M5 切换；正在运行持久化 M4 Session 的 Coordinator 仍会拒绝在该会话中直接更改 Baseline。自 #1124（2026-12-10 合并）起，main 中打包的 Unity Host 流程默认启用 M1–M4，并在发布已更改的 Baseline 时将之前的 Session 存储移入归档而不删除任何内容；r11 不含此更改，目前也还没有两台 Unity Editor 或实体电脑的验证。自 r11（2026-11-21）以来没有新包，自 r10（2026-11-04）以来也没有在两台实体 Windows 电脑上测试。#1144 扩展了这一默认启用的流程：共享 Cube/Sphere 的创建现在也支持 URP 和 HDRP 项目；在共享父对象下创建的 Cube/Sphere 也会共享，并沿用父对象的层；Collider 数值上限提高到 ±100,000；打开已保存 Scene 的 Editor 连接后会自动加入 Collider 协作。修改过材质或 Collider 的副本在其他 Editor 中仍显示为空对象，其他基本形状、Prefab 和多 Scene 编辑尚不支持。依据仅为单个 Editor 加 Node Peer 的 Unity CI。本更新优先于下方较旧的内容。状态仍为 FIELD BLOCKED。[STATUS.md](STATUS.md)
+> 2026-12-10 源码更新（不是新发行版）：M1–M5 集成候选 #620 和 #817 均未合并即关闭（2026-12-05、2026-12-08），因此 main 中没有运行中的 M4→M5 切换；正在运行持久化 M4 Session 的 Coordinator 仍会拒绝在该会话中直接更改 Baseline。自 #1124（2026-12-10 合并）起，main 中打包的 Unity Host 流程默认启用 M1–M4，并在发布已更改的 Baseline 时将之前的 Session 存储移入归档而不删除任何内容；r11 不含此更改，目前也还没有两台 Unity Editor 或实体电脑的验证。自 r11（2026-11-21）以来没有新包，自 r10（2026-11-04）以来也没有在两台实体 Windows 电脑上测试。#1144 扩展了这一默认启用的流程：共享 Cube/Sphere 可以使用渲染管线的默认材质；测试采用最小化的 Scriptable Render Pipeline，并未在实际 URP/HDRP 项目中运行；在共享父对象下创建的 Cube/Sphere 也会共享，并沿用父对象的层；Collider 数值上限提高到 ±100,000；打开已保存 Scene 的 Editor 连接后会自动加入 Collider 协作。材质或 Collider 与支持的默认值不同的原生副本会保留在本地，不会作为空对象发送到其他 Editor。其他基本形状、通过 Unity 原生操作放置新的 Prefab 实例 和多 Scene 编辑不在这一阶段的范围内。依据仅为单个 Editor 加 Node Peer 的 Unity CI。本更新优先于下方较旧的内容。状态仍为 FIELD BLOCKED。[STATUS.md](STATUS.md)
 
 > 2026-11-26 源码更新（不是新发行版）：Transform 锁重新获取修复 #643、实机证据验证强化 #617 和 #618 已合入 main。r11 包含 M1–M4（包括可选 SQLite 恢复），精确 ZIP 自动验证已通过；r10 保持不变。新功能的双物理 Windows Editor、已安装 ZIP 身份以及长时间负载验证仍未执行。M5 已部分实现 Host 保存变更预览 #586 和签名 Guest 更新审查 #578；集成 #620 仍为未合并草稿。运行中的 M4→M5 切换和任意 Prefab 实时同步尚未完成。以下旧文为带日期的翻译快照，以本更新为准。状态仍为 FIELD BLOCKED。 [STATUS.md](STATUS.md)
 
@@ -30,6 +32,12 @@ _这是与 2026-11-20 源码状态的英文权威文档 `STATUS.md` 对照后的
 > **2026-11-04 r10 user-reported two-PC field signal (not a package certification):** Basic Host/Guest collaboration, receive/reconnect, access-code rejection and one long destination were reported PASS; separate installed ZIP hashes were **not** checked on both machines. The published r10 ZIP passed [automated Exact Release Validation #41630492102](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/41630492102), but an actual Guest Wi-Fi/NIC outage was **NOT RUN** ([#457](https://github.com/Eun-si123/teamforge-unity-collab/issues/457)) and repeated Launcher startup exposed a defect (fixed in later source [#456](https://github.com/Eun-si123/teamforge-unity-collab/pull/456), **not** in r10). Full field readiness is **FIELD BLOCKED**. [Dated evidence](PHYSICAL_FIELD_EVIDENCE_2026-11-04_R10.md).
 
 ## 当前概览
+
+**2026-12-12 UTC 源码进展（不包含在 r11 中）：**
+- **M3：** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) 新增通过 Unity 原生操作创建 Capsule 和 Cylinder，并支持相应的 Collider 类型。三个 Unity Editor 版本验证了原生创建、沿用原有 CapsuleCollider，以及通过 TeamForge 共享删除；尚未证明两种形状各自编辑后保存再打开的完整流程。不支持该类型的旧版插件不会收到不兼容的状态。尚未验证所有原生删除操作、实际 URP/HDRP 项目或两台物理电脑。
+- [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) · [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219): 仅限 main 源码（不含在 r11 中）：三个 Unity 版本的测试确认，复制四种原生基本形状时可以保留停用状态、受支持的内置 Tag 和 Layer、Static 设置及 Collider。不涵盖项目自定义设置，也未在两台物理电脑上验证。 服务端端到端测试使用了调整过设置的 Cube 副本，并对四种形状分别检查了准入条件。
+- **M5 仍为部分实现：** [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) 在 Host 预览中显示可能发生移动的资源。[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) 比对成功时，在更新前向 Guest 显示本地已保存改动的数量；若激活前复查发现文件发生变化，则保留原项目并要求重新审查。它不会自动合并两个项目，运行中的持久化 M4 会话仍不能原地切换基准版本。
+- 原生创建普通 Prefab 实例并实时共享仍未实现。r11 仍为最新已发布 ZIP，发布准备状态仍为 **FIELD BLOCKED**。
 
 **2026-11-20 源码状态更新：**M1/M2/M3 和需要显式启用的 M4 Session 持久恢复已经合并至 `main`。**r9/r10 在两台真实 Windows 电脑上的基础协作、重连测试已执行并报告 PASS**；这些历史结果不代表后来 M1–M4 的新功能已在两台物理 Editor 上测试。截至 2026-11-20，r10 是当时的发行候选；它后来已由 r11 取代。发布准备状态仍为 **FIELD BLOCKED**。
 
@@ -74,7 +82,7 @@ r7 于 2026-10-03 从 commit d88ca4c41ecf1f9cc7aa5d349960f407f158ce9a 发布，�
 
 Presence、Selection、Transform 同步、基础 lock/ownership、受支持的 Same-Scene Hierarchy 操作、直接 P2P Project transfer、诊断/恢复 UX、Windows path resilience 已实现或处于稳定化阶段。r7 还包含 post-r5 Windows firewall onboarding、不可用/冲突 Seed port fallback、Windows Project identity crash recovery、额外 diagnostics，以及 `TeamForge · Locked by <owner>` SceneView 提示。
 
-通用 Component/Inspector 同步、Prefab/通用 Asset collaboration 和自动 Internet NAT traversal/relay 仍不受支持。M4 可选 Session 持久恢复已在源码中实现，但尚未通过新发行包与物理双机验证。
+尚不支持任意 Component/Inspector 同步、通用 Prefab/Asset 协作或自动互联网 NAT 穿透与中继；上文列出的已有 Prefab 实例编辑是有限例外。r11 Windows ZIP 包含 M4 Session 持久恢复并通过软件包自动验证，使用 r11 Host 时仍需显式启用；当前 main 的内置 Host 流程默认开启 M1–M4（[#1124](https://github.com/Eun-si123/teamforge-unity-collab/pull/1124)）。尚未在两台运行 Unity Editor 的实体 Windows 电脑上进行 M4 实地验收。
 
 ## 后续 r7-on-Host 阻塞与 r8 重测
 

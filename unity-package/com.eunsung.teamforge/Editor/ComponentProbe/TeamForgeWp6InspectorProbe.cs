@@ -62,11 +62,10 @@ namespace EunSung.TeamForge
 
             // Never claim arbitrary custom scripts or copied Prefab assets have
             // the same serializable contract as these exact built-in types.
-            var isBox = component.GetType() == typeof(BoxCollider);
-            var isSphere = component.GetType() == typeof(SphereCollider);
-            if (!isBox && !isSphere)
+            var typeName = TeamForgeColliderContract.TypeNameOf(component);
+            if (typeName == null)
             {
-                error = "Only BoxCollider and SphereCollider are supported by this read-only probe.";
+                error = "Only Box, Sphere and Capsule Colliders are supported by this read-only probe.";
                 return false;
             }
 
@@ -89,25 +88,19 @@ namespace EunSung.TeamForge
             {
                 var serialized = new SerializedObject(component);
                 serialized.UpdateIfRequiredOrScript();
-                var properties = new List<PropertyObservation>(isBox ? 3 : 3);
-                if (!CaptureBoolean(serialized, "m_IsTrigger", properties) ||
-                    !CaptureVector(serialized, "m_Center", properties))
+                var specs = TeamForgeColliderContract.Properties(typeName);
+                var properties = new List<PropertyObservation>(specs.Count);
+                foreach (var spec in specs)
                 {
-                    error = "Expected exact allowlisted Collider SerializedProperties.";
-                    return false;
-                }
-                if (isBox)
-                {
-                    if (!CaptureVector(serialized, "m_Size", properties, true))
+                    var captured = spec.Kind == "boolean" ? CaptureBoolean(serialized, spec.Path, properties) :
+                        spec.Kind == "vector3" ? CaptureVector(serialized, spec.Path, properties, spec.NonNegative) :
+                        spec.Kind == "float" ? CaptureFloat(serialized, spec.Path, properties, spec.NonNegative) :
+                        spec.Kind == "int32" && CaptureInteger(serialized, spec, properties);
+                    if (!captured)
                     {
-                        error = "BoxCollider size is missing, mismatched or out of bounds.";
+                        error = "Collider property " + spec.Path + " is missing, mismatched or out of bounds.";
                         return false;
                     }
-                }
-                else if (!CaptureFloat(serialized, "m_Radius", properties))
-                {
-                    error = "SphereCollider radius is missing, mismatched or out of bounds.";
-                    return false;
                 }
 
                 observation = new Observation(identity.SceneId, identity.ObjectId,
@@ -149,13 +142,25 @@ namespace EunSung.TeamForge
         }
 
         private static bool CaptureFloat(SerializedObject serialized, string path,
-            List<PropertyObservation> result)
+            List<PropertyObservation> result, bool nonNegative)
         {
             var property = serialized.FindProperty(path);
             if (property == null || property.propertyType != SerializedPropertyType.Float ||
-                !InRange(property.floatValue, true))
+                !InRange(property.floatValue, nonNegative))
                 return false;
             result.Add(new PropertyObservation(path, "float", false, property.floatValue, Vector3.zero));
+            return true;
+        }
+
+        // An int32 value travels in Number, exactly as TeamForgeColliderProperty carries it.
+        private static bool CaptureInteger(SerializedObject serialized, TeamForgeColliderContract.Property spec,
+            List<PropertyObservation> result)
+        {
+            var property = serialized.FindProperty(spec.Path);
+            if (property == null || !TeamForgeColliderProperty.IsIntegerProperty(property) ||
+                property.intValue < spec.Minimum || property.intValue > spec.Maximum)
+                return false;
+            result.Add(new PropertyObservation(spec.Path, "int32", false, property.intValue, Vector3.zero));
             return true;
         }
 

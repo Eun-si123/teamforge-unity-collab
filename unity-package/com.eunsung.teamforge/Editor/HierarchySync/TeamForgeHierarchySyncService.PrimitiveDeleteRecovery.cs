@@ -30,7 +30,7 @@ namespace EunSung.TeamForge
                 !TeamForgeHierarchyIdentityRegistry.TryGetKnownId(target, out var objectId) ||
                 !Authoritative.TryGet(sceneId, objectId, out var shared))
             {
-                error = "Select one shared Cube or Sphere from the last verified durable Scene before preserving an offline deletion.";
+                error = "Select one shared primitive from the last verified durable Scene before preserving an offline deletion.";
                 return false;
             }
             if (!ValidateRecoverablePrimitiveLeaf(shared, target, out error)) return false;

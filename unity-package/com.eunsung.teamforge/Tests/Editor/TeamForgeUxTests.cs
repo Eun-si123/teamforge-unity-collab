@@ -9,6 +9,33 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeUxTests
     {
+        [TestCase(false, false, true)]
+        [TestCase(true, false, false)]
+        [TestCase(false, true, false)]
+        public void PublishReviewExplainsUnsavedConfirmedEditsOnlyWhenReplacingBaseline(
+            bool first, bool reuse, bool warns)
+        {
+            var text = TeamForgeHostFlow.PublishReviewText(new TeamForgeHostFlow.Review
+            {
+                firstPublish = first,
+                reuseExistingBaseline = reuse,
+                changed = reuse ? 0 : 1,
+                totalFiles = 1,
+                addedPreview = new[] { "Assets/Example.txt" },
+            });
+            var warning = text.IndexOf("Confirmed collaboration edits", StringComparison.Ordinal);
+            Assert.That(warning >= 0, Is.EqualTo(warns));
+            if (warns)
+            {
+                StringAssert.Contains("will not appear in the new Session", text);
+                StringAssert.Contains("does not restore its edits", text);
+                StringAssert.Contains("cancel and save the affected Scenes", text);
+                Assert.That(warning, Is.LessThan(text.IndexOf("Advanced preview", StringComparison.Ordinal)));
+            }
+            if (reuse) StringAssert.Contains("No new revision will be published.", text);
+            else StringAssert.Contains("Publish & Start is an explicit approval", text);
+        }
+
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Ready)]
@@ -768,6 +795,33 @@ namespace EunSung.TeamForge.Tests
                 Does.Contain("Project transfer metadata"));
         }
 
+        [TestCase(true, true, true, false, false, "Hierarchy not ready")]
+        [TestCase(true, true, true, false, true, "Hierarchy not ready")]
+        [TestCase(true, true, true, true, true, "baseline reply delayed")]
+        [TestCase(true, true, false, false, true, "Hierarchy –")]
+        [TestCase(true, false, true, true, false, "Transform –")]
+        [TestCase(false, true, true, true, false, "Presence –")]
+        public void DoctorWarnsWhenConnectedCollaborationIsLimited(bool presence, bool transform,
+            bool hierarchy, bool snapshotReady, bool delayed, string reason)
+        {
+            var result = TeamForgeDoctor.CaptureConnectedRealtime(
+                presence, transform, hierarchy, true, snapshotReady, delayed);
+            Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Warning));
+            Assert.That(result.Message, Does.Contain(reason));
+            Assert.That(TeamForgeDoctor.Summary(new[] { result }), Does.Contain("1 warning"));
+            Assert.That(TeamForgeDoctor.BuildReport(new[] { result }), Does.Contain("[Warning] Realtime:"));
+        }
+
+        [TestCase(false, "Project Transfer –")]
+        [TestCase(true, "Project Transfer ✓")]
+        public void DoctorPassesReadyRealtimeWithoutRequiringProjectTransfer(bool transfer, string capability)
+        {
+            var result = TeamForgeDoctor.CaptureConnectedRealtime(true, true, true, transfer, true, false);
+            Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Pass));
+            Assert.That(result.Message, Does.Contain("Hierarchy ✓"));
+            Assert.That(result.Message, Does.Contain(capability));
+        }
+
         [Test]
         public void DoctorSummarySeparatesProblemsFromWarnings()
         {
@@ -881,6 +935,12 @@ namespace EunSung.TeamForge.Tests
             var contradictory = response.Substring(0, response.Length - 1) + ",\"failure\":{}}";
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictory, baseline, out var mixedState), Is.Null);
             Assert.That(mixedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+            const string oversized = "{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"metadata_too_large\",\"message\":\"do not show arbitrary runtime content\"}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(oversized, baseline, out var oversizedState), Is.Null);
+            Assert.That(oversizedState, Is.EqualTo(TeamForgeCheckpointPreviewState.FileListTooLarge));
+            var contradictoryOversized = oversized.Substring(0, oversized.Length - 1) + ",\"review\":{}}";
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(contradictoryOversized, baseline, out oversizedState), Is.Null);
+            Assert.That(oversizedState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.manifestHash, new string('c', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace(baseline.descriptorHash, new string('d', 64)), baseline), Is.Null);
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response.Replace("Assets/Added.unity", "../secret.unity"), baseline), Is.Null);
@@ -889,6 +949,80 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response + new string(' ', 65_536), baseline), Is.Null);
         }
 
+        [Test]
+        public void HostCheckpointPreviewIdentifiesPackageFileAndOnlyRecognizedEncodingGuidance()
+        {
+            var baseline = new TeamForgeHostFlow.BaselinePart();
+            foreach (var (code, reason, expected) in new[]
+            {
+                ("required_packages_manifest_missing", "utf8_bom", TeamForgeCheckpointPreviewState.MissingPackageManifest),
+                ("required_packages_lock_missing", "", TeamForgeCheckpointPreviewState.MissingPackageLock),
+                ("invalid_packages_manifest", "other", TeamForgeCheckpointPreviewState.InvalidPackageManifest),
+                ("invalid_packages_lock", "", TeamForgeCheckpointPreviewState.InvalidPackageLock),
+                ("invalid_packages_manifest", "utf8_bom", TeamForgeCheckpointPreviewState.PackageManifestBom),
+                ("invalid_packages_lock", "utf8_bom", TeamForgeCheckpointPreviewState.PackageLockBom),
+                ("unknown", "utf8_bom", TeamForgeCheckpointPreviewState.Failed),
+            })
+            {
+                var response = "{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"" + code +
+                    "\",\"message\":\"ignore this BOM hint\",\"reason\":\"" + reason + "\"}}";
+                Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline, out var state), Is.Null);
+                Assert.That(state, Is.EqualTo(expected), code);
+                var mixed = response.Substring(0, response.Length - 1) + ",\"review\":{}}";
+                Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(mixed, baseline, out state), Is.Null);
+                Assert.That(state, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+            }
+        }
+
+        [Test]
+        public void HostCheckpointAssetReviewValidatesCountsPathsAndLegacyReplies()
+        {
+            var baseline = new TeamForgeHostFlow.BaselinePart
+            {
+                projectUuid = "00000000-0000-4000-8000-000000000001",
+                revision = 7,
+                manifestHash = new string('a', 64),
+                descriptorHash = new string('b', 64),
+            };
+            var response = "{\"state\":\"preview_ready\",\"baseline\":" + JsonUtility.ToJson(baseline) +
+                ",\"review\":{\"added\":2,\"changed\":1,\"deleted\":2,\"unchanged\":2," +
+                "\"totalFiles\":5,\"totalBytes\":12,\"totalChunks\":4," +
+                "\"addedPreview\":[\"Assets/New.prefab\",\"Assets/New.prefab.meta\"],\"changedPreview\":[\"Assets/X.cs\"]," +
+                "\"deletedPreview\":[\"Assets/Old.prefab\",\"Assets/Old.prefab.meta\"]}}";
+            var legacy = TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline, out var legacyState, out var legacyAssets);
+            Assert.That(legacy, Is.Not.Null);
+            Assert.That(legacyState, Is.EqualTo(TeamForgeCheckpointPreviewState.Ready));
+            Assert.That(legacyAssets, Is.Null);
+
+            var updated = response.Substring(0, response.Length - 1) +
+                ",\"assetReview\":{\"metaFiles\":2,\"codeFiles\":1,\"packageFiles\":0,\"settingsFiles\":0," +
+                "\"moveCount\":1,\"moves\":[{\"from\":\"Assets/Old.prefab\",\"to\":\"Assets/New.prefab\"}]}}";
+            var review = TeamForgeHostFlow.DecodeCheckpointPreview(updated, baseline, out var state, out var assets);
+            Assert.That(review, Is.Not.Null);
+            Assert.That(state, Is.EqualTo(TeamForgeCheckpointPreviewState.Ready));
+            Assert.That(assets.metaFiles, Is.EqualTo(2));
+            Assert.That(assets.codeFiles, Is.EqualTo(1));
+            Assert.That(assets.moves[0].to, Is.EqualTo("Assets/New.prefab"));
+
+            foreach (var invalid in new[] {
+                updated.Replace("\"moveCount\":1", "\"moveCount\":2"),
+                updated.Replace("\"codeFiles\":1", "\"codeFiles\":\"1\""),
+                updated.Replace("\"metaFiles\":2", "\"metaFiles\":1"),
+                updated.Replace("\"to\":\"Assets/New.prefab\"", "\"to\":\"Assets/../private\""),
+                updated.Replace("\"to\":\"Assets/New.prefab\"", "\"to\":\"Assets/Old.prefab\""),
+                updated.Replace("\"to\":\"Assets/New.prefab\"", "\"to\":\"Assets/\\u202Eevil.prefab\""),
+                updated.Replace("\"settingsFiles\":0,", ""),
+            })
+            {
+                Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(invalid, baseline, out var invalidState,
+                    out var invalidAssets), Is.Null);
+                Assert.That(invalidState, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+                Assert.That(invalidAssets, Is.Null);
+            }
+        }
+
+        [TestCase("needs_action", "case_collision", "CaseCollision")]
+        [TestCase("preview_ready", "case_collision", "Failed")]
         [TestCase("needs_action", "source_changed", "SourceChanged")]
         [TestCase("needs_action", "host_preview_baseline_changed", "BaselineChanged")]
         [TestCase("needs_action", "unknown", "Failed")]
@@ -1814,6 +1948,33 @@ namespace EunSung.TeamForge.Tests
             member.cameraPivot.x = float.PositiveInfinity;
             Assert.That(TeamForgeCameraFollowPolicy.TryValidateTarget(
                 member, member.userId, member.connectionId, scene, out _), Is.False);
+        }
+
+        [TestCase(EventType.MouseDown, true)]
+        [TestCase(EventType.MouseDrag, true)]
+        [TestCase(EventType.ScrollWheel, true)]
+        [TestCase(EventType.MouseMove, false)]
+        [TestCase(EventType.MouseUp, false)]
+        [TestCase(EventType.KeyDown, false)]
+        public void LiveCameraFollowClassifiesPointerInputBeforeAndAfterAHandleConsumesIt(
+            EventType original, bool stopsFollow)
+        {
+            var canvas = new Vector2(450, 190);
+            var overlay = new Vector2(335, 76);
+            foreach (var reported in new[] { original, EventType.Used })
+            {
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, canvas),
+                    Is.EqualTo(stopsFollow));
+                Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(reported, original, overlay),
+                    Is.False, "The Follow overlay handles its own input.");
+            }
+        }
+
+        [Test]
+        public void LiveCameraFollowDoesNotTreatALayoutPassAsTheUnderlyingDrag()
+        {
+            Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(
+                EventType.Layout, EventType.MouseDrag, new Vector2(450, 190)), Is.False);
         }
 
         [Test]

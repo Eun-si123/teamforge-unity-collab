@@ -1,18 +1,10 @@
 # TeamForge agent instructions
 
-## Commit attribution: owner + freely named Agent
+## Commit attribution and merges
 
-- For owner-requested AI work, credit public `Eun-si123 <267835237+Eun-si123@users.noreply.github.com>` as author **and** a freely named `... Agent` through `Co-authored-by: Name Agent <ai-assisted@users.noreply.github.com>`. Only the final `Agent` word is fixed. Independent human contributors retain their own identities.
-- Never leak private names, emails, phone numbers, or secrets. Give at most three non-sensitive formatting warnings; correct any actual privacy exposure **before** publishing, regardless of warning count. Set repository-local identity and verify the published author, committer, and trailers. Do not rewrite protected/shared history.
-- Commit identity, PR provenance, and examples: `docs/AGENT_COMMIT_IDENTITY.md`.
-**Cross-agent and external contributor identity:** Never impersonate the owner. Independently linked contributors choose their own public identity (no-reply recommended); unlinked agents, owner-attributed commits and co-author trailers require no-reply. Fix flagged commits on your unmerged branch, never shared `main`. See `docs/AGENT_COMMIT_IDENTITY.md`; Commit identity privacy and Dependency Review enforce attribution.
-
-## Owner-authorized PR merges (verified GitHub rules, 2026-10-23)
-
-- Owner `Eun-si123` (ID `267835237`) is a `User` bypass actor (`pull_request`) for **Require external review** (ruleset `23691928`). On an explicit owner merge request, `REVIEW_REQUIRED` or `BLOCKED` alone is not grounds to stop or repeatedly request approval.
-- The separate **Protect main** ruleset (ID `20962478`) has **no bypass actor** and requires CI statuses, including server, peer, launcher, and Dependency Review. Before merging, re-read current PR head SHA, mergeability, branch freshness, failing/pending CI, and current rules. Wait for required tests, do not disable any protections, and use a normal GitHub merge with an expected PR head SHA. If the API refuses, report the *actual* blocker rather than assuming review is required.
-- An **explicit owner merge request** authorizes that merge and existing `main`-push CI (including Pages redeployment; mention it, don't re-ask). It **does not** authorize a new site, new releases, private-data exposure, billing changes or unrelated deployments.
-- This is a checked repository-specific rule, not a blanket GitHub policy. Reverify GitHub rulesets if settings change. Keep normal code review, tests and risk assessment in place.
+- For owner-directed AI commits set local author and committer to `Eun-si123 <267835237+Eun-si123@users.noreply.github.com>`. Add `Co-authored-by: Name Agent <ai-assisted@users.noreply.github.com>` with your own name ending in Agent. Never impersonate the owner. Preserve independent contributors' identities. Use no-reply for unlinked agents and trailers.
+- Never disclose private identities or secrets. Warn at most three times for formatting. Block real exposure regardless of warning count. Fix flagged commits only on your own unmerged branch. Preserve shared history.
+- Before committing, publishing or merging, follow [identity, preflight and PR provenance](docs/AGENT_COMMIT_IDENTITY.md). Verify remote metadata. Merge only on explicit authorization with fresh head, base, rules and required checks. Respect all protections and required status checks. A main merge may redeploy Pages.
 
 **Agent discovery, overlap preflight, independent PR checklist and receipts:** `docs/AGENT_OPERATIONS.md` (supplementary; no autonomous coding service).
 
@@ -23,7 +15,7 @@
 
 1. Inspect the live branch, worktree, code, tests, PRs, and CI relevant to the task. Old notes are not current authority.
 2. Find the canonical owner below and load only the needed specialist guide/source.
-3. Bound scope, protected invariants, failure modes, and test/evidence class.
+3. Bound scope, protected invariants, failure modes, and test/evidence class. Disclose material instruction conflicts before acting; never silently narrow required scope (see governance).
 4. Implement the smallest coherent change; validate, read back, and report limitations.
 
 Default mutation loop: **read → decide → write → verify → report**. For substantial changes, perform the bounded blindspot pass described in the relevant specialist guide.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -11,6 +12,31 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeHierarchyModelTests
     {
+        [Test]
+        public void SiblingGroupsKeepSceneMembershipOrderAndInvalidIndicesForRecovery()
+        {
+            var registry = new TeamForgeHierarchyRegistry();
+            void Add(string scene, string id, string parent, int index) =>
+                registry.Upsert(new TeamForgeHierarchyState { SceneId = scene, ObjectId = id, ParentObjectId = parent, SiblingIndex = index });
+            Add("A", "right", "P", 1);
+            Add("B", "left", "P", 0);
+            Add("A", "Q", "", 1);
+            Add("A", "duplicate", "Q", 2);
+            Add("A", "left", "P", 0);
+            Add("A", "gap", "Q", 2);
+            Add("A", "P", "", 0);
+
+            var groups = new List<List<TeamForgeHierarchyState>>(registry.SceneSiblingGroups("A"));
+            Assert.That(groups, Has.Count.EqualTo(3));
+            CollectionAssert.AreEqual(new[] { "P", "Q" }, groups[0].ConvertAll(row => row.ObjectId));
+            CollectionAssert.AreEqual(new[] { "left", "right" }, groups[1].ConvertAll(row => row.ObjectId));
+            CollectionAssert.AreEqual(new[] { 2, 2 }, groups[2].ConvertAll(row => row.SiblingIndex));
+            Assert.That(registry.SceneSiblingGroups("missing"), Is.Empty);
+            groups[1][0].SiblingIndex = 99;
+            Assert.That(registry.TryGet("A", "left", out var original), Is.True);
+            Assert.That(original.SiblingIndex, Is.Zero);
+        }
+
         [Test]
         public void LogicalHierarchyIdsUseStrictLowercaseSessionFormat()
         {
@@ -92,6 +118,65 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(cache.CanPersist, Is.False);
                 Assert.That(cache.TryPersist(), Is.False);
                 Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+            });
+        }
+
+        [TestCase("utf8")]
+        [TestCase("utf8-bom")]
+        [TestCase("utf16")]
+        public void HierarchyAliasByteBoundaryPreservesLiveMapAndOriginalFile(string format)
+        {
+            WithSavedAliasFile(path =>
+            {
+                var json = AliasJson(AliasRow(LogicalA, GlobalA));
+                Encoding encoding = format == "utf16" ? Encoding.Unicode : new UTF8Encoding(format == "utf8-bom");
+                File.WriteAllText(path, json, encoding);
+                var length = (int)new FileInfo(path).Length;
+                var cache = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path, maximumBytes: length);
+                Assert.That(cache.TryLoad(), Is.True);
+                Assert.That(cache.SizeLimitExceeded, Is.False);
+                Assert.That(cache.LogicalByGlobal[GlobalA], Is.EqualTo(LogicalA));
+
+                // Equivalent valid JSON on disk, one encoded space larger than the limit.
+                File.WriteAllText(path, AliasJson(AliasRow(LogicalB, GlobalB)) + " ", encoding);
+                var original = File.ReadAllBytes(path);
+                Assert.That(cache.TryLoad(), Is.False);
+                Assert.That(cache.SizeLimitExceeded, Is.True);
+                Assert.That(cache.CanPersist, Is.False);
+                Assert.That(cache.GlobalByLogical[LogicalA], Is.EqualTo(GlobalA));
+                Assert.That(cache.LogicalByGlobal[GlobalA], Is.EqualTo(LogicalA));
+                Assert.That(cache.LogicalByGlobal.ContainsKey(GlobalB), Is.False);
+                Assert.That(cache.TryPersist(), Is.False);
+                Assert.That(cache.SizeLimitExceeded, Is.True);
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+            });
+        }
+
+        [Test]
+        public void OversizedHierarchyAliasWritePreservesFileAndCanRetryWithSmallerSnapshot()
+        {
+            WithSavedAliasFile(path =>
+            {
+                var originalWriter = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path);
+                originalWriter.GlobalByLogical[LogicalA] = GlobalA;
+                Assert.That(originalWriter.TryPersist(), Is.True);
+                var original = File.ReadAllBytes(path);
+
+                var cache = new TeamForgeHierarchyIdentityRegistry.SavedAliasFile(path, maximumBytes: original.Length);
+                Assert.That(cache.TryLoad(), Is.True);
+                Assert.That(cache.SizeLimitExceeded, Is.False);
+                cache.GlobalByLogical[LogicalB] = GlobalB;
+                Assert.That(cache.TryPersist(), Is.False);
+                Assert.That(cache.SizeLimitExceeded, Is.True);
+                Assert.That(cache.CanPersist, Is.True);
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(original));
+                Assert.That(Directory.GetFiles(Path.GetDirectoryName(path)), Is.EqualTo(new[] { path }));
+
+                cache.GlobalByLogical.Remove(LogicalB);
+                Assert.That(cache.TryPersist(), Is.True);
+                Assert.That(cache.TryLoad(), Is.True);
+                Assert.That(cache.SizeLimitExceeded, Is.False);
+                Assert.That(cache.LogicalByGlobal[GlobalA], Is.EqualTo(LogicalA));
             });
         }
 

@@ -180,6 +180,11 @@ function diagnosticCode(value) {
     ? value : "";
 }
 
+// Discovery errors can contain private asset paths. Keep those out of
+// the Host bridge and the read-only checkpoint preview.
+export const CASE_COLLISION_GUIDANCE =
+  "Project paths conflict on Windows. Check for file or folder names that differ only by case. Rename one and review again.";
+
 export function normalizeOrchestratorFailure(errorLike = {}) {
   const rawCode = diagnosticCode(errorLike?.code) || diagnosticCode(errorLike?.state) || "unexpected_error";
   // A child readiness failure carries a stable code but not the server's
@@ -187,7 +192,7 @@ export function normalizeOrchestratorFailure(errorLike = {}) {
   const message = rawCode === "project_registry_limit"
     ? "The Coordinator reached its Project registry limit and did not register this Project. " +
       "Copy diagnostics and ask the Coordinator administrator to review capacity before retrying."
-    : text(errorLike?.message);
+    : rawCode === "case_collision" ? CASE_COLLISION_GUIDANCE : text(errorLike?.message);
   let kind = CODE_TO_KIND.get(rawCode);
   if (!kind && (message.includes("Cannot find package 'ws'") || message.includes('Cannot find module "ws"'))) {
     kind = ORCHESTRATOR_FAILURE_KINDS.dependenciesNotReady;

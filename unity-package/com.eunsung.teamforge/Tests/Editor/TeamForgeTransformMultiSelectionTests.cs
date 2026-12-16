@@ -20,9 +20,56 @@ namespace EunSung.TeamForge.Tests
         private static readonly Type ServiceType = typeof(TeamForgeTransformSyncService);
 
         [Test]
-        public void SelectionLimitMatchesTheDefaultPerConnectionLockLimit()
+        public void WithoutABatchingServerTheSelectionLimitIsTheOlderLockLimit()
         {
+            Assert.That(TeamForgeConnectionService.RealtimeBatchAvailable, Is.False);
             Assert.That(TeamForgeTransformSyncService.MaximumTrackedSelection, Is.EqualTo(8));
+        }
+
+        [Test]
+        public void LookupsSkipDestroyedTargetsAndUseTheCurrentFocusBeforeSelectionChanges()
+        {
+            var primary = new GameObject("Primary");
+            var removed = new GameObject("Removed");
+            var secondary = new GameObject("Secondary");
+            try
+            {
+                ResetAll();
+                ConfigurePrimary(primary, "initial");
+                AddSecondary(removed, SecondaryId, TeamForgeTransformState.Capture(removed.transform), "shared");
+                var live = AddSecondary(secondary, SecondaryId,
+                    TeamForgeTransformState.Capture(secondary.transform), "shared");
+                UnityEngine.Object.DestroyImmediate(removed);
+
+                var byId = ServiceType.GetMethod("TargetFor", StaticNonPublic, null,
+                    new[] { typeof(string), typeof(string) }, null);
+                var byObject = ServiceType.GetMethod("TargetFor", StaticNonPublic, null,
+                    new[] { typeof(GameObject) }, null);
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(2));
+                Assert.That(byId.Invoke(null, new object[] { SceneId, SecondaryId }), Is.SameAs(live));
+                Assert.That(byObject.Invoke(null, new object[] { removed }), Is.Null);
+                Assert.That(byObject.Invoke(null, new object[] { secondary }), Is.SameAs(live));
+                Assert.That(Invoke("TargetForLockRequest", "shared"), Is.SameAs(live));
+
+                using ((IDisposable)Invoke("FocusOn", live))
+                {
+                    Set("_pendingLockRequestId", "changed");
+                    Assert.That(Invoke("TargetForLockRequest", "shared"), Is.Null);
+                    Assert.That(Invoke("TargetForLockRequest", "changed"), Is.SameAs(live));
+                    Set("_selectedObject", null);
+                    Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(1));
+                    Assert.That(byId.Invoke(null, new object[] { SceneId, SecondaryId }), Is.Null);
+                }
+                Assert.That(TeamForgeTransformSyncService.TrackedObject, Is.SameAs(primary));
+                Assert.That(Field<string>("_pendingLockRequestId"), Is.EqualTo("initial"));
+            }
+            finally
+            {
+                ResetAll();
+                if (removed != null) UnityEngine.Object.DestroyImmediate(removed);
+                UnityEngine.Object.DestroyImmediate(secondary);
+                UnityEngine.Object.DestroyImmediate(primary);
+            }
         }
 
         [Test]
@@ -193,9 +240,15 @@ namespace EunSung.TeamForge.Tests
 
                 AddSecondary(secondary, SecondaryId, TeamForgeTransformState.Capture(secondary.transform), string.Empty);
                 Assert.That((double)Invoke("SharedTransformSendInterval"), Is.EqualTo(2.0 / rate).Within(1e-9));
+
+                // A batch costs one rate unit per eight items, so both objects
+                // fit one unit and each updates as often as a lone object.
+                SetBatching(true);
+                Assert.That((double)Invoke("SharedTransformSendInterval"), Is.EqualTo(1.0 / rate).Within(1e-9));
             }
             finally
             {
+                SetBatching(false);
                 ResetAll();
                 UnityEngine.Object.DestroyImmediate(secondary);
                 UnityEngine.Object.DestroyImmediate(primary);
@@ -348,6 +401,47 @@ namespace EunSung.TeamForge.Tests
         {
             var field = ServiceType.GetField(name, StaticNonPublic) ??
                         throw new MissingFieldException(ServiceType.FullName, name);
+            field.SetValue(null, value);
+        }
+
+        [Test]
+        public void WithBatchingObjectsSendOnlyOnTheSharedTick()
+        {
+            try
+            {
+                SetField("_nextTransformSendAt", 0d);
+                Assert.That((bool)Invoke("TransformSendDue", 1d), Is.True);
+                SetBatching(true);
+                // The object's own schedule no longer opens the gate; only
+                // the shared tick does, for every tracked object at once.
+                SetField("_sharedTransformTickOpen", false);
+                Assert.That((bool)Invoke("TransformSendDue", 1d), Is.False);
+                SetField("_sharedTransformTickOpen", true);
+                Assert.That((bool)Invoke("TransformSendDue", 1d), Is.True);
+            }
+            finally
+            {
+                SetField("_sharedTransformTickOpen", false);
+                SetBatching(false);
+            }
+        }
+
+        private static void SetBatching(bool batching)
+        {
+            foreach (var (name, value) in new (string, object)[]
+                         { ("RealtimeBatchAvailable", batching), ("MaxLocksPerConnection", batching ? 64 : 0) })
+            {
+                var property = typeof(TeamForgeConnectionService).GetProperty(name,
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                Assert.That(property, Is.Not.Null, name);
+                property.SetValue(null, value);
+            }
+        }
+
+        private static void SetField(string name, object value)
+        {
+            var field = ServiceType.GetField(name, StaticNonPublic);
+            Assert.That(field, Is.Not.Null, name);
             field.SetValue(null, value);
         }
 

@@ -60,7 +60,9 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeTransformSyncService
     {
         private const int MaximumRememberedOperations = 2048;
-        private const int MaximumPendingLocalOperations = 64;
+        // Every tracked object may send on one shared tick, so a selection
+        // never waits on its own pending limit.
+        private static int MaximumPendingLocalOperations => Math.Max(64, MaximumTrackedSelection);
         private const double IdentityValidationIntervalSeconds = 0.5;
         private const string BaselineSessionStateKey = "EunSung.TeamForge.TransformBaseline.v1";
         private static readonly TeamForgeNativeHandleVisibilityLease NativeHandleVisibility =
@@ -92,6 +94,7 @@ namespace EunSung.TeamForge
         private static string _selectedObjectId = string.Empty;
         private static string _selectedParentObjectId = string.Empty;
         private static string _pendingLockRequestId = string.Empty;
+        private static string _pendingLockConnectionId;
         // An exact release caused by a rejected Collider admission is not
         // an unrelated loss of Transform authority.
         private static string _colliderAdmissionReleaseRequestId = string.Empty;
@@ -107,6 +110,8 @@ namespace EunSung.TeamForge
         private static bool _syncBlocked;
         private static bool _awaitingInitialTransformSnapshot;
         private static int _selectionLockSuppressionDepth;
+        private static bool _finishingRemovedTargets;
+        private static bool _deferredSelectionSuppressed;
         private static GameObject _hierarchyRecoveryObject;
         private static string _hierarchyRecoverySceneId = string.Empty;
         private static string _hierarchyRecoveryObjectId = string.Empty;
@@ -115,6 +120,12 @@ namespace EunSung.TeamForge
         private static TeamForgeTransformState _hierarchyRecoveryConfirmedState;
         private static TeamForgeTransformState _hierarchyRecoveryLockRequestState;
         private static double _nextTransformSendAt;
+        // With batching, tracked objects send only on a shared tick: the tick's
+        // updates then leave as one batch whose rate cost is a share of the
+        // selection, and the tick advances once something was sent on it.
+        private static double _nextSharedTransformTickAt;
+        private static bool _sharedTransformTickOpen;
+        private static bool _sentOnSharedTransformTick;
         private static double _nextLockRenewalAt;
         private static double _selectedLockExpiresAt;
         private static double _nextIdentityValidationAt;
@@ -135,7 +146,7 @@ namespace EunSung.TeamForge
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnTransformSceneSaved;
             EditorSceneManager.sceneDirtied += OnSceneDirtied;
-            EditorApplication.playModeStateChanged += _ => OnSelectionChanged();
+            EditorApplication.playModeStateChanged += OnTransformPlayModeStateChanged;
             Undo.postprocessModifications += OnPostprocessModifications;
             Undo.undoRedoPerformed += OnUndoRedo;
             // End the Editor-wide UI lease first. Recovery can publish a
@@ -376,6 +387,7 @@ namespace EunSung.TeamForge
                 _selectedLockGranted = false;
                 _selectedLockExpiresAt = 0;
                 _pendingLockRequestId = string.Empty;
+                _focus.InitialAdmissionConnection = null;
                 SetStatus("Lock release requested.");
             }
             return sent;
@@ -398,6 +410,16 @@ namespace EunSung.TeamForge
             OnRecoveryConnectionChanged(connected, wasConnected);
             _wasConnected = connected;
 
+            // A large drag may spend several seconds of the old connection's
+            // budget. Never delay a new connection's first edit with that debt,
+            // or carry an in-flight tick across the transition.
+            if (connected != wasConnected)
+            {
+                _nextSharedTransformTickAt = 0;
+                _sharedTransformTickOpen = false;
+                _sentOnSharedTransformTick = false;
+            }
+
             if (connected && !wasConnected)
             {
                 ClearHierarchyRecovery();
@@ -406,6 +428,8 @@ namespace EunSung.TeamForge
                 PendingLocalOperations.Clear();
                 PendingOperationByRequestId.Clear();
                 LatestObjectRevisions.Clear();
+                PlayModeDeferredTransforms.Clear();
+                ClosedSceneTransforms.Clear();
                 ProtectedConflictKeys.Clear();
                 RecoverableTransformConflicts.Clear();
                 SnapshotConflictCount = 0;
@@ -422,6 +446,8 @@ namespace EunSung.TeamForge
                 PendingLocalOperations.Clear();
                 PendingOperationByRequestId.Clear();
                 LatestObjectRevisions.Clear();
+                PlayModeDeferredTransforms.Clear();
+                ClosedSceneTransforms.Clear();
                 ProtectedConflictKeys.Clear();
                 RecoverableTransformConflicts.Clear();
                 ResetInitialTransformSnapshotDirtyTracking();
@@ -444,26 +470,63 @@ namespace EunSung.TeamForge
 
         private static void OnDisconnecting()
         {
+            using var batch = TeamForgeConnectionService.BatchRealtime();
             PreserveRecoveryBeforeEndingScope();
             FinishTrackingSelection(!TeamForgeConnectionService.DurableSessionRecoveryAvailable);
         }
 
         private static void OnSelectionChanged()
         {
+            if (_finishingRemovedTargets)
+            {
+                // Redispatch runs after nested scopes have closed. Preserve
+                // their restriction against auto-locking a navigation target.
+                _deferredSelectionSuppressed = _selectionLockSuppressionDepth > 0 || TeamForgeRemoteApplyScope.IsActive;
+                return;
+            }
+            if (_selectedObject != null && TeamForgeRemoteApplyScope.IsActive) return;
+
+            // One selection change locks or releases every selected object; with a
+            // server that negotiated it, those messages share frames (#1143).
+            using var batch = TeamForgeConnectionService.BatchRealtime();
             var suppressAutomaticLock = _selectionLockSuppressionDepth > 0;
 
-            if (_selectedObject != null &&
-                (TeamForgeRemoteApplyScope.IsActive ||
-                 (Selection.activeGameObject == _selectedObject &&
-                  Selection.gameObjects != null &&
-                  Selection.gameObjects.Length == 1 &&
-                  IsHierarchyReconciliationInProgress())))
+            if (_selectedObject != null && Selection.activeGameObject == _selectedObject &&
+                Selection.gameObjects is { Length: 1 } && IsHierarchyReconciliationInProgress())
             {
+                // Keep the active object's pending reconciliation, not the
+                // locks of objects that just left a multiple selection.
+                if (ReferenceEquals(_focus, PrimaryTarget) && !PlayModeActive &&
+                    (SecondaryTargets.Count != 0 || UntrackedSelectionNotes.Count != 0))
+                {
+                    // Sending a final move can synchronously notify listeners.
+                    // Finish once, then honor the latest actual selection.
+                    var kept = _selectedObject;
+                    _deferredSelectionSuppressed = false;
+                    _finishingRemovedTargets = true;
+                    try
+                    {
+                        FinishSecondaryTargets(sendFinalTransform: true, changingSelection: true);
+                        RaiseChanged();
+                    }
+                    finally { _finishingRemovedTargets = false; }
+                    if (Selection.activeGameObject != kept || Selection.gameObjects is not { Length: 1 })
+                    {
+                        using var navigation = _deferredSelectionSuppressed ? SuppressSelectionLock() : null;
+                        OnSelectionChanged();
+                    }
+                }
                 return;
             }
 
-            FinishTrackingSelection();
-            BeginTrackingSelection(!suppressAutomaticLock);
+            var heldRename = false;
+            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out heldRename);
+            if (heldRename) RebindDuringRename(pending);
+            else
+            {
+                FinishTrackingSelection(changingSelection: true);
+                BeginChangedSelection(!suppressAutomaticLock, pending);
+            }
             RefreshNativeHandleVisibility();
         }
 
@@ -489,12 +552,7 @@ namespace EunSung.TeamForge
                 Event.current == null || Event.current.type != EventType.Repaint ||
                 sceneView.position.width < 180f || sceneView.position.height < 110f ||
                 !_wasConnected ||
-                _selectedObject == null ||
-                !Authority.TransformSyncAvailable ||
-                string.IsNullOrWhiteSpace(_selectedSceneId) ||
-                string.IsNullOrWhiteSpace(_selectedObjectId) ||
-                !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var lockState) ||
-                !TryGetForeignLockOwnerLabel(lockState, Authority.ConnectionId, out var owner))
+                !TryGetSceneViewForeignLock(out var target, out var owner, out var isSecondary))
             {
                 return;
             }
@@ -502,11 +560,15 @@ namespace EunSung.TeamForge
             // Show two passive cues, including during a protected conflict: a
             // fixed banner and a label at the selected object's pivot. Neither
             // captures SceneView input, disables Unity tools or changes Undo.
-            // Unity Gizmo suppression is deliberately deferred until its
-            // selection/navigation and Undo behavior can be proven in-Editor.
+            // The separate singleton-only native handle lease remains unchanged.
+            var name = isSecondary ? target.name.Replace('\r', ' ').Replace('\n', ' ') : string.Empty;
+            if (name.Length > 48) name = name.Substring(0, 48) + "…";
             var content = new GUIContent(
-                $"TeamForge · VIEW ONLY · Locked by {owner}\n" +
-                "This editor cannot move this Transform. Local edits will be reverted.");
+                isSecondary
+                    ? $"TeamForge · VIEW ONLY · {name} is locked by {owner}\n" +
+                      "Local edits to this Transform will be reverted."
+                    : $"TeamForge · VIEW ONLY · Locked by {owner}\n" +
+                      "This editor cannot move this Transform. Local edits will be reverted.");
             var style = new GUIStyle(EditorStyles.helpBox)
             {
                 wordWrap = true,
@@ -516,7 +578,7 @@ namespace EunSung.TeamForge
             var height = style.CalcHeight(content, width);
 
             var camera = sceneView.camera;
-            var pivot = _selectedObject.transform.position;
+            var pivot = target.transform.position;
             if (camera != null &&
                 Vector3.Dot(camera.transform.forward, pivot - camera.transform.position) > 0f)
             {
@@ -540,6 +602,44 @@ namespace EunSung.TeamForge
             {
                 Handles.EndGUI();
             }
+        }
+
+        internal static bool TryGetSceneViewForeignLock(
+            out GameObject target, out string owner, out bool isSecondary)
+        {
+            target = null;
+            owner = string.Empty;
+            isSecondary = false;
+            var authority = Authority;
+            if (!authority.IsConnected || !authority.TransformSyncAvailable ||
+                string.IsNullOrWhiteSpace(authority.ConnectionId))
+            {
+                return false;
+            }
+
+            // Prefer the active object's original cue. A locked secondary can
+            // explain a partial group drag without hiding Editor-wide tools.
+            StoreFocusedTarget();
+            for (var i = 0; i <= SecondaryTargets.Count; i++)
+            {
+                var tracked = SelectionSlot(i);
+                if (tracked.Object == null ||
+                    string.IsNullOrWhiteSpace(tracked.SceneId) ||
+                    string.IsNullOrWhiteSpace(tracked.ObjectId) ||
+                    !authority.Locks.TryGet(tracked.SceneId, tracked.ObjectId, out var record) ||
+                    !Selection.Contains(tracked.Object) ||
+                    !TryGetForeignLockOwnerLabel(record, authority.ConnectionId, out owner))
+                {
+                    continue;
+                }
+
+                target = tracked.Object;
+                isSecondary = i != 0;
+                return true;
+            }
+
+            owner = string.Empty;
+            return false;
         }
 
         private static bool TryGetForeignLockOwnerLabel(
@@ -601,6 +701,10 @@ namespace EunSung.TeamForge
             {
                 TeamForgeDiagnostics.Warning($"Scene was not added to the Transform baseline: {error}");
             }
+            if (!TeamForgeHierarchySyncService.CoordinatesReopenTransform(scene))
+            {
+                ApplyClosedSceneTransforms(scene);
+            }
             OnSelectionChanged();
         }
 
@@ -617,7 +721,8 @@ namespace EunSung.TeamForge
             InitialSnapshotLocalDirtyScenes.Add(scene);
         }
 
-        private static void BeginTrackingTarget(GameObject selected, bool requestImmediately)
+        private static void BeginTrackingTarget(GameObject selected, bool requestImmediately,
+            Dictionary<GameObject, TrackedTransformTarget> pending = null)
         {
             ResetSelectionTracking();
             var resolution = ResolveTransformSelectionIdentity(selected);
@@ -637,7 +742,28 @@ namespace EunSung.TeamForge
             _selectedObjectId = resolution.ObjectId;
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
-            _lastObservedState = TeamForgeTransformState.Capture(selected.transform);
+            if (pending != null && pending.TryGetValue(selected, out var prior) &&
+                (prior.RenameLease != null ||
+                    (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId) &&
+                prior.SceneId == _selectedSceneId &&
+                prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
+            {
+                _focus.InitialAdmissionConnection = prior.InitialAdmissionConnection;
+                _awaitingColliderScene = prior.AwaitingColliderScene;
+                _pendingLockConnectionId = prior.PendingConnectionId;
+                _pendingLockRequestId = prior.PendingLockRequestId;
+                _lastObservedState = prior.LastObserved;
+                _lastConfirmedState = prior.LastConfirmed;
+                _stateAtLockRequest = prior.StateAtLockRequest;
+                if (prior.RenameLease != null) ResumeRenameLease(prior);
+                else SetStatus(prior.Status);
+                return;
+            }
+            _lastObservedState = requestImmediately && pending != null &&
+                pending.TryGetValue(selected, out var navigation) && navigation.Object == selected &&
+                navigation.SceneId == _selectedSceneId && navigation.ObjectId == _selectedObjectId &&
+                navigation.ParentObjectId == _selectedParentObjectId && CanCarryNavigationDrag(navigation)
+                ? navigation.LastConfirmed : TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
             _dirty = false;
@@ -654,7 +780,9 @@ namespace EunSung.TeamForge
 
             if (requestImmediately)
             {
-                SendLockRequest(false);
+                if (!SendLockRequest(false) && _awaitingColliderScene &&
+                    !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out _))
+                    _focus.InitialAdmissionConnection = Authority.ConnectionId;
             }
             else
             {
@@ -818,9 +946,10 @@ namespace EunSung.TeamForge
                     break;
                 case TeamForgeTransformSelectionRejection.ProtectedConflict:
                     _syncBlocked = true;
-                    SetStatus(
-                        "This object has an unresolved local Transform conflict. " +
-                        "Review/save or revert it, then disconnect and reconnect.");
+                    SetStatus(RecoverableTransformConflicts.IsUnsavedLocal(resolution.SceneId, resolution.ObjectId)
+                        ? "This object's unsaved local Transform differs from the shared one. " + UnsavedLocalConflictChoice
+                        : "This object has an unresolved local Transform conflict. " +
+                          "Review/save or revert it, then disconnect and reconnect.");
                     break;
                 default:
                     SetStatus("Save the Scene before synchronizing this object.");
@@ -828,10 +957,15 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void FinishTrackingTarget(bool sendFinalTransform)
+        private static void FinishTrackingTarget(bool sendFinalTransform, bool changingSelection = false)
         {
+            if (changingSelection) RestoreRefusedFirstDragBeforeReset();
+            // If selection beats Update, reject an ordinary view-only preview before
+            // checkpointing it over a real draft. A failed revert still gets preserved.
+            var restoreFirst = changingSelection && IsPeerLockedPreview();
+            if (restoreFirst) RestoreForeignLockedSelectionBeforeReset();
             PreserveCurrentRecoveryIntent(false);
-            RestoreForeignLockedSelectionBeforeReset();
+            if (!restoreFirst) RestoreForeignLockedSelectionBeforeReset();
             if (ReferenceEquals(_focus, PrimaryTarget))
             {
                 PreserveHierarchyRecovery();
@@ -846,7 +980,7 @@ namespace EunSung.TeamForge
                 {
                     TrySendCurrentTransform(true);
                 }
-                SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
+                SendLockReleaseFor(_selectedSceneId, _selectedObjectId, leavingSelection: true);
             }
             ResetSelectionTracking();
         }
@@ -923,7 +1057,8 @@ namespace EunSung.TeamForge
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
                 !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var knownLock) ||
-                knownLock.ownerConnectionId == Authority.ConnectionId)
+                knownLock.ownerConnectionId == Authority.ConnectionId ||
+                SelectedHasUnsavedTransformChoice())
             {
                 return;
             }
@@ -952,6 +1087,9 @@ namespace EunSung.TeamForge
             _selectedObjectId = string.Empty;
             _selectedParentObjectId = string.Empty;
             _pendingLockRequestId = string.Empty;
+            _pendingLockConnectionId = null;
+            _focus.InitialAdmissionConnection = null;
+            _focus.Navigation = default;
             ClearAdmissionRelease();
             _lastObservedState = null;
             _lastConfirmedState = null;
@@ -994,102 +1132,9 @@ namespace EunSung.TeamForge
                 SetStatus("Unresolved local Transform conflict; sending is blocked.");
         }
 
-        private static bool SendLockRequest(bool renewal)
-        {
-            if (_selectedObject == null ||
-                string.IsNullOrWhiteSpace(_selectedObjectId) ||
-                _syncBlocked || SelectedHasProtectedConflict() || _lockLimitRefused ||
-                !Authority.IsConnected ||
-                !Authority.TransformSyncAvailable ||
-                IsHierarchyReconciliationInProgress())
-            {
-                return false;
-            }
-            if (!IsColliderSceneReady())
-            {
-                _awaitingColliderScene = true;
-                return false;
-            }
-            if (!ValidateTrackedTargetOrSuspend())
-            {
-                return false;
-            }
-
-            if (Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var knownLock) &&
-                knownLock.ownerConnectionId != Authority.ConnectionId)
-            {
-                SetStatus($"Locked by {knownLock.ownerDisplayName}.");
-                return false;
-            }
-
-            if (!renewal)
-            {
-                _stateAtLockRequest = _lastObservedState?.Clone() ??
-                                      TeamForgeTransformState.Capture(_selectedObject.transform);
-            }
-
-            var requestId = Guid.NewGuid().ToString("N");
-            var request = new LockRequestMessage
-            {
-                type = "lock_request",
-                protocolVersion = TeamForgeProtocol.Version,
-                requestId = requestId,
-                userId = TeamForgeConnectionService.Settings.UserId,
-                sceneId = _selectedSceneId,
-                objectId = _selectedObjectId,
-            };
-            if (!TeamForgeConnectionService.SendTransform(request, renewal ? "Lock renewal" : "Lock request"))
-            {
-                return false;
-            }
-
-            _pendingLockRequestId = requestId;
-            SetStatus(renewal ? "Renewing lock…" : "Requesting lock…");
-            return true;
-        }
-
-        private static bool SendLockReleaseFor(string sceneId, string objectId,
-            bool colliderAdmissionRelease = false)
-        {
-            if (string.IsNullOrWhiteSpace(sceneId) ||
-                string.IsNullOrWhiteSpace(objectId) ||
-                !Authority.IsConnected ||
-                !Authority.TransformSyncAvailable)
-            {
-                return false;
-            }
-
-            var requestId = Guid.NewGuid().ToString("N");
-            if (colliderAdmissionRelease)
-            {
-                _colliderAdmissionReleaseRequestId = requestId;
-                _colliderAdmissionReleaseSceneId = sceneId;
-                _colliderAdmissionReleaseObjectId = objectId;
-            }
-            var sent = TeamForgeConnectionService.SendTransform(
-                new LockReleaseMessage
-                {
-                    type = "lock_release",
-                    protocolVersion = TeamForgeProtocol.Version,
-                    requestId = requestId,
-                    userId = TeamForgeConnectionService.Settings.UserId,
-                    sceneId = sceneId,
-                    objectId = objectId,
-                },
-                "Lock release");
-            if (!sent && colliderAdmissionRelease) ClearAdmissionRelease();
-            return sent;
-        }
-
-        private static void ClearAdmissionRelease()
-        {
-            _colliderAdmissionReleaseRequestId = string.Empty;
-            _colliderAdmissionReleaseSceneId = string.Empty;
-            _colliderAdmissionReleaseObjectId = string.Empty;
-        }
-
         private static void Update()
         {
+            using var batch = TeamForgeConnectionService.BatchRealtime();
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
             RefreshNativeHandleVisibility();
@@ -1097,8 +1142,22 @@ namespace EunSung.TeamForge
             {
                 return;
             }
-            ForEachTrackedTarget(UpdateTrackedTarget);
+            var now = EditorApplication.timeSinceStartup;
+            _sharedTransformTickOpen = TeamForgeConnectionService.RealtimeBatchAvailable && now >= _nextSharedTransformTickAt;
+            _sentOnSharedTransformTick = false;
+            try
+            {
+                ForEachTrackedTarget(UpdateTrackedTarget);
+            }
+            finally
+            {
+                if (_sentOnSharedTransformTick) _nextSharedTransformTickAt = now + SharedTransformSendInterval();
+                _sharedTransformTickOpen = false;
+            }
         }
+
+        private static bool TransformSendDue(double now) =>
+            TeamForgeConnectionService.RealtimeBatchAvailable ? _sharedTransformTickOpen : now >= _nextTransformSendAt;
 
         private static void UpdateTrackedTarget()
         {
@@ -1191,7 +1250,7 @@ namespace EunSung.TeamForge
                 _nextLockRenewalAt = now + 0.25;
             }
 
-            if ((_dirty || changed) && now >= _nextTransformSendAt)
+            if ((_dirty || changed) && TransformSendDue(now))
             {
                 TrySendCurrentTransform(false);
             }
@@ -1225,7 +1284,7 @@ namespace EunSung.TeamForge
             }
 
             var now = EditorApplication.timeSinceStartup;
-            if (!bypassThrottle && now < _nextTransformSendAt)
+            if (!bypassThrottle && !TransformSendDue(now))
             {
                 return false;
             }
@@ -1260,7 +1319,14 @@ namespace EunSung.TeamForge
                 localPosition = current.PositionDto(),
                 localRotation = current.RotationDto(),
                 localScale = current.ScaleDto(),
+                // Only a server that agreed to UI layouts gets one; any other
+                // keeps today's localPosition-only behavior (#1143).
+                hasRectLayout = current.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable,
             };
+            if (update.hasRectLayout)
+            {
+                update.rectLayout = current.RectLayoutDto();
+            }
             PendingLocalOperations.Add(operationId);
             PendingOperationByRequestId[requestId] = new PendingTransformOperation(
                 operationId,
@@ -1276,6 +1342,7 @@ namespace EunSung.TeamForge
             _lastObservedState = current;
             _dirty = false;
             _nextTransformSendAt = now + SharedTransformSendInterval();
+            _sentOnSharedTransformTick |= _sharedTransformTickOpen;
             SetStatus("Transform pending — awaiting Coordinator acceptance.");
             return true;
         }
@@ -1310,798 +1377,6 @@ namespace EunSung.TeamForge
             {
                 ForEachTrackedTarget(() => _dirty = true);
             }
-        }
-
-        private static void OnTransformMessageReceived(string messageType, string json)
-        {
-            if (Authority.HierarchySyncAvailable && !TeamForgeHierarchySyncService.SnapshotReady)
-            {
-                TeamForgeDiagnostics.Warning(
-                    $"Ignored {messageType}: waiting for the authoritative Hierarchy snapshot.");
-                return;
-            }
-
-            switch (messageType)
-            {
-                case "transform_snapshot":
-                    HandleTransformSnapshot(json);
-                    break;
-                case "transform_applied":
-                {
-                    var applied = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);
-                    using (FocusOn(TargetFor(applied?.sceneId, applied?.objectId)))
-                        HandleTransformApplied(applied);
-                    break;
-                }
-                case "lock_granted":
-                {
-                    var granted = TeamForgeProtocol.Deserialize<LockStateMessage>(json);
-                    using (FocusOn(TargetFor(granted?.lockState?.sceneId, granted?.lockState?.objectId)))
-                        HandleLockGranted(granted);
-                    break;
-                }
-                case "lock_state_changed":
-                {
-                    var changed = TeamForgeProtocol.Deserialize<LockStateMessage>(json);
-                    using (FocusOn(TargetFor(changed?.lockState?.sceneId, changed?.lockState?.objectId)))
-                        HandleLockChanged(changed);
-                    break;
-                }
-                case "lock_denied":
-                {
-                    var denied = TeamForgeProtocol.Deserialize<LockDeniedMessage>(json);
-                    using (FocusOn(TargetFor(denied?.lockState?.sceneId, denied?.lockState?.objectId)))
-                        HandleLockDenied(denied);
-                    break;
-                }
-                case "lock_released":
-                {
-                    var released = TeamForgeProtocol.Deserialize<LockReleasedMessage>(json);
-                    using (FocusOn(TargetFor(released?.sceneId, released?.objectId)))
-                        HandleLockReleased(released);
-                    break;
-                }
-            }
-        }
-
-        private static void OnProtocolErrorReceived(ProtocolErrorMessage message)
-        {
-            if (message == null || string.IsNullOrWhiteSpace(message.requestId))
-            {
-                return;
-            }
-
-            var target = PendingOperationByRequestId.TryGetValue(message.requestId, out var pendingTarget)
-                ? TargetFor(pendingTarget.SceneId, pendingTarget.ObjectId)
-                : TargetForLockRequest(message.requestId);
-            using (FocusOn(target))
-            {
-                HandleTransformProtocolError(message);
-            }
-        }
-
-        private static void HandleTransformProtocolError(ProtocolErrorMessage message)
-        {
-            if (PendingOperationByRequestId.TryGetValue(message.requestId, out var pending))
-            {
-                MarkRejectedRecovery(pending);
-                RemovePendingOperation(pending.OperationId, message.requestId);
-                if (IsComponentReadinessRefusal(message, pending.SceneId))
-                {
-                    if (pending.SceneId == _selectedSceneId && pending.ObjectId == _selectedObjectId)
-                    {
-                        _awaitingColliderScene = true;
-                        _dirty = true;
-                        // Sending advanced the observation cursor. Restore only
-                        // that cursor, not the Scene, so the still-local delta can
-                        // be resubmitted after admission and a fresh lock grant.
-                        if (_lastConfirmedState != null) _lastObservedState = _lastConfirmedState.Clone();
-                        if (_selectedLockGranted)
-                            SendLockReleaseFor(_selectedSceneId, _selectedObjectId, true);
-                        _selectedLockGranted = false; _selectedLockExpiresAt = 0;
-                        _pendingLockRequestId = string.Empty; _nextLockRenewalAt = 0;
-                    }
-                    SetStatus("Collider Scene admission is required; the rejected local Transform remains pending.");
-                    return;
-                }
-                var objectKey = ObjectKey(pending.SceneId, pending.ObjectId);
-                ProtectedConflictKeys.Add(objectKey);
-                var lockRequired = string.Equals(message.code, "lock_required", StringComparison.Ordinal);
-                if (lockRequired)
-                {
-                    RecoverableTransformConflicts.MarkLockRequired(pending.SceneId, pending.ObjectId);
-                }
-                else
-                {
-                    RecoverableTransformConflicts.MarkNonRecoverable(pending.SceneId, pending.ObjectId);
-                }
-
-                if (pending.SceneId == _selectedSceneId && pending.ObjectId == _selectedObjectId)
-                {
-                    _syncBlocked = true;
-                    _dirty = false;
-                    if (_selectedLockGranted)
-                    {
-                        SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
-                        _selectedLockGranted = false;
-                        _selectedLockExpiresAt = 0;
-                    }
-                    SetStatus(
-                        lockRequired
-                            ? "Transform rejected (lock_required); waiting for the active edit to end before restoring authority."
-                            : $"Transform rejected ({message.code}); local value was not shared. " +
-                              "Review it, then disconnect and reconnect.");
-                }
-
-                if (lockRequired)
-                {
-                    TeamForgeDiagnostics.Warning(
-                        $"Transform operation {ShortId(pending.OperationId)} was rejected because this connection no longer owns the lock. " +
-                        "The local value will be restored after the active edit ends.");
-                    TryRecoverSelectedLockRequiredConflict();
-                }
-                else
-                {
-                    TeamForgeDiagnostics.Warning(
-                        $"Transform operation {ShortId(pending.OperationId)} was rejected by the server ({message.code}). " +
-                        $"The affected object {ShortId(pending.ObjectId)} is blocked until reconnect.");
-                }
-                return;
-            }
-
-            if (message.requestId == _pendingLockRequestId)
-            {
-                _pendingLockRequestId = string.Empty;
-                _selectedLockGranted = false;
-                if (IsComponentReadinessRefusal(message, _selectedSceneId))
-                {
-                    _awaitingColliderScene = true; _dirty = true;
-                    _selectedLockExpiresAt = 0; _nextLockRenewalAt = 0;
-                    if (_lastConfirmedState != null) _lastObservedState = _lastConfirmedState.Clone();
-                    SetStatus("Collider Scene admission is required before the selected object's lock can be reacquired.");
-                }
-                else if (message.code == "connection_lock_limit" || message.code == "session_lock_limit")
-                {
-                    // Retrying every frame would only hit the same limit and the
-                    // message-rate limit. Stop until the selection changes.
-                    _lockLimitRefused = true;
-                    SetStatus($"Lock request rejected ({message.code}); this object's edits are not shared.");
-                }
-                else SetStatus($"Lock request rejected ({message.code}).");
-            }
-        }
-
-        private static bool IsComponentReadinessRefusal(ProtocolErrorMessage message, string sceneId)
-        {
-            return message.code == "component_sync_required" && !string.IsNullOrEmpty(sceneId) &&
-                TeamForgeConnectionService.ComponentPropertySyncAvailable &&
-                TeamForgeConnectionService.RequiredComponentSceneId == sceneId;
-        }
-
-        private static void HandleTransformSnapshot(string json)
-        {
-            var snapshot = TeamForgeProtocol.Deserialize<TransformSnapshotMessage>(json);
-            if (snapshot == null || snapshot.serverRevision < 0 ||
-                snapshot.transforms == null || snapshot.locks == null)
-            {
-                TeamForgeDiagnostics.Warning("Rejected invalid Transform snapshot envelope.");
-                return;
-            }
-
-            var validated = new List<ValidatedTransform>();
-            var objectKeys = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var message in snapshot.transforms)
-            {
-                if (!TryValidateApplied(message, out var state, out var error))
-                {
-                    TeamForgeDiagnostics.Warning($"Rejected Transform snapshot: {error}");
-                    return;
-                }
-                if (message.serverRevision > snapshot.serverRevision)
-                {
-                    TeamForgeDiagnostics.Warning(
-                        "Rejected Transform snapshot containing a future object revision.");
-                    return;
-                }
-
-                var key = message.sceneId + "\n" + message.objectId;
-                if (!objectKeys.Add(key))
-                {
-                    TeamForgeDiagnostics.Warning("Rejected Transform snapshot with duplicate object state.");
-                    return;
-                }
-                validated.Add(new ValidatedTransform(message, state));
-            }
-
-            var candidateLocks = new TeamForgeLockRegistry();
-            if (!candidateLocks.ReplaceAll(snapshot.locks, out var lockError))
-            {
-                TeamForgeDiagnostics.Warning($"Rejected Transform snapshot: {lockError}");
-                return;
-            }
-
-            if (!TeamForgeAuthorityView.ReplaceLocks(snapshot.locks, out lockError))
-            {
-                TeamForgeDiagnostics.Warning($"Rejected Transform snapshot: {lockError}");
-                return;
-            }
-            SceneView.RepaintAll();
-
-            validated.Sort((left, right) =>
-                left.Message.serverRevision.CompareTo(right.Message.serverRevision));
-            var initiallyDirtyScenes = ConsumeInitialTransformSnapshotDirtyScenes();
-            TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
-            SnapshotConflictCount = 0;
-            LatestObjectRevisions.Clear();
-            ProtectedConflictKeys.Clear();
-            RecoverableTransformConflicts.Clear();
-            foreach (var item in validated)
-            {
-                var objectKey = ObjectKey(item.Message.sceneId, item.Message.objectId);
-                RememberOperation(item.Message.operationId);
-                LatestObjectRevisions[objectKey] = item.Message.serverRevision;
-                ObserveRecoveryTransform(item.Message, item.State);
-                TeamForgeHierarchySyncService.ObserveAuthoritativeTransform(
-                    item.Message.sceneId, item.Message.objectId, item.State, item.Message.serverRevision);
-                if (!ApplyAuthoritativeTransform(
-                        item.Message,
-                        item.State,
-                        true,
-                        initiallyDirtyScenes))
-                {
-                    ProtectedConflictKeys.Add(objectKey);
-                    SnapshotConflictCount += 1;
-                    var blockedTarget = TargetFor(item.Message.sceneId, item.Message.objectId);
-                    if (blockedTarget != null)
-                    {
-                        using (FocusOn(blockedTarget)) _syncBlocked = true;
-                    }
-                }
-            }
-
-            _recoverySnapshotReady = true;
-            if (TrackedSelectionCount == 0)
-            {
-                RefreshSelectedLockFromRegistry(snapshot.serverTimestampUnixMs);
-            }
-            else
-            {
-                ForEachTrackedTarget(() => RefreshSelectedLockFromRegistry(snapshot.serverTimestampUnixMs));
-            }
-            TeamForgeDiagnostics.Info(
-                $"Transform snapshot applied at revision {Authority.SessionRevision} " +
-                $"({validated.Count} object state(s), {snapshot.locks.Length} lock(s), " +
-                $"{SnapshotConflictCount} protected conflict(s)).");
-            RaiseChanged();
-        }
-
-        private static void HandleTransformApplied(TransformAppliedMessage message)
-        {
-            if (!TryValidateApplied(message, out var state, out var error))
-            {
-                TeamForgeDiagnostics.Warning($"Rejected Transform operation: {error}");
-                return;
-            }
-
-            if (AppliedOperationIds.Contains(message.operationId))
-            {
-                RemovePendingOperation(message.operationId, message.requestId);
-                TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
-                return;
-            }
-
-            var objectKey = ObjectKey(message.sceneId, message.objectId);
-            if (LatestObjectRevisions.TryGetValue(objectKey, out var latestObjectRevision) &&
-                message.serverRevision <= latestObjectRevision)
-            {
-                RememberOperation(message.operationId);
-                RemovePendingOperation(message.operationId, message.requestId);
-                TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
-                return;
-            }
-
-            BeforeRecoveryReceipt(message, state);
-            ObserveRecoveryTransform(message, state);
-            if (message.serverRevision > Authority.SessionRevision + 1)
-            {
-                TeamForgeDiagnostics.Warning(
-                    $"Transform revision gap detected: local {Authority.SessionRevision}, received {message.serverRevision}. " +
-                    "Reconnect to request a full in-memory snapshot.");
-            }
-
-            RememberOperation(message.operationId);
-            LatestObjectRevisions[objectKey] = message.serverRevision;
-            TeamForgeHierarchySyncService.ObserveAuthoritativeTransform(
-                message.sceneId, message.objectId, state, message.serverRevision);
-            TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
-            var ownPending = RemovePendingOperation(message.operationId, message.requestId);
-            if (ownPending &&
-                message.sceneId == _selectedSceneId &&
-                message.objectId == _selectedObjectId)
-            {
-                _lastConfirmedState = state.Clone();
-            }
-            else if (!ownPending && ProtectedConflictKeys.Contains(objectKey))
-            {
-                if (RecoverableTransformConflicts.IsLockRequired(message.sceneId, message.objectId))
-                {
-                    RecoverableTransformConflicts.DeferAuthoritativeTransform(message);
-                    if (message.sceneId == _selectedSceneId && message.objectId == _selectedObjectId)
-                    {
-                        TryRecoverSelectedLockRequiredConflict();
-                    }
-                }
-                else
-                {
-                    TeamForgeDiagnostics.Warning(
-                        $"Protected unresolved local Transform conflict from live overwrite: {ShortId(message.objectId)}. " +
-                        "Save or revert the local Scene, then disconnect and reconnect.");
-                }
-            }
-            else if (!ownPending)
-            {
-                ApplyAuthoritativeTransform(message, state, false, null);
-            }
-            RaiseChanged();
-        }
-
-        internal static bool TryRecoverSelectedLockRequiredConflict()
-        {
-            if (_selectedObject == null ||
-                string.IsNullOrWhiteSpace(_selectedSceneId) ||
-                string.IsNullOrWhiteSpace(_selectedObjectId))
-            {
-                return false;
-            }
-
-            var objectKey = ObjectKey(_selectedSceneId, _selectedObjectId);
-            if (!ProtectedConflictKeys.Contains(objectKey) ||
-                !RecoverableTransformConflicts.IsLockRequired(_selectedSceneId, _selectedObjectId) ||
-                GUIUtility.hotControl != 0 ||
-                HasPendingTransformForObject(_selectedSceneId, _selectedObjectId))
-            {
-                return false;
-            }
-
-            if (RecoverableTransformConflicts.TryGetDeferredAuthoritativeTransform(
-                    _selectedSceneId,
-                    _selectedObjectId,
-                    out var deferredMessage))
-            {
-                if (!TryValidateApplied(deferredMessage, out var deferredState, out var error))
-                {
-                    RecoverableTransformConflicts.MarkNonRecoverable(_selectedSceneId, _selectedObjectId);
-                    TeamForgeDiagnostics.Warning(
-                        $"Deferred Transform conflict recovery was invalid and remains fail-closed: {error}");
-                    return false;
-                }
-                if (!ApplyAuthoritativeTransform(deferredMessage, deferredState, false, null))
-                {
-                    RecoverableTransformConflicts.MarkNonRecoverable(_selectedSceneId, _selectedObjectId);
-                    TeamForgeDiagnostics.Warning(
-                        "Lock-contention recovery encountered a non-recoverable Transform authority conflict; reconnect is still required.");
-                    return false;
-                }
-            }
-            else
-            {
-                if (_lastConfirmedState == null ||
-                    !TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState))
-                {
-                    return false;
-                }
-                _lastObservedState = _lastConfirmedState.Clone();
-                _dirty = false;
-                SceneView.RepaintAll();
-            }
-
-            ProtectedConflictKeys.Remove(objectKey);
-            RecoverableTransformConflicts.Remove(_selectedSceneId, _selectedObjectId);
-            _syncBlocked = false;
-            _selectedLockGranted = false;
-            _selectedLockExpiresAt = 0;
-            _pendingLockRequestId = string.Empty;
-            _dirty = false;
-            RefreshSelectedLockStatusAfterLockRequiredRecovery();
-            TeamForgeDiagnostics.Info(
-                "Recovered a lock-contention Transform conflict by restoring the latest authoritative value.");
-            RaiseChanged();
-            return true;
-        }
-
-        private static bool HasPendingTransformForObject(string sceneId, string objectId)
-        {
-            foreach (var pending in PendingOperationByRequestId.Values)
-            {
-                if (pending.SceneId == sceneId && pending.ObjectId == objectId)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static void RefreshSelectedLockStatusAfterLockRequiredRecovery()
-        {
-            if (_selectedObject == null)
-            {
-                return;
-            }
-
-            if (!Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var lockState))
-            {
-                SetStatus("Object is unlocked. Edit to acquire.");
-                return;
-            }
-
-            if (lockState.ownerConnectionId == Authority.ConnectionId)
-            {
-                // lock_required came from the server, so a self-owned registry entry here is stale.
-                // Never re-arm sending from that stale local view; wait for the next authority event.
-                SetStatus("Transform restored; waiting for authoritative lock state refresh.");
-                return;
-            }
-
-            HandleSelectedLockLoss($"Locked by {lockState.ownerDisplayName}.");
-        }
-
-        private static bool TryValidateApplied(
-            TransformAppliedMessage message,
-            out TeamForgeTransformState state,
-            out string error)
-        {
-            state = null;
-            if (message == null ||
-                !ValidText(message.operationId, 128) ||
-                !ValidText(message.userId, 128) ||
-                !ValidText(message.sceneId, 128) ||
-                !ValidText(message.objectId, 512) ||
-                message.baseRevision < 0 ||
-                message.serverRevision < 1)
-            {
-                error = "Transform metadata is invalid.";
-                return false;
-            }
-
-            return TeamForgeTransformState.TryFromMessage(message, out state, out error);
-        }
-
-        private static bool ApplyAuthoritativeTransform(
-            TransformAppliedMessage message,
-            TeamForgeTransformState state,
-            bool protectInitiallyDirtyScene,
-            HashSet<Scene> initiallyDirtyScenes)
-        {
-            if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(message.objectId) &&
-                !TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(message.objectId))
-            {
-                ProtectedConflictKeys.Add(ObjectKey(message.sceneId, message.objectId));
-                TeamForgeDiagnostics.Warning(
-                    $"Ignored Transform for {ShortId(message.objectId)}: logical identity is not confirmed by the current Hierarchy authority.");
-                return false;
-            }
-            if (!TeamForgeObjectIdentity.TryResolveGameObject(message.objectId, out var target))
-            {
-                TeamForgeDiagnostics.Warning(
-                    $"Transform target is not loaded or does not match Scene: {ShortId(message.objectId)}.");
-                return true;
-            }
-            if (!Baseline.TryGetCanonicalObjectId(message.sceneId, target, out var canonicalObjectId) ||
-                canonicalObjectId != message.objectId)
-            {
-                ProtectedConflictKeys.Add(ObjectKey(message.sceneId, message.objectId));
-                TeamForgeDiagnostics.Warning(
-                    $"Ignored Transform for {target.name}: object identity does not match the current authority baseline.");
-                return false;
-            }
-            if (PrefabStageUtility.GetPrefabStage(target) != null)
-            {
-                ProtectedConflictKeys.Add(ObjectKey(message.sceneId, message.objectId));
-                TeamForgeDiagnostics.Warning(
-                    $"Ignored Transform for {target.name}: Prefab Mode is outside Phase 2 scope.");
-                return false;
-            }
-            if (!TryGetSceneId(target, out var actualSceneId) ||
-                actualSceneId != message.sceneId)
-            {
-                TeamForgeDiagnostics.Warning(
-                    $"Transform target is not loaded or does not match Scene: {ShortId(message.objectId)}.");
-                return true;
-            }
-            if (!Baseline.Contains(message.sceneId, message.objectId))
-            {
-                ProtectedConflictKeys.Add(ObjectKey(message.sceneId, message.objectId));
-                TeamForgeDiagnostics.Warning(
-                    $"Ignored Transform for {target.name}: object is not in the clean Scene baseline.");
-                return false;
-            }
-            if (!Baseline.TryGetCanonicalParentObjectId(
-                    message.sceneId,
-                    target,
-                    out var actualParentObjectId) ||
-                !Baseline.MatchesParent(message.sceneId, message.objectId, actualParentObjectId))
-            {
-                HierarchyBlockedKeys.Add(ObjectKey(message.sceneId, message.objectId));
-                TeamForgeDiagnostics.Warning(
-                    $"Ignored Transform for {target.name}: parent differs from the clean Scene baseline.");
-                return false;
-            }
-
-            if (protectInitiallyDirtyScene &&
-                initiallyDirtyScenes != null &&
-                initiallyDirtyScenes.Contains(target.scene))
-            {
-                var localState = TeamForgeTransformState.Capture(target.transform);
-                if (localState != null && !localState.ApproximatelyEquals(state))
-                {
-                    TeamForgeDiagnostics.Warning(
-                        $"Protected local unsaved Transform from snapshot overwrite: {target.name}. " +
-                        "Review/save the Scene and reconnect to resolve.");
-                    return false;
-                }
-            }
-
-            if (!TeamForgeTransformState.ApplyRemote(target, state))
-            {
-                TeamForgeDiagnostics.Warning($"Could not apply Transform for {target.name}.");
-                return true;
-            }
-
-            var trackedTarget = TargetFor(target);
-            if (trackedTarget != null)
-            {
-                using (FocusOn(trackedTarget))
-                {
-                    _lastObservedState = state.Clone();
-                    _lastConfirmedState = state.Clone();
-                    _dirty = false;
-                }
-            }
-            SceneView.RepaintAll();
-            return true;
-        }
-
-        private static void HandleLockGranted(LockStateMessage message)
-        {
-            if (message == null)
-            {
-                TeamForgeDiagnostics.Warning("Rejected lock grant: message is empty.");
-                return;
-            }
-            if (!TeamForgeAuthorityView.UpsertLock(message.lockState, out var error))
-            {
-                TeamForgeDiagnostics.Warning($"Rejected lock grant: {error}");
-                return;
-            }
-            SceneView.RepaintAll();
-
-            var lockState = message.lockState;
-            if (lockState.ownerConnectionId != Authority.ConnectionId)
-            {
-                return;
-            }
-
-            if (_syncBlocked || SelectedHasProtectedConflict())
-            {
-                _syncBlocked = true;
-                SendLockReleaseFor(lockState.sceneId, lockState.objectId);
-                _selectedLockGranted = false;
-                _selectedLockExpiresAt = 0;
-                _pendingLockRequestId = string.Empty;
-                SetStatus("Unresolved local Transform conflict; lock was released.");
-                return;
-            }
-
-            if (lockState.sceneId != _selectedSceneId || lockState.objectId != _selectedObjectId)
-            {
-                SendLockReleaseFor(lockState.sceneId, lockState.objectId);
-                return;
-            }
-
-            _selectedLockGranted = true;
-            _pendingLockRequestId = string.Empty;
-            _lastConfirmedState = _lastConfirmedState ?? _stateAtLockRequest?.Clone();
-            ScheduleLockRenewal(lockState, message.serverTimestampUnixMs);
-            _dirty = true;
-            SetStatus("Lock owned.");
-        }
-
-        private static void HandleLockChanged(LockStateMessage message)
-        {
-            if (message == null)
-            {
-                TeamForgeDiagnostics.Warning("Rejected lock state: message is empty.");
-                return;
-            }
-            if (!TeamForgeAuthorityView.UpsertLock(message.lockState, out var error))
-            {
-                TeamForgeDiagnostics.Warning($"Rejected lock state: {error}");
-                return;
-            }
-            SceneView.RepaintAll();
-
-            RefreshSelectedLockFromRegistry(message.serverTimestampUnixMs);
-        }
-
-        private static void HandleLockDenied(LockDeniedMessage message)
-        {
-            if (message == null)
-            {
-                TeamForgeDiagnostics.Warning("Rejected lock denial: message is empty.");
-                return;
-            }
-            if (!TeamForgeAuthorityView.UpsertLock(message.lockState, out var error))
-            {
-                TeamForgeDiagnostics.Warning($"Rejected lock denial: {error}");
-                return;
-            }
-            SceneView.RepaintAll();
-
-            if (message.lockState.sceneId != _selectedSceneId ||
-                message.lockState.objectId != _selectedObjectId)
-            {
-                return;
-            }
-
-            _pendingLockRequestId = string.Empty;
-            _selectedLockGranted = false;
-            _selectedLockExpiresAt = 0;
-            if (_selectedObject != null &&
-                _lastConfirmedState != null &&
-                !_lastConfirmedState.ApproximatelyEquals(
-                    TeamForgeTransformState.Capture(_selectedObject.transform)))
-            {
-                TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState);
-                _lastObservedState = _lastConfirmedState.Clone();
-                TeamForgeDiagnostics.Warning(
-                    $"Local Transform edit was restored because {message.lockState.ownerDisplayName} owns the lock.");
-            }
-            SetStatus($"Locked by {message.lockState.ownerDisplayName}.");
-        }
-
-        private static void HandleLockReleased(LockReleasedMessage message)
-        {
-            if (message == null ||
-                !ValidText(message.sceneId, 128) ||
-                !ValidText(message.objectId, 512))
-            {
-                TeamForgeDiagnostics.Warning("Rejected invalid lock release event.");
-                return;
-            }
-
-            // A release refers to the exact owner the Server retired. A late
-            // release (or an already_unlocked reply) cannot clear a newer grant
-            // for the same Scene/Object, including a different user on the
-            // same connection ID. Keep unknown ownership fail-closed.
-            if (!Authority.Locks.TryGet(message.sceneId, message.objectId, out var observedLock) ||
-                !string.Equals(observedLock.ownerConnectionId, message.previousOwnerConnectionId,
-                    StringComparison.Ordinal) ||
-                !string.Equals(observedLock.ownerUserId, message.previousOwnerUserId,
-                    StringComparison.Ordinal) ||
-                !TeamForgeAuthorityView.RemoveLock(message.sceneId, message.objectId))
-            {
-                return;
-            }
-            SceneView.RepaintAll();
-            var admissionReceipt = !string.IsNullOrEmpty(_colliderAdmissionReleaseRequestId) &&
-                message.requestId == _colliderAdmissionReleaseRequestId &&
-                message.sceneId == _colliderAdmissionReleaseSceneId &&
-                message.objectId == _colliderAdmissionReleaseObjectId &&
-                message.reason == "client_release";
-            if (message.sceneId == _colliderAdmissionReleaseSceneId &&
-                message.objectId == _colliderAdmissionReleaseObjectId)
-                ClearAdmissionRelease();
-            if (message.sceneId == _selectedSceneId && message.objectId == _selectedObjectId)
-            {
-                if (admissionReceipt && !_syncBlocked)
-                {
-                    // Local admission may already have started a new lock request.
-                    // Retire the old lease while keeping the request and local pose.
-                    _selectedLockGranted = false;
-                    _selectedLockExpiresAt = 0;
-                    _nextLockRenewalAt = 0;
-                    _dirty = true;
-                    if (_awaitingColliderScene)
-                        SetStatus("Collider admission is pending. Local Transform work was preserved for an authorized retry.");
-                    return;
-                }
-                HandleSelectedLockLoss(
-                    message.reason == "lease_expired"
-                        ? "Lock lease expired."
-                        : "Object is unlocked.");
-            }
-        }
-
-        private static void RefreshSelectedLockFromRegistry(long serverTimestampUnixMs = 0)
-        {
-            if (SelectedHasProtectedConflict())
-            {
-                _syncBlocked = true;
-                if (Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var blockedLock) &&
-                    blockedLock.ownerConnectionId == Authority.ConnectionId)
-                {
-                    SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
-                }
-                _selectedLockGranted = false;
-                _selectedLockExpiresAt = 0;
-                _pendingLockRequestId = string.Empty;
-                SetStatus("Unresolved local Transform conflict; sending is blocked.");
-                return;
-            }
-
-            if (_selectedObject == null ||
-                !Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var lockState))
-            {
-                _selectedLockGranted = false;
-                _selectedLockExpiresAt = 0;
-                if (_selectedObject != null)
-                {
-                    SetStatus("Object is unlocked.");
-                }
-                return;
-            }
-
-            _selectedLockGranted =
-                lockState.ownerConnectionId == Authority.ConnectionId;
-            if (_selectedLockGranted)
-            {
-                ScheduleLockRenewal(lockState, serverTimestampUnixMs);
-                SetStatus("Lock owned.");
-                return;
-            }
-            HandleSelectedLockLoss($"Locked by {lockState.ownerDisplayName}.");
-        }
-
-        private static void HandleSelectedLockLoss(string unlockedStatus)
-        {
-            _selectedLockGranted = false;
-            _selectedLockExpiresAt = 0;
-            _pendingLockRequestId = string.Empty;
-            var current = _selectedObject == null
-                ? null
-                : TeamForgeTransformState.Capture(_selectedObject.transform);
-            var foreignOwnerKnown =
-                !string.IsNullOrWhiteSpace(_selectedSceneId) &&
-                !string.IsNullOrWhiteSpace(_selectedObjectId) &&
-                Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var authoritativeLock) &&
-                authoritativeLock.ownerConnectionId != Authority.ConnectionId;
-            if (_selectedObject != null &&
-                _lastConfirmedState != null &&
-                current != null &&
-                !_lastConfirmedState.ApproximatelyEquals(current))
-            {
-                if (foreignOwnerKnown)
-                {
-                    // The server has already identified a different lock owner. This is the
-                    // same recoverable authority-loss class as a lock_required rejection,
-                    // even if the lock-state event arrived before the rejected Transform.
-                    RecoverableTransformConflicts.MarkLockRequired(_selectedSceneId, _selectedObjectId);
-                }
-                else
-                {
-                    RecoverableTransformConflicts.MarkNonRecoverable(_selectedSceneId, _selectedObjectId);
-                }
-                ProtectedConflictKeys.Add(ObjectKey(_selectedSceneId, _selectedObjectId));
-                _syncBlocked = true;
-                _dirty = false;
-                _lastObservedState = current;
-                SetStatus(
-                    foreignOwnerKnown
-                        ? $"{unlockedStatus} A local unconfirmed value was not shared; " +
-                          "waiting for the active edit to end before restoring authority."
-                        : $"{unlockedStatus} A local unconfirmed value was not shared; " +
-                          "review it, then disconnect and reconnect.");
-                if (foreignOwnerKnown)
-                {
-                    TryRecoverSelectedLockRequiredConflict();
-                }
-                return;
-            }
-
-            _lastObservedState = current;
-            SetStatus(_syncBlocked
-                ? "Unresolved local Transform conflict; sending is blocked."
-                : unlockedStatus + " Edit to acquire.");
         }
 
         private static void RememberOperation(string operationId)
@@ -2195,67 +1470,10 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        private static void ScheduleLockRenewal(
-            TeamForgeLockRecord lockState,
-            long serverTimestampUnixMs)
-        {
-            if (lockState == null)
-            {
-                _nextLockRenewalAt = EditorApplication.timeSinceStartup + 0.5;
-                _selectedLockExpiresAt = EditorApplication.timeSinceStartup + 0.5;
-                return;
-            }
-
-            var referenceTimestamp = serverTimestampUnixMs > 0
-                ? serverTimestampUnixMs
-                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var remainingSeconds = Math.Max(
-                0.1,
-                (lockState.expiresAtUnixMs - referenceTimestamp) / 1000.0);
-            var configuredSeconds = Mathf.Clamp(
-                TeamForgeConnectionService.ResolvedProfile.Connection.LockRenewalSeconds,
-                1,
-                30);
-            var renewalDelay = Math.Min(configuredSeconds, remainingSeconds * 0.5);
-            renewalDelay = Math.Max(0.1, Math.Min(renewalDelay, remainingSeconds - 0.1));
-            var now = EditorApplication.timeSinceStartup;
-            _nextLockRenewalAt = now + renewalDelay;
-            _selectedLockExpiresAt = now + remainingSeconds;
-        }
-
-        private static void BlockSelectedObjectAfterLeaseDeadline()
-        {
-            if (_selectedObject == null)
-            {
-                return;
-            }
-
-            RecoverableTransformConflicts.MarkNonRecoverable(_selectedSceneId, _selectedObjectId);
-            ProtectedConflictKeys.Add(ObjectKey(_selectedSceneId, _selectedObjectId));
-            SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
-            _selectedLockGranted = false;
-            _selectedLockExpiresAt = 0;
-            _pendingLockRequestId = string.Empty;
-            _syncBlocked = true;
-            _dirty = false;
-            SetStatus(
-                "Lock lease confirmation expired; local value was not shared. " +
-                "Review it, then disconnect and reconnect.");
-            TeamForgeDiagnostics.Warning(
-                "Transform sending stopped because the authoritative lock lease deadline passed.");
-        }
-
         private static bool TryGetSceneId(GameObject target, out string sceneId)
         {
             sceneId = string.Empty;
-            if (target == null || !target.scene.IsValid() || !target.scene.isLoaded ||
-                string.IsNullOrWhiteSpace(target.scene.path))
-            {
-                return false;
-            }
-
-            sceneId = AssetDatabase.AssetPathToGUID(target.scene.path);
-            return !string.IsNullOrWhiteSpace(sceneId);
+            return target != null && TryGetSceneIdOfScene(target.scene, out sceneId);
         }
 
         private static HashSet<Scene> CaptureDirtyScenes()
@@ -2389,6 +1607,7 @@ namespace EunSung.TeamForge
 
         private static void RaiseChanged()
         {
+            if (_finishingRemovedTargets && !ReferenceEquals(_focus, PrimaryTarget)) return;
             RefreshNativeHandleVisibility();
             Changed?.Invoke();
         }
@@ -2419,7 +1638,7 @@ namespace EunSung.TeamForge
             public string ObjectId { get; }
             public TeamForgeTransformState Desired, LiveAtSend;
             public string RecoveryKey;
-            public bool ManualRecovery;
+            public ReviewedTransformSubmission Review;
         }
 
         [Serializable]

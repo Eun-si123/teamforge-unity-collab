@@ -255,8 +255,10 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
   const local = source.sourceDescriptorState.descriptor;
   let previousPublication = null;
   if (local.baselineRevision > 0) {
+    // Keep the checked source identity pinned through rearm, republish and invite creation.
     previousPublication = await engine.loadPublication({
       projectId: settings.projectId,
+      projectUuid: source.project.projectUuid,
       manifestHash: local.manifestHash,
       requireApproved: true,
     });
@@ -634,6 +636,7 @@ export class TeamForgeHostOrchestrator {
             arguments: [
               "seed",
               "--project-id", settings.projectId,
+              "--project-uuid", expectedIdentity.projectUuid,
               "--session", settings.sessionId,
               "--server", controlAddress,
               "--realtime-path", settings.realtimePath,
@@ -778,6 +781,7 @@ export class TeamForgeHostOrchestrator {
       );
       const created = await plan.engine.createInvite({
         projectId: settings.projectId,
+        projectUuid: expectedIdentity.projectUuid,
         serverAddress: settings.serverAddress,
         realtimePath: settings.realtimePath,
         sessionId: settings.sessionId,
@@ -788,6 +792,7 @@ export class TeamForgeHostOrchestrator {
         ? undefined
         : await plan.engine.createBootstrapInvite({
           projectId: settings.projectId,
+          projectUuid: expectedIdentity.projectUuid,
           projectInvite: created.invite,
           sessionJoinCode: realtimeJoinCode,
         });
@@ -925,6 +930,20 @@ export class TeamForgeHostOrchestrator {
       }
     }
     return Object.freeze({ released });
+  }
+
+  // Read-only Host identity used by the Unity Editor after an Assembly Reload
+  // dropped the bridge pipe. It reports the exact Ready snapshot this instance
+  // published; it never re-plans, re-publishes or re-arms owned children.
+  async snapshot() {
+    const operationId = randomUUID();
+    if (!this.ready) {
+      return failureResult(operationId, "snapshot", {
+        code: "host_direct_peer_unavailable",
+        message: "Host collaboration is not currently in a proven Ready state.",
+      });
+    }
+    return Object.freeze({ ...this.ready, operationId, operation: "snapshot" });
   }
 
   async health() {

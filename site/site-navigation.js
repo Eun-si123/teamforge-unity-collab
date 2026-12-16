@@ -38,20 +38,27 @@
   document.querySelectorAll('.site-menu-links a').forEach(link => {
     if (new URL(link.href).pathname === location.pathname && !link.hash) link.setAttribute('aria-current', 'page');
   });
-  if (toc) {
-    const nav = document.querySelector('.site-nav');
-    const syncTocOffset = () => {
-      if (desktop.matches || getComputedStyle(toc).position !== 'sticky') {
-        toc.style.removeProperty('top');
-        return;
-      }
+  const nav = document.querySelector('.site-nav');
+  if (nav || toc) {
+    const syncHeaderOffset = () => {
       const navHeight = nav?.getBoundingClientRect().height;
-      if (navHeight) toc.style.top = `${Math.ceil(navHeight)}px`;
+      const css = document.documentElement.style;
+      const stickyToc = toc && !desktop.matches && getComputedStyle(toc).position === 'sticky';
+      const tocHeight = stickyToc && !toc.open ? toc.getBoundingClientRect().height : 0;
+      if (navHeight) css.setProperty('--teamforge-doc-header-height', Math.ceil(navHeight + tocHeight) + 'px');
+      else css.removeProperty('--teamforge-doc-header-height');
+      if (navHeight && stickyToc) toc.style.top = Math.ceil(navHeight) + 'px';
+      else toc?.style.removeProperty('top');
     };
-    syncTocOffset();
-    desktop.addEventListener('change', syncTocOffset);
-    window.addEventListener('resize', syncTocOffset, {passive: true});
-    toc.addEventListener('click', event => {
+    syncHeaderOffset();
+    desktop.addEventListener('change', syncHeaderOffset);
+    window.addEventListener('resize', syncHeaderOffset, {passive: true});
+    if (nav && typeof ResizeObserver === 'function') {
+      const resize = new ResizeObserver(syncHeaderOffset);
+      resize.observe(nav, {box: 'border-box'});
+      if (toc) resize.observe(toc, {box: 'border-box'});
+    }
+    toc?.addEventListener('click', event => {
       if (desktop.matches || event.defaultPrevented || event.button !== 0 ||
           event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const link = event.target.closest?.('a');
@@ -67,6 +74,7 @@
       target.tabIndex = -1;
       target.focus({preventScroll: true});
       toc.open = false;
+      syncHeaderOffset();
       // Do not consume the click: the browser still updates history and scrolls.
     });
   }

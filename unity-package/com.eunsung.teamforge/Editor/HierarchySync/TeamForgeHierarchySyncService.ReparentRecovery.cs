@@ -20,7 +20,7 @@ namespace EunSung.TeamForge
         {
             internal string Key, OperationId;
             internal TeamForgeReparentPlacement Desired, LiveAtSend;
-            internal bool Reviewed;
+            internal bool Reviewed, RescanAfterReview;
         }
 
         [Serializable]
@@ -148,7 +148,8 @@ namespace EunSung.TeamForge
             return ReparentRecovery.Put(row, out error);
         }
 
-        private static bool SendDurableLocalReparent(TeamForgeHierarchyState current, TeamForgeHierarchyState shared, GameObject target)
+        private static bool SendDurableLocalReparent(TeamForgeHierarchyState current, TeamForgeHierarchyState shared,
+            GameObject target, bool deferredDestinationCreate)
         {
             if (!TryRenameScope(out var scope))
             { SetStatus("Wait for the matching signed Project registry before sharing this reparent."); return false; }
@@ -163,7 +164,10 @@ namespace EunSung.TeamForge
             { SetStatus("A local placement is preserved in Session Recovery for review."); return false; }
             row.operationId = message.operationId;
             if (!ReparentRecovery.Put(row, out error)) { SetStatus(error); return false; }
-            return SendTrackedReparent(message, message.requestId, row, desired, false);
+            var sent = SendTrackedReparent(message, message.requestId, row, desired, false);
+            if (sent && deferredDestinationCreate && _reparentPending?.OperationId == message.operationId)
+                _reparentPending.RescanAfterReview = true;
+            return sent;
         }
 
         private static bool SendTrackedReparent(object wire, string requestId, TeamForgeHierarchyReparentRecoveryRow row,
@@ -184,7 +188,8 @@ namespace EunSung.TeamForge
             _reparentPending = null;
             if (ReparentRecovery.TryGet(recovery.Key, out var row))
             {
-                if (TryRenameScope(out var scope) && row.scope.Key == scope.Key && Authoritative.TryGet(row.sceneId, row.objectId, out var shared) &&
+                var sameScope = TryRenameScope(out var scope) && row.scope.Key == scope.Key;
+                if (sameScope && Authoritative.TryGet(row.sceneId, row.objectId, out var shared) &&
                     TryRenameTarget(shared, out var target) && TryReadPlacements(shared, target, out var before, out var live, out _) &&
                     live.parentObjectId != before.parentObjectId && !live.Matches(recovery.LiveAtSend))
                 {
@@ -196,6 +201,12 @@ namespace EunSung.TeamForge
                     row.needsReview = true;
                     if (!ReparentRecovery.Put(row, out var archiveError)) { SetStatus(archiveError); return true; }
                 }
+                // A rejection has no success ACK to resume independent work.
+                // Only resume after the exact operation can no longer auto-send.
+                if (recovery.RescanAfterReview && sameScope && TeamForgeConnectionService.HierarchyReparentRecoveryAvailable &&
+                    ReparentRecovery.TryGet(recovery.Key, out var saved) && saved.needsReview && saved.operationId == pending.OperationId &&
+                    Authoritative.TryGet(saved.sceneId, saved.objectId, out var current) && current.CreatedRevision == saved.createdRevision &&
+                    TryRenameTarget(current, out _)) _scanScheduled = true;
             }
             SetStatus(explanation + " The saved placement remains available in Session Recovery.");
             return true;

@@ -8,6 +8,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
+using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -145,8 +146,35 @@ namespace EunSung.TeamForge.Tests
                 }
                 Assert.That(unityLock, Is.Not.Null, "Unity A did not acquire the initial contention target lock.");
 
+                const string comparisonLabel = "lock-contention-source-test";
+                TeamForgeEditComparison.Receipt initialObservation;
+                string observationError;
+                deadline = EditorApplication.timeSinceStartup + 5.0;
+                while (!TeamForgeEditComparisonWindow.TryCapture(target, comparisonLabel,
+                           out initialObservation, out observationError) && EditorApplication.timeSinceStartup < deadline)
+                    yield return null;
+                Assert.That(initialObservation, Is.Not.Null, observationError);
+
+                TeamForgeEditComparison.Receipt initialSet;
+                deadline = EditorApplication.timeSinceStartup + 5.0;
+                while (!TeamForgeEditComparisonWindow.TryCaptureSelection(new[] { target, decoy }, comparisonLabel,
+                           out initialSet, out observationError) && EditorApplication.timeSinceStartup < deadline)
+                    yield return null;
+                Assert.That(initialSet, Is.Not.Null, observationError);
+                Assert.That(initialSet.SelectionSize, Is.EqualTo(2));
+                Assert.That(TeamForgeEditComparisonWindow.TryCaptureSelection(new[] { decoy, target }, comparisonLabel,
+                    out var reversedSet, out var reversedObservationError), Is.True, reversedObservationError);
+                Assert.That(reversedSet.Context, Is.EqualTo(initialSet.Context));
+
+                if (!IsFieldE2EEnabled())
+                {
+                    AssertLiveTestLabDisplayInvalidatesOnPeerDeparture(initialObservation, comparisonLabel, peer);
+                }
+
                 var initialRevision = TeamForgeTransformSyncService.CurrentRevision;
                 target.transform.localPosition = new Vector3(5f, 6f, 7f);
+                Assert.That(TeamForgeEditComparisonWindow.TryCapture(target, comparisonLabel, out _, out _), Is.False,
+                    "An immediate local pose that has not reached the Coordinator must not qualify for comparison.");
                 deadline = EditorApplication.timeSinceStartup + 10.0;
                 while (TeamForgeTransformSyncService.CurrentRevision <= initialRevision &&
                        EditorApplication.timeSinceStartup < deadline)
@@ -179,6 +207,20 @@ namespace EunSung.TeamForge.Tests
                     Is.True,
                     "Unity did not apply Peer B's authoritative contention Transform.");
 
+                TeamForgeEditComparison.Receipt remoteObservation;
+                deadline = EditorApplication.timeSinceStartup + 5.0;
+                while (!TeamForgeEditComparisonWindow.TryCapture(target, comparisonLabel,
+                           out remoteObservation, out observationError) && EditorApplication.timeSinceStartup < deadline)
+                    yield return null;
+                Assert.That(remoteObservation, Is.Not.Null, observationError);
+                Assert.That(remoteObservation.Context, Is.EqualTo(initialObservation.Context));
+                Assert.That(remoteObservation.Revision, Is.GreaterThan(initialObservation.Revision));
+                Assert.That(remoteObservation.Pose, Is.Not.EqualTo(initialObservation.Pose));
+                Assert.That(TeamForgeEditComparisonWindow.TryCaptureSelection(new[] { decoy, target }, comparisonLabel,
+                    out var remoteSet, out var remoteSetError), Is.True, remoteSetError);
+                Assert.That(remoteSet.Context, Is.EqualTo(initialSet.Context));
+                Assert.That(remoteSet.Pose, Is.Not.EqualTo(initialSet.Pose));
+
                 // Keep the locked target active within a real mixed selection.
                 // An Editor-wide handle lease may never hide the unlocked object's tools.
                 Selection.objects = new UnityEngine.Object[] { target, decoy };
@@ -195,6 +237,47 @@ namespace EunSung.TeamForge.Tests
                     "Exercise mixed selection with the foreign-locked object active.");
                 Assert.That(Tools.hidden, Is.False,
                     "The unlocked object must not lose native tools during mixed selection.");
+                if (!IsFieldE2EEnabled())
+                {
+                    Assert.That(TeamForgeEditComparisonWindow.TryCaptureSelection(Selection.gameObjects, comparisonLabel,
+                        out var selectedSet, out var selectedSetError), Is.True, selectedSetError);
+                    AssertLiveTestLabRecordsTwoObjectBaseline(selectedSet, comparisonLabel, peer);
+                }
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(
+                    out var cueTarget, out var cueOwner, out var secondaryCue), Is.True);
+                Assert.That(cueTarget, Is.SameAs(target));
+                Assert.That(cueOwner, Is.Not.Empty);
+                Assert.That(secondaryCue, Is.False);
+
+                // Now the unlocked object is primary; the same live peer lock
+                // must still be visible on the secondary, without hiding tools.
+                // Begin from a decoy-only selection so Unity can preserve the
+                // active object even if it keeps it across array permutations.
+                Selection.objects = new UnityEngine.Object[] { decoy };
+                yield return null;
+                Selection.objects = new UnityEngine.Object[] { decoy, target };
+                yield return null;
+                if (Selection.activeGameObject != decoy)
+                {
+                    Selection.objects = new UnityEngine.Object[] { decoy };
+                    yield return null;
+                    Selection.objects = new UnityEngine.Object[] { target, decoy };
+                    yield return null;
+                }
+                Assert.That(Selection.activeGameObject, Is.SameAs(decoy));
+                Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target, decoy }));
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(
+                    out cueTarget, out var secondaryOwner, out secondaryCue), Is.True);
+                Assert.That(cueTarget, Is.SameAs(target));
+                Assert.That(secondaryOwner, Is.EqualTo(cueOwner));
+                Assert.That(secondaryCue, Is.True);
+                Assert.That(Tools.hidden, Is.False);
+
+                Selection.objects = new UnityEngine.Object[] { decoy };
+                yield return null;
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(
+                    out _, out _, out _), Is.False, "Deselection must remove the cue even while the peer still holds the lock.");
+                Assert.That(Tools.hidden, Is.False);
                 Selection.objects = new UnityEngine.Object[] { target };
                 yield return null;
                 Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target }));
@@ -370,6 +453,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 Assert.That(unityLock, Is.Not.Null, "Unity A could not recover authority after contention ended.");
                 AssertForeignLockCueMatchesLiveOwner(unityLock, expectedForeign: false);
+                Assert.That(TeamForgeTransformSyncService.TryGetSceneViewForeignLock(out _, out _, out _), Is.False,
+                    "The cue should go away after the real peer releases and Unity owns the object.");
 
                 Assert.That(Tools.hidden, Is.False,
                     "Native tools must reappear after the real peer releases and Unity regains the lock.");
@@ -422,6 +507,63 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.DeleteAsset(scenePath);
                 }
                 RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        private static void AssertLiveTestLabDisplayInvalidatesOnPeerDeparture(
+            TeamForgeEditComparison.Receipt matchingObservation, string label, PresenceRecord peer)
+        {
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            var registry = TeamForgePresenceService.Registry;
+            var revision = TeamForgeAuthorityView.Current.SessionRevision;
+            var originalConnection = matchingObservation.Connection;
+            try
+            {
+                window.CreateGUI();
+                window.rootVisualElement.Q<TextField>("candidate-label").value = label;
+                matchingObservation.Connection = TeamForgeEditComparison.Fingerprint("connection", peer.connectionId);
+                window.rootVisualElement.Q<TextField>("peer-observation").value =
+                    TeamForgeEditComparison.Encode(matchingObservation);
+                window.Compare();
+                var result = window.rootVisualElement.Q<Label>("comparison-result");
+                Assert.That(result.text, Does.StartWith("MATCH"));
+                Assert.That(registry.Upsert(peer, out var refreshError), Is.True, refreshError);
+                Assert.That(result.text, Does.StartWith("MATCH"), "Activity on the same connection does not expire the result.");
+                Assert.That(registry.Remove(peer.userId), Is.True);
+                Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(revision));
+                Assert.That(result.text, Does.StartWith("NOT RUN"), "A local Presence departure must clear the old result.");
+            }
+            finally
+            {
+                matchingObservation.Connection = originalConnection;
+                UnityEngine.Object.DestroyImmediate(window);
+                registry.Upsert(peer, out _);
+            }
+        }
+
+        private static void AssertLiveTestLabRecordsTwoObjectBaseline(
+            TeamForgeEditComparison.Receipt observation, string label, PresenceRecord peer)
+        {
+            var window = ScriptableObject.CreateInstance<TeamForgeEditComparisonWindow>();
+            var oldConnection = observation.Connection;
+            var oldCopyId = observation.CopyId;
+            try
+            {
+                window.CreateGUI();
+                window.rootVisualElement.Q<TextField>("candidate-label").value = label;
+                observation.Connection = TeamForgeEditComparison.Fingerprint("connection", peer.connectionId);
+                observation.CopyId = Guid.NewGuid().ToString("N");
+                window.rootVisualElement.Q<TextField>("peer-observation").value = TeamForgeEditComparison.Encode(observation);
+                window.RecordCheckpoint();
+                Assert.That(window.rootVisualElement.Q<Label>("comparison-result").text, Is.EqualTo("Observation recorded."));
+                Assert.That(window.rootVisualElement.Q<Label>("batch-summary").text,
+                    Does.Contain("Before edit: MATCH OBSERVED").And.Contain("After edit: NOT RUN"));
+            }
+            finally
+            {
+                observation.Connection = oldConnection;
+                observation.CopyId = oldCopyId;
+                UnityEngine.Object.DestroyImmediate(window);
             }
         }
 

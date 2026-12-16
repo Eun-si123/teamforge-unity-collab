@@ -992,6 +992,62 @@ test("Phase 2-only clients cannot transform a Scene once authoritative Phase 4 H
   }
 });
 
+test("a UI layout reaches every Editor, and only a negotiated Editor may send one (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "rect-transform-layout-session";
+  const sockets = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    sockets.push(socket);
+    socket.send(JSON.stringify(transformHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    const ack = await nextOfType(inbox, "hello_ack");
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox, ack };
+  };
+  const rectLayout = {
+    anchoredPosition: { x: -120, y: 40, z: 0 }, anchorMin: { x: 1, y: 1 }, anchorMax: { x: 1, y: 1 },
+    pivot: { x: 0.5, y: 0.5 }, sizeDelta: { x: 240, y: 80 },
+  };
+  try {
+    const capable = await join("editor-a", { supportsRectTransformLayout: true });
+    assert.equal(capable.ack.rectTransformLayoutEnabled, true);
+    const legacy = await join("editor-b", {});
+    assert.equal(Object.hasOwn(legacy.ack, "rectTransformLayoutEnabled"), false);
+    const presenceOnly = await openWebSocket(url);
+    sockets.push(presenceOnly);
+    const presenceInbox = createJsonInbox(presenceOnly);
+    presenceOnly.send(JSON.stringify(presenceHello({ requestId: "p-hello", sessionId, userId: "presence-only",
+      supportsRectTransformLayout: true })));
+    const presenceAck = await nextOfType(presenceInbox, "hello_ack");
+    assert.equal(Object.hasOwn(presenceAck, "rectTransformLayoutEnabled"), false, "the capability needs Transform Sync");
+
+    capable.socket.send(JSON.stringify(lockRequest({ requestId: "a-lock", userId: "editor-a" })));
+    await nextOfType(capable.inbox, "lock_granted");
+    capable.socket.send(JSON.stringify(transformUpdate({ requestId: "a-move", userId: "editor-a", rectLayout })));
+    const own = await nextOfType(capable.inbox, "transform_applied");
+    assert.deepEqual(own.rectLayout, rectLayout);
+    const seen = await nextOfType(legacy.inbox, "transform_applied");
+    assert.deepEqual(seen.rectLayout, rectLayout, "an older Editor ignores the field and keeps localPosition");
+
+    legacy.socket.send(JSON.stringify(lockRequest({ requestId: "b-lock", userId: "editor-b",
+      objectId: "GlobalObjectId_V1-2-scene-guid-124-0" })));
+    await nextOfType(legacy.inbox, "lock_granted");
+    legacy.socket.send(JSON.stringify(transformUpdate({ requestId: "b-move", operationId: "operation-b-1",
+      userId: "editor-b", objectId: "GlobalObjectId_V1-2-scene-guid-124-0", baseRevision: 1, rectLayout })));
+    const refused = await nextOfType(legacy.inbox, "error");
+    assert.equal(refused.code, "rect_transform_layout_not_negotiated");
+  } finally {
+    await Promise.all(sockets.map(closeWebSocket));
+  }
+});
+
 test("GameObject Tag, Layer and Static flags are shared only between Editors that negotiated them (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-object-settings-session";

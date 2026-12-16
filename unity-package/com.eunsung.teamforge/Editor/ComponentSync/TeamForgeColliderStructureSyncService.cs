@@ -123,7 +123,7 @@ namespace EunSung.TeamForge
             var owner = Selection.activeGameObject;
             if (!StructureReady || Pending || !CurrentContext() || owner == null ||
                 !TeamForgeColliderComponentCatalogRow.IsTypeName(typeName))
-            { error = "Join a compatible Collider Scene and select its GameObject before adding a shared Box/SphereCollider."; return false; }
+            { error = "Join a compatible Collider Scene and select its GameObject before adding a shared Box, Sphere or Capsule Collider."; return false; }
             if (owner.scene.path != _scenePath || PrefabUtility.IsPartOfAnyPrefab(owner) ||
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(owner, out var objectId))
             { error = "Shared Collider creation requires an exact, non-Prefab GameObject in the admitted Scene."; return false; }
@@ -150,6 +150,8 @@ namespace EunSung.TeamForge
             if (!TeamForgeAuthorityView.Current.Locks.TryGet(row.sceneId, row.objectId, out var lease) ||
                 lease.ownerConnectionId != TeamForgeConnectionService.ConnectionId)
             { error = "Select the Component's GameObject and acquire its shared lock before adding or removing it."; SetStatus(error); return false; }
+            if (row.typeName == TeamForgeColliderContract.Capsule && !TeamForgeConnectionService.ExtendedColliderAvailable)
+            { error = "Update the Coordinator to share Capsule Collider changes."; return false; }
             var intent = new TeamForgeComponentStructureSet
             {
                 type = "component_structure_set", protocolVersion = TeamForgeProtocol.Version,
@@ -378,7 +380,13 @@ namespace EunSung.TeamForge
             {
                 PreservePendingStructure(); _structurePending = null; _ready = false; RequestSnapshot(); return;
             }
-            if (!ApplyStructureSnapshot(message, json, false)) return;
+            // Only this exact broadcast route can carry unrelated live edits.
+            // Hierarchy topology and requested refreshes also reconcile whole catalogs.
+            var broadcast = pending == null && message.type == "component_structure_applied" &&
+                string.IsNullOrEmpty(message.requestId) && !message.replayed &&
+                message.operationRevision == message.serverRevision && message.structureRevision == message.serverRevision &&
+                message.currentServerRevision == message.serverRevision && message.baseRevision == message.serverRevision - 1;
+            if (!ReconcileStructureSnapshot(message, json, false, broadcast)) return;
             if (pending == null || ReceivedOperations.Contains(message.operationId)) return;
             _structurePending = null;
             var history = new OwnOperation
@@ -401,7 +409,10 @@ namespace EunSung.TeamForge
             Save(); RaiseChanged();
         }
 
-        private static bool ApplyStructureSnapshot(TeamForgeComponentMessage message, string json, bool requested)
+        private static bool ApplyStructureSnapshot(TeamForgeComponentMessage message, string json, bool requested) =>
+            ReconcileStructureSnapshot(message, json, requested, false);
+
+        private static bool ReconcileStructureSnapshot(TeamForgeComponentMessage message, string json, bool requested, bool broadcast)
         {
             if (!TeamForgeConnectionService.ComponentStructureSyncAvailable || message.structureVersion != 1 ||
                 (requested && message.requestId != _snapshotRequest) || !Guid.TryParse(message.epoch, out var epoch) ||
@@ -425,7 +436,41 @@ namespace EunSung.TeamForge
 
             // Capture local intent under the PREVIOUS verified context. Switching
             // epoch/bindings cannot be allowed to erase a pending before-image.
+            var livePeer = broadcast && StructureReady && !Pending && !_awaitingJoinSnapshot &&
+                string.IsNullOrEmpty(_snapshotRequest) && message.epoch == _epoch && CurrentContext();
+            // Peer broadcasts have no own-ACK history. A fully validated,
+            // already-current copy must not consume a subsequent local edit.
+            if (livePeer && message.serverRevision == _revision && message.snapshotHash == _snapshotHash) return true;
+            var ordinary = livePeer && message.baseRevision == _revision && message.structureRevision > _structureRevision &&
+                Recovery.Count == 0 && StructureRecovery.Count == 0 && !string.IsNullOrEmpty(message.objectId);
             CaptureUnconfirmedChanges(); PreservePendingLocal();
+            // Unsent values stay in recovery until the entire transaction
+            // commits. Only the same live, independently leased Component
+            // can continue through the ordinary observer after that.
+            Dictionary<string, (TeamForgeColliderProperty Row, EntityId Target, TeamForgeLockRecord Lease)> unsent = null;
+            if (ordinary && Recovery.Count != 0)
+            {
+                unsent = new Dictionary<string, (TeamForgeColliderProperty Row, EntityId Target, TeamForgeLockRecord Lease)>();
+                var unchanged = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var current in components)
+                    if (Catalog.TryGetValue(current.componentId, out var prior) && SameComponent(current, prior) &&
+                        current.serverRevision == prior.serverRevision) unchanged.Add(current.componentId);
+                foreach (var item in Recovery.Values)
+                    if (item.ObjectId != message.objectId && unchanged.Contains(item.ComponentId) &&
+                        TeamForgeAuthorityView.Current.Locks.TryGet(item.SceneId, item.ObjectId, out var lease) &&
+                        lease.ownerConnectionId == _joinedConnection &&
+                        TeamForgeColliderComponentBindings.TryResolve(item.SceneId, item.ObjectId, item.ComponentId,
+                            item.TypeName, out var target, out _))
+                        unsent.Add(item.Key, (item, target.GetEntityId(), lease));
+            }
+            bool SameLiveEdit(TeamForgeColliderProperty local) =>
+                unsent != null && unsent.TryGetValue(local.Key, out var edit) && local.SameValue(edit.Row) &&
+                Recovery.TryGetValue(local.Key, out var saved) && saved == edit.Row &&
+                TeamForgeAuthorityView.Current.Locks.TryGet(local.SceneId, local.ObjectId, out var lease) &&
+                lease == edit.Lease && lease.ownerConnectionId == _joinedConnection &&
+                TeamForgeColliderComponentBindings.TryResolve(local.SceneId, local.ObjectId, local.ComponentId,
+                    local.TypeName, out var target, out _) && target.GetEntityId() == edit.Target;
+            List<TeamForgeColliderProperty> retained = null;
             if (!requested && (_structurePending == null || _structurePending.Intent.operationId != message.operationId))
                 PreservePendingStructure();
             var contextReady = TeamForgeConnectionService.DurableSessionRecoveryAvailable
@@ -446,7 +491,19 @@ namespace EunSung.TeamForge
                 {
                     if (!TeamForgeColliderProperty.TryRead(incoming, out var local, out error)) { applied = false; break; }
                     if (Authoritative.TryGetValue(incoming.Key, out var previous) &&
-                        !local.SameValue(previous) && !local.SameValue(incoming)) Keep(local);
+                        !local.SameValue(previous) && !local.SameValue(incoming))
+                    {
+                        // A replaced or revived catalog entry must have a
+                        // newer property revision (ValidCatalog). Do not
+                        // merge changes to the same authoritative field.
+                        if (incoming.Revision == previous.Revision && incoming.SameValue(previous) && SameLiveEdit(local))
+                        {
+                            retained ??= new List<TeamForgeColliderProperty>();
+                            retained.Add(local);
+                            continue;
+                        }
+                        KeepObservedChange(local);
+                    }
                     if (local.SameValue(incoming)) continue;
                     if (!TeamForgeColliderProperty.TryApply(local, incoming, out error)) { applied = false; break; }
                     changed.Add(incoming); beforeValues.Add(local);
@@ -474,6 +531,7 @@ namespace EunSung.TeamForge
                 Authoritative.Add(row.Key, row); RowOrder.Add(row.Key);
                 if (Recovery.TryGetValue(row.Key, out var recovered) && recovered.SameValue(row)) Recovery.Remove(row.Key);
             }
+            _reopenedInbox = null;
             _source = message.source; _epoch = message.epoch; _structureVersion = 1;
             _durableSessionId = TeamForgeConnectionService.DurableSessionRecoveryAvailable ? TeamForgeConnectionService.DurableSessionId : string.Empty;
             _structureRevision = message.structureRevision; _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
@@ -485,7 +543,14 @@ namespace EunSung.TeamForge
                     : !Catalog.ContainsKey(intent.componentId) && Tombstones.ContainsKey(intent.componentId)));
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             EditorApplyStatus = "Component catalog and properties applied in this Editor at revision " + _revision + ".";
-            Report("applied"); Save();
+            Report("applied");
+            var savedCheckpoint = SaveColliderCheckpoint(out var persisted);
+            // Keep the checkpoint until the next normal send, and never
+            // transfer ownership if the transaction or live identity changed.
+            if (savedCheckpoint && persisted && retained != null && !Pending && CurrentContext())
+                foreach (var item in retained)
+                    if (TeamForgeColliderProperty.TryRead(item, out var actual, out _) && SameLiveEdit(actual))
+                        Recovery.Remove(item.Key);
             SetStatus("Shared Collider structure ready · " + Catalog.Count + " Components. Local recovery remains explicit.");
             return true;
         }
@@ -516,7 +581,10 @@ namespace EunSung.TeamForge
             List<TeamForgeColliderComponentCatalogRow> components, List<TeamForgeColliderComponentCatalogRow> tombstones,
             List<TeamForgeColliderProperty> rows)
         {
-            if (components.Count > 512 || tombstones.Count > 4096 || rows.Count != components.Count * 3) return false;
+            if (components.Count > TeamForgeColliderContract.MaximumColliders || tombstones.Count > 4096) return false;
+            var expectedProperties = 0;
+            foreach (var row in components) expectedProperties += TeamForgeColliderContract.PropertyCount(row?.typeName);
+            if (rows.Count != expectedProperties) return false;
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var active = new Dictionary<string, TeamForgeColliderComponentCatalogRow>(StringComparer.Ordinal);
             foreach (var list in new[] { components, tombstones })
@@ -525,6 +593,7 @@ namespace EunSung.TeamForge
                 foreach (var row in list)
                 {
                     if (row == null || !row.IsValid || row.sceneId != message.sceneId || row.serverRevision > message.structureRevision ||
+                        (row.typeName == TeamForgeColliderContract.Capsule && !TeamForgeConnectionService.ExtendedColliderAvailable) ||
                         !ids.Add(row.componentId) || (prior != null && string.CompareOrdinal(prior, row.componentId) >= 0)) return false;
                     prior = row.componentId;
                 }
@@ -562,7 +631,9 @@ namespace EunSung.TeamForge
                     row.Revision < target.serverRevision) return false;
                 counts[row.ComponentId] = counts.TryGetValue(row.ComponentId, out var count) ? count + 1 : 1;
             }
-            foreach (var component in components) if (!counts.TryGetValue(component.componentId, out var count) || count != 3) return false;
+            foreach (var component in components)
+                if (!counts.TryGetValue(component.componentId, out var count) ||
+                    count != TeamForgeColliderContract.PropertyCount(component.typeName)) return false;
             return true;
         }
 

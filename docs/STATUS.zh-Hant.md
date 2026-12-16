@@ -1,5 +1,11 @@
 # TeamForge 目前狀態
 
+**發行前待完成的實機驗證：** 已發佈的 r11 ZIP 通過自動驗證，但只能用來測試 r11 本身包含的 M1–M4。它不包含後續原始碼修正或新版的 [Test Lab 編輯比對](TEST_LAB.md#compare-selected-edits-between-editors)。若要在同一輪實機測試中納入編輯比對，請等到包含該功能、且 ZIP 已通過驗證的新版 Windows 候選版本可用後，再於兩台實體電腦上使用同一候選版本。核對兩台電腦上的 ZIP SHA-256，並依[實機檢查清單](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)實際檢查一般編輯、儲存後重新開啟、重新連線、Coordinator 重新啟動，以及保留原有的 Active 副本。不要合併不同候選版本的觀察結果。發行狀態仍為 **FIELD BLOCKED**。
+
+**2026-12-12 UTC:** 原始碼更新（未納入 r11）。[#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) 新增透過 Unity 原生操作建立 Capsule 和 Cylinder，並支援相應的 Collider 類型。三個 Unity 版本的自動測試驗證了建立、沿用原有的 CapsuleCollider，以及透過 TeamForge 共享刪除。尚未驗證兩種形狀各自編輯、儲存及重新開啟的完整流程、所有原生刪除動作、實際 URP/HDRP 專案或兩台實體電腦。M5 仍為部分實作：[#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) 在 Host 預覽中顯示可能移動的資產；[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) 在比對成功時向 Guest 顯示已儲存的本機變更數量。啟用前若檢查到檔案變動，會保留原專案並要求重新審查。尚不支援自動合併、執行中的持久化 M4 工作階段就地切換基準版本，以及一般 Prefab 的即時配置共享。最新發佈的 ZIP 仍是 r11，狀態維持 **FIELD BLOCKED**。 不支援此類型的舊版外掛不會收到不相容的狀態。
+
+[#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) · [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219): 僅限 main 原始碼（未納入 r11）：三個 Unity 版本的測試確認，複製四種原生基本形狀時可保留停用狀態、受支援的內建 Tag 和 Layer、Static 設定及 Collider。不包含專案自訂設定，也未使用兩台實體電腦驗證。 伺服器端到端測試使用了調整過設定的 Cube 副本，並對四種形狀分別檢查了准入條件。
+
 **2026-12-11 後續原始碼檢查點（不是發行版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍處於開啟狀態。目前的原始碼與測試證據涵蓋以下不同的工作流程：
 
 | 一般 Unity 操作 | 目前支援範圍 | 已驗證範圍 |
@@ -12,7 +18,7 @@
 
 > 2026-12-11 原始碼更新（不是新發行版）：#1153 在各 Editor 之間共享 GameObject 的啟用核取方塊，並在持久復原時保留；#1155 會拒絕無法表示未啟用物件的舊版 Hierarchy Editor。藉由 #1154 與 #1157，含最多 512 個 Box/SphereCollider 的真實已儲存 Scene 可以加入 Collider 協作；先前約 250 個 Collider 或約 1,200 個算繪物件就會被拒絕。#1156 讓一個 Session 可共享約 1,500 個（原為 512 個）不同物件的移動，並將持久檢查點上限提高到 8 MiB。由於 Hierarchy 同步在一個 Session 中最多容納 2,048 個 GameObject，超過此數的 Scene 仍無法加入 Collider 協作。依據僅為 Node 測試與單一 Editor 加 Node Peer 的 Unity CI。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
 
-> 2026-12-10 原始碼更新（不是新發行版）：M1–M5 整合候選 #620 與 #817 均未合併即關閉（2026-12-05、2026-12-08），因此 main 中沒有執行中的 M4→M5 切換；正在執行持久化 M4 Session 的 Coordinator 仍會拒絕在該工作階段中直接變更 Baseline。自 #1124（2026-12-10 合併）起，main 中封裝的 Unity Host 流程預設啟用 M1–M4，並在發布已變更的 Baseline 時將先前的 Session 儲存移入封存而不刪除任何內容；r11 不含此變更，目前也還沒有兩台 Unity Editor 或實體電腦的驗證。自 r11（2026-11-21）以來沒有新套件，自 r10（2026-11-04）以來也沒有在兩台實體 Windows 電腦上測試。#1144 擴充了這個預設啟用的流程：共享 Cube/Sphere 的建立現在也支援 URP 與 HDRP 專案；在共享父物件下建立的 Cube/Sphere 也會共享，並沿用父物件的圖層；Collider 數值上限提高到 ±100,000；開啟已儲存 Scene 的 Editor 連線後會自動加入 Collider 協作。修改過材質或 Collider 的副本在其他 Editor 中仍顯示為空物件，其他基本形狀、Prefab 與多 Scene 編輯尚不支援。依據僅為單一 Editor 加 Node Peer 的 Unity CI。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
+> 2026-12-10 原始碼更新（不是新發行版）：M1–M5 整合候選 #620 與 #817 均未合併即關閉（2026-12-05、2026-12-08），因此 main 中沒有執行中的 M4→M5 切換；正在執行持久化 M4 Session 的 Coordinator 仍會拒絕在該工作階段中直接變更 Baseline。自 #1124（2026-12-10 合併）起，main 中封裝的 Unity Host 流程預設啟用 M1–M4，並在發布已變更的 Baseline 時將先前的 Session 儲存移入封存而不刪除任何內容；r11 不含此變更，目前也還沒有兩台 Unity Editor 或實體電腦的驗證。自 r11（2026-11-21）以來沒有新套件，自 r10（2026-11-04）以來也沒有在兩台實體 Windows 電腦上測試。#1144 擴充了這個預設啟用的流程：共享 Cube/Sphere 可使用算圖管線的預設材質；測試採用最小化的 Scriptable Render Pipeline，並未在實際 URP/HDRP 專案中執行；在共享父物件下建立的 Cube/Sphere 也會共享，並沿用父物件的圖層；Collider 數值上限提高到 ±100,000；開啟已儲存 Scene 的 Editor 連線後會自動加入 Collider 協作。用 Unity 原生操作複製的物件若有不同於支援預設值的材質或 Collider，會保留在本機，不會當作空物件傳送給其他 Editor。此階段不包含其他基本形狀、用 Unity 原生操作放置新的 Prefab 實例，以及多 Scene 編輯。依據僅為單一 Editor 加 Node Peer 的 Unity CI。本更新優先於下方較舊的內容。狀態仍為 FIELD BLOCKED。[STATUS.md](STATUS.md)
 
 > 2026-11-26 原始碼更新（不是新發行版）：Transform 鎖重新取得修正 #643、實機證據驗證強化 #617 與 #618 已合併至 main。r11 包含 M1–M4（含選用 SQLite 復原），且已通過精確 ZIP 自動驗證；r10 維持不變。新功能的兩台實體 Windows Editor、已安裝 ZIP 身分及長時間負載驗證仍未執行。M5 已部分實作：Host 已儲存變更預覽 #586 與簽署的 Guest 更新審查 #578。整合 #620 仍為未合併草稿；運作中的 M4→M5 轉換與任意 Prefab 即時同步尚未完成。以下舊文是附日期的翻譯快照，以本更新為準。狀態仍為 FIELD BLOCKED。 [STATUS.md](STATUS.md)
 
@@ -80,6 +86,8 @@ Presence、Selection、Transform 同步、基本 lock/ownership、受支援的 S
 一般 Component/Inspector 同步、Prefab/一般 Asset collaboration、自動 Internet NAT traversal/relay 仍不支援。M4 選擇式 Session 持久復原已在原始碼實作，但尚未通過新的雙機及發行套件驗證。
 
 ## 尚待實機驗證
+
+若使用 r11，本清單只適用於 r11 本身的驗證。
 
 1. 在兩台 Windows PC 上全新解壓**確切 r11**，驗證 Firewall onboarding/UAC、限制為 Private + `LocalSubnet` 的窄 rule 與其 lifecycle。
 2. 人為造成偏好的 Seed port 衝突/不可用，確認 fallback 後實際公布的 endpoint 可從另一台機器到達，並測試 Host Stop/Start 與 Fresh Guest transfer。

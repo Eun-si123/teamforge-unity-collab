@@ -280,7 +280,7 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool TryHashSafeMeta(string relativeScenePath,
+        internal static bool TryHashSafeMeta(string relativeScenePath,
             string expectedSceneGuid, out string hash)
         {
             hash = string.Empty;

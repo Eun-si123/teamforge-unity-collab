@@ -12,16 +12,18 @@ test("checked-in field plan keeps clean Windows Launcher and two-PC acceptance s
   const plan = spawnSync(process.execPath, [runner, "plan", "field"], { encoding: "utf8", timeout: 10_000 });
   assert.equal(plan.status, 0, plan.stderr);
   assert.match(plan.stdout, /^1\. \[manual\] clean-windows-portable-launcher: docs\/STATUS\.md$/mu);
-  assert.match(plan.stdout, /^2\. \[manual\] physical-field-run: docs\/STATUS\.md$/mu);
+  assert.match(plan.stdout, /^2\. \[manual\] physical-field-run: docs\/TEST_LAB\.md$/mu);
+  assert.match(plan.stdout, /Check the current candidate and blockers in docs\/STATUS\.md/u);
+  assert.match(plan.stdout, /PASS, FAIL, BLOCKED, or NOT RUN per row/u);
 
   const doctor = spawnSync(process.execPath, [runner, "doctor", "field", "--json"], { encoding: "utf8", timeout: 10_000 });
   assert.equal(doctor.status, 2, doctor.stderr);
   const report = JSON.parse(doctor.stdout);
   assert.equal(report.status, "incomplete");
   assert.equal(report.testsExecuted, false);
-  assert.deepEqual(report.external.map(({ id, kind, status }) => [id, kind, status]), [
-    ["clean-windows-portable-launcher", "manual", "not-run"],
-    ["physical-field-run", "manual", "not-run"],
+  assert.deepEqual(report.external.map(({ id, kind, status, reference }) => [id, kind, status, reference]), [
+    ["clean-windows-portable-launcher", "manual", "not-run", "docs/STATUS.md"],
+    ["physical-field-run", "manual", "not-run", "docs/TEST_LAB.md"],
   ]);
 });
 
@@ -362,16 +364,21 @@ function sourceReceiptScenarios(code = "process.exit(0)") {
 }
 
 function fixtureGit(root, ...args) {
+  // Git process startup during fixture init and linked-worktree checkout can
+  // exceed three seconds on shared Windows runners. Keep product probes and
+  // shorter fixture lookups on their existing bounds.
+  const fixtureSetup = args[0] === "init" || (args[0] === "worktree" && args[1] === "add");
+  const timeout = fixtureSetup ? 12_000 : 3_000;
   const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "-c", "core.hooksPath=.git/no-fixture-hooks", "-c", "commit.gpgsign=false", ...args],
-  { cwd: root, encoding: "utf8", timeout: 3_000, windowsHide: true });
+  { cwd: root, encoding: "utf8", timeout, windowsHide: true });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   return result.stdout.trim();
 }
 
 function initializeFixtureGit(root) {
   writeFileSync(path.join(root, ".gitignore"), "test-results/\n");
-  fixtureGit(root, "init", "-q");
+  fixtureGit(root, "init", "-q", "--template=");
   fixtureGit(root, "add", "--all");
   fixtureGit(root, "commit", "-qm", "test fixture");
 }
@@ -429,6 +436,26 @@ test("Test Lab records exact Git endpoints without changing batch or single-run 
       });
       assert.equal(run.status, 0, run.stderr);
       assert.equal(run.summary.status, "passed");
+    });
+  }
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    await t.test(`index ${flag} cannot certify a clean source checkout`, () => {
+      const result = executeFixture(sourceReceiptScenarios(), "run", "base", {
+        prepare(root) {
+          initializeFixtureGit(root);
+          fixtureGit(root, "update-index", flag, "field-evidence.md");
+          writeFileSync(path.join(root, "field-evidence.md"), "local fixture change");
+          assert.equal(fixtureGit(root, "status", "--porcelain"), "");
+        },
+        onResult({ summary, stdout }, root) {
+          assert.deepEqual(summary.source, { status: "unavailable", before: null, after: null });
+          assert.doesNotMatch(JSON.stringify(summary.source), /field-evidence/u);
+          assert.ok(!JSON.stringify(summary.source).includes(root));
+          assert.match(stdout, /do not attribute this result to a pinned tree/u);
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.summary.status, "passed");
     });
   }
   await t.test("real linked worktree receipts contain IDs, not source paths", () => {

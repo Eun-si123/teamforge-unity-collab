@@ -201,6 +201,43 @@ test("Session Authority freezes lease expiry ordering and grants the next reques
   assert.equal(handoff.effects[0].message.reason, "lease_expired");
 });
 
+test("a drag expires adjacent leases in order without skipping a renewed selection", () => {
+  const authority = createSessionAuthority(config);
+  const a = connection();
+  const b = connection({ connectionId: "connection-b", userId: "editor-b" });
+  register(authority, a);
+  register(authority, b);
+  const sceneId = "scene";
+  function lock(editor, objectId, nowUnixMs = 2_000) {
+    const result = authority.dispatch({
+      type: "lock_request", connection: editor, nowUnixMs,
+      message: { requestId: `lock-${objectId}-${nowUnixMs}`, userId: editor.userId, sceneId, objectId },
+    });
+    assert.equal(result.effects[0].message.type, "lock_granted");
+  }
+  lock(a, "first");
+  lock(b, "second");
+  lock(a, "moving");
+  lock(b, "third");
+  lock(a, "fourth");
+  lock(a, "moving", 2_001);
+
+  const due = 2_000 + config.lockLeaseMilliseconds;
+  const tick = nowUnixMs => authority.dispatch({ type: "expire_locks", nowUnixMs }).effects;
+  assert.deepEqual(tick(due - 1), []);
+  const move = authority.dispatch({
+    type: "transform_update", connection: a, nowUnixMs: due,
+    message: { requestId: "move", userId: a.userId, sceneId, objectId: "moving",
+      operationId: "drag", baseRevision: 0, ...transformState() },
+  });
+  assert.deepEqual(effectMessages(move),
+    ["lock_released", "lock_released", "lock_released", "lock_released", "transform_applied"]);
+  assert.deepEqual(move.effects.slice(0, 4).map(({ message }) => message.objectId),
+    ["first", "second", "third", "fourth"]);
+  assert.deepEqual(tick(due), []);
+  assert.deepEqual(tick(due + 1).map(({ message }) => message.objectId), ["moving"]);
+});
+
 test("Session Authority revokes exactly the named connections' locks with one broadcast each (#652)", () => {
   const authority = createSessionAuthority(config);
   const editorA = connection();

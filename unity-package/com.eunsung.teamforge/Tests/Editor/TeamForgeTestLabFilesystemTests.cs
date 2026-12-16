@@ -64,6 +64,195 @@ namespace EunSung.TeamForge.Tests
             if (Directory.Exists(_root)) Directory.Delete(_root, true);
         }
 
+        [TestCase("Library")]
+        [TestCase("Temp")]
+        [TestCase("Logs")]
+        [TestCase("obj")]
+        public void ManagedCloneKeepsImportedSceneAndMetadataButNotGeneratedDirectories(string name)
+        {
+            var relative = Path.Combine("Assets", "공유 폴더", name);
+            var imported = Directory.CreateDirectory(Path.Combine(_source, relative)).FullName;
+            var copied = Path.Combine(_destination, relative);
+            const string marker = "fileFormatVersion: 2\nguid: 9f3c2091e83c4ef1984a4d84e34ec095\nfolderAsset: yes\n";
+            File.WriteAllText(imported + ".meta", marker);
+            File.WriteAllText(Path.Combine(imported, "Main.unity"), "saved Scene bytes");
+            File.WriteAllText(Path.Combine(imported, "Main.unity.meta"), "guid: 3afde11202d4494592d78adf2a11602d\n");
+            Directory.CreateDirectory(Path.Combine(imported, "Empty"));
+            File.WriteAllText(Path.Combine(imported, ".hidden.txt"), "not part of the Scene");
+            foreach (var parent in new[] { "", "AssetsOther", Path.Combine("Samples", "Assets") })
+            {
+                var generated = Directory.CreateDirectory(Path.Combine(_source, parent, name));
+                File.WriteAllText(generated.FullName + ".meta", marker);
+                File.WriteAllText(Path.Combine(generated.FullName, "cache.txt"), "not part of the Scene");
+            }
+            foreach (var restricted in new[] { "UserSettings", ".git", ".vs", ".idea", ".hidden", "secrets", "node_modules" })
+            {
+                var local = Directory.CreateDirectory(Path.Combine(imported, restricted));
+                File.WriteAllText(local.FullName + ".meta", marker);
+                File.WriteAllText(Path.Combine(local.FullName, "local.txt"), "not part of the Scene");
+            }
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            Assert.That(File.ReadAllText(copied + ".meta"), Is.EqualTo(marker));
+            foreach (var file in new[] { "Main.unity", "Main.unity.meta" })
+                Assert.That(File.ReadAllBytes(Path.Combine(copied, file)), Is.EqualTo(File.ReadAllBytes(Path.Combine(imported, file))));
+            Assert.That(Directory.Exists(Path.Combine(copied, "Empty")), Is.True);
+            Assert.That(File.Exists(Path.Combine(copied, ".hidden.txt")), Is.False);
+            Assert.That(Directory.GetFiles(_destination, "cache.txt", SearchOption.AllDirectories), Is.Empty);
+            Assert.That(Directory.GetFiles(_destination, "local.txt", SearchOption.AllDirectories), Is.Empty);
+            Assert.That(File.Exists(Path.Combine(copied, "UserSettings.meta")), Is.False, "No orphaned folder marker.");
+        }
+
+        private const string ImportedFolderMeta =
+            "fileFormatVersion: 2\nguid: 9f3c2091e83c4ef1984a4d84e34ec095\nfolderAsset: yes\n";
+
+        [TestCase("canonical", true)]
+        [TestCase("bom-crlf", true)]
+        [TestCase("legacy", true)]
+        [TestCase("blank-bom-tail", true)]
+        [TestCase("non-js-space-tail", false)]
+        [TestCase("not-a-folder", false)]
+        [TestCase("zero-guid", false)]
+        [TestCase("duplicate", false)]
+        [TestCase("invalid-utf8", false)]
+        [TestCase("too-large", false)]
+        public void ManagedCloneRecognizesBoundedUnityFolderMetadata(string layout, bool expected)
+        {
+            var relative = Path.Combine("Assets", "Library");
+            var folder = Directory.CreateDirectory(Path.Combine(_source, relative)).FullName;
+            var meta = folder + ".meta";
+            File.WriteAllText(Path.Combine(folder, "Shared.unity"), "sample scene");
+            switch (layout)
+            {
+                case "canonical":
+                    File.WriteAllText(meta, ImportedFolderMeta + "DefaultImporter:\n  externalObjects: {}\n");
+                    break;
+                case "bom-crlf":
+                    File.WriteAllText(meta, ImportedFolderMeta.Replace("\n", "\r\n"), new System.Text.UTF8Encoding(true));
+                    break;
+                case "legacy":
+                    File.WriteAllText(meta, ImportedFolderMeta +
+                        "timeCreated: 1548964851\nlicenseType: Pro\nDefaultImporter:\n  userData: \n");
+                    break;
+                case "blank-bom-tail":
+                    File.WriteAllText(meta, ImportedFolderMeta + "\n\ufeff\n");
+                    break;
+                case "non-js-space-tail":
+                    File.WriteAllText(meta, ImportedFolderMeta + "\n\u0085\n");
+                    break;
+                case "not-a-folder":
+                    File.WriteAllText(meta, ImportedFolderMeta.Replace("folderAsset: yes\n", "PrefabImporter:\n"));
+                    break;
+                case "zero-guid":
+                    File.WriteAllText(meta, ImportedFolderMeta.Replace("9f3c2091e83c4ef1984a4d84e34ec095", new string('0', 32)));
+                    break;
+                case "duplicate":
+                    File.WriteAllText(meta, ImportedFolderMeta + "DefaultImporter:\nfolderAsset: no\n");
+                    break;
+                case "invalid-utf8":
+                    File.WriteAllBytes(meta, System.Text.Encoding.UTF8.GetBytes(ImportedFolderMeta +
+                        "DefaultImporter:\n  userData: ").Concat(new byte[] { 0xff, 0xfe }).ToArray());
+                    break;
+                default:
+                    File.WriteAllText(meta, ImportedFolderMeta + "DefaultImporter:\n  " + new string('x', 64 * 1024));
+                    break;
+            }
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            var copied = Path.Combine(_destination, relative);
+            Assert.That(File.Exists(Path.Combine(copied, "Shared.unity")), Is.EqualTo(expected));
+            Assert.That(File.Exists(copied + ".meta"), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void ManagedCloneRequiresEachAmbiguousAssetFolderToHaveItsOwnValidFileMarker()
+        {
+            var imported = Directory.CreateDirectory(Path.Combine(_source, "Assets", "Library")).FullName;
+            File.WriteAllText(imported + ".meta", ImportedFolderMeta);
+            foreach (var name in new[] { "Library", "Temp", "Logs", "obj" })
+                Directory.CreateDirectory(Path.Combine(imported, name));
+            File.WriteAllText(Path.Combine(imported, "Temp.meta"), "");
+            Directory.CreateDirectory(Path.Combine(imported, "Logs.meta"));
+            File.WriteAllText(Path.Combine(imported, "obj.meta"), ImportedFolderMeta);
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            var copied = Path.Combine(_destination, "Assets", "Library");
+            foreach (var name in new[] { "Library", "Temp", "Logs" })
+                Assert.That(Directory.Exists(Path.Combine(copied, name)), Is.False, name);
+            Assert.That(Directory.Exists(Path.Combine(copied, "obj")), Is.True);
+            Assert.That(File.Exists(Path.Combine(copied, "Temp.meta")), Is.False);
+        }
+
+        [Test]
+        public void ManagedCloneDoesNotFollowMarkedDirectoryLinksOrLeaveTheirFolderMetadata()
+        {
+            var assets = Directory.CreateDirectory(Path.Combine(_source, "Assets")).FullName;
+            var linked = Path.Combine(assets, "Library");
+            var settings = Directory.CreateDirectory(Path.Combine(_source, "UserSettings")).FullName;
+            File.WriteAllText(Path.Combine(settings, "local.txt"), "local settings");
+            CreateDirectoryLink(linked, settings);
+            File.WriteAllText(linked + ".meta", ImportedFolderMeta);
+
+            TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => false);
+
+            var copied = Path.Combine(_destination, "Assets", "Library");
+            Assert.That(Directory.Exists(copied), Is.False);
+            Assert.That(File.Exists(copied + ".meta"), Is.False);
+        }
+
+        [Test]
+        public void CancellingManagedCloneCopyStopsBeforeTheNextFileAndKeepsPartialData()
+        {
+            File.WriteAllText(Path.Combine(_source, "second.txt"), "second");
+            File.WriteAllText(Path.Combine(_source, "third.txt"), "third");
+            var calls = 0;
+            Assert.Throws<OperationCanceledException>(() =>
+                TeamForgeTestLab.CopyProjectManaged(_source, _destination, (_, __) => ++calls == 2));
+            Assert.That(calls, Is.EqualTo(2));
+            var copied = Directory.GetFiles(_destination).Single();
+            Assert.That(File.ReadAllText(copied), Is.EqualTo(File.ReadAllText(Path.Combine(_source, Path.GetFileName(copied)))));
+            Assert.That(Directory.GetFiles(_source), Has.Length.EqualTo(3));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CancelOrBrokenProgressStopsTheOwnedCopyChild(bool progressFails)
+        {
+            var windows = Path.DirectorySeparatorChar == '\\';
+            var start = new ProcessStartInfo
+            {
+                FileName = windows
+                    ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
+                    : "/bin/sleep",
+                Arguments = windows ? "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30" : "30",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = _root,
+            };
+            using (var process = Process.Start(start))
+            {
+                Assert.That(process, Is.Not.Null);
+                try
+                {
+                    var failure = new ArgumentException("progress UI failed");
+                    if (progressFails)
+                        Assert.That(Assert.Throws<ArgumentException>(() =>
+                            TeamForgeTestLab.WaitForCloneCopy(process, () => throw failure)), Is.SameAs(failure));
+                    else
+                        Assert.Throws<OperationCanceledException>(() => TeamForgeTestLab.WaitForCloneCopy(process, () => true));
+                    Assert.That(process.HasExited, Is.True);
+                }
+                finally
+                {
+                    if (!process.HasExited) process.Kill();
+                    Assert.That(process.WaitForExit(5000), Is.True);
+                }
+            }
+        }
+
         [Test]
         public void RepeatedCloneLaunchDisposesOnlyTheProcessWrapper()
         {

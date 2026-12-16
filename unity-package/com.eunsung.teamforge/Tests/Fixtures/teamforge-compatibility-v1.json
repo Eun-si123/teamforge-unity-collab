@@ -254,6 +254,28 @@
     "hello_ack",
     "project_registry_snapshot@1:peers=1"
   ],
+  "publishedBaselineRevisionCases": [
+    {"id": "negative", "revision": "-1", "accepted": false},
+    {"id": "zero", "revision": "0", "accepted": false},
+    {"id": "first", "revision": "1", "accepted": true},
+    {"id": "below-safe-limit", "revision": "9007199254740990", "accepted": true},
+    {"id": "safe-limit", "revision": "9007199254740991", "accepted": true},
+    {"id": "above-safe-limit", "revision": "9007199254740992", "accepted": false}
+  ],
+  "launchProjectUuidCases": [
+    {"id": "v1", "projectUuid": "123e4567-e89b-12d3-a456-426614174000", "accepted": true},
+    {"id": "v2", "projectUuid": "123e4567-e89b-22d3-a456-426614174000", "accepted": true},
+    {"id": "v3", "projectUuid": "123e4567-e89b-32d3-a456-426614174000", "accepted": true},
+    {"id": "v4", "projectUuid": "123e4567-e89b-42d3-a456-426614174000", "accepted": true},
+    {"id": "v5", "projectUuid": "123e4567-e89b-52d3-a456-426614174000", "accepted": true},
+    {"id": "v6", "projectUuid": "123e4567-e89b-62d3-a456-426614174000", "accepted": true},
+    {"id": "v7", "projectUuid": "123e4567-e89b-72d3-a456-426614174000", "accepted": true},
+    {"id": "v8", "projectUuid": "123e4567-e89b-82d3-a456-426614174000", "accepted": true},
+    {"id": "version-nine", "projectUuid": "123e4567-e89b-92d3-a456-426614174000", "accepted": false},
+    {"id": "non-rfc-variant", "projectUuid": "123e4567-e89b-72d3-7456-426614174000", "accepted": false},
+    {"id": "uppercase", "projectUuid": "123E4567-E89B-72D3-A456-426614174000", "accepted": false},
+    {"id": "zero", "projectUuid": "00000000-0000-0000-0000-000000000000", "accepted": false}
+  ],
   "descriptor": {
     "descriptorSchemaVersion": 1,
     "projectId": "golden-project",

@@ -1,3 +1,4 @@
+import { rectLayoutFieldOf } from "./rect-transform-layout.mjs";
 import {
   validateQuaternion,
   validateText,
@@ -5,6 +6,7 @@ import {
   validateVector3,
 } from "./protocol.mjs";
 import { hierarchyBudgetRefusal, hierarchySnapshotBudget } from "./policy-profile.mjs";
+import { frozenProjection } from "./frozen-projection.mjs";
 
 export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "create_object",
@@ -79,6 +81,8 @@ export function carriesHierarchyObjectSettings(message) {
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
 export const PRIMITIVE_TEMPLATE_TYPES = Object.freeze({
   "cube-v1": "UnityEngine.BoxCollider", "sphere-v1": "UnityEngine.SphereCollider",
+  // Unity has no cylinder Collider: its Cylinder primitive gets a capsule.
+  "capsule-v1": "UnityEngine.CapsuleCollider", "cylinder-v1": "UnityEngine.CapsuleCollider",
 });
 export function isPrimitiveTemplate(value) {
   return typeof value === "string" && Object.hasOwn(PRIMITIVE_TEMPLATE_TYPES,value);
@@ -331,7 +335,7 @@ export function validateHierarchyOperation(message, config) {
 
   if (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "" &&
       (message.kind !== "create_object" || !isPrimitiveTemplate(message.primitiveTemplate)))
-    return "primitiveTemplate must be cube-v1 or sphere-v1 on a create_object only.";
+    return "primitiveTemplate must be cube-v1, sphere-v1, capsule-v1 or cylinder-v1 on a create_object only.";
   if (validateOptionalActiveState(message.activeState, "activeState") ||
       (isHierarchyActiveState(message.activeState) && !["create_object", "set_active_state"].includes(message.kind)))
     return "activeState must be active or inactive, on a create_object or set_active_state only.";
@@ -417,10 +421,11 @@ export function hierarchyOperationFingerprint(message) {
   });
 }
 
-function projectHierarchySnapshot(session, requestId, timestamp, ordered) {
+function projectHierarchySnapshot(session, requestId, timestamp, ordered,
+    projectRecord = cloneRecord, projectTombstone = cloneTombstone) {
   const sceneIds = Array.from(session.hierarchySceneIds ?? []);
-  const objects = Array.from(session.hierarchyObjects.values(), cloneRecord);
-  const tombstones = Array.from(session.hierarchyTombstones.values(), cloneTombstone);
+  const objects = Array.from(session.hierarchyObjects.values(), record => projectRecord(record));
+  const tombstones = Array.from(session.hierarchyTombstones.values(), record => projectTombstone(record));
   if (ordered) {
     sceneIds.sort((left, right) => left.localeCompare(right));
     objects.sort((left, right) =>
@@ -444,6 +449,17 @@ function projectHierarchySnapshot(session, requestId, timestamp, ordered) {
 
 export function hierarchySnapshotMessage(session, requestId = "", timestamp = Date.now()) {
   return projectHierarchySnapshot(session, requestId, timestamp, true);
+}
+
+// The same snapshot as hierarchySnapshotMessage(session, "", 0), for a durable
+// checkpoint: each object and tombstone is a deeply frozen copy, and the copy
+// of a row that did not change is the one handed out last time (#1143).
+const durableRows = new WeakMap();
+
+export function durableHierarchySnapshot(session) {
+  return projectHierarchySnapshot(session, "", 0, true,
+    record => frozenProjection(durableRows, record, cloneRecord(record)),
+    record => frozenProjection(durableRows, record, cloneTombstone(record)));
 }
 
 export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {
@@ -954,7 +970,7 @@ export function prepareHierarchyOperation(
     return nextObjects.get(recordKey);
   };
   const changedKeys = new Set();
-  const deletedObjectIds = [];
+  let deletedObjectIds = [];
   const affectedParentIds = new Set();
   let transformState = null;
   let reparentedFromDepth = 0;
@@ -1030,10 +1046,13 @@ export function prepareHierarchyOperation(
     case "delete_object": {
       const oldParent = existing.parentObjectId;
       affectedParentIds.add(oldParent);
-      for (const deletedObjectId of descendantsIncluding(nextObjects, sceneId, objectId)) {
+      deletedObjectIds = descendantsIncluding(nextObjects, sceneId, objectId);
+      // Eviction takes the oldest Map entry. Within this revision, use the
+      // same ID order as a restored checkpoint, without changing the subtree
+      // order sent to Editors or used for releasing locks.
+      for (const deletedObjectId of deletedObjectIds.toSorted((left, right) => left.localeCompare(right))) {
         const deletedKey = objectKey(sceneId, deletedObjectId);
         nextObjects.delete(deletedKey);
-        deletedObjectIds.push(deletedObjectId);
         nextTombstones.delete(deletedKey);
         nextTombstones.set(deletedKey, {
           sceneId,
@@ -1218,6 +1237,7 @@ export function hierarchyRecordForTransform(record, operationId, userId, baseRev
     localPosition: copyVector3(record.localPosition),
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
+    ...rectLayoutFieldOf(record),
     serverTimestampUnixMs: timestamp,
   };
 }

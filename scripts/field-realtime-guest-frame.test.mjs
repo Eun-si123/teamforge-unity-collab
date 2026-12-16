@@ -204,7 +204,9 @@ async function runGuestChild({invalidIdentity=false,lateDuplicate=false,state="c
     });
     return {code,stdout,stderr,sentDuplicate};
   }finally{
-    rmSync(root,{recursive:true,force:true});
+    // Windows can briefly hold the fresh Git fixture after the child has closed.
+    // Retry only removal of this owned test directory; a persistent error still fails.
+    rmSync(root,{recursive:true,force:true,maxRetries:4,retryDelay:100});
   }
 }
 

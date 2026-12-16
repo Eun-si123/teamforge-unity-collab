@@ -116,12 +116,20 @@ namespace EunSung.TeamForge
             public string invitePath;
             public string bootstrapInvite;
             public bool previousSessionArchived;
+            // Retained-runtime control identity; present only on the bounded
+            // "control" reply that the Editor records before a domain reload.
+            public string controlProtocol;
+            public int controlPort;
+            public int bridgePid;
+            public long bridgeStartedAtUnixMs;
+            public string workspaceRootHash;
         }
 
         // Match the local Node Host bridge input limit for response payloads.
         private const int MaximumHostBridgeFrameBytes = 1_048_576;
         private const string HostProtocolError = "host_runtime_protocol_error";
         private const string HostStopUnconfirmed = "host_stop_unconfirmed";
+        private const string HostCommitReplyTimeout = "host_commit_reply_timeout";
         private const string HostAuthenticationVariable = "TEAMFORGE_AUTH_TOKEN";
         // Editor shutdown asks once for a cooperative Stop, then releases the
         // owned handles only when that child is proven exited. The bound keeps
@@ -169,9 +177,16 @@ namespace EunSung.TeamForge
         static TeamForgeHostFlow()
         {
             _unitySynchronizationContext = SynchronizationContext.Current;
-            AssemblyReloadEvents.beforeAssemblyReload += StopForEditorShutdown;
+            // The Editor domain lifetime and the owned Host runtime lifetime are
+            // separate: host-orchestrator-cli.mjs keeps the verified Coordinator
+            // and Seed after this domain's pipe closes, and the next domain
+            // reattaches through its authenticated loopback control socket.
+            // TeamForgeConnectionService.BeforeAssemblyReload calls
+            // PrepareOwnedHostAcrossAssemblyReload so the detach and the saved
+            // Editor connection intent are decided together.
             EditorApplication.quitting += StopForEditorShutdown;
             EditorApplication.update += PollHostHealth;
+            EditorApplication.delayCall += TryResumeRetainedRuntimeAfterReload;
         }
 
         public static event Action Changed;
@@ -216,10 +231,15 @@ namespace EunSung.TeamForge
         // Read the token actually passed to the running Host bridge, not the
         // editable settings value (which may change while a Host is Ready).
         // Never persist this value or include it in normal signed invites.
+        // After an Assembly Reload the bridge pipe is gone, so the reattached
+        // runtime trusts the access code only after its fingerprint matched the
+        // one recorded before the reload.
+        private static string OwnedHostAccessCode =>
+            _bridge != null ? _bridgeAuthenticationToken
+                : HasRetainedRuntimeControl ? _retainedAccessCode : null;
+
         private static string RunningBridgeAccessCode =>
-            State == TeamForgeHostFlowState.Ready
-                ? _bridgeAuthenticationToken ?? string.Empty
-                : string.Empty;
+            State == TeamForgeHostFlowState.Ready ? OwnedHostAccessCode ?? string.Empty : string.Empty;
 
         public static bool CanCopySensitiveGuestShare =>
             HasCollaborationInvite && !string.IsNullOrWhiteSpace(RunningBridgeAccessCode);
@@ -236,10 +256,24 @@ namespace EunSung.TeamForge
         // releases it.
         internal static bool MayOwnLiveHostChildren => _bridgeMayOwnChildren;
 
+        internal static bool MustConfirmTimedOutStart =>
+            State == TeamForgeHostFlowState.NeedsAction && _errorCode == HostCommitReplyTimeout &&
+            _bridgeMayOwnChildren && _bridge is Process waitingBridge && !waitingBridge.HasExited;
+
         public static async void StartCollaboration()
         {
-            if (_workflowRunning || State == TeamForgeHostFlowState.Ready)
+            if (_workflowRunning || State == TeamForgeHostFlowState.Ready || MustConfirmTimedOutStart)
             {
+                return;
+            }
+            if (_retainedRuntimeStopRequired)
+            {
+                // The recorded runtime still owns the Host ports. Starting again
+                // would create duplicate authority over the same Seed.
+                SetState(TeamForgeHostFlowState.NeedsAction,
+                    "A retained Host runtime must be stopped before starting collaboration again.",
+                    HostControlUnavailable,
+                    "An earlier retained runtime is still recorded as owning the Host ports.");
                 return;
             }
             _workflowRunning = true;
@@ -334,6 +368,8 @@ namespace EunSung.TeamForge
 
                 var currentSettings = TeamForgeConnectionService.Settings;
                 currentSettings.EnsureDefaults();
+                var launchRoute = new OwnedHostRoute(exportedSettings.projectId, exportedSettings.sessionId,
+                    exportedSettings.realtimePath);
                 var preferredSeedPort = currentSettings.PreferredSeedPort;
 
                 SetState(TeamForgeHostFlowState.Starting,
@@ -347,10 +383,10 @@ namespace EunSung.TeamForge
                     return;
                 }
                 // Settings may have changed while the review dialog was open.
-                if (!MatchesHostStartConfiguration(startBridge))
+                if (!MatchesHostStartConfiguration(startBridge) || !launchRoute.Matches(currentSettings))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction,
-                        "Host access configuration changed during review. Start collaboration again.");
+                        "Host access or Project/Session configuration changed during review. Start collaboration again.");
                     return;
                 }
                 // The owned Coordinator enables exactly what this Editor offers,
@@ -378,20 +414,29 @@ namespace EunSung.TeamForge
                 }
                 if (!LooksLikeCollaborationInvite(ready.bootstrapInvite))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(
-                        TeamForgeHostFlowState.NeedsAction,
-                        "Host start was stopped because the signed Collaboration Invite was missing. " +
-                        "No transfer-only invite was exposed as Host Ready; start collaboration again.");
+                    await StopAfterInvalidHostReadyAsync(
+                        "The signed Collaboration Invite was missing. No transfer-only invite was exposed as Host Ready.");
                     return;
                 }
                 if (ready.seed.port < 1 || ready.seed.port > 65535)
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(
-                        TeamForgeHostFlowState.NeedsAction,
-                        "Host start was stopped because the Direct Seed did not report a valid bound TCP port.");
+                    await StopAfterInvalidHostReadyAsync("The Direct Seed did not report a valid bound TCP port.");
                     return;
+                }
+
+                // Learn the retained-runtime control identity before Ready. A
+                // bridge that cannot prove one keeps the pre-existing single-
+                // domain lifetime instead of claiming reattach support.
+                try
+                {
+                    var controlProbe = await SendAsync("control", new Arguments(), 10000);
+                    CaptureHostControlIdentity(controlProbe, startBridge.Id);
+                }
+                catch (Exception controlFailure)
+                {
+                    _controlIdentity = null;
+                    TeamForgeRecoveryUx.Record("host_retention", "control_unavailable",
+                        $"Host retention across Assembly Reload is unavailable ({controlFailure.GetType().Name}).");
                 }
 
                 if (currentSettings.PreferredSeedPort != ready.seed.port)
@@ -411,8 +456,7 @@ namespace EunSung.TeamForge
                         ready.seed.port,
                         out var firewallError))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(TeamForgeHostFlowState.NeedsAction, firewallError);
+                    await StopAfterInvalidHostReadyAsync(firewallError);
                     return;
                 }
 
@@ -427,22 +471,22 @@ namespace EunSung.TeamForge
                         exportedSettings.coordinatorListenHost,
                         out var localControlError))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(TeamForgeHostFlowState.NeedsAction,
-                        "Host was stopped before Unity joined: " + localControlError);
+                    await StopAfterInvalidHostReadyAsync("Unity did not join the Host: " + localControlError);
                     return;
                 }
 
-                if (!MatchesHostStartConfiguration(startBridge))
+                if (!MatchesHostStartConfiguration(startBridge) || !launchRoute.Matches(currentSettings))
                 {
-                    await StopAfterInvalidHostReadyAsync();
-                    SetState(TeamForgeHostFlowState.NeedsAction,
-                        "Host access configuration changed during startup. Verify Stop before starting again.");
+                    await StopAfterInvalidHostReadyAsync(
+                        "Host access or Project/Session configuration changed during startup.");
                     return;
                 }
 
                 _collaborationInvite = ready.bootstrapInvite;
                 _baselineRevision = ready.baseline.revision;
+                _readyBaseline = ready.baseline;
+                _readyLaunchSettingsPath = launchPath;
+                _retainedAccessCode = currentSettings.EffectiveAuthenticationToken;
                 _processOwnershipState = ready.server.owned && ready.seed.owned
                     ? "verified_owned_coordinator_and_seed"
                     : "verified_reusable_teamforge_process";
@@ -452,6 +496,7 @@ namespace EunSung.TeamForge
                 _runningLanServerAddress = exportedSettings.serverAddress?.Trim() ?? string.Empty;
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
                 _runningLanSeedPort = ready.seed.port;
+                _ownedHostRoute = launchRoute;
                 PinCheckpointPreview(launchPath, ready.baseline, exportedSettings.projectUuid);
                 if (ready.previousSessionArchived)
                 {
@@ -475,6 +520,13 @@ namespace EunSung.TeamForge
                 if (exception.Code == HostProtocolError || exception.Code == HostStopUnconfirmed)
                 {
                     PresentHostTransportFailure(exception);
+                    return;
+                }
+                if (exception.Code == HostCommitReplyTimeout)
+                {
+                    var recovery = TeamForgeRecoveryUx.FromStableCode(exception.Code);
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        $"{recovery.Title}\n{recovery.Message}", exception.Code, exception.Message);
                     return;
                 }
                 var message = $"{exception.Message} [{exception.Code}]";
@@ -507,13 +559,19 @@ namespace EunSung.TeamForge
             get
             {
                 // A recoverable Stop failure must not strand the original owner.
-                // A missing or unusable bridge cannot acknowledge a retry.
+                // A missing or unusable bridge cannot acknowledge a retry; a
+                // reattached runtime is stopped through its control channel.
                 var bridge = _bridge;
+                var controlAvailable = _control != null && _control.IsAlive;
+                var bridgeUsable = bridge != null && !bridge.HasExited && !_bridgeRetiring &&
+                                   !_bridgePipeSetupFailed && _bridgeResponseFailure == null;
+                // A retained runtime with no attached channel is retried through
+                // its recorded control identity, never by starting a second Host.
+                var retainedRetry = _bridge == null && _control == null && _bridgeMayOwnChildren;
                 return !_workflowRunning &&
                     (State == TeamForgeHostFlowState.Ready ||
                      (State == TeamForgeHostFlowState.NeedsAction && _bridgeMayOwnChildren)) &&
-                    bridge != null && !bridge.HasExited && !_bridgeRetiring &&
-                    !_bridgePipeSetupFailed && _bridgeResponseFailure == null;
+                    (controlAvailable || bridgeUsable || retainedRetry);
             }
         }
 
@@ -528,6 +586,15 @@ namespace EunSung.TeamForge
             SetState(TeamForgeHostFlowState.Stopping, "Stopping the owned Seed and Coordinator cooperatively…");
             try
             {
+                if (_bridge == null && _control == null && !await TryAttachRetainedControlForStopAsync())
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        "The retained Host runtime could not be reached to stop it. Its Coordinator or Seed may still " +
+                        "hold the Host ports. Quit Unity to let the owner guard stop it, then start collaboration again.",
+                        HostControlUnavailable,
+                        "No authenticated retained-runtime control channel answered this Editor's own record.");
+                    return;
+                }
                 var stopped = await SendAsync("stop", new Arguments(), 15000);
                 if (!IsIdle(stopped))
                 {
@@ -562,6 +629,11 @@ namespace EunSung.TeamForge
                 TeamForgeConnectionService.Disconnect();
                 _collaborationInvite = string.Empty;
                 _baselineRevision = 0;
+                _readyBaseline = null;
+                _readyLaunchSettingsPath = string.Empty;
+                _retainedAccessCode = null;
+                ForgetRetainedRuntimeRecord();
+                ReleaseRetainedRuntimeControl();
                 _consecutiveHealthFailures = 0;
                 _nextHealthCheckAt = 0;
                 if (string.IsNullOrEmpty(firewallCleanupError))
@@ -938,17 +1010,31 @@ namespace EunSung.TeamForge
             public string sessionJoinCode;
         }
 
-        private static async Task StopAfterInvalidHostReadyAsync()
+        private static async Task StopAfterInvalidHostReadyAsync(string reason)
         {
+            TeamForgeConnectionService.ClearOwnedHostControlAddress();
+            var confirmed = false;
+            var cleanupDetail = "The original Host runtime did not report an idle Stop.";
             try
             {
-                await SendAsync("stop", new Arguments(), 15000);
+                var stopped = await SendAsync("stop", new Arguments(), 15000);
+                confirmed = stopped?.operation == "stop" && IsIdle(stopped) && !_bridgeMayOwnChildren;
             }
-            catch
+            catch (Exception exception)
             {
-                // The missing-envelope failure remains primary; normal Editor teardown
-                // will make a second bounded cooperative-stop attempt.
+                // Do not replace the startup failure or expose raw transport details.
+                cleanupDetail = $"The Host Stop request failed ({exception.GetType().Name}).";
             }
+
+            _processOwnershipState = confirmed ? "idle" : "owned_runtime_cleanup_unconfirmed";
+            _healthIdentity = confirmed ? "not_started" : "host_runtime_unavailable";
+            var guidance = confirmed
+                ? "The Host runtime confirmed Stop. Correct the startup problem before trying again."
+                : "Host Stop was not confirmed. The Coordinator or Seed may still be running. " +
+                  "Use Stop Collaboration if available. Otherwise copy diagnostics before closing this Editor; " +
+                  "verify the previous Host stopped before starting again.";
+            SetState(TeamForgeHostFlowState.NeedsAction, $"{reason}\n\n{guidance}",
+                diagnosticDetail: confirmed ? reason : $"{reason}\n{HostStopUnconfirmed}: {cleanupDetail}");
         }
 
         private static async Task<bool> EnsureDependenciesAsync(Response inspection)
@@ -1024,8 +1110,8 @@ namespace EunSung.TeamForge
         {
             if (_editorShuttingDown || State != TeamForgeHostFlowState.Ready) return;
             var bridge = _bridge;
-            if (bridge == null) return;
-            if (bridge.HasExited)
+            if (_control == null && bridge == null) return;
+            if (bridge != null && bridge.HasExited)
             {
                 MarkUnexpectedBridgeExit(bridge);
                 return;
@@ -1204,6 +1290,7 @@ namespace EunSung.TeamForge
             SetBridgeAuthentication(start, token);
             start.EnvironmentVariables["TEAMFORGE_RUNTIME_KIND"] = runtime.RuntimeKind;
             var bridge = new Process { StartInfo = start, EnableRaisingEvents = true };
+            var controlIdentity = new HostControlIdentity { Secret = CreateHostControlSecret() };
             lock (BridgeGate)
             {
                 _bridge = bridge;
@@ -1211,8 +1298,10 @@ namespace EunSung.TeamForge
                 _bridgePipeSetupFailed = false;
                 _bridgeMayOwnChildren = false;
                 _bridgeRetiring = false;
+                _controlIdentity = controlIdentity;
                 ClearStandardError();
             }
+            PublishHostControlEnvironment(start);
             bridge.Exited += (_, __) => HandleBridgeExit(bridge);
             var started = false;
             try
@@ -1328,6 +1417,7 @@ namespace EunSung.TeamForge
             var hadHostRun = State == TeamForgeHostFlowState.Ready || _bridgeMayOwnChildren;
             _collaborationInvite = string.Empty;
             _baselineRevision = 0;
+            ForgetRetainedRuntimeRecord();
             _processOwnershipState = "owned_runtime_cleanup_unconfirmed";
             _healthIdentity = "host_runtime_unavailable";
             if (hadHostRun) TeamForgeConnectionService.Disconnect();
@@ -1401,6 +1491,9 @@ namespace EunSung.TeamForge
 
         private static async Task<Response> SendAsync(string operation, Arguments arguments, int timeoutMilliseconds = 30000)
         {
+            // After an Assembly Reload the only channel to the same owned runtime
+            // is its authenticated control socket; it accepts health/snapshot/stop.
+            if (_control != null) return await SendViaControlAsync(operation, arguments, timeoutMilliseconds);
             var requestId = Guid.NewGuid().ToString("N");
             var request = new Request { requestId = requestId, operation = operation, arguments = arguments };
             var json = JsonUtility.ToJson(request);
@@ -1442,6 +1535,9 @@ namespace EunSung.TeamForge
             if (completed == timeout)
             {
                 Pending.TryRemove(requestId, out _);
+                if (operation == "commitHost")
+                    throw new TeamForgeRuntimeException(HostCommitReplyTimeout,
+                        "The Editor stopped waiting for the Host start reply; the original runtime may still own the Coordinator or Seed.");
                 throw new TimeoutException($"Host operation '{operation}' timed out.");
             }
             var response = JsonUtility.FromJson<Response>(await completion.Task);
@@ -1484,7 +1580,7 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static string PublishReviewText(Review review)
+        internal static string PublishReviewText(Review review)
         {
             if (review.reuseExistingBaseline)
             {
@@ -1494,15 +1590,18 @@ namespace EunSung.TeamForge
                        "signed Project Peer announcement path. No new revision will be published.";
             }
             var mode = review.firstPublish ? "First Baseline" : "Next Baseline";
-            var text = $"{mode}\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
-                       $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
+            var text = mode;
+            if (!review.firstPublish)
+                text += "\n\nThe new Session starts from saved Host files. Confirmed collaboration edits that " +
+                        "were not saved in their Scenes will not appear in the new Session. TeamForge archives " +
+                        "any previous Session kept by this Host, but does not restore its edits into the new Session. " +
+                        "If any of those edits are unsaved, cancel and save the affected Scenes before continuing.";
+            text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
+                    $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
             var preview = Preview("Added", review.addedPreview) + Preview("Changed", review.changedPreview) +
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;
             if (review.previewTruncated) text += "\n…preview truncated; the confirmation remains bound to the full review.";
-            if (!review.firstPublish)
-                text += "\n\nA previous collaboration Session kept by this Host is archived, not deleted, and the new " +
-                        "Session starts from this Baseline. Save shared Scene changes before publishing.";
             return text + "\n\nPublish & Start is an explicit approval of this exact saved-source fingerprint.";
         }
 
@@ -1648,6 +1747,7 @@ namespace EunSung.TeamForge
             if (state != TeamForgeHostFlowState.Ready)
             {
                 ClearCheckpointPreview();
+                _ownedHostRoute = default;
                 _runningLanServerAddress = string.Empty;
                 _runningLanListenHost = string.Empty;
                 _runningLanSeedPort = 0;
@@ -1685,6 +1785,7 @@ namespace EunSung.TeamForge
             if (bridge == null || !ReferenceEquals(_bridge, bridge)) return;
             var responseFailure = _bridgeResponseFailure;
             RetireBridge(bridge);
+            ForgetRetainedRuntimeRecord();
             if (_editorShuttingDown || State != TeamForgeHostFlowState.Ready) return;
             if (responseFailure != null)
             {
@@ -1708,27 +1809,47 @@ namespace EunSung.TeamForge
         {
             _editorShuttingDown = true;
             ClearCheckpointPreview();
-            var bridge = _bridge;
-            if (bridge == null) return;
-            if (!HasBridgeExited(bridge))
+            // The Editor process is ending: no later domain may adopt this
+            // runtime, and the bridge stops itself when its owner disappears.
+            ForgetRetainedRuntimeRecord();
+            try
             {
-                try
+                var control = _control;
+                if (control != null)
                 {
-                    var request = new Request
+                    var controlRequest = new Request
                     {
                         requestId = Guid.NewGuid().ToString("N"),
                         operation = "stop",
                         arguments = new Arguments(),
                     };
-                    WriteAndCloseEditorShutdownInput(bridge.StandardInput, JsonUtility.ToJson(request));
+                    // Never block a quitting Editor on a socket round trip; the
+                    // bridge's owner-exit guard performs the same Stop.
+                    _ = control.RequestAsync(controlRequest.requestId, JsonUtility.ToJson(controlRequest), 2000)
+                        .ContinueWith(_ => { }, TaskScheduler.Default);
+                    _control = null;
+                    control.Dispose();
                 }
-                catch
+                var bridge = _bridge;
+                if (bridge == null) return;
+                if (!HasBridgeExited(bridge))
                 {
-                    // Teardown is best effort; neither Stop nor EOF confirms child exit here.
+                    try
+                    {
+                        var request = new Request
+                        {
+                            requestId = Guid.NewGuid().ToString("N"),
+                            operation = "stop",
+                            arguments = new Arguments(),
+                        };
+                        WriteAndCloseEditorShutdownInput(bridge.StandardInput, JsonUtility.ToJson(request));
+                    }
+                    catch
+                    {
+                        // Teardown is best effort; neither Stop nor EOF confirms child exit here.
+                    }
                 }
-            }
-            try
-            {
+
                 // Release the owned Process and both redirected pipe handles once the
                 // child is proven exited. A live owner keeps its handles: disposing it
                 // here would drop the only evidence that its Seed may still run.

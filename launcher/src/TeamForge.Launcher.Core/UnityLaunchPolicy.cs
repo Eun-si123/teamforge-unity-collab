@@ -560,6 +560,13 @@ public static partial class UnityLaunchPolicy
 
     private static string ParseUnityVersion(string text)
     {
+        // Reject conflicting or repeated declarations rather than choosing the
+        // first parseable line. The separate WithRevision field is not counted.
+        if (ProjectVersionKeyRegex().Count(text) > 1)
+        {
+            throw new InvalidDataException("ProjectVersion.txt contains more than one m_EditorVersion field.");
+        }
+
         var match = ProjectVersionRegex().Match(text);
         if (!match.Success)
         {
@@ -657,10 +664,10 @@ public static partial class UnityLaunchPolicy
             "Guest Active project");
         var sessionJoinCode = ReadRequiredString(root, "sessionJoinCode");
         if (!UuidRegex().IsMatch(projectUuid) ||
-            !Sha256ValueRegex().IsMatch(manifestHash) ||
-            !Sha256ValueRegex().IsMatch(descriptorHash) ||
-            !Sha256ValueRegex().IsMatch(ownerKeyId) ||
-            !Sha256ValueRegex().IsMatch(publisherKeyId) ||
+            !PathSafety.MatchesSha256Syntax(manifestHash) ||
+            !PathSafety.MatchesSha256Syntax(descriptorHash) ||
+            !PathSafety.MatchesSha256Syntax(ownerKeyId) ||
+            !PathSafety.MatchesSha256Syntax(publisherKeyId) ||
             !string.Equals(activeProjectPath, Path.GetFullPath(expectedActivePath), StringComparison.OrdinalIgnoreCase) ||
             sessionJoinCode.Length > MaximumHandoffBytes ||
             sessionJoinCode.IndexOfAny(['\0', '\r', '\n']) >= 0)
@@ -729,12 +736,12 @@ public static partial class UnityLaunchPolicy
     [GeneratedRegex("^[1-9][0-9]*-[0-9a-f]{12}$", RegexOptions.CultureInvariant)]
     private static partial Regex ActiveNameRegex();
 
-    [GeneratedRegex("^[0-9a-f]{64}$", RegexOptions.CultureInvariant)]
-    private static partial Regex Sha256ValueRegex();
-
     [GeneratedRegex("^[0-9]{4}\\.[0-9]+\\.[0-9]+[abfp][0-9]+(?:c[0-9]+)?$", RegexOptions.CultureInvariant)]
     private static partial Regex UnityVersionRegex();
 
     [GeneratedRegex("(?m)^m_EditorVersion:\\s*([0-9]{4}\\.[0-9]+\\.[0-9]+[abfp][0-9]+(?:c[0-9]+)?)\\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectVersionRegex();
+
+    [GeneratedRegex("(?m)^m_EditorVersion:", RegexOptions.CultureInvariant)]
+    private static partial Regex ProjectVersionKeyRegex();
 }

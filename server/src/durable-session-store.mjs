@@ -49,6 +49,13 @@ function scopeArgs(scope) {
   return [scope.projectId, scope.sessionId, scope.projectUuid];
 }
 
+// Canonical text of deeply frozen plain JSON subtrees. Such a subtree can
+// never change, so the text, size and shape measured when it was first
+// written stay exact. A large Scene's checkpoint reuses the frozen record of
+// every object that did not change, so a confirmed move no longer re-encodes
+// thousands of unchanged objects (#1143). Entries live as long as the object.
+const frozenCanonical = new WeakMap();
+
 // Do not call toJSON or access getters supplied by application or network state.
 // This format is deliberately narrower than JSON.stringify's coercion rules.
 // Every value costs at least two bytes of JSON with its separator, so the byte
@@ -70,27 +77,36 @@ function canonical(value, maximumBytes) {
     if (bytes > maximumBytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
     chunks.push(text);
   }
+  // Returns how many levels an immutable value reaches below its own depth
+  // (0 for a primitive or an empty container), or -1 when it can change.
   function visit(item, depth) {
+    const frozen = frozenCanonical.get(item);
+    if (frozen !== undefined) {
+      if ((nodes += frozen.nodes) > maximumNodes || depth + frozen.height > 64)
+        refuse('INVALID_INPUT', 'Durable data exceeds its structural limit.');
+      append(frozen.text, frozen.bytes);
+      return frozen.height;
+    }
     if (++nodes > maximumNodes || depth > 64)
       refuse('INVALID_INPUT', 'Durable data exceeds its structural limit.');
     if (typeof item === 'string') {
       if (item.length > maximumBytes - bytes) refuse('INVALID_INPUT', 'Durable data exceeds its byte limit.');
       const text = JSON.stringify(item);
       append(text, Buffer.byteLength(text));
-      return;
+      return 0;
     }
     // These encodings are ASCII, so their length is their UTF-8 byte count.
     if (item === null || typeof item === 'boolean') {
       const text = item === null ? 'null' : item ? 'true' : 'false';
       append(text, text.length);
-      return;
+      return 0;
     }
     if (typeof item === 'number') {
       if (!Number.isFinite(item)) refuse('INVALID_INPUT', 'Durable numbers must be finite.');
       // JSON.stringify of a finite number is its String form, -0 included.
       const text = String(item);
       append(text, text.length);
-      return;
+      return 0;
     }
     if (!item || typeof item !== 'object' || types.isProxy(item) || ancestors.has(item))
       refuse('INVALID_INPUT', 'Durable data must contain only acyclic plain JSON values.');
@@ -105,6 +121,8 @@ function canonical(value, maximumBytes) {
       refuse('INVALID_INPUT', 'Durable arrays must be dense and contain no extra properties.');
     if (!array) keys.sort();
     const count = array ? item.length : keys.length;
+    const start = { chunk: chunks.length, bytes, nodes: nodes - 1 };
+    let height = Object.isFrozen(item) ? 0 : -1;
     ancestors.add(item);
     append(array ? '[' : '{', 1);
     for (let index = 0; index < count; index += 1) {
@@ -127,10 +145,16 @@ function canonical(value, maximumBytes) {
         append(encoded.text, encoded.bytes);
         append(':', 1);
       }
-      visit(descriptor.value, depth + 1);
+      const child = visit(descriptor.value, depth + 1);
+      if (height >= 0) height = child < 0 ? -1 : Math.max(height, child + 1);
     }
     append(array ? ']' : '}', 1);
     ancestors.delete(item);
+    if (height < 0) return -1;
+    // Every value below is frozen, validated plain JSON: remember its text.
+    frozenCanonical.set(item, { text: chunks.slice(start.chunk).join(''), bytes: bytes - start.bytes,
+      nodes: nodes - start.nodes, height });
+    return height;
   }
   visit(value, 0);
   return chunks.join('');
@@ -434,23 +458,39 @@ export function openDurableSessionStore(options = {}) {
         const revision = integer(input.revision, 'revision');
         const checkpointJson = canonical(input.checkpoint, maxCheckpointBytes);
         const checksum = checkpointChecksum(scope, epoch, revision, checkpointJson);
-        const operation = input.operation ?? null;
-        let nextOperation;
-        if (operation !== null) {
-          if (revision !== baseRevision + 1) refuse('REVISION_CONFLICT', 'An operation must advance exactly one revision.');
-          nextOperation = { project_id: scope.projectId, session_id: scope.sessionId, project_uuid: scope.projectUuid,
-            epoch, operation_id: identity(operation.operationId, 'operation ID'),
+        // One operation, or several consecutive ones saved with the checkpoint
+        // that first contains them all (a realtime batch, #1143). Each keeps
+        // its own revision; together they advance the checkpoint by their count.
+        if (input.operation != null && input.operations !== undefined)
+          refuse('REVISION_CONFLICT', 'Give one operation or a list of operations, not both.');
+        const operations = input.operations ?? (input.operation == null ? [] : [input.operation]);
+        if (!Array.isArray(operations) || (input.operations !== undefined && operations.length === 0))
+          refuse('REVISION_CONFLICT', 'An operation list must hold at least one operation.');
+        if (operations.length > 0 && revision !== baseRevision + operations.length)
+          refuse('REVISION_CONFLICT', 'Operations must each advance exactly one revision.');
+        const nextOperations = operations.map((operation, index) => {
+          const row = { project_id: scope.projectId, session_id: scope.sessionId, project_uuid: scope.projectUuid,
+            epoch, operation_id: identity(operation?.operationId, 'operation ID'),
             user_id: identity(operation.userId, 'user ID'),
             fingerprint: identity(operation.fingerprint, 'operation fingerprint', 32768),
-            base_revision: baseRevision, revision, result_json: canonical(operation.result, maxResultBytes),
-            checkpoint_checksum: checksum };
-          nextOperation.checksum = operationChecksum(nextOperation);
-        }
+            base_revision: baseRevision + index, revision: baseRevision + index + 1,
+            result_json: canonical(operation.result, maxResultBytes), checkpoint_checksum: checksum };
+          row.checksum = operationChecksum(row);
+          return row;
+        });
+        if (new Set(nextOperations.map(row => row.operation_id)).size !== nextOperations.length)
+          refuse('OPERATION_CONFLICT', 'An operation identity appears twice in one commit.');
+        const nextOperation = nextOperations.length === 1 ? nextOperations[0] : null;
         let transaction = false;
         try {
           db.exec('BEGIN IMMEDIATE;');
           transaction = true;
           const current = decodeCheckpoint(checkpointRow(scope));
+          // An exact retry of one recorded operation is a replay. Within a
+          // list, any recorded identity is a conflict: nothing is written.
+          if (nextOperations.length > 1 &&
+              nextOperations.some(row => operationRow(scope, epoch, row.operation_id)))
+            refuse('OPERATION_CONFLICT', 'An operation in this commit is already recorded.');
           const prior = nextOperation && operationRow(scope, epoch, nextOperation.operation_id);
           if (prior) {
             decodeOperation(prior);
@@ -462,12 +502,12 @@ export function openDurableSessionStore(options = {}) {
           if (current ? current.revision !== baseRevision : baseRevision !== 0)
             refuse('REVISION_CONFLICT', 'The durable revision changed before this checkpoint.');
           if (current && current.epoch !== epoch) {
-            if (nextOperation || revision !== baseRevision || input.previousEpoch !== current.epoch)
+            if (nextOperations.length || revision !== baseRevision || input.previousEpoch !== current.epoch)
               refuse('EPOCH_CONFLICT', 'Durable epoch rotation requires the exact previous epoch and an unchanged revision.');
           } else if (input.previousEpoch !== undefined) {
             refuse('EPOCH_CONFLICT', 'The requested durable epoch rotation does not match the current epoch.');
           }
-          if (!nextOperation && (current ? revision !== baseRevision : revision !== 0 && revision !== 1))
+          if (!nextOperations.length && (current ? revision !== baseRevision : revision !== 0 && revision !== 1))
             refuse('REVISION_CONFLICT', 'A checkpoint must retain its revision, except for the first seed.');
           // An expected quota refusal, NOT an unknown storage outcome: the
           // transaction is rolled back below and nothing was written.
@@ -478,10 +518,10 @@ export function openDurableSessionStore(options = {}) {
             epoch=excluded.epoch, revision=excluded.revision,
             checkpoint_json=excluded.checkpoint_json, checksum=excluded.checksum`).run(
             ...scopeArgs(scope), epoch, revision, checkpointJson, checksum);
-          if (nextOperation) db.prepare('INSERT INTO operation_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-            ...scopeArgs(scope), epoch, nextOperation.operation_id, nextOperation.user_id,
-            nextOperation.fingerprint, baseRevision, revision, nextOperation.result_json, checksum,
-            nextOperation.checksum);
+          const insertOperation = db.prepare('INSERT INTO operation_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+          for (const row of nextOperations) insertOperation.run(
+            ...scopeArgs(scope), epoch, row.operation_id, row.user_id,
+            row.fingerprint, row.base_revision, row.revision, row.result_json, checksum, row.checksum);
           db.exec('COMMIT;'); transaction = false;
           // Up to two receipts, bounded together to one checkpoint's byte limit.
           // A Scene near the Editor limits writes a checkpoint of 1 MiB or more on

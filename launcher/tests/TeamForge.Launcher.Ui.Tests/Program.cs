@@ -52,6 +52,8 @@ internal static class Program
             ("real App promotion survives splash retirement and Unity activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
             ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
+            ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
+            ("saved-work review offers only explicit folder actions", SavedWorkReviewFolderDialog),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
             ("hide retires cleartext without erasing retry input", HideRetainsPassword),
@@ -64,6 +66,13 @@ internal static class Program
             ("closing the owning window retires the input", CloseWindow),
             ("input length ceiling rejects overlong replacement", BoundedInput),
             ("diagnostics clipboard failure preserves retry and redaction", DiagnosticsClipboardFailure),
+            ("diagnostics save dialog never offers overwrite", DiagnosticsSaveTests.DialogNeverOffersOverwrite),
+            ("diagnostics save refuses an existing destination", DiagnosticsSaveTests.TakenDestinationsAreRefused),
+            ("diagnostics FileOk cancels a collision and allows another name", DiagnosticsSaveTests.FileOkCancelsCollisionAndAllowsASecondSelection),
+            ("diagnostics save keeps the original bundle and guides a new name", DiagnosticsSaveTests.ExistingDestinationKeepsOriginalAndGuidesNewName),
+            ("diagnostics save writes a redacted bundle to a new name", DiagnosticsSaveTests.NewDestinationWritesRedactedBundle),
+            ("diagnostics save reports real Windows ACL denial and allows retry", DiagnosticsSaveTests.WindowsWriteDenialKeepsGuidanceAndAllowsRetry),
+            ("diagnostics save reports fixed guidance for a refused destination", DiagnosticsSaveTests.RejectedDestinationKeepsFixedGuidance),
             ("declined Publisher approval exposes explicit Launcher recovery without update approval", MainWindowDeclinedPublisherRecovery),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
@@ -83,6 +92,8 @@ internal static class Program
             ("confirmed cancellation clears unconfirmed acknowledgement diagnostics", () => ShutdownTests.OrdinaryCancelWaitsForTerminalResult(Pump, false)),
             ("queued progress belongs to its original receive lifetime", () => ShutdownTests.QueuedReceiveProgress(Pump)),
             ("cancel during invite inspection never starts a transfer", () => ShutdownTests.CancelDuringInspection(Pump)),
+            ("cancelled receive validator cannot retire replacement", () => PreviewTests.CancelledReceiveValidationCannotRetireReplacement(Pump, rememberCode: false)),
+            ("cancelled receive validator cannot retire replacement with in-memory retry code", () => PreviewTests.CancelledReceiveValidationCannotRetireReplacement(Pump, rememberCode: true)),
             ("blocked optional destination preference cannot stop receive", () => ShutdownTests.UnwritablePreferenceDoesNotBlockReceive(Pump)),
             ("mutating recovery actions cannot interrupt an in-flight receive", () => ShutdownTests.RecoveryActionsCannotInterruptReceive(Pump)),
             ("commit-phase cancellation refusal never reports success", () => ShutdownTests.CommittingProjectRefusesCancellationWithoutFalseSuccess(Pump)),
@@ -94,6 +105,8 @@ internal static class Program
             ("project update review labels last-observed Coordinator revision accurately", ShutdownTests.ProjectUpdateReviewShowsHonestFreshnessBoundary),
             ("project update review sends one decision and ignores a retired receive", () => ShutdownTests.ProjectUpdateReviewDecision(Pump)),
             ("Coordinator start failure retries the same invite under both access-code policies", () => ShutdownTests.RetryAfterReceiveStartFailure(Pump)),
+            ("matching copy is sent only on explicit receive and not on retry", () => ShutdownTests.MatchingCopyIsNotSentOnAutomaticRetry(Pump)),
+            ("matching copy picker rejects cancellation, stale input and expected failure", () => ShutdownTests.MatchingCopyPickerKeepsCurrentRequest(Pump)),
             ("failed receive redacts an opt-out synthetic access code before retiring it", () => ShutdownTests.FailedReceiveRedactsOptOutSecret(Pump)),
             ("repeated Close waits for real bridge cleanup", () => ShutdownTests.RepeatedClose(Pump)),
             ("shutdown cancels pending requests and disables new input", () => ShutdownTests.PendingRequestAndInput(Pump)),
@@ -101,6 +114,7 @@ internal static class Program
             ("unresponsive bridge is terminated before the window closes", () => ShutdownTests.UnresponsiveChild(Pump)),
             ("late runtime verification cannot start a child after close", () => ShutdownTests.CloseDuringVerification(Pump)),
             ("close during startup health is handled without becoming ready", () => ShutdownTests.CloseDuringHealth(Pump)),
+            ("OS refusal after runtime verification leaves a usable error without exposing paths", () => ShutdownTests.RefusedStartup(Pump)),
             ("healthy startup still reaches the ready UI", () => ShutdownTests.HealthyStartup(Pump)),
             ("unready startup leaves receive unavailable", () => ShutdownTests.UnreadyStartup(Pump)),
             ("rejected bridge envelopes never retain pending requests", () => ShutdownTests.RejectedEnvelopes(Pump)),
@@ -132,6 +146,7 @@ internal static class Program
             ("Unity post-refresh failure redacts and cleans its handoff", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, true)),
             ("Existing Active opens without realtime auth or handoff", () => UnityLaunchTests.ExistingActive(Pump, false)),
             ("metadata refusal shows only safe recovery actions", () => UnityLaunchTests.MetadataFailureRecovery(Pump)),
+            ("unreachable Host offers verified offline recovery separately from retry", () => UnityLaunchTests.OfflineHostRecovery(Pump)),
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),
@@ -522,6 +537,59 @@ internal static class Program
         });
     }
 
+    private static void SavedWorkRevisionChoiceDialog()
+    {
+        var choice = new SavedWorkRevisionChoice("Example", "00000000-0000-4000-8000-000000000001",
+            "synthetic", 1, 2, new string('a', 64), new string('b', 64));
+        var dialog = new SavedWorkRevisionDialog(new SavedWorkRevisionList(new[] { choice }, 1, 0));
+        try
+        {
+            var root = (DockPanel)dialog.Content;
+            var list = root.Children.OfType<ListBox>().Single();
+            var buttons = root.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+            Require(list.Items.Count == 1 && !buttons[0].IsEnabled && buttons[1].IsEnabled,
+                "Choose requires a real revision selection; browse remains available.");
+            list.SelectedIndex = 0;
+            Require(buttons[0].IsEnabled && ReferenceEquals(list.SelectedItem, choice),
+                "Selecting the actual list entry enables choosing that revision.");
+            list.SelectedIndex = -1;
+            Require(!buttons[0].IsEnabled, "Clearing the selection disables choosing.");
+        }
+        finally { dialog.Close(); }
+    }
+
+    private static void SavedWorkReviewFolderDialog()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "teamforge-review-ui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var result = new SavedWorkRecoveryResult(root, 2, 1, 0, 0, 0, 0, 0) { ReviewGuideAvailable = true };
+            var dialog = new SavedWorkReviewDialog(result, "Synthetic review");
+            try
+            {
+                var panel = (DockPanel)dialog.Content;
+                var buttons = panel.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+                Require(buttons.Length == 4 && buttons[0].IsEnabled && buttons[1].IsEnabled &&
+                    !buttons[2].IsEnabled && buttons[3].IsCancel && dialog.SelectedTarget is null,
+                    "No preserved folder or implicit action may be selected.");
+                Require(panel.Children.OfType<TextBlock>().Single().Text.Contains("recovery-review.txt"),
+                    "Explain where to start the review.");
+            }
+            finally { dialog.Close(); }
+            Directory.CreateDirectory(Path.Combine(root, "unmerged-local"));
+            var withFiles = new SavedWorkReviewDialog(result, "Synthetic review");
+            try
+            {
+                var buttons = ((DockPanel)withFiles.Content).Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+                Require(buttons[2].IsEnabled && withFiles.SelectedTarget is null,
+                    "A preserved folder enables only an explicit inspection action.");
+            }
+            finally { withFiles.Close(); }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private static void MainWindowStartupProgress()
     {
         WithMainWindow(window =>
@@ -531,6 +599,17 @@ internal static class Program
             Require(progress.IsIndeterminate, "Bundled Runtime startup must show real busy feedback.");
             Require(status.Text.Contains("runtime", StringComparison.OrdinalIgnoreCase),
                 "Startup must explain what the Launcher is doing.");
+            var recovery = (Button)window.FindName("RecoverSavedWorkButton");
+            var cancelRecovery = (Button)window.FindName("CancelSavedWorkRecoveryButton");
+            Require(!recovery.IsEnabled && cancelRecovery.Visibility == Visibility.Collapsed,
+                "Recovery must not run before the verified runtime is ready.");
+            typeof(MainWindow).GetField("_savedWorkRecoveryRunning", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+            Invoke(window, "UpdateSavedWorkRecoveryActions");
+            Require(cancelRecovery.Visibility == Visibility.Visible && cancelRecovery.IsEnabled,
+                "An active saved-work recovery offers a distinct cancellation action.");
+            typeof(MainWindow).GetField("_savedWorkCancelPending", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+            Invoke(window, "UpdateSavedWorkRecoveryActions");
+            Require(!cancelRecovery.IsEnabled, "Duplicate cancellation is disabled while acknowledgement is pending.");
         });
     }
 
@@ -601,7 +680,7 @@ internal static class Program
         task.GetAwaiter().GetResult();
     }
 
-    private static void WithMainWindow(Action<MainWindow> test)
+    internal static void WithMainWindow(Action<MainWindow> test)
     {
         // Do not Show: runtime verification/bridge startup is independently
         // covered; these cases execute the real UI's cleanup handlers only.
@@ -618,7 +697,7 @@ internal static class Program
         }
     }
 
-    private static AccessCodeInput SeedMainWindow(MainWindow window)
+    internal static AccessCodeInput SeedMainWindow(MainWindow window)
     {
         var input = (AccessCodeInput)window.FindName("AccessCodeBox");
         ((CheckBox)window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = true;

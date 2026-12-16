@@ -142,3 +142,14 @@ test("Project registry capacity tells the Host who to contact without altering r
   const unrelated = normalizeOrchestratorFailure({ code: "seed_start_timeout", message });
   assert.equal(unrelated.message, message);
 });
+
+test("only the exact path collision code selects fixed, path-free guidance", () => {
+  const message = "Path conflict: C:\\PrivateProject\\Assets\\Model and /home/fixture/Assets/model";
+  const collision = normalizeOrchestratorFailure({ code: "case_collision", message });
+  assert.equal(collision.rawCode, "case_collision");
+  assert.match(collision.message, /differ only by case/);
+  assert.doesNotMatch(collision.message, /PrivateProject|fixture|Assets/i);
+  assert.equal(collision.recoverable, false);
+  assert.equal(collision.action, "export_diagnostics");
+  assert.equal(normalizeOrchestratorFailure({ code: "case_collision_other", message }).message, message);
+});

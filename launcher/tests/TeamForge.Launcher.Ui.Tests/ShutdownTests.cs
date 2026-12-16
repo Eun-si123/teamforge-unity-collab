@@ -12,6 +12,7 @@ internal static class ShutdownTests
     private const string ProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174000";
     private const string ResumedProjectReviewChallenge = "135e4567-e89b-42d3-a456-426614174001";
     private const string RetryFixtureInvite = "public synthetic same-invite retry";
+    private const string RetryFixtureCopy = @"C:\public-synthetic-transient-copy";
     private const string RetryFixtureCode = "public-synthetic-same-invite-code";
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -27,7 +28,7 @@ internal static class ShutdownTests
         var trustRequestNumber = 0;
         var retryInspectionCount = 0;
         var retryStartCount = 0;
-        var retryMode = args[4] is "retry-keep" or "retry-retire";
+        var retryMode = args[4] is "retry-keep" or "retry-retire" or "retry-copy";
         var normalCancel = args[4] is "normal-cancel-ack-first" or "normal-cancel-unconfirmed-first";
         string? normalCancelReceiveId = null;
         string? invalidTrustReceiveId = null;
@@ -77,7 +78,8 @@ internal static class ShutdownTests
                 var id = body.GetProperty("id").GetString();
                 var hasCode = body.TryGetProperty("authenticationToken", out var code);
                 var sameInvite = body.GetProperty("invite").GetString() == RetryFixtureInvite;
-                if (type == "inspect" && ++retryInspectionCount == retryStartCount + 1 && sameInvite && !hasCode)
+                var hasCopy = body.TryGetProperty("selectedMatchingCopy", out var copy);
+                if (type == "inspect" && ++retryInspectionCount == retryStartCount + 1 && sameInvite && !hasCode && !hasCopy)
                 {
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
@@ -88,11 +90,13 @@ internal static class ShutdownTests
                 if (type == "start" && ++retryStartCount == retryInspectionCount && retryStartCount <= 2 && sameInvite)
                 {
                     var expectCode = retryStartCount == 1 || args[4] == "retry-keep";
-                    if (expectCode ? hasCode && code.GetString() == RetryFixtureCode : !hasCode)
+                    var expectCopy = args[4] == "retry-copy" && retryStartCount == 1;
+                    if ((expectCode ? hasCode && code.GetString() == RetryFixtureCode : !hasCode) &&
+                        (expectCopy ? hasCopy && copy.GetString() == RetryFixtureCopy : !hasCopy))
                     {
                         Console.WriteLine(JsonSerializer.Serialize(new
                         {
-                            id, @event = "error", code = "coordinator_timeout",
+                            id, @event = "error", code = expectCopy ? "matching_copy_descriptor_unavailable" : "coordinator_timeout",
                             message = $"Verified synthetic start attempt {retryStartCount}.",
                         }));
                         continue;
@@ -712,7 +716,8 @@ internal static class ShutdownTests
     {
         var review = new ProjectUpdateReviewPresentation(
             "135e4567-e89b-42d3-a456-426614174010", 1, 2, 1, 0, 0,
-            Array.Empty<ProjectUpdateDisplayChange>());
+            Array.Empty<ProjectUpdateDisplayChange>())
+        { SavedWork = new GuestSavedWorkReview(2, 0, 1) };
         var dialog = new ProjectUpdateReviewDialog(review);
         try
         {
@@ -722,6 +727,11 @@ internal static class ShutdownTests
                 "Review must not promise that a delayed Coordinator update cannot exist.");
             Require(((Button)dialog.FindName("ReceiveRevisionButton")).Content.ToString() == "Receive revision 2",
                 "Review still identifies the exact signed revision being approved.");
+            var saved = (TextBlock)dialog.FindName("SavedWorkText");
+            Require(saved.Text.Contains("2 changed only on this PC", StringComparison.Ordinal) &&
+                    saved.Text.Contains("1 changed differently on both", StringComparison.Ordinal) &&
+                    saved.Text.Contains("not a Unity merge", StringComparison.Ordinal),
+                "The dialog must distinguish saved local work from signed Host changes and not claim a merge.");
         }
         finally { dialog.Close(); }
     }
@@ -921,11 +931,28 @@ internal static class ShutdownTests
             ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
             var receive = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
             fixture.WaitForShutdown(); // Inspect is held before any receive exists in the child.
+            Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.StartsWith("Checking the invite", StringComparison.Ordinal)
+                && ((ProgressBar)fixture.Window.FindName("ReceiveProgress")).IsIndeterminate,
+                "The pending inspection needs its own feedback before the first transfer event.");
+            Require(!((Button)fixture.Window.FindName("PauseButton")).IsEnabled
+                && ((Button)fixture.Window.FindName("CancelButton")).IsEnabled,
+                "Only cancellation is available while inspecting an invite.");
+            var prematurePause = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", false)!;
+            Require(prematurePause.IsCompletedSuccessfully && GetField(fixture.Window, "_pauseCommandPending") is false,
+                "A premature Pause must not send a runtime request.");
+            Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.StartsWith("Checking the invite", StringComparison.Ordinal),
+                "A premature Pause must not overwrite inspection feedback.");
             var cancel = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
-            fixture.Release();
-            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump, "Cancelled inspection did not settle.");
+            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump,
+                "Cancelling inspection must settle before the held child replies.", seconds: 3);
             receive.GetAwaiter().GetResult();
             cancel.GetAwaiter().GetResult();
+            Require(PendingCount(fixture.Bridge) == 0 &&
+                ((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled,
+                "Cancelled inspection must remove the pending request and permit a new receive.");
+            fixture.Release();
+            fixture.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult(); // Child has sent the late response.
+            pump();
             Require(GetField(fixture.Window, "_receiving") is false, "Cancelled inspection kept receiving active.");
             Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("before transfer started", StringComparison.Ordinal),
                 "Cancel during inspection must stop the local continuation before start.");
@@ -982,6 +1009,97 @@ internal static class ShutdownTests
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         }
+    }
+
+    public static void MatchingCopyIsNotSentOnAutomaticRetry(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-copy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, retryMode: "retry-copy");
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(fixture.Window, "_userPaths", paths);
+            SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+            SetField(fixture.Window, "_runtimeReady", true);
+            ((TextBox)fixture.Window.FindName("InviteTextBox")).Text = RetryFixtureInvite;
+            ((TextBox)fixture.Window.FindName("DestinationTextBox")).Text = paths.DefaultProjectsRoot;
+            ((CheckBox)fixture.Window.FindName("RememberCodeForRetriesCheckBox")).IsChecked = false;
+            ((AccessCodeInput)fixture.Window.FindName("AccessCodeBox")).Password = RetryFixtureCode;
+            var choice = (Button)fixture.Window.FindName("ReceiveUsingCopyButton");
+            var retry = (Button)fixture.Window.FindName("RetryButton");
+            var status = (TextBlock)fixture.Window.FindName("StatusText");
+            Require(choice.IsEnabled, "Copy choice must be available before starting a ready receive.");
+            var first = (Task)Invoke(fixture.Window, "ChooseMatchingCopyAndReceiveAsync",
+                (Func<string?>)(() => RetryFixtureCopy))!;
+            Require(!choice.IsEnabled, "Copy picker must be disabled while receiving.");
+            WaitUntil(() => first.IsCompleted, pump, "Copy receive did not settle.");
+            first.GetAwaiter().GetResult();
+            Require(status.Text == "Verified synthetic start attempt 1." && !File.Exists(paths.StateFile),
+                "A checked one-shot copy must not write Launcher preferences ahead of the runtime.");
+            Require(retry.Visibility == Visibility.Visible && retry.IsEnabled &&
+                    ((TextBlock)fixture.Window.FindName("FailureMessageText")).Text.Contains(
+                        "Retry without using the selected copy", StringComparison.Ordinal),
+                "An unusable copy must offer a direct ordinary Retry and explain what it does.");
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitUntil(() => !(bool)GetField(fixture.Window, "_receiving")! &&
+                status.Text == "Verified synthetic start attempt 2.", pump,
+                "Ordinary retry must inspect and start without persisting or sending the old copy selection.");
+            Require(choice.IsEnabled && PendingCount(fixture.Bridge) == 0,
+                "The completed retry must retire the old request and permit an explicit new selection.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    public static void MatchingCopyPickerKeepsCurrentRequest(Action pump)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tf-copy-picker-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var fixture = new Fixture(pump, retryMode: "retry-copy");
+            var paths = new LauncherUserPaths(Path.Combine(root, "projects"), Path.Combine(root, "state"), Path.Combine(root, "state.json"));
+            SetField(fixture.Window, "_userPaths", paths);
+            SetField(fixture.Window, "_stateStore", new LauncherStateStore(paths));
+            SetField(fixture.Window, "_runtimeReady", true);
+            var invite = (TextBox)fixture.Window.FindName("InviteTextBox");
+            var destination = (TextBox)fixture.Window.FindName("DestinationTextBox");
+            var code = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
+            var choice = (Button)fixture.Window.FindName("ReceiveUsingCopyButton");
+            invite.Text = RetryFixtureInvite;
+            destination.Text = paths.DefaultProjectsRoot;
+            code.Password = RetryFixtureCode;
+            Require(choice.IsEnabled, "The copy picker should be available.");
+            void Choose(string label, Func<string?> pick, string expectedCode = RetryFixtureCode)
+            {
+                var action = (Task)Invoke(fixture.Window, "ChooseMatchingCopyAndReceiveAsync", pick)!;
+                Require(action.IsCompleted, label + ": a cancelled, stale or failed picker must not begin receive.");
+                action.GetAwaiter().GetResult();
+                Require(PendingCount(fixture.Bridge) == 0 && !(bool)GetField(fixture.Window, "_receiving")! &&
+                    !File.Exists(paths.StateFile), label + ": the picker must not start the Bridge or write preferences.");
+                Require(code.Password == expectedCode, label + ": the picker must leave the access-code lifecycle unchanged.");
+            }
+            Choose("cancel", () => null);
+            // Changing invites intentionally retires the former invite's code.
+            Choose("changed invite", () => { invite.Text = RetryFixtureInvite + " updated"; return RetryFixtureCopy; }, string.Empty);
+            invite.Text = RetryFixtureInvite;
+            code.Password = RetryFixtureCode;
+            Choose("changed destination", () => { destination.Text = paths.DefaultProjectsRoot + "-changed"; return RetryFixtureCopy; });
+            destination.Text = paths.DefaultProjectsRoot;
+            var epoch = (long)GetField(fixture.Window, "_receiveEpoch")!;
+            Choose("completed receive", () => { SetField(fixture.Window, "_receiveEpoch", epoch + 1); return RetryFixtureCopy; });
+            Choose("picker error", () => throw new System.Runtime.InteropServices.COMException("private-synthetic-path"));
+            var failure = (TextBlock)fixture.Window.FindName("FailureCodeText");
+            var diagnostics = (TextBox)fixture.Window.FindName("DiagnosticsTextBox");
+            var title = (TextBlock)fixture.Window.FindName("FailureTitleText");
+            var guidance = (TextBlock)fixture.Window.FindName("FailureMessageText");
+            var retry = (Button)fixture.Window.FindName("RetryButton");
+            Require(failure.Text == "Code: matching_copy_picker_unavailable" &&
+                title.Text == "The folder picker could not open" &&
+                guidance.Text.Contains("Retry without using a copy", StringComparison.Ordinal) &&
+                retry.Visibility == Visibility.Visible && retry.IsEnabled &&
+                !diagnostics.Text.Contains("private-synthetic-path", StringComparison.Ordinal),
+                "Picker failure must show a stable, path-free recovery message without crashing.");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
     public static void FailedReceiveRedactsOptOutSecret(Action pump)
@@ -1094,6 +1212,15 @@ internal static class ShutdownTests
             var receive = (Task)Invoke(window, "ReceiveAsync")!;
             var status = (TextBlock)window.FindName("StatusText");
             WaitUntil(() => status.Text == "Receiving the approved project…", pump, "Receive did not start.");
+            Require(((Button)window.FindName("PauseButton")).IsEnabled,
+                "Pause becomes available when the transfer start request has been made.");
+            var progress = (ProgressBar)window.FindName("ReceiveProgress");
+            using var full = JsonDocument.Parse("""{"state":"Downloading","completedBytes":100,"totalBytes":100}""");
+            using var verifying = JsonDocument.Parse("""{"state":"Verifying"}""");
+            Invoke(window, "UpdateProgress", full.RootElement);
+            Require(progress.Value == 100 && !progress.IsIndeterminate, "The download stage must first reach 100%.");
+            Invoke(window, "UpdateProgress", verifying.RootElement);
+            Require(progress.IsIndeterminate, "Verification must still be pending.");
             var cancel = (Task)Invoke(window, "SendReceiveControlAsync", true)!;
             WaitUntil(() => cancel.IsCompleted, pump, "Cancel acknowledgement did not arrive.");
             cancel.GetAwaiter().GetResult();
@@ -1113,6 +1240,8 @@ internal static class ShutdownTests
             fixture.Release();
             WaitUntil(() => receive.IsCompleted, pump, "Terminal cancellation did not settle.");
             receive.GetAwaiter().GetResult();
+            Require(progress.Value == 0 && !progress.IsIndeterminate,
+                "Cancelled verification must not leave a full download bar as a completed receive.");
             Require(status.Text == "Receive cancelled. Verified progress is preserved for next time.",
                 "Confirmed cancellation was misreported as a generic receive failure.");
             Require(((Border)window.FindName("FailureBorder")).Visibility == Visibility.Collapsed,
@@ -1131,10 +1260,16 @@ internal static class ShutdownTests
     {
         using var fixture = new Fixture(pump);
         Invoke(fixture.Window, "SetReceiving", true);
+        var progress = (ProgressBar)fixture.Window.FindName("ReceiveProgress");
+        using var written = JsonDocument.Parse("""{"state":"Materializing","completedFiles":8,"totalFiles":8}""");
+        Invoke(fixture.Window, "UpdateProgress", written.RootElement);
+        Require(progress.Value == 100, "The final file count must be visible during receive.");
         using var message = JsonDocument.Parse("""{"state":"Downloading","percent":80}""");
         Invoke(fixture.Window, "Bridge_EventReceived", fixture.Bridge,
             new BridgeEventArgs("public-fixture", "progress", message.RootElement.Clone()));
         Invoke(fixture.Window, "SetReceiving", false);
+        Require(progress.Value == 0 && !progress.IsIndeterminate,
+            "Stopping without a verified Active must clear the 100% file stage.");
         Invoke(fixture.Window, "SetReceiving", true);
         var status = (TextBlock)fixture.Window.FindName("StatusText");
         const string replacement = "New receive owns the status.";
@@ -1291,6 +1426,42 @@ internal static class ShutdownTests
         Require(fixture.ClosedCount == 0, "Health cancellation must still wait for child cleanup.");
         fixture.Release();
         fixture.WaitForClosed();
+    }
+
+    public static void RefusedStartup(Action pump)
+    {
+        foreach (var code in new[] { 2, 5, 193 })
+        {
+            var window = new MainWindow();
+            try
+            {
+                ((TextBox)window.FindName("InviteTextBox")).Text = "public-placeholder-invite";
+                var starts = 0;
+                var initialization = Initialize(window, () => Task.FromResult<VerifiedRuntimeLayout>(null!), _ =>
+                {
+                    starts++;
+                    throw new System.ComponentModel.Win32Exception(code, "private-extraction-path");
+                });
+                WaitUntil(() => initialization.IsCompleted, pump, "Refused startup did not settle.");
+                initialization.GetAwaiter().GetResult();
+                Require(starts == 1 && GetField(window, "_bridge") is null && GetField(window, "_runtimeReady") is false,
+                    "A start failure must not retry, fall back, or mark the Runtime ready.");
+                Require(!((Button)window.FindName("ReceiveButton")).IsEnabled &&
+                    !((ProgressBar)window.FindName("ReceiveProgress")).IsIndeterminate &&
+                    ((Border)window.FindName("FailureBorder")).Visibility == Visibility.Visible &&
+                    ((TextBlock)window.FindName("FailureCodeText")).Text == "Code: runtime_start_failed",
+                    "Windows refusal must stop startup and show a distinct failure.");
+                var diagnostics = ((TextBox)window.FindName("DiagnosticsTextBox")).Text;
+                Require(diagnostics.Contains($"Windows error {code}", StringComparison.Ordinal) &&
+                    !diagnostics.Contains("private-extraction-path", StringComparison.Ordinal),
+                    "Diagnostics must keep the OS error number, not its path-bearing message.");
+            }
+            finally
+            {
+                window.Close();
+                pump();
+            }
+        }
     }
 
     public static void HealthyStartup(Action pump)

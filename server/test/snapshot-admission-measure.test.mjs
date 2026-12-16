@@ -116,6 +116,79 @@ test("the Transform snapshot length adds each row once and matches the whole mes
   }
 });
 
+test("Transform admission counts each active lock through renewal, rollback and expiry (#1143)", async () => {
+  const { DEFAULTS } = await import("../src/config.mjs");
+  const { createSessionAuthority, makeSessionKey } = await import("../src/session-authority.mjs");
+  const editor = {
+    connectionId: "connection-a", supportsPresence: true, supportsTransformSync: true,
+    userId: "editor-a", userName: '편집자 "A" 🎨', userColor: "#336699", projectId: "project-a", sessionId: "session-a",
+    sessionKey: makeSessionKey("project-a", "session-a"),
+  };
+  const now = 99_999 - DEFAULTS.lockLeaseMilliseconds;
+  const setup = (maxSnapshotBytes) => {
+    const authority = createSessionAuthority({ ...DEFAULTS, maxSnapshotBytes });
+    authority.dispatch({ type: "register_presence", connection: editor, requestId: "hello", nowUnixMs: now });
+    const session = authority.sessions.get(editor.sessionKey);
+    const grant = (objectId, nowUnixMs = now) => {
+      const result = authority.dispatch({ type: "lock_request", connection: editor, nowUnixMs,
+        message: { userId: editor.userId, requestId: "lease", sceneId, objectId } });
+      assert.equal(transformSnapshotAdmissionByteLength(session), transformFresh(session));
+      return result.effects[0].message;
+    };
+    assert.equal(grant("a").type, "lock_granted");
+    return { authority, session, grant };
+  };
+  const roomy = setup(DEFAULTS.maxSnapshotBytes);
+  assert.equal(roomy.grant("b").type, "lock_granted");
+  const required = transformFresh(roomy.session);
+  const tight = setup(required - 1);
+  assert.equal(tight.grant("b").code, "snapshot_size_limit");
+  assert.equal(tight.session.locks.size, 1);
+
+  const exact = setup(required);
+  const old = exact.grant("b").lockState;
+  assert.equal(old.expiresAtUnixMs, 99_999);
+  assert.throws(() => { old.expiresAtUnixMs++; }, TypeError);
+  // Renewal needs one more byte. Do not extend the old grant on refusal.
+  assert.equal(exact.grant("b", now + 1).code, "snapshot_size_limit");
+  assert.equal(exact.session.locks.get(key("b")), old);
+  const longer = setup(required + 1);
+  assert.equal(longer.grant("b").type, "lock_granted");
+  const renewed = longer.grant("b", now + 1).lockState;
+  assert.equal(renewed.expiresAtUnixMs, 100_000);
+  assert.equal(transformFresh(longer.session), required + 1);
+  for (const [nowUnixMs, count] of [[99_999, 1], [100_000, 0]]) {
+    longer.authority.dispatch({ type: "expire_locks", nowUnixMs });
+    assert.equal(longer.session.locks.size, count);
+    assert.equal(transformSnapshotAdmissionByteLength(longer.session), transformFresh(longer.session));
+  }
+});
+
+test("external lock rows stay mutable and count their current bytes alongside Transform rows (#1143)", () => {
+  const lock = { sceneId, objectId: "a", ownerDisplayName: "A", expiresAtUnixMs: 99_999 };
+  const session = transformSession([transformRow("a", "editor-a", 1), transformRow("b", "editor-b", -1)],
+    [lock, { ...lock, objectId: "b" }]);
+  const before = transformSnapshotAdmissionByteLength(session);
+  assert.equal(before, transformFresh(session));
+  lock.expiresAtUnixMs++;
+  lock.ownerDisplayName = '한글 "보라" 🎨';
+  assert.ok(transformFresh(session) > before);
+  assert.equal(transformSnapshotAdmissionByteLength(session), transformFresh(session));
+});
+
+test("external lock serialization keeps native array position and current contents (#1143)", () => {
+  let suffix = "first";
+  const locks = ["a", "b"].map(objectId => ({
+    sceneId, objectId,
+    toJSON(index) { return { sceneId, objectId, ownerDisplayName: "existing row " + index + ": " + suffix }; },
+  }));
+  const session = transformSession([transformRow("a", "editor-a", 1)], locks);
+  for (const value of ["first", '한글 "두 번째" 🎨']) {
+    suffix = value;
+    assert.equal(transformSnapshotAdmissionByteLength(session), transformFresh(session));
+  }
+});
+
 test("a measured Transform row cannot be edited in place (#1143)", () => {
   const row = transformRow("a", "editor-a", 1);
   transformSnapshotAdmissionByteLength(transformSession([row]));

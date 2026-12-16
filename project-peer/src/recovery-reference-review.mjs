@@ -1,0 +1,230 @@
+// Offline evidence over captured candidate bytes, never an AssetDatabase
+// substitute. Imported subassets, packages and binary serialization require Unity.
+import { createHash } from "node:crypto";
+import { fail, throwIfDownloadCancelled } from "./errors.mjs";
+
+const header = /^--- !u![0-9]+ &(-?[1-9][0-9]{0,18})(?: stripped)?$/u;
+const pointer = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (0|-?[1-9][0-9]{0,18})(?:, guid: ([0-9a-fA-F]{32}), type: ([0-9]+))?\}$/u;
+const prefix = "%YAML 1.1";
+const tag = "%TAG !u! tag:unity3d.com,2011:";
+const maxBytes = 32 * 1024 * 1024;
+const maxEntries = 500_000;
+const sampleLimit = 200;
+const minId = -9223372036854775808n, maxId = 9223372036854775807n;
+const validId = id => BigInt(id) >= minId && BigInt(id) <= maxId;
+const nativeGuids = new Set(["0000000000000000e000000000000000","0000000000000000f000000000000000"]);
+
+// FBX ModelImporter metadata has no Unity document header. Inspect only the
+// canonical material-remap rows, not arbitrary .meta text or imported IDs.
+const isModelMeta = path => /\.fbx\.meta$/iu.test(path);
+const modelMetaMaxBytes = 256 * 1024;
+const modelMaterialPointer = /^    second: \{fileID: (-?[1-9][0-9]{0,18}), guid: ([0-9a-fA-F]{32}), type: ([23])\}$/u;
+
+function scanModelMaterialRemaps(text, remaining) {
+  const lines = text.split("\n");
+  if (lines[0] !== "fileFormatVersion: 2" || !/^guid: [0-9a-fA-F]{32}$/u.test(lines[1] ?? "") ||
+      lines[2] !== "ModelImporter:" || lines.slice(3).some(line => /^ModelImporter:/u.test(line)) ||
+      /[\u0000-\u0009\u000b-\u001f\u007f]/u.test(text))
+    return {state:"unsupported_text"};
+  let begin = -1;
+  const end = lines.findIndex((line, index) => index > 2 && /^[^ ]/u.test(line));
+  const importerEnd = end < 0 ? lines.length : end;
+  for (let i=3;i<importerEnd;i++) {
+    if (!/^  externalObjects:/u.test(lines[i])) continue;
+    if (begin !== -1) return {state:"unsupported_text"};
+    begin = i;
+  }
+  const ids = new Set(), refs = [];
+  if (begin === -1 || lines[begin] === "  externalObjects: {}") return {state:"scanned",ids,refs};
+  if (lines[begin] !== "  externalObjects:") return {state:"unsupported_text"};
+  let row = null, partial = false;
+  for (let i=begin+1;i<importerEnd;i++) {
+    const line = lines[i];
+    if (/^  [A-Za-z]/u.test(line) || line === "") break;
+    if (line === "  - first:") {
+      if (row) partial = true;
+      row = {material:false,named:false,seenType:false,invalid:false};
+    } else if (row && line.startsWith("      type: ")) {
+      if (row.seenType) row.invalid = true;
+      row.seenType = true;
+      row.material = line === "      type: UnityEngine:Material";
+    } else if (row && /^      name: [^|>].*$/u.test(line)) {
+      if (row.named) row.invalid = true;
+      row.named = true;
+    } else if (row && line.startsWith("    second: ")) {
+      const m = modelMaterialPointer.exec(line);
+      if (row.invalid || !row.seenType || !row.named) partial = true;
+      else if (row.material) {
+        if (line !== "    second: {fileID: 0}") {
+          if (!m || !validId(m[1])) partial = true;
+          else refs.push({objectId:null,line:i+1,kind:"modelMaterialRemap",fileId:m[1],guid:m[2].toLowerCase(),type:m[3]});
+        }
+      }
+      row = null;
+      if (refs.length > remaining) return {state:"index_budget"};
+    } else if (row && !/^      assembly: [^|>].*$/u.test(line)) row.invalid = true;
+  }
+  return {state:partial||row?"partial":"scanned",ids,refs};
+}
+
+async function scan(file, store, signal, remaining) {
+  if (!file.chunks.length) return { state: "outside_format" };
+  const modelMeta = isModelMeta(file.path);
+  if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
+  throwIfDownloadCancelled(signal);
+  const first = await store.read(file.chunks[0].hash,file.chunks[0].size);
+  const start = first.subarray(0,128).toString("utf8").replace(/^\uFEFF/u,"");
+  if (!modelMeta && !start.startsWith(prefix)) return {state:"outside_format"};
+  if (file.size > maxBytes) return {state:"file_budget"};
+  const buffer = Buffer.alloc(file.size);
+  const hash = createHash("sha256");
+  let offset = 0;
+  for (const [i,chunk] of file.chunks.entries()) {
+    throwIfDownloadCancelled(signal);
+    const bytes = i === 0 ? first : await store.read(chunk.hash,chunk.size);
+    bytes.copy(buffer,offset);
+    offset += bytes.length;
+    hash.update(bytes);
+  }
+  if (offset !== file.size || hash.digest("hex") !== file.fileHash)
+    fail("file_verification_failed","Reference review input did not match its manifest.");
+  let text;
+  try { text = new TextDecoder("utf-8",{fatal:true}).decode(buffer); }
+  catch { return {state:"unsupported_text"}; }
+  const normalized = text.replaceAll("\r\n","\n");
+  if (modelMeta) return scanModelMaterialRemaps(normalized,remaining);
+  if (!normalized.startsWith(prefix+"\n"+tag+"\n") ||
+      /[\u0000-\u0009\u000b-\u001f\u007f]/u.test(normalized))
+    return {state:"unsupported_text"};
+  const ids = new Set(), refs = [];
+  let objectId = null, partial = false;
+  // EditorBuildSettings uses GUID-only Scene rows, not fileID pointers.
+  // Scope this to the canonical class, root and list in the exact settings file.
+  const buildSettings = file.path === "ProjectSettings/EditorBuildSettings.asset";
+  let buildState = null, enabled = false;
+  // Avoid interpreting quoted or block scalar contents as references. The
+  // scanner deliberately declines a file with an ambiguous multiline value.
+  let startOffset = prefix.length+tag.length+2;
+  for (let i=2;startOffset<normalized.length;i++) {
+    const newline = normalized.indexOf("\n",startOffset);
+    const end = newline<0 ? normalized.length : newline;
+    if (end-startOffset > 256*1024) return {state:"file_budget"};
+    const line = normalized.slice(startOffset,end);
+    startOffset = end+1;
+    if (/:\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line) ||
+        /^\s*-\s*[|>][0-9+-]*(?:\s*#.*)?$/u.test(line))
+      return {state:"unsupported_text"};
+    const quote = /(?:^ *- |: )(["'].*)$/u.exec(line);
+    if (quote && !(/^"(?:[^"\\]|\\.)*"$/u.test(quote[1]) || /^'(?:[^']|'')*'$/u.test(quote[1])))
+      return {state:"unsupported_text"};
+    if (buildSettings) {
+      if (buildState === "path" || buildState === "guid") {
+        if (buildState === "path" && line.startsWith("    path: ")) buildState = "guid";
+        else {
+          const guid = buildState === "guid" && /^    guid: ([0-9a-fA-F]{32})$/u.exec(line);
+          if (!guid) partial = true;
+          else if (enabled) refs.push({objectId,line:i+1,kind:"enabledBuildScene",guid:guid[1].toLowerCase()});
+          buildState = "rows";
+        }
+      }
+      if (line.startsWith("---")) buildState = /^--- !u!1045 &[1-9][0-9]*$/u.test(line) ? "root" : null;
+      else if (buildState === "root") buildState = line === "EditorBuildSettings:" ? "fields" : null;
+      else if (buildState === "fields" && line === "  m_Scenes:") buildState = "rows";
+      else if (buildState === "rows" && /^  - enabled: [01]$/u.test(line)) {
+        enabled = line.endsWith("1");
+        buildState = "path";
+      } else if (buildState === "rows" && /^  [a-zA-Z_]/u.test(line)) buildState = "fields";
+    }
+    if (line.startsWith("---")) {
+      const m = header.exec(line);
+      if (!m || !validId(m[1]) || ids.has(m[1])) return {state:"unsupported_text"};
+      objectId = m[1];
+      ids.add(objectId);
+    } else if (/\bfileID\s*:/u.test(line)) {
+      const m = pointer.exec(line);
+      if (!m || !objectId || !validId(m[1])) { partial = true; continue; }
+      if (m[1] !== "0") refs.push({objectId,line:i+1,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null});
+    }
+    if (ids.size+refs.length > remaining) return {state:"index_budget"};
+  }
+  if (buildState === "path" || buildState === "guid") partial = true;
+  if (!ids.size) return {state:"unsupported_text"};
+  return {state:partial?"partial":"scanned",ids,refs};
+}
+
+export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal}) {
+  const paths = new Set(files.map(file => file.path));
+  const guidPaths = new Map(), historical = new Map();
+  for (const [meta,guid] of candidateIdentities) {
+    if (!guidPaths.has(guid)) guidPaths.set(guid,[]);
+    guidPaths.get(guid).push(meta.slice(0,-5));
+  }
+  for (const snapshot of Object.values(inputSnapshots))
+    for (const [meta,guid] of snapshot.identities) {
+      if (!historical.has(guid)) historical.set(guid,new Set());
+      historical.get(guid).add(meta.slice(0,-5));
+    }
+  const scans = new Map(), coverage = {
+    scanned:0,partial:0,outside_format:0,unsupported_text:0,file_budget:0,index_budget:0,metadata_excluded:0,
+  };
+  const coverageSamples = [];
+  let entries = 0;
+  for (const file of files) {
+    throwIfDownloadCancelled(signal);
+    if (!/^(Assets|Packages|ProjectSettings)\//u.test(file.path)) continue;
+    if (/\.meta$/iu.test(file.path) && !isModelMeta(file.path)) {coverage.metadata_excluded++; continue;}
+    const result = await scan(file,store,signal,maxEntries-entries);
+    coverage[result.state]++;
+    if (result.ids) {
+      entries += result.ids.size+result.refs.length;
+      scans.set(file.path,result);
+    }
+    if (!["scanned","outside_format"].includes(result.state) && coverageSamples.length < sampleLimit)
+      coverageSamples.push({path:file.path,state:result.state});
+  }
+  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, knownGuidNotIndexed:0,
+    unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
+    localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0 };
+  const issueSamples = [], unverifiedSamples = [];
+  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent"]);
+  for (const [source,result] of scans) {
+    throwIfDownloadCancelled(signal);
+    for (const ref of result.refs) {
+      let status, target;
+      if (ref.guid === null) {
+        status = result.ids.has(ref.fileId) ? "localAnchorPresent" : "localAnchorAbsent";
+      } else if (nativeGuids.has(ref.guid) || /^0{32}$/u.test(ref.guid) || ref.type === "0") {
+        status = "builtinOrNonAsset";
+      } else {
+        const targets = guidPaths.get(ref.guid);
+        if (!targets) status = historical.has(ref.guid) ? "knownGuidNotIndexed" : "unknownGuid";
+        else if (targets.length !== 1) status = "duplicateGuid";
+        else {
+          target = targets[0];
+          if (!paths.has(target)) status = "targetPayloadUnverified";
+          else if (ref.kind === "enabledBuildScene") status = target.endsWith(".unity") ? "buildSceneGuidPresent" : "targetPayloadUnverified";
+          else if (!scans.has(target)) status = "targetFileIdUnverified";
+          else if (scans.get(target).ids.has(ref.fileId)) status = "externalAnchorPresent";
+          // Imported artifact IDs (including Prefab main asset IDs) may
+          // not be serialized source anchors. Only type 2 directly reads
+          // the source asset; don't label an imported ID as missing.
+          else status = ref.type === "2" ? "externalAnchorAbsent" : "targetFileIdUnverified";
+        }
+      }
+      counts[status]++;
+      if (!["localAnchorPresent","externalAnchorPresent","buildSceneGuidPresent","builtinOrNonAsset"].includes(status)) {
+        const samples = issueStatuses.has(status) ? issueSamples : unverifiedSamples;
+        if (samples.length < sampleLimit) samples.push({source,...ref,status,...(target?{target}:{}),
+          ...(status==="knownGuidNotIndexed"?{priorPaths:[...historical.get(ref.guid)].slice(0,5)}:{})});
+      }
+    }
+  }
+  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent;
+  const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
+  return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,
+    issueSamples,unverifiedSamples,
+    omittedIssueSamples:potentialIssues-issueSamples.length,
+    omittedUnverifiedSamples:unverified-counts.builtinOrNonAsset-unverifiedSamples.length,
+    coverageSamples,omittedCoverageSamples:coverage.partial+coverage.unsupported_text+coverage.file_budget+coverage.index_budget-coverageSamples.length,
+    requiresUnityReview:true};
+}

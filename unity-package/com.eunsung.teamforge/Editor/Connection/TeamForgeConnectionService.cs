@@ -37,6 +37,10 @@ namespace EunSung.TeamForge
         private static long _maxInboundMessageBytes;
         private static long _maxAssembledMessageBytes;
         private static TeamForgeMessagePartAssembler _messageParts;
+        private static int _maxRealtimeBatchItems;
+        private static int _realtimeBatchDepth;
+        private static int _realtimeBatchEpoch;
+        private static readonly List<string> PendingRealtimeBatch = new List<string>();
         private static string _lastHierarchySizeWarning = string.Empty;
         private static int _connectionEpoch;
         private static int _reconnectAttempt;
@@ -48,6 +52,7 @@ namespace EunSung.TeamForge
         private static int _queuedMainThreadActions;
         private static int _mainThreadQueueOverflowed;
         private static bool _resumeAfterAssemblyReloadPending;
+        internal static bool WaitingForEditMode { get; private set; }
         // In-memory Host-only route. Never assign this to Settings.ServerAddress:
         // that persisted/advertised URL belongs to signed Guest Invites.
         private static string _ownedHostControlAddress = string.Empty;
@@ -145,6 +150,8 @@ namespace EunSung.TeamForge
         internal static TeamForgeProfile ResolvedProfile => TeamForgeProfile.ResolveLegacy(Settings);
         public static TeamForgeConnectionState State { get; private set; } = TeamForgeConnectionState.Disconnected;
         public static bool ConnectionDesired => _connectionDesired;
+        internal static bool OwnedHostConnectionDesired => _connectionDesired &&
+            !string.IsNullOrEmpty(_ownedHostControlAddress);
         public static string CurrentEndpoint { get; private set; } = string.Empty;
         public static string ConnectionId { get; private set; } = string.Empty;
         public static string ServerVersion { get; private set; } = string.Empty;
@@ -155,14 +162,21 @@ namespace EunSung.TeamForge
         public static bool ComponentPropertySyncAvailable { get; private set; }
         public static bool ComponentStructureSyncAvailable { get; private set; }
         public static bool PrimitiveTemplateSyncAvailable { get; private set; }
+        internal static bool ExtendedColliderAvailable { get; private set; }
         public static bool DurableSessionRecoveryAvailable { get; private set; }
         public static bool HierarchyRenameRecoveryAvailable { get; private set; }
         public static bool HierarchyReparentRecoveryAvailable { get; private set; }
         public static bool HierarchySiblingRecoveryAvailable { get; private set; }
         public static bool HierarchyActiveStateAvailable { get; private set; }
         public static bool HierarchyObjectSettingsAvailable { get; private set; }
+        // A UI object's layout travels beside its Transform (#1143).
+        public static bool RectTransformLayoutAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
+        // Many objects' lock and Transform messages share frames (#1143).
+        public static bool RealtimeBatchAvailable { get; private set; }
+        // The server's lock limit for this connection; 0 when not advertised.
+        internal static int MaxLocksPerConnection { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -255,7 +269,9 @@ namespace EunSung.TeamForge
             _ownedHostRealtimePath = string.Empty;
         }
 
-        public static void Connect()
+        public static void Connect() => StartConnection(retainedHost: false);
+
+        private static void StartConnection(bool retainedHost)
         {
             if (_editorIsShuttingDown ||
                 State == TeamForgeConnectionState.Connecting ||
@@ -267,7 +283,7 @@ namespace EunSung.TeamForge
             }
 
             Settings.SaveSettings();
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             TeamForgeDiagnostics.Configure(Settings.LogLevel);
 
             if (!TryValidateSettings(out _, out var error))
@@ -280,10 +296,20 @@ namespace EunSung.TeamForge
             }
 
             _connectionDesired = true;
-            _reconnectAttempt = 0;
+            // A retained Host is already running. This is its automatic Editor
+            // rejoin, including when Play starts while the socket is opening.
+            _reconnectAttempt = retainedHost ? 1 : 0;
             LastError = string.Empty;
             LastRoundTripMilliseconds = null;
-            BeginConnect(false);
+            if (retainedHost && PrimitiveOfferRequiresEditMode())
+            {
+                // Reuse the ordinary retry gate; keep the verified local route
+                // and record the intent if another domain reload intervenes.
+                _nextReconnectUtc = DateTime.MinValue;
+                SetState(TeamForgeConnectionState.Reconnecting);
+                return;
+            }
+            BeginConnect(retainedHost);
         }
 
         public static void Disconnect()
@@ -311,7 +337,7 @@ namespace EunSung.TeamForge
                     "Disconnect retired the transient Guest access code issued for this session.");
             }
             Settings.ResumeAfterAssemblyReload = false;
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             Settings.SaveSettings();
             PendingPings.Clear();
             _helloRequestId = string.Empty;
@@ -456,7 +482,14 @@ namespace EunSung.TeamForge
             ResolveComponentOffers(out _componentPropertyOffered, out _componentStructureOffered,
                 out _primitiveTemplateOffered);
             if (_primitiveTemplateOffered && !TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out var primitiveError))
-            { HandleConnectionLoss(epoch, transport, primitiveError, false); return; }
+            {
+                // An automatic socket can finish opening after Play starts.
+                // Keep its normal retry policy, but never downgrade Hello or
+                // turn an explicit Connect into a deferred request.
+                var retryAfterPlay = _reconnectAttempt > 0 && EditorApplication.isPlayingOrWillChangePlaymode;
+                HandleConnectionLoss(epoch, transport, primitiveError, retryAfterPlay);
+                return;
+            }
             HelloMessage hello = _primitiveTemplateOffered
                 ? new PrimitiveTemplateHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered }
                 : _componentPropertyOffered
@@ -675,6 +708,7 @@ namespace EunSung.TeamForge
                  (!acknowledgement.durableSessionRecoveryEnabled || !acknowledgement.hierarchySyncEnabled || !acknowledgement.projectTransferEnabled)) ||
                 (acknowledgement.hierarchyActiveStateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.hierarchyObjectSettingsEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                (acknowledgement.rectTransformLayoutEnabled && !acknowledgement.transformSyncEnabled) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
                 (acknowledgement.hierarchySyncEnabled &&
                  (!acknowledgement.presenceEnabled || !acknowledgement.transformSyncEnabled)) ||
@@ -684,6 +718,8 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrEmpty(acknowledgement.componentPropertySceneId) &&
                  (!acknowledgement.componentPropertySyncEnabled ||
                   !TeamForgeWp6ComponentIdentity.IsSceneGuid(acknowledgement.componentPropertySceneId))) ||
+                (acknowledgement.extendedColliderEnabled &&
+                 (!_componentPropertyOffered || !acknowledgement.componentPropertySyncEnabled)) ||
                 (acknowledgement.primitiveTemplateSyncEnabled &&
                  (!_primitiveTemplateOffered || !acknowledgement.componentStructureSyncEnabled || !acknowledgement.componentPropertySyncEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.componentStructureSyncEnabled &&
@@ -697,7 +733,10 @@ namespace EunSung.TeamForge
                 (acknowledgement.messagePartsEnabled &&
                  (!acknowledgement.hierarchySyncEnabled || acknowledgement.maxAssembledMessageBytes < 16 * 1024 ||
                   acknowledgement.maxAssembledMessageBytes > TeamForgeMessageParts.MaximumAssembledBytes)) ||
-                (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0))
+                (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0) ||
+                (acknowledgement.realtimeBatchEnabled && !acknowledgement.transformSyncEnabled) ||
+                !TeamForgeRealtimeBatch.IsValidAdvertisement(acknowledgement.realtimeBatchEnabled,
+                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -722,9 +761,14 @@ namespace EunSung.TeamForge
             _maxInboundMessageBytes = acknowledgement.maxInboundMessageBytes;
             _maxAssembledMessageBytes = MessagePartsAvailable ? acknowledgement.maxAssembledMessageBytes : 0;
             _messageParts = MessagePartsAvailable ? new TeamForgeMessagePartAssembler(_maxAssembledMessageBytes) : null;
+            RealtimeBatchAvailable = acknowledgement.transformSyncEnabled && acknowledgement.realtimeBatchEnabled;
+            RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
+            _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
+            MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
+            ExtendedColliderAvailable = ComponentPropertySyncAvailable && acknowledgement.extendedColliderEnabled;
             RequiredComponentStructureSceneId = acknowledgement.componentStructureSceneId ?? string.Empty;
             // Pin the requirement before Connected observers can auto-acquire a lock.
             RequiredComponentSceneId = acknowledgement.componentPropertySceneId ?? string.Empty;
@@ -982,6 +1026,7 @@ namespace EunSung.TeamForge
         {
             var transport = _transport;
             if (transport == null || epoch != _connectionEpoch) return false;
+            FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
             MessagesSent += 1;
             _ = ObserveSendAsync(transport, epoch, json, operation);
@@ -1007,6 +1052,11 @@ namespace EunSung.TeamForge
             HierarchyActiveStateAvailable = false;
             HierarchyObjectSettingsAvailable = false;
             MessagePartsAvailable = false;
+            RealtimeBatchAvailable = false;
+            RectTransformLayoutAvailable = false;
+            MaxLocksPerConnection = 0;
+            _maxRealtimeBatchItems = 0;
+            PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;
             _maxAssembledMessageBytes = 0;
             _messageParts = null;
@@ -1016,6 +1066,7 @@ namespace EunSung.TeamForge
             ComponentPropertySyncAvailable = false;
             ComponentStructureSyncAvailable = false;
             PrimitiveTemplateSyncAvailable = false;
+            ExtendedColliderAvailable = false;
             _primitiveTemplateOffered = false;
             RequiredComponentStructureSceneId = string.Empty;
             _componentStructureOffered = false;
@@ -1415,7 +1466,61 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (_realtimeBatchDepth > 0 && RealtimeBatchAvailable &&
+                message is ProtocolEnvelope envelope && TeamForgeRealtimeBatch.IsBatchable(envelope.type))
+            {
+                if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
+                if (PendingRealtimeBatch.Count == 0) _realtimeBatchEpoch = _connectionEpoch;
+                PendingRealtimeBatch.Add(json);
+                return true;
+            }
             return TrySendPreparedMessage(message, _connectionEpoch, operation);
+        }
+
+        // Lock and Transform messages sent inside this scope, one Editor tick of
+        // the Transform service, wait and leave together in `realtime_batch`
+        // frames when the outermost scope ends (#1143). Any other message sends
+        // what waits first, so the order on the wire is the order of the calls.
+        internal static IDisposable BatchRealtime()
+        {
+            _realtimeBatchDepth += 1;
+            return new RealtimeBatchScope();
+        }
+
+        private sealed class RealtimeBatchScope : IDisposable
+        {
+            private bool _disposed;
+
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _realtimeBatchDepth = Math.Max(0, _realtimeBatchDepth - 1);
+                if (_realtimeBatchDepth == 0) FlushRealtimeBatch();
+            }
+        }
+
+        private static void FlushRealtimeBatch()
+        {
+            if (PendingRealtimeBatch.Count == 0) return;
+            var transport = _transport;
+            var epoch = _realtimeBatchEpoch;
+            // Messages prepared for a connection that has since ended are
+            // dropped; the Transform service re-sends from its own state.
+            if (transport == null || epoch != _connectionEpoch || !RealtimeBatchAvailable)
+            {
+                PendingRealtimeBatch.Clear();
+                return;
+            }
+            var frameLimit = _maxInboundMessageBytes > 0 ? _maxInboundMessageBytes : 1024 * 1024;
+            var frames = TeamForgeRealtimeBatch.Frames(PendingRealtimeBatch, _maxRealtimeBatchItems, frameLimit);
+            PendingRealtimeBatch.Clear();
+            foreach (var frame in frames)
+            {
+                MessagesSent += 1;
+                _ = ObserveSendAsync(transport, epoch, frame, "Transform batch");
+            }
+            RaiseChanged();
         }
 
         internal static bool SendHierarchy(object message, string operation)
@@ -1433,6 +1538,7 @@ namespace EunSung.TeamForge
 
         internal static bool SendHierarchyJson(string json, string operation)
         {
+            FlushRealtimeBatch();
             if (State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null ||
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
@@ -1538,6 +1644,7 @@ namespace EunSung.TeamForge
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
                 !envelope.type.StartsWith("component_", StringComparison.Ordinal) ||
                 (envelope.type == "component_structure_set" && !ComponentStructureSyncAvailable)) return false;
+            FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
             MessagesSent += 1;
             _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
@@ -1560,7 +1667,7 @@ namespace EunSung.TeamForge
 
         internal static void CancelAutomaticResumeForConfigurationChange()
         {
-            _resumeAfterAssemblyReloadPending = false;
+            ClearPendingReloadResume();
             _connectionDesired = false;
             ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;
@@ -1775,18 +1882,34 @@ namespace EunSung.TeamForge
 
             if (_connectionDesired && State == TeamForgeConnectionState.Reconnecting && DateTime.UtcNow >= _nextReconnectUtc)
             {
-                BeginConnect(true);
+                if (!PrimitiveOfferRequiresEditMode()) BeginConnect(true);
             }
+        }
+
+        internal static bool PrimitiveOfferRequiresEditMode()
+        {
+            if (!EditorApplication.isPlayingOrWillChangePlaymode) return false;
+            ResolveComponentOffers(out _, out _, out var primitive);
+            return primitive;
         }
 
         private static void BeforeAssemblyReload()
         {
-            Settings.ResumeAfterAssemblyReload =
+            // The Editor domain is ending, but an owned Host runtime does not have
+            // to end with it. Ask the Host flow to detach the bridge and record the
+            // exact runtime it will reattach; the connection intent below stays
+            // separate because the Host flow resumes its own Editor connection.
+            TeamForgeHostFlow.PrepareOwnedHostAcrossAssemblyReload();
+            // A compile or Play exit may reload again before the first delayCall.
+            // Preserve the consumed hand-off only while its request is still pending;
+            // an ordinary disconnect or configuration change cancels it.
+            var requested = State == TeamForgeConnectionState.Disconnected
+                ? _resumeAfterAssemblyReloadPending
+                : _connectionDesired && State != TeamForgeConnectionState.Faulted;
+            Settings.ResumeAfterAssemblyReload = !_editorIsShuttingDown &&
                 TeamForgeConnectionSettings.CanResumeAfterAssemblyReload(
-                    _connectionDesired, ResolvedProfile.Connection.AutoReconnect) &&
-                string.IsNullOrEmpty(_ownedHostControlAddress) &&
-                State != TeamForgeConnectionState.Disconnected &&
-                State != TeamForgeConnectionState.Faulted;
+                    requested, ResolvedProfile.Connection.AutoReconnect) &&
+                string.IsNullOrEmpty(_ownedHostControlAddress);
             Settings.SaveSettings();
             ClearOwnedHostControlAddress();
 
@@ -1803,14 +1926,73 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            _resumeAfterAssemblyReloadPending = false;
+            if (State != TeamForgeConnectionState.Disconnected ||
+                !string.IsNullOrEmpty(_ownedHostControlAddress) ||
+                !TeamForgeConnectionSettings.CanResumeAfterAssemblyReload(
+                    _resumeAfterAssemblyReloadPending, ResolvedProfile.Connection.AutoReconnect))
+            {
+                ClearPendingReloadResume();
+                return;
+            }
+
+            // Primitive collaboration is Edit-only. Opening a socket now faults
+            // before Hello, while dropping the offer could join with wrong capabilities.
+            if (PrimitiveOfferRequiresEditMode())
+            {
+                if (!WaitingForEditMode)
+                {
+                    WaitingForEditMode = true;
+                    EditorApplication.playModeStateChanged += ResumeOnEnteredEditMode;
+                }
+                return;
+            }
+
+            ClearPendingReloadResume();
             TeamForgeDiagnostics.Info("Restoring the requested connection after Assembly Reload.");
             Connect();
+        }
+
+        private static void ResumeOnEnteredEditMode(PlayModeStateChange state)
+        {
+            if (state != PlayModeStateChange.EnteredEditMode) return;
+            // Keep the latch until the delayed callback actually consumes it:
+            // compilation may replace this domain before the next Editor update.
+            EditorApplication.delayCall -= ResumeAfterAssemblyReload;
+            EditorApplication.delayCall += ResumeAfterAssemblyReload;
+        }
+
+        private static void ClearPendingReloadResume()
+        {
+            _resumeAfterAssemblyReloadPending = false;
+            WaitingForEditMode = false;
+            EditorApplication.delayCall -= ResumeAfterAssemblyReload;
+            EditorApplication.playModeStateChanged -= ResumeOnEnteredEditMode;
+        }
+
+        // Called only after a retained owned Host runtime proved its recorded
+        // control identity and its local route was registered again.
+        internal static void ResumeAfterRetainedHostReattach()
+        {
+            if (_editorIsShuttingDown || _connectionDesired || !Settings.AutoReconnect ||
+                string.IsNullOrEmpty(_ownedHostControlAddress)) return;
+            Settings.ResumeAfterAssemblyReload = false;
+            StartConnection(retainedHost: true);
+        }
+
+        // A retained runtime that could not be reattached must not make this
+        // Editor connect to a stale address or a different listener.
+        internal static void CancelResumeAfterRetainedHostReattach()
+        {
+            ClearPendingReloadResume();
+            if (!Settings.ResumeAfterAssemblyReload) return;
+            Settings.ResumeAfterAssemblyReload = false;
+            Settings.SaveSettings();
         }
 
         private static void OnEditorQuitting()
         {
             _editorIsShuttingDown = true;
+            ClearPendingReloadResume();
             _connectionDesired = false;
             ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;

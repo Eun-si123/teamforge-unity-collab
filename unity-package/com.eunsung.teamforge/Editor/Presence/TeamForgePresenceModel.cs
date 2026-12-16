@@ -109,8 +109,17 @@ namespace EunSung.TeamForge
 
     public sealed class TeamForgePresenceRegistry
     {
-        private readonly Dictionary<string, PresenceRecord> _members =
-            new Dictionary<string, PresenceRecord>(StringComparer.Ordinal);
+        private readonly Dictionary<string, (PresenceRecord Member, double ObservedAt)> _members =
+            new Dictionary<string, (PresenceRecord Member, double ObservedAt)>(StringComparer.Ordinal);
+
+        private readonly Func<double> _now;
+
+        public TeamForgePresenceRegistry() : this(() => UnityEditor.EditorApplication.timeSinceStartup) { }
+
+        internal TeamForgePresenceRegistry(Func<double> now)
+        {
+            _now = now ?? throw new ArgumentNullException(nameof(now));
+        }
 
         public event Action Changed;
 
@@ -119,7 +128,7 @@ namespace EunSung.TeamForge
 
         public bool ReplaceAll(IEnumerable<PresenceRecord> members, out string error)
         {
-            var replacement = new Dictionary<string, PresenceRecord>(StringComparer.Ordinal);
+            var replacement = new Dictionary<string, (PresenceRecord Member, double ObservedAt)>(StringComparer.Ordinal);
             if (members != null)
             {
                 foreach (var member in members)
@@ -134,7 +143,7 @@ namespace EunSung.TeamForge
                         error = $"Presence snapshot contains duplicate user ID '{member.userId}'.";
                         return false;
                     }
-                    replacement.Add(member.userId, member);
+                    replacement.Add(member.userId, Observe(member));
                 }
             }
 
@@ -156,7 +165,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            _members[member.userId] = member;
+            _members[member.userId] = Observe(member);
             Version += 1;
             Changed?.Invoke();
             return true;
@@ -176,12 +185,32 @@ namespace EunSung.TeamForge
 
         public bool TryGet(string userId, out PresenceRecord member)
         {
-            return _members.TryGetValue(userId ?? string.Empty, out member);
+            var found = _members.TryGetValue(userId ?? string.Empty, out var entry);
+            member = entry.Member;
+            return found;
+        }
+
+        // Local arrival time belongs to the current record, not to the moment
+        // someone clicks Follow. Reusing a cached reference is not a new frame.
+        private (PresenceRecord Member, double ObservedAt) Observe(PresenceRecord member)
+        {
+            if (TryGetObservedAt(member, out var existing)) return (member, existing);
+            return (member, _now());
+        }
+
+        internal bool TryGetObservedAt(PresenceRecord member, out double observedAt)
+        {
+            observedAt = default;
+            if (member == null || !_members.TryGetValue(member.userId ?? string.Empty, out var entry) ||
+                !ReferenceEquals(entry.Member, member)) return false;
+            observedAt = entry.ObservedAt;
+            return true;
         }
 
         public List<PresenceRecord> Snapshot()
         {
-            var snapshot = new List<PresenceRecord>(_members.Values);
+            var snapshot = new List<PresenceRecord>(_members.Count);
+            foreach (var entry in _members.Values) snapshot.Add(entry.Member);
             snapshot.Sort((left, right) =>
             {
                 var byName = string.Compare(left.displayName, right.displayName, StringComparison.OrdinalIgnoreCase);

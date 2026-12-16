@@ -237,12 +237,15 @@ namespace EunSung.TeamForge
                 !TryResolveOwner(row.sceneId, row.objectId, out var owner, out error) || !Matches(component, owner, row.typeName))
             { error = "Only an accepted exact Collider target in the active Scene/epoch may be bound."; return false; }
             EnsureProcessNonce();
+            // One synchronous bind, one incoming Collider. Resolve its slow
+            // saved ID only when needed; an empty unsaved alias also counts.
+            string native = null;
             foreach (var entry in Bindings.Values)
             {
                 if (entry.removed || entry.row.componentId == row.componentId) continue;
                 if (entry.processNonce == processNonce && entry.entityId == component.GetEntityId())
                 { error = "A native Collider is already bound to another canonical Component identity."; return false; }
-                var native = SavedAlias(component, row.sceneId);
+                native ??= SavedAlias(component, row.sceneId);
                 if (!string.IsNullOrEmpty(native) && native == entry.savedAlias)
                 { error = "A saved Collider alias is already bound to another canonical Component identity."; return false; }
             }
@@ -264,7 +267,7 @@ namespace EunSung.TeamForge
             { error = "The bounded active Collider binding capacity is full."; return false; }
             if (existing == null && Bindings.Count >= MaximumKnownIdentities)
             { error = "The bounded Collider identity/tombstone capacity is full."; return false; }
-            Bindings[row.componentId] = new Binding { row = row.Copy(), savedAlias = SavedAlias(component, row.sceneId),
+            Bindings[row.componentId] = new Binding { row = row.Copy(), savedAlias = native ?? SavedAlias(component, row.sceneId),
                 entityId = component.GetEntityId(), processNonce = processNonce, hadNative = true };
             return true;
         }
@@ -439,8 +442,7 @@ namespace EunSung.TeamForge
         }
         private static bool Matches(Component component, GameObject owner, string typeName) => component != null &&
             component.gameObject == owner && !PrefabUtility.IsPartOfAnyPrefab(component) &&
-            (typeName == "UnityEngine.BoxCollider" ? component.GetType() == typeof(BoxCollider) :
-             typeName == "UnityEngine.SphereCollider" && component.GetType() == typeof(SphereCollider));
+            TeamForgeColliderContract.IsExact(component, typeName);
         private static bool SameTarget(TeamForgeColliderComponentCatalogRow a, TeamForgeColliderComponentCatalogRow b) =>
             a.sceneId == b.sceneId && a.objectId == b.objectId && a.componentId == b.componentId && a.typeName == b.typeName;
         private static bool CanonicalText(string value, int limit)

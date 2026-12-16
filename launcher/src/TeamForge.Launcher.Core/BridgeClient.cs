@@ -113,12 +113,18 @@ public sealed class BridgeClient : IAsyncDisposable
     public async Task<JsonElement> SendRequestAsync(
         string type,
         IReadOnlyDictionary<string, object?>? values = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool finishStartedFrameOnCancellation = false)
     {
         ThrowIfUnavailable();
         if (string.IsNullOrWhiteSpace(type))
         {
             throw new ArgumentException("A bridge request type is required.", nameof(type));
+        }
+
+        if (finishStartedFrameOnCancellation && type != "inspect")
+        {
+            throw new ArgumentException("Only read-only Guest inspection can finish a cancelled frame.", nameof(type));
         }
 
         var id = Guid.NewGuid().ToString("N");
@@ -179,10 +185,20 @@ public sealed class BridgeClient : IAsyncDisposable
             {
                 ThrowIfUnavailable();
                 writeLifetime.Token.ThrowIfCancellationRequested();
+                // Read-only inspection can abandon its reply while this frame
+                // finishes. Do not let that caller's Cancel cut the shared
+                // transport mid-frame; real transport/shutdown failure still can.
+                using var inspectionFrameLifetime = finishStartedFrameOnCancellation
+                    ? CancellationTokenSource.CreateLinkedTokenSource(_requestLifetime.Token)
+                    : null;
+                // An unresponsive child must not hold later receive requests
+                // indefinitely. A timed-out frame uses the same fail-closed path.
+                inspectionFrameLifetime?.CancelAfter(TimeSpan.FromSeconds(10));
+                var frameToken = inspectionFrameLifetime?.Token ?? writeLifetime.Token;
                 try
                 {
-                    await _process.StandardInput.WriteLineAsync(line.AsMemory(), writeLifetime.Token).ConfigureAwait(false);
-                    await _process.StandardInput.FlushAsync(writeLifetime.Token).ConfigureAwait(false);
+                    await _process.StandardInput.WriteLineAsync(line.AsMemory(), frameToken).ConfigureAwait(false);
+                    await _process.StandardInput.FlushAsync(frameToken).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {

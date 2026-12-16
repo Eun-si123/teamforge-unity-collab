@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -17,7 +19,7 @@ import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 const cliPath = fileURLToPath(new URL("../src/host-checkpoint-preview-cli.mjs", import.meta.url));
 const runProcess = promisify(execFile);
 
-async function fixture(t) {
+async function fixture(t, extraAssets = {}) {
   const root = await temporaryRoot("teamforge-host-preview-");
   t.after(() => cleanup(root));
   const source = path.join(root, "Source");
@@ -25,7 +27,7 @@ async function fixture(t) {
   const projectUuid = randomUUID();
   const projectId = "fixture-host-preview";
   await createUnityProject(source, {
-    assetFiles: { "Assets/Change.txt": "before", "Assets/Remove.txt": "old", "Assets/Stable.txt": "keep" },
+    assetFiles: { "Assets/Change.txt": "before", "Assets/Remove.txt": "old", "Assets/Stable.txt": "keep", ...extraAssets },
   });
   const engine = new ProjectPeerEngine({ managedRoot });
   const initial = await engine.preparePublication({ projectRoot: source, projectId, projectUuid, baselineRevision: 1 });
@@ -121,6 +123,132 @@ test("Host previews saved changes and exact no-op without credentials, listeners
   assert.deepEqual(await treeSnapshot(d.root), saved);
 });
 
+test("Host preview identifies missing, malformed and BOM-prefixed package JSON without modifying it", async t => {
+  const d = await fixture(t);
+  for (const [file, invalid, missing] of [
+    ["manifest.json", "invalid_packages_manifest", "required_packages_manifest_missing"],
+    ["packages-lock.json", "invalid_packages_lock", "required_packages_lock_missing"],
+  ]) {
+    const target = path.join(d.source, "Packages", file);
+    const original = await readFile(target);
+    for (const [bytes, code, bom] of [
+      [null, missing, false],
+      ['{"PRIVATE_LOCAL_FIXTURE":', invalid, false],
+      ["\uFEFF[]", invalid, false],
+      ["\uFEFF" + original, invalid, true],
+    ]) {
+      if (bytes === null) await unlink(target);
+      else await writeFile(target, bytes);
+      const before = await treeSnapshot(d.root);
+      const result = await runCli(cliOptions(d.input));
+      assert.equal(result.state, "needs_action");
+      assert.equal(result.failure.rawCode, code);
+      assert.ok(result.failure.message.includes("Packages/" + file));
+      assert.equal(result.failure.message.includes("UTF-8 without BOM"), bom);
+      assert.equal(result.failure.reason, bom ? "utf8_bom" : undefined);
+      assert.equal(result.review, undefined);
+      assert.deepEqual(await treeSnapshot(d.root), before);
+    }
+    await writeFile(target, original);
+    const retry = await runCli(cliOptions(d.input));
+    assert.equal(retry.state, "preview_ready");
+    assert.deepEqual(retry.baseline, d.baseline);
+    assert.equal(retry.review.reuseExistingBaseline, true);
+  }
+});
+
+test("Host preview explains a Windows path collision without echoing names and recovers after a rename", async t => {
+  const d = await fixture(t);
+  const assets = path.join(d.source, "Assets");
+  const upper = path.join(assets, "PrivateProject");
+  const lower = path.join(assets, "privateproject");
+  await mkdir(upper);
+  try {
+    await mkdir(lower);
+  } catch (error) {
+    if (error.code === "EEXIST") return t.skip("This volume folds directory casing.");
+    throw error;
+  }
+  await writeFile(path.join(upper, "One.txt"), "one");
+  await writeFile(path.join(lower, "Two.txt"), "two");
+
+  const before = await treeSnapshot(d.root);
+  const result = await runCli(cliOptions(d.input));
+  assert.equal(result.state, "needs_action");
+  assert.equal(result.failure.rawCode, "case_collision");
+  assert.match(result.failure.message, /Windows/);
+  assert.match(result.failure.message, /rename/i);
+  assert.doesNotMatch(JSON.stringify(result), /PrivateProject/i);
+  assert.ok(!JSON.stringify(result).includes(d.root));
+  assert.equal(result.review, undefined);
+  assert.deepEqual(await treeSnapshot(d.root), before);
+
+  await rename(lower, path.join(assets, "Other"));
+  const retry = await runCli(cliOptions(d.input));
+  assert.equal(retry.state, "preview_ready");
+  assert.deepEqual(retry.baseline, d.baseline);
+  assert.deepEqual(retry.review.addedPreview, ["Assets/Other/Two.txt", "Assets/PrivateProject/One.txt"]);
+});
+
+test("Host checkpoint preview refuses a saved file list that cannot be published", { timeout: 30_000 }, async t => {
+  const d = await fixture(t);
+  const managedBefore = await treeSnapshot(d.managedRoot);
+  const sourceDescriptorBefore = await readFile(d.sourcePath);
+  // Keep the lower-bound estimate below the 2 MiB cap; only the real saved
+  // Manifest shape (including nested indentation) exceeds it.
+  const fileCount = 5_900;
+  const assets = path.join(d.source, "Assets");
+  for (let offset = 0; offset < fileCount; offset += 64) {
+    await Promise.all(Array.from({ length: Math.min(64, fileCount - offset) }, (_, index) =>
+      writeFile(path.join(assets, "Open_" + String(offset + index).padStart(4, "0") + "x".repeat(137) + ".txt"), "")));
+  }
+  const oldBaseline = await loadLaunchSettings(d.input.launchSettingsPath);
+  assert.equal(oldBaseline.digest, d.input.launchSettingsDigest);
+  const reply = await runCli(cliOptions(d.input));
+  assert.equal(reply.state, "needs_action");
+  assert.equal(reply.failure.rawCode, "metadata_too_large");
+  assert.match(reply.failure.message, /file list/iu);
+  assert(!Object.hasOwn(reply, "review"));
+  assert(!JSON.stringify(reply).includes(assets));
+  await assert.rejects(previewHostCheckpoint(d.input), error =>
+    error.code === "metadata_too_large" && /Manifest needs [0-9]+ UTF-8 bytes/u.test(error.message));
+  assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
+  assert.deepEqual(await readFile(d.sourcePath), sourceDescriptorBefore);
+});
+
+test("Host checkpoint preview skips hashing when the file list cannot fit even its lower bound", async t => {
+  const d = await fixture(t);
+  const target = path.join(d.source, "Assets", "Change.txt");
+  const saved = await treeSnapshot(d.root);
+  const originalLstat = fs.lstat;
+  const originalOpen = fs.open;
+  let opened = 0;
+  try {
+    // Model the size of a large regular asset without reserving disk space.
+    fs.lstat = async (file, ...args) => {
+      const info = await originalLstat(file, ...args);
+      if (file === target && args[0]?.bigint) info.size = 256n * 1024n * 1024n * 1024n;
+      return info;
+    };
+    fs.open = async (file, ...args) => {
+      if (file === target) {
+        opened++;
+        throw new Error("A size-only rejection should not read the asset.");
+      }
+      return originalOpen(file, ...args);
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(previewHostCheckpoint(d.input), error =>
+      error.code === "metadata_too_large" && /Manifest needs at least/u.test(error.message));
+  } finally {
+    fs.lstat = originalLstat;
+    fs.open = originalOpen;
+    syncBuiltinESMExports();
+  }
+  assert.equal(opened, 0);
+  assert.deepEqual(await treeSnapshot(d.root), saved);
+});
+
 test("Host preview rejects wrong pins and requires the approved Host pointer", async t => {
   const d = await fixture(t);
   for (const mismatch of [{ projectUuid: randomUUID() }, { revision: 2 }, { manifestHash: "a".repeat(64) }, { descriptorHash: "b".repeat(64) }]) {
@@ -150,6 +278,21 @@ test("Host rechecks the same bytes and approved pointer once the source scan fin
     }), { code: "host_preview_baseline_changed" });
     await writeFile(file, before);
   }
+});
+
+test("Host refuses a saved Asset change made after the scan but before preview returns", async t => {
+  const d = await fixture(t);
+  const asset = path.join(d.source, "Assets", "Change.txt");
+  const managedBefore = await treeSnapshot(d.managedRoot);
+  await assert.rejects(previewHostCheckpoint(d.input, async options => {
+    const observed = await buildManifest(options);
+    await writeFile(asset, "normal new Unity save after the scan");
+    return observed;
+  }), { code: "source_changed" });
+  const fresh = await previewHostCheckpoint(d.input);
+  assert.equal(fresh.review.reuseExistingBaseline, false);
+  assert.deepEqual(fresh.review.changedPreview, ["Assets/Change.txt"]);
+  assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
 });
 
 test("Host preview refuses a replacement launch file even if a clone has the same signed identity", async t => {
@@ -234,4 +377,66 @@ test("Host checkpoint fills rows after more than twenty earlier 641-byte Unicode
   assert.deepEqual(review.addedPreview, [eligible]);
   assert.equal(review.previewTruncated, true);
   assert.deepEqual(await treeSnapshot(d.root), before);
+});
+
+test("Host preview identifies exact asset and metadata moves, and counts changes outside the displayed paths", async t => {
+  const meta = guid => `fileFormatVersion: 2\nguid: ${guid.repeat(32)}\n`;
+  const d = await fixture(t, {
+    "Assets/Original.prefab": "synthetic prefab bytes",
+    "Assets/Original.prefab.meta": meta("a"),
+    "Assets/Edited.mat": "original material",
+    "Assets/Edited.mat.meta": meta("b"),
+    "Assets/Old.cs": "class Old {}",
+    "Assets/Old.cs.meta": meta("c"),
+    "Assets/Ambiguous.txt": "same",
+    "Assets/Ambiguous.txt.meta": meta("d"),
+    "Assets/Other.txt": "other",
+    "Assets/Other.txt.meta": meta("d"),
+  });
+  const asset = name => path.join(d.source, "Assets", name);
+  const initial = await runCli(cliOptions(d.input));
+  assert.deepEqual(initial.assetReview, { metaFiles: 0, codeFiles: 0, packageFiles: 0,
+    settingsFiles: 0, moveCount: 0, moves: [] });
+
+  for (const [from, to] of [["Original.prefab", "Renamed.prefab"], ["Edited.mat", "New.mat"],
+    ["Ambiguous.txt", "Moved.txt"]]) {
+    await rename(asset(from), asset(to));
+    await rename(asset(from + ".meta"), asset(to + ".meta"));
+  }
+  // Same metadata but changed asset bytes is not an exact move.
+  await writeFile(asset("New.mat"), "different bytes");
+  await unlink(asset("Old.cs"));
+  await unlink(asset("Old.cs.meta"));
+  await writeFile(asset("New.dll"), "synthetic library");
+  await writeFile(path.join(d.source, "Packages", "manifest.json"), JSON.stringify({ dependencies: { "com.unity.test-framework": "1.4.6" } }));
+  await writeFile(path.join(d.source, "ProjectSettings", "TagManager.asset"), "synthetic settings");
+  for (let index = 0; index < 24; index++) await writeFile(asset(`0-other-${index}.txt`), "new");
+  const before = await treeSnapshot(d.root);
+  const result = await runCli(cliOptions(d.input));
+  assert.equal(result.state, "preview_ready");
+  assert.deepEqual(result.assetReview, { metaFiles: 7, codeFiles: 2, packageFiles: 1,
+    settingsFiles: 1, moveCount: 1, moves: [{ from: "Assets/Original.prefab", to: "Assets/Renamed.prefab" }] });
+  assert.equal(result.review.previewTruncated, true);
+  assert.ok(!result.review.addedPreview.includes("Assets/Renamed.prefab"));
+  assert.deepEqual(await treeSnapshot(d.root), before);
+});
+
+test("Host preview keeps total exact move count when the move list is capped", async t => {
+  const assets = {};
+  for (let i = 0; i < 11; i++) {
+    assets[`Assets/Old-${i}.txt`] = "same bytes";
+    assets[`Assets/Old-${i}.txt.meta`] = `fileFormatVersion: 2\nguid: ${String(i + 1).padStart(32, "0")}\n`;
+  }
+  const d = await fixture(t, assets);
+  for (let i = 0; i < 11; i++) {
+    for (const suffix of ["", ".meta"]) await rename(
+      path.join(d.source, "Assets", `Old-${i}.txt${suffix}`),
+      path.join(d.source, "Assets", `New-${i}.txt${suffix}`));
+  }
+  const result = await runCli(cliOptions(d.input));
+  assert.equal(result.assetReview.moveCount, 11);
+  assert.equal(result.assetReview.metaFiles, 22);
+  assert.equal(result.assetReview.moves.length, 8);
+  for (const { from, to } of result.assetReview.moves)
+    assert.equal(to, from.replace("/Old-", "/New-"));
 });

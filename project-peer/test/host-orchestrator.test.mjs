@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs, { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer as createHttpServer } from "node:http";
 import test from "node:test";
@@ -871,19 +873,80 @@ test("WP4 Host rejects a prior cached Scene fingerprint after a reviewed Scene s
   }
 });
 
+test("Host keeps a pinned Project usable across restart and republish beside a damaged sibling (#678)", async () => {
+  const root = await temporaryRoot("teamforge-host-pinned-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const fixture = await hostFixture(root);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    const plan = () => orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    async function start(revision, reuse) {
+      const planned = await plan();
+      assert.equal(planned.state, "awaiting_publish_confirmation", JSON.stringify(planned.failure));
+      assert.equal(planned.review.reuseExistingBaseline, reuse);
+      const ready = await orchestrator.commitHost({
+        planId: planned.planId, reviewFingerprint: planned.reviewFingerprint, confirmation: "PUBLISH",
+        realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
+      });
+      assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+      assert.equal(ready.baseline.revision, revision);
+      const signed = validateInvite(JSON.parse(ready.invite));
+      assert.equal(signed.projectUuid, fixture.projectUuid);
+      assert.deepEqual(validateBootstrapInvite(JSON.parse(ready.bootstrapInvite)).projectInvite, signed);
+      assert.equal((await orchestrator.stop()).state, "idle");
+      return signed.ownerKeyId;
+    }
+    const owner = await start(1, false);
+    const sibling = await engine.ensureProject({ projectId: "another-project" });
+    const record = path.join(engine.metadataRoot(sibling.projectUuid), "project.json");
+    await writeFile(record, "{");
+    assert.equal(await start(1, true), owner);
+    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "saved changes\n");
+    assert.equal(await start(2, false), owner);
+    assert.equal(await readFile(record, "utf8"), "{");
+    // No fallback to ambiguous name-only lookup, a damaged target, or a new registration.
+    await assert.rejects(engine.loadPublication({ projectId: fixture.projectId }), { code: "invalid_project_metadata" });
+    await assert.rejects(engine.loadPublication({ projectId: fixture.projectId, projectUuid: sibling.projectUuid }),
+      { code: "invalid_project_metadata" });
+    await assert.rejects(engine.ensureProject({ projectId: "new", projectUuid: randomUUID() }),
+      { code: "invalid_project_metadata" });
+    await writeFile(record, JSON.stringify({ ...sibling, projectId: fixture.projectId }));
+    const duplicate = await plan();
+    assert.equal(duplicate.failure?.rawCode, "project_uuid_conflict");
+    assert.equal((await engine.publishedBaseline(fixture.projectUuid)).baselineRevision, 2);
+  } finally {
+    await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
 test("WP3 re-arms an empty Coordinator from revision 2, publishes only changed source, and resumes no-op Host without revision 3", async () => {
   const root = await temporaryRoot("teamforge-wp3-registry-rearm-");
   let orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
   try {
     const fixture = await hostFixture(root);
 
-    const firstPlan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
-    const firstReady = await orchestrator.commitHost({
-      planId: firstPlan.planId,
-      reviewFingerprint: firstPlan.reviewFingerprint,
-      confirmation: "PUBLISH",
-    });
-    assert.equal(firstReady.state, "host_ready");
+    let firstReady;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        fixture.serverPort = await unusedPort();
+        const settings = JSON.parse(await readFile(fixture.launchPath, "utf8"));
+        settings.serverAddress = "http://127.0.0.1:" + fixture.serverPort;
+        await writeFile(fixture.launchPath, JSON.stringify(settings));
+      }
+      const firstPlan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+      assert.equal(firstPlan.state, "awaiting_publish_confirmation", firstPlan.failure?.rawCode);
+      firstReady = await orchestrator.commitHost({
+        planId: firstPlan.planId,
+        reviewFingerprint: firstPlan.reviewFingerprint,
+        confirmation: "PUBLISH",
+      });
+      // A different test file can claim our released port before the first bind.
+      // Retry only this pre-publication bind conflict, never a published baseline.
+      if (firstReady.state !== "needs_action" || firstReady.failure?.rawCode !== "port_conflict" ||
+          firstReady.failure?.stage !== "start_coordinator") break;
+    }
+    assert.equal(firstReady.state, "host_ready", JSON.stringify(firstReady.failure));
     assert.equal(firstReady.baseline.revision, 1);
     assert.equal(firstReady.bootstrapInvite, undefined);
     await orchestrator.stop();
@@ -899,7 +962,7 @@ test("WP3 re-arms an empty Coordinator from revision 2, publishes only changed s
       reviewFingerprint: secondPlan.reviewFingerprint,
       confirmation: "PUBLISH",
     });
-    assert.equal(secondReady.state, "host_ready");
+    assert.equal(secondReady.state, "host_ready", JSON.stringify(secondReady.failure));
     assert.equal(secondReady.baseline.revision, 2);
     assert.equal(validateInvite(JSON.parse(secondReady.invite)).projectUuid, fixture.projectUuid);
     assert.equal(JSON.parse(await readFile(
@@ -920,7 +983,7 @@ test("WP3 re-arms an empty Coordinator from revision 2, publishes only changed s
       reviewFingerprint: resumePlan.reviewFingerprint,
       confirmation: "PUBLISH",
     });
-    assert.equal(resumed.state, "host_ready");
+    assert.equal(resumed.state, "host_ready", JSON.stringify(resumed.failure));
     assert.equal(resumed.baseline.revision, 2);
     assert.equal(validateInvite(JSON.parse(resumed.invite)).projectUuid, fixture.projectUuid);
     assert.equal(JSON.parse(await readFile(
@@ -1270,6 +1333,47 @@ test("Host and Coordinator reflect verified owned Seed loss, corruption, and rep
   }
 });
 
+test("Host planning reports a path collision privately and invalidates the earlier approval", async t => {
+  const root = await temporaryRoot("teamforge-case-host-");
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const f = await hostFixture(root);
+    const plan = () => runner.planHost({ launchSettingsPath: f.launchPath });
+    const prior = await plan();
+    assert.equal(prior.state, "awaiting_publish_confirmation");
+    const names = ["PrivateName.txt", "privatename.txt"];
+    const asset = name => path.join(f.projectRoot, "Assets", name);
+    await writeFile(asset(names[0]), "first");
+    try {
+      await writeFile(asset(names[1]), "second", { flag: "wx" });
+    } catch (error) {
+      if (error.code === "EEXIST") return t.skip("This volume folds file casing.");
+      throw error;
+    }
+
+    const refusal = await plan();
+    assert.equal(refusal.state, "needs_action");
+    assert.equal(refusal.failure.rawCode, "case_collision");
+    assert.match(refusal.failure.message, /Windows/);
+    assert.match(refusal.failure.message, /rename/i);
+    assert.doesNotMatch(JSON.stringify(refusal), /PrivateName/i);
+    assert.ok(!JSON.stringify(refusal).includes(root));
+    const stale = await runner.commitHost({ planId: prior.planId,
+      reviewFingerprint: prior.reviewFingerprint, confirmation: "PUBLISH" });
+    assert.equal(stale.failure?.rawCode, "publish_cancelled");
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+
+    await fs.rename(asset(names[1]), asset("Distinct.txt"));
+    const corrected = await plan();
+    assert.equal(corrected.state, "awaiting_publish_confirmation");
+    assert.notEqual(corrected.reviewFingerprint, prior.reviewFingerprint);
+  } finally {
+    await runner.stop();
+    await cleanup(root);
+  }
+});
+
 test("a Host budget refusal retires an older approval before a corrected publication", async () => {
   const root = await temporaryRoot("teamforge-meta-host-");
   const originalLstat = fs.lstat, originalOpen = fs.open;
@@ -1443,7 +1547,145 @@ async function durableEditor(fixture, userId = "host-editor") {
   return { socket, ack, request, snapshot };
 }
 
-test("default durable Host can publish a changed Baseline after a confirmed Session", { timeout: 120_000 }, async () => {
+test("real Host publication and realtime authority survive two bridge reattachments", { timeout: 45_000 }, async (t) => {
+  const root = await temporaryRoot("teamforge-real-retained-host-");
+  const fixture = await hostFixture(root);
+  const seedPort = await unusedPort();
+  const token = randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", "");
+  const script = path.join(workspaceRoot, "project-peer", "src", "host-orchestrator-cli.mjs");
+  const child = spawn(process.execPath, [script, "--workspace-root", workspaceRoot], {
+    cwd: workspaceRoot, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    env: { ...process.env, TEAMFORGE_DURABLE_SESSION_DB: path.join(root, "session.sqlite"),
+      TEAMFORGE_AUTH_TOKEN: "", TEAMFORGE_OWNER_PRIVATE_KEY: "",
+      TEAMFORGE_HOST_CONTROL_SECRET: token, TEAMFORGE_HOST_RETAIN_GRACE_MS: "60000" },
+  });
+  const exited = once(child, "exit");
+  let controlSocket, editorSocket, anchorSocket;
+  t.after(async () => {
+    controlSocket?.destroy();
+    editorSocket?.terminate();
+    anchorSocket?.terminate();
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      try { await once(child, "exit", { signal: AbortSignal.timeout(8_000) }); }
+      catch { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
+    }
+    await cleanup(root);
+  });
+
+  const pipe = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
+  async function nextFrame(read) {
+    const { done, value } = await read.next();
+    assert.equal(done, false, "the real Host bridge closed before replying");
+    return JSON.parse(value);
+  }
+  async function request(socket, read, operation, args = {}) {
+    const requestId = randomUUID();
+    socket.write(JSON.stringify({ requestId, operation, arguments: args }) + "\n");
+    const reply = await nextFrame(read);
+    assert.equal(reply.requestId, requestId);
+    return reply;
+  }
+
+  let ready;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      fixture.serverPort = await unusedPort();
+      const settings = JSON.parse(await readFile(fixture.launchPath, "utf8"));
+      settings.serverAddress = "http://127.0.0.1:" + fixture.serverPort;
+      await writeFile(fixture.launchPath, JSON.stringify(settings));
+    }
+    const plan = await request(child.stdin, pipe, "planHost", {
+      launchSettingsPath: fixture.launchPath, preferredSeedPort: seedPort,
+    });
+    assert.equal(plan.state, "awaiting_publish_confirmation", plan.failure?.rawCode);
+    ready = await request(child.stdin, pipe, "commitHost", {
+      planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH",
+      realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
+    });
+    // Other test files can claim our released ephemeral Coordinator port.
+    // Retry only this pre-publication bind conflict, with a fresh plan.
+    if (ready.state !== "needs_action" || ready.failure?.rawCode !== "port_conflict" ||
+        ready.failure?.stage !== "start_coordinator") break;
+  }
+  assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+  assert.equal(ready.server.owned, true);
+  assert.equal(ready.seed.owned, true);
+  assert.equal(ready.baseline.revision, 1);
+  assert.equal(validateBootstrapInvite(JSON.parse(ready.bootstrapInvite)).projectInvite.projectUuid, fixture.projectUuid);
+
+  // Keep a teammate present throughout, as in an actual Host script reload.
+  // An empty durable Session may deliberately start a new authority epoch.
+  const anchor = await durableEditor(fixture, "continuously-connected-teammate");
+  anchorSocket = anchor.socket;
+  assert.equal(anchor.ack.type, "hello_ack", anchor.ack.code);
+  const { authorityEpoch, durableSessionId } = anchor.ack;
+  async function verifyEditor(userId) {
+    const editor = await durableEditor(fixture, userId);
+    editorSocket = editor.socket;
+    assert.equal(editor.ack.type, "hello_ack", editor.ack.code);
+    assert.match(editor.ack.authorityEpoch, /^[a-f0-9-]{36}$/u);
+    assert.match(editor.ack.durableSessionId, /^[a-f0-9-]{36}$/u);
+    assert.equal(editor.ack.authorityEpoch, authorityEpoch, "the realtime authority must not have restarted");
+    assert.equal(editor.ack.durableSessionId, durableSessionId);
+    const registry = await editor.snapshot("project_registry_snapshot");
+    assert.equal(registry.baseline.descriptorHash, ready.baseline.descriptorHash);
+    assert.equal(registry.baseline.manifestHash, ready.baseline.manifestHash);
+    const closed = once(editorSocket, "close");
+    editorSocket.close();
+    await closed;
+    editorSocket = null;
+  }
+  await verifyEditor("original-editor");
+
+  const control = await request(child.stdin, pipe, "control");
+  assert.equal(control.state, "control_ready");
+  assert.equal(control.bridgePid, child.pid);
+  const detached = await request(child.stdin, pipe, "detach");
+  assert.equal(detached.state, "retained");
+  child.stdin.end();
+
+  for (const round of [1, 2]) {
+    controlSocket = net.createConnection({ host: "127.0.0.1", port: control.controlPort });
+    await once(controlSocket, "connect");
+    const reader = createInterface({ input: controlSocket, crlfDelay: Infinity })[Symbol.asyncIterator]();
+    controlSocket.write(JSON.stringify({ controlVersion: 1, token }) + "\n");
+    const attach = await nextFrame(reader);
+    assert.equal(attach.state, "control_attached");
+    assert.equal(attach.bridgePid, control.bridgePid);
+    assert.equal(attach.bridgeStartedAtUnixMs, control.bridgeStartedAtUnixMs);
+    assert.equal(attach.workspaceRootHash, control.workspaceRootHash);
+    const snapshot = await request(controlSocket, reader, "snapshot");
+    assert.equal(snapshot.state, "host_ready", snapshot.failure?.rawCode);
+    assert.deepEqual(snapshot.baseline, ready.baseline);
+    assert.ok(snapshot.bootstrapInvite === ready.bootstrapInvite, "retention must not republish the approved Baseline");
+    const health = await request(controlSocket, reader, "health");
+    assert.equal(health.state, "host_ready", health.failure?.rawCode);
+    assert.equal(health.seed.port, ready.seed.port);
+    assert.equal(health.baseline.revision, ready.baseline.revision);
+    assert.equal((await anchor.request("ping", { clientTimestampUnixMs: Date.now() })).type, "pong");
+    await verifyEditor("original-editor");
+    const closed = once(controlSocket, "close");
+    if (round === 1) controlSocket.end();
+    else {
+      const stop = await request(controlSocket, reader, "stop");
+      assert.equal(stop.state, "idle", stop.failure?.rawCode);
+      assert.equal(stop.stopped.length, 2);
+      assert.ok(stop.stopped.every((entry) => entry.stopped && entry.graceful));
+    }
+    await closed;
+    controlSocket = null;
+  }
+
+  assert.deepEqual(await exited, [0, null]);
+  for (const port of [fixture.serverPort, ready.seed.port, control.controlPort]) {
+    const probe = net.createConnection({ host: "127.0.0.1", port });
+    try { await assert.rejects(once(probe, "connect"), { code: "ECONNREFUSED" }); }
+    finally { probe.destroy(); }
+  }
+});
+
+async function verifyDurableRepublish(saveHostScene) {
   const root = await temporaryRoot("teamforge-host-durable-republish-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
   const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
@@ -1454,9 +1696,20 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
   };
   let fixture;
   let editor;
+  let author;
+  let fresh;
   let guest;
   try {
     fixture = await hostFixture(root);
+    const packages = path.join(fixture.projectRoot, "Packages");
+    await writeFile(path.join(packages, "manifest.json"), JSON.stringify({
+      dependencies: { "com.eunsung.teamforge": "file:com.eunsung.teamforge" },
+    }));
+    const packageRoot = path.join(packages, "com.eunsung.teamforge");
+    await mkdir(packageRoot, { recursive: true });
+    await writeFile(path.join(packageRoot, "package.json"), JSON.stringify({
+      name: "com.eunsung.teamforge", version: "0.5.1",
+    }));
     const first = await commit();
     assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
     assert.equal(first.previousSessionArchived, undefined);
@@ -1478,15 +1731,22 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
       }],
     });
     assert.equal(seeded.type, "hierarchy_seed_accepted", JSON.stringify(seeded));
-    const lock = await editor.request("lock_request", { ...authority, objectId });
+    author = await durableEditor(fixture, "guest-author");
+    assert.equal(author.ack.type, "hello_ack");
+    const authorScope = { ...authority, userId: "guest-author" };
+    const lock = await author.request("lock_request", { ...authorScope, objectId });
     assert.equal(lock.type, "lock_granted", JSON.stringify(lock));
     const localPosition = { x: 3, y: 2, z: 1 };
-    const edit = await editor.request("transform_update", {
-      ...authority, objectId, operationId: "durable-host-edit", baseRevision: seeded.serverRevision,
+    const edit = await author.request("transform_update", {
+      ...authorScope, objectId, operationId: "durable-host-edit", baseRevision: seeded.serverRevision,
       localPosition, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
     });
     assert.equal(edit.type, "transform_applied", JSON.stringify(edit));
     assert.equal(edit.serverRevision, seeded.serverRevision + 1);
+    const appliedOnHost = await editor.snapshot("transform_applied");
+    assert.equal(appliedOnHost.serverRevision, edit.serverRevision);
+    assert.equal(appliedOnHost.objectId, objectId);
+    assert.deepEqual(appliedOnHost.localPosition, localPosition);
     // Stop owns the Coordinator shutdown while the old Editor still holds the lease.
     assert.equal((await orchestrator.stop()).state, "idle");
 
@@ -1515,7 +1775,14 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
     assert.deepEqual(transforms.locks, []);
     assert.equal((await orchestrator.stop()).state, "idle");
 
-    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "host baseline saved after collaboration\n");
+    const scenePath = path.join(fixture.projectRoot, "Assets", "Scene.unity");
+    const unrelatedSavedAsset = "host baseline saved after collaboration\n";
+    const initialScene = await readFile(scenePath, "utf8");
+    // The test's opaque Scene fixture models an Editor save, not an actual
+    // Unity serialization/import. Only the deliberate save changes its bytes.
+    const expectedScene = saveHostScene ? initialScene + "position: [3, 2, 1]\n" : initialScene;
+    if (saveHostScene) await writeFile(scenePath, expectedScene);
+    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), unrelatedSavedAsset);
     // Control: the same retained store, owned by an operator, still blocks the
     // changed Baseline. This is the refusal the Host-owned archive resolves.
     const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
@@ -1531,9 +1798,69 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
     assert.equal(republished.previousSessionArchived, true);
     assert(republished.baseline.revision > first.baseline.revision);
     const archive = path.join(path.dirname(path.dirname(database)), "archived-sessions");
-    const [archived] = await readdir(archive);
-    assert((await readdir(path.join(archive, archived))).includes(path.basename(database)));
+    const archives = await readdir(archive);
+    assert.equal(archives.length, 1);
+    const [archived] = archives;
+    const archivedPath = path.join(archive, archived, path.basename(database));
+    const { DatabaseSync } = await import("node:sqlite");
+    const archiveDb = new DatabaseSync(archivedPath, { readOnly: true });
+    try {
+      const receipt = archiveDb.prepare(`SELECT revision, user_id, result_json FROM operation_results
+        WHERE project_id = ? AND session_id = ? AND project_uuid = ? AND epoch = ? AND operation_id = ?`)
+        .get(fixture.projectId, fixture.sessionId, fixture.projectUuid, author.ack.authorityEpoch, "durable-host-edit");
+      assert.equal(receipt.revision, edit.serverRevision);
+      assert.equal(receipt.user_id, "guest-author");
+      const result = JSON.parse(receipt.result_json);
+      assert.equal(result.type, "transform_applied");
+      assert.equal(result.objectId, objectId);
+      assert.deepEqual(result.localPosition, localPosition);
+      const checkpoint = archiveDb.prepare(`SELECT revision, checkpoint_json FROM session_checkpoints
+        WHERE project_id = ? AND session_id = ? AND project_uuid = ?`)
+        .get(fixture.projectId, fixture.sessionId, fixture.projectUuid);
+      assert.equal(checkpoint.revision, edit.serverRevision);
+      const stored = JSON.parse(checkpoint.checkpoint_json);
+      assert.equal(stored.lineageId, editor.ack.durableSessionId);
+      const retained = stored.realtime.transforms.find(row => row.objectId === objectId);
+      assert.equal(retained.operationId, "durable-host-edit");
+      assert.equal(retained.serverRevision, edit.serverRevision);
+      assert.deepEqual(retained.localPosition, localPosition);
+    } finally {
+      archiveDb.close();
+    }
+
+    fresh = await durableEditor(fixture, "fresh-guest");
+    assert.equal(fresh.ack.type, "hello_ack", JSON.stringify(fresh.ack));
+    assert.notEqual(fresh.ack.durableSessionId, guest.ack.durableSessionId);
+    const nextRegistry = await fresh.snapshot("project_registry_snapshot");
+    assert.equal(nextRegistry.baseline.descriptorHash, republished.baseline.descriptorHash);
+    assert.equal(nextRegistry.baseline.manifestHash, republished.baseline.manifestHash);
+    const nextHierarchy = await fresh.snapshot("hierarchy_snapshot");
+    assert.equal(nextHierarchy.serverRevision, 0);
+    assert.equal(nextHierarchy.objects.some(row => row.objectId === objectId), false);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    const published = await engine.loadPublication({
+      projectId: fixture.projectId, descriptorHash: republished.baseline.descriptorHash,
+      manifestHash: republished.baseline.manifestHash, requireApproved: true,
+    });
+    const scene = published.manifest.files.find(file => file.path === "Assets/Scene.unity");
+    const asset = published.manifest.files.find(file => file.path === "Assets/Host.txt");
+    assert.equal(scene.fileHash, createHash("sha256").update(expectedScene).digest("hex"));
+    assert.equal(asset.fileHash, createHash("sha256").update(unrelatedSavedAsset).digest("hex"));
+    const recipient = new ProjectPeerEngine({ managedRoot: path.join(root, "fresh-guest-projects") });
+    const downloaded = await recipient.syncFromSnapshot({
+      projectId: fixture.projectId, sessionId: fixture.sessionId,
+      snapshot: nextRegistry, trustApproval: async () => true, requireLaunchableProject: true,
+    });
+    try {
+      assert.equal(await readFile(path.join(downloaded.activation.activePath, "Assets", "Scene.unity"), "utf8"), expectedScene);
+      assert.equal(await readFile(path.join(downloaded.activation.activePath, "Assets", "Host.txt"), "utf8"),
+        unrelatedSavedAsset);
+    } finally {
+      await downloaded.partialServer.stop();
+    }
   } finally {
+    fresh?.socket.close();
+    author?.socket.close();
     editor?.socket.close();
     guest?.socket.close();
     if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
@@ -1541,7 +1868,14 @@ test("default durable Host can publish a changed Baseline after a confirmed Sess
     await orchestrator.stop().catch(() => {});
     await cleanup(root);
   }
-});
+}
+
+for (const saveHostScene of [false, true]) {
+  const label = saveHostScene ? "saved Scene" : "unsaved Scene";
+  test(`default durable Host can publish a changed Baseline after a confirmed Session (${label})`,
+    { timeout: 120_000 }, () => verifyDurableRepublish(saveHostScene));
+}
+
 test("Host rejects a changed reviewed Project descriptor before archiving the prior Session", { timeout: 120_000 }, async () => {
   const root = await temporaryRoot("teamforge-host-review-archive-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
