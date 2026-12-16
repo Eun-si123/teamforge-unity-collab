@@ -36,6 +36,7 @@ namespace EunSung.TeamForge
             internal GameObject Target;
             internal string ConnectionId;
             internal RecoveryTransformCommand Command;
+            internal bool LayoutWriteDeclined;
             internal TeamForgeTransformState CheckpointedEdit;
         }
         internal static string TransformRecoveryArchiveError { get; private set; } = string.Empty;
@@ -192,7 +193,11 @@ namespace EunSung.TeamForge
             var reverted = pending.Review.ConnectionId == Authority.ConnectionId &&
                 IsRevertedReviewCheckpoint(pending, row, target, TeamForgeConnectionService.AuthorityEpoch);
             if (afterDeselect && !reverted && !TeamForgeTransformRecoveryRow.MatchesReview(row.desired, pending.Desired)) return false;
-            if (!TeamForgeTransformState.ApplyReviewedRemote(target, state, keepLocalUndoWhenUnchanged: afterDeselect)) return false;
+            if (!TeamForgeTransformState.ApplyReviewedRemote(target, state, keepLocalUndoWhenUnchanged: afterDeselect))
+            {
+                if (state.HasRectLayout) pending.Review.LayoutWriteDeclined = true;
+                return false;
+            }
             // Normal matching poses retire in ObserveRecoveryTransform. A reverted
             // intermediate must not block an accepted pose on a failed disk write.
             if (reverted && !TeamForgeTransformRecoveryRow.MatchesReview(row.desired, state) &&
@@ -264,6 +269,11 @@ namespace EunSung.TeamForge
             shared.Pose = state.Clone(); shared.Revision = message.serverRevision;
             if (!TryRecoveryScope(out var scope)) return;
             _lastRecoveryScope = scope; _lastRecoveryEpoch = TeamForgeConnectionService.AuthorityEpoch;
+            // The authority may have accepted an exact layout the local Editor
+            // could not write. Keep only this own reviewed draft for another review.
+            if (state.HasRectLayout && PendingOperationByRequestId.TryGetValue(message.requestId ?? string.Empty, out var pending) &&
+                pending.Review?.LayoutWriteDeclined == true && pending.OperationId == message.operationId &&
+                pending.SceneId == message.sceneId && pending.ObjectId == message.objectId) return;
             if (!_transformRecovery.ConfirmShared(scope.Key, message.sceneId, message.objectId, state, out var error)) SetStatus(error);
         }
         private static void BeforeRecoveryReceipt(TransformAppliedMessage message, TeamForgeTransformState state)
@@ -413,8 +423,13 @@ namespace EunSung.TeamForge
             if (reviewedRevision != revision) { error = "The shared pose changed. Review it again before resubmitting."; return false; }
             if (row.desired.HasRectLayout && (!(target.transform is RectTransform) || !TeamForgeConnectionService.RectTransformLayoutAvailable))
             { error = "Review this UI layout on a matching RectTransform with layout sharing available."; return false; }
-            if (TeamForgeTransformRecoveryRow.MatchesReview(row.desired, shared)) return _transformRecovery.Remove(key, out error);
             var live = TeamForgeTransformState.Capture(target.transform);
+            if (TeamForgeTransformRecoveryRow.MatchesReview(row.desired, shared))
+            {
+                if (row.desired.HasRectLayout && !TeamForgeTransformRecoveryRow.MatchesReview(shared, live))
+                { error = "The layout is shared but not applied here. Restore the shared layout before retiring this review."; return false; }
+                return _transformRecovery.Remove(key, out error);
+            }
             // A position-only baseline cannot authorize overwriting another
             // layout. Bootstrap only the exact UI intent already present here.
             if (row.desired.HasRectLayout && !shared.HasRectLayout && !ExactlySameReviewedPose(live, row.desired))

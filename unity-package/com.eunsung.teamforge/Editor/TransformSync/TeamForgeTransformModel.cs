@@ -220,21 +220,32 @@ namespace EunSung.TeamForge
             {
                 // A local Undo record created before this authoritative remote value could
                 // otherwise resurrect stale state later. Clear only this target's history.
-                ClearLocalUndo(target);
+                if (!reviewedLayout) ClearLocalUndo(target);
                 if (state.HasRectLayout && target.transform is RectTransform rect)
                 {
-                    // Anchors and pivot first: anchoredPosition and sizeDelta
-                    // are measured from them.
-                    rect.anchorMin = state.AnchorMin;
-                    rect.anchorMax = state.AnchorMax;
-                    rect.pivot = state.Pivot;
-                    rect.sizeDelta = state.SizeDelta;
-                    rect.anchoredPosition3D = state.AnchoredPosition;
+                    WriteRectLayout(rect, state);
+                    if (reviewedLayout && Capture(rect)?.SameAuthoredLayout(state) != true)
+                    {
+                        // Unity can coalesce tiny assignments. Do not report an
+                        // exact write or erase Undo if the authored values did not land.
+                        if (rect == null || target == null || !target.scene.IsValid() || !target.scene.isLoaded) return false;
+                        WriteRectLayout(rect, current);
+                        if (rect != null && target != null && target.scene.IsValid() && target.scene.isLoaded &&
+                            Capture(rect)?.SameAuthoredLayout(current) != true)
+                        {
+                            if (PrefabUtility.IsPartOfPrefabInstance(target))
+                                PrefabUtility.RecordPrefabInstancePropertyModifications(rect);
+                            EditorSceneManager.MarkSceneDirty(target.scene);
+                            TeamForgeDiagnostics.Warning("A reviewed UI layout did not apply exactly; inspect this target before saving.");
+                        }
+                        return false;
+                    }
                 }
                 else
                 {
                     target.transform.localPosition = state.LocalPosition;
                 }
+                if (reviewedLayout) ClearLocalUndo(target);
                 target.transform.localRotation = state.LocalRotation;
                 target.transform.localScale = state.LocalScale;
                 if (PrefabUtility.IsPartOfPrefabInstance(target))
@@ -244,6 +255,16 @@ namespace EunSung.TeamForge
                 EditorSceneManager.MarkSceneDirty(target.scene);
             }
             return true;
+        }
+
+        private static void WriteRectLayout(RectTransform rect, TeamForgeTransformState state)
+        {
+            // Anchors and pivot first: anchoredPosition and sizeDelta are measured from them.
+            rect.anchorMin = state.AnchorMin;
+            rect.anchorMax = state.AnchorMax;
+            rect.pivot = state.Pivot;
+            rect.sizeDelta = state.SizeDelta;
+            rect.anchoredPosition3D = state.AnchoredPosition;
         }
 
         private static void ClearLocalUndo(GameObject target)
