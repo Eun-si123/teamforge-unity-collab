@@ -109,9 +109,19 @@ namespace EunSung.TeamForge
                     continue;
                 }
 
-                if (ApplyAuthoritativeTransform(message, item.State, item.ProtectInitiallyDirtyScene, dirtyScenes))
+                // A Scene can reopen before return to Edit Mode. Hand live-only
+                // receipts to its Hierarchy preflight, but preserve a snapshot's
+                // frozen dirty check: a later callback can save before Update.
+                if (!item.ProtectInitiallyDirtyScene &&
+                    TeamForgeHierarchySyncService.IsAwaitingReopenTransform(message.sceneId))
                 {
-                    applied += 1;
+                    HoldAuthoritativeReopenTransform(message, item.State);
+                    continue;
+                }
+                if (ReconcileAuthoritativeTransform(
+                    message, item.State, item.ProtectInitiallyDirtyScene, dirtyScenes, out var reconciled))
+                {
+                    if (reconciled) applied += 1;
                     continue;
                 }
                 if (!item.ProtectInitiallyDirtyScene)

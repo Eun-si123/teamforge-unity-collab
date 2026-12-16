@@ -1304,7 +1304,14 @@ namespace EunSung.TeamForge
                 localPosition = current.PositionDto(),
                 localRotation = current.RotationDto(),
                 localScale = current.ScaleDto(),
+                // Only a server that agreed to UI layouts gets one; any other
+                // keeps today's localPosition-only behavior (#1143).
+                hasRectLayout = current.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable,
             };
+            if (update.hasRectLayout)
+            {
+                update.rectLayout = current.RectLayoutDto();
+            }
             PendingLocalOperations.Add(operationId);
             PendingOperationByRequestId[requestId] = new PendingTransformOperation(
                 operationId,
