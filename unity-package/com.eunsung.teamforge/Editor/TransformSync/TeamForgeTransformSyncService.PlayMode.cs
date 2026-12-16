@@ -109,9 +109,18 @@ namespace EunSung.TeamForge
                     continue;
                 }
 
-                if (ApplyAuthoritativeTransform(message, item.State, item.ProtectInitiallyDirtyScene, dirtyScenes))
+                // A Scene can reopen between receipt and return to Edit Mode.
+                // Like live receipts, wait for all sceneOpened callbacks and
+                // the Hierarchy preflight before touching the pose or its Undo.
+                if (TeamForgeHierarchySyncService.IsAwaitingReopenTransform(message.sceneId))
                 {
-                    applied += 1;
+                    HoldAuthoritativeReopenTransform(message, item.State);
+                    continue;
+                }
+                if (ReconcileAuthoritativeTransform(
+                    message, item.State, item.ProtectInitiallyDirtyScene, dirtyScenes, out var reconciled))
+                {
+                    if (reconciled) applied += 1;
                     continue;
                 }
                 if (!item.ProtectInitiallyDirtyScene)

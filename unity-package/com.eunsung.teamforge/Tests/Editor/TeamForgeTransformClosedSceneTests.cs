@@ -31,6 +31,11 @@ namespace EunSung.TeamForge.Tests
         public void HierarchyManagedReopenWaitsForCallbacksAndKeepsNewestReceipt(bool lateLocalEdit) =>
             CheckReopening(lateLocalEdit, true, true);
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PlayReceiptWaitsForReopenPreflightAndKeepsLocalUndo(bool lateLocalEdit) =>
+            CheckReopening(lateLocalEdit, true, true, playReceipt: true);
+
         [TestCase("Active")]
         [TestCase("Tag")]
         [TestCase("Layer")]
@@ -507,7 +512,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         private static void CheckReopening(bool dirtyBeforeReplay, bool reconcileHierarchy, bool coordinated = false,
-            string inspectorEdit = null)
+            string inspectorEdit = null, bool playReceipt = false)
         {
             using (var shared = new TeamForgeSharedEditorStateScope())
             {
@@ -552,6 +557,20 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.EqualTo(2),
                         "One held update each for the present and missing objects.");
 
+                    if (playReceipt)
+                    {
+                        // Model a receipt during Play before the restored Scene opens.
+                        var previous = TeamForgeTransformSyncService.PlayModeOverrideForTests;
+                        try
+                        {
+                            TeamForgeTransformSyncService.PlayModeOverrideForTests = () => true;
+                            newest = Pose(new Vector3(47, 53, 59));
+                            Receive(Applied(sceneId, objectId, newest, 5));
+                            Assert.That(TeamForgeTransformSyncService.PlayModeDeferredTransformCount, Is.EqualTo(1));
+                        }
+                        finally { TeamForgeTransformSyncService.PlayModeOverrideForTests = previous; }
+                    }
+
                     var queue = (System.Collections.IDictionary)typeof(TeamForgeTransformSyncService)
                         .GetField("ClosedSceneTransforms", StaticNonPublic).GetValue(null);
                     if (coordinated)
@@ -579,12 +598,25 @@ namespace EunSung.TeamForge.Tests
                         }
                         if (dirtyBeforeReplay)
                         {
+                            if (playReceipt)
+                            {
+                                Undo.IncrementCurrentGroup();
+                                Undo.RegisterCompleteObjectUndo(reopenedTarget.transform, "Move on return to Edit Mode");
+                            }
                             reopenedTarget.transform.localPosition = new Vector3(31, 37, 41);
                             EditorSceneManager.MarkSceneDirty(reopened);
                             expected = TeamForgeTransformState.Capture(reopenedTarget.transform);
                         }
-                        newest = Pose(new Vector3(47, 53, 59));
-                        Receive(Applied(sceneId, objectId, newest, 5));
+                        if (playReceipt)
+                        {
+                            TeamForgeTransformSyncService.ApplyPlayModeDeferredTransforms();
+                            Assert.That(TeamForgeTransformSyncService.PlayModeDeferredTransformCount, Is.Zero);
+                        }
+                        else
+                        {
+                            newest = Pose(new Vector3(47, 53, 59));
+                            Receive(Applied(sceneId, objectId, newest, 5));
+                        }
                         Assert.That(queue.Count, Is.EqualTo(2), "A newer receipt replaces the held one before replay.");
                         Assert.That(reopenedTarget.transform.localPosition, Is.EqualTo(dirtyBeforeReplay
                             ? new Vector3(31, 37, 41) : new Vector3(2, 3, 5)));
@@ -614,9 +646,18 @@ namespace EunSung.TeamForge.Tests
                         Does.Contain($"Applied {(dirtyBeforeReplay ? 0 : 1)} Transform change(s) confirmed while {reopened.name} was closed."));
                     Assert.That(TeamForgeDiagnostics.Snapshot(),
                         Does.Not.Contain($"Applied 2 Transform change(s) confirmed while {reopened.name} was closed."));
+                    if (playReceipt && dirtyBeforeReplay)
+                    {
+                        Assert.That(TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(sceneId, objectId), Is.True);
+                        Undo.PerformUndo();
+                        Assert.That(reopenedTarget.transform.localPosition, Is.EqualTo(new Vector3(2, 3, 5)));
+                    }
                 }
                 finally
                 {
+                    if (playReceipt)
+                        ((System.Collections.IDictionary)typeof(TeamForgeTransformSyncService)
+                            .GetField("PlayModeDeferredTransforms", StaticNonPublic).GetValue(null)).Remove(sceneId + "\n" + objectId);
                     if (coordinated)
                     {
                         knownScenes.Remove(sceneId);
