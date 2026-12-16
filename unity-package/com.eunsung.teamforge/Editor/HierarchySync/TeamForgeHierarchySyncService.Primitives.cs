@@ -563,6 +563,25 @@ namespace EunSung.TeamForge
             return false;
         }
 
+        // The signed suffix still has to match the complete authoritative before-image.
+        // A local checkbox or built-in setting is a separate ordinary Inspector edit.
+        private static bool CanKeepNativeSiblingFlags(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt,
+            TeamForgeHierarchyState row, GameObject target) =>
+            origin.Following == null && CanKeepPendingNativeEdit(origin, receipt) &&
+            receipt.serverRevision > _appliedHierarchyRevision && !IsAwaitingReopenTransform(row.SceneId) &&
+            TeamForgeColliderSyncService.IsSceneEditReady(row.SceneId) &&
+            TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+            TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
+            row.CreatedRevision <= row.HierarchyRevision && row.HierarchyRevision <= receipt.baseRevision &&
+            !string.IsNullOrEmpty(row.ActiveState) && row.TracksObjectSettings &&
+            TeamForgeHierarchyState.IsObjectSettings(target.tag, target.layer, TeamForgeHierarchyState.StaticFlagsOf(target)) &&
+            TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(row.Tag, row.Layer) &&
+            TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(target.tag, target.layer) &&
+            !IsUnsafePrefabContext(target) && !ParentLockedByOther(row.SceneId, row.ObjectId) &&
+            !ParentLockedByOther(row.SceneId, row.ParentObjectId) && !ParentLockedByOther(row.SceneId, origin.ObjectId) &&
+            LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var known) && known == target &&
+            row.Transform != null && row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform));
+
         // The user's native Cube/Sphere already occupies one Unity Hierarchy
         // slot (at the Scene root or under its shared parent) before its signed
         // M3 create acknowledgement. The ordinary sibling recovery guard expects
@@ -608,6 +627,7 @@ namespace EunSung.TeamForge
                         template != next.Template) return false;
                 }
             }
+            HashSet<string> keepFlags = null;
             var shifted = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             for (var i = 0; i < siblings.Count; i++)
             {
@@ -628,12 +648,16 @@ namespace EunSung.TeamForge
                     // The receipt only shifts this sibling; it cannot also
                     // overwrite a local name, checkbox or settings edit made
                     // while the native creation was awaiting approval.
-                    if (existing.name != state.Name ||
-                        (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                    if (existing.name != state.Name) return false;
+                    if ((TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                          TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var desired) &&
                          existing.activeSelf != desired) ||
                         (TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
-                         state.ObjectSettingsDiffer(existing))) return false;
+                         state.ObjectSettingsDiffer(existing)))
+                    {
+                        if (extra != 0 || !CanKeepNativeSiblingFlags(origin, message, state, existing)) return false;
+                        (keepFlags ??= new HashSet<string>(StringComparer.Ordinal)).Add(state.ObjectId);
+                    }
                     var expected = state.Clone();
                     expected.SiblingIndex = nativeIndex;
                     shifted.Add(state.ObjectId, expected);
@@ -669,6 +693,9 @@ namespace EunSung.TeamForge
             // omits the verified suffix: moving it to its interim server index
             // here would move the next unsent copy past it.
             if (projected) nativeChanges = changed.FindAll(row => row.ObjectId == origin.ObjectId);
+            // Unity already shifted these objects. Reapplying their unchanged
+            // signed flags would also erase local edits and their Undo records.
+            else if (keepFlags != null) nativeChanges = changed.FindAll(row => !keepFlags.Contains(row.ObjectId));
             var pose = TeamForgeTransformState.Capture(origin.Owner.transform);
             if (pose == null) return false;
             var keepPose = !pose.ApproximatelyEquals(origin.Before.Transform);
@@ -678,7 +705,7 @@ namespace EunSung.TeamForge
                 // Project only the native apply. Keep the signed create untouched;
                 // after adoption the normal scan submits the latest local edit.
                 var index = nativeChanges.FindIndex(row => row.ObjectId == origin.ObjectId);
-                if (!projected) nativeChanges = new List<TeamForgeHierarchyState>(changed);
+                if (nativeChanges == changed) nativeChanges = new List<TeamForgeHierarchyState>(changed);
                 nativeChanges[index] = nativeChanges[index].Clone();
                 nativeChanges[index].Name = origin.Owner.name;
                 if (NativeCheckboxChanged(origin))
