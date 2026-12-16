@@ -213,9 +213,11 @@ namespace EunSung.TeamForge
             string sceneId = null;
             if (selected != null)
             {
-                selectedObjectName = TrimPrintable(selected.name, 128);
                 if (!EditorApplication.isPlayingOrWillChangePlaymode)
                 {
+                    // A private runtime selection has no shared identity. Do not leave
+                    // its transient name on teammates' cards or in late-join snapshots.
+                    selectedObjectName = TrimPrintable(selected.name, 128);
                     // A Hierarchy move can change the Scene without changing the selected instance.
                     var scene = selected.scene;
                     var selectedSceneId = GetSceneId(scene);

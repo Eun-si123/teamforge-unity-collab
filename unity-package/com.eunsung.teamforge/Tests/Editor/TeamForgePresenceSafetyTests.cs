@@ -165,12 +165,12 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static PresenceUpdateMessage CaptureCurrentPresence()
+        internal static PresenceUpdateMessage CaptureCurrentPresence(string userId = "observer")
         {
             var sample = typeof(TeamForgePresenceService).GetMethod("CaptureSample",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, null);
             return (PresenceUpdateMessage)sample.GetType().GetMethod("ToMessage")
-                .Invoke(sample, new object[] { "observer" });
+                .Invoke(sample, new object[] { userId });
         }
 
         [Test]
