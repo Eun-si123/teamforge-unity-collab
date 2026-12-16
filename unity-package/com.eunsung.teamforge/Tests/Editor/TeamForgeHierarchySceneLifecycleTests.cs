@@ -2156,6 +2156,7 @@ namespace EunSung.TeamForge.Tests
                     Change(connection, "<HierarchyReparentRecoveryAvailable>k__BackingField", false);
                     Change(connection, "<HierarchySiblingRecoveryAvailable>k__BackingField", false);
                     var hierarchy = typeof(TeamForgeHierarchySyncService);
+                    Change(hierarchy, "_renamePending", null);
                     Change(hierarchy, "_renameScope", null);
                     Change(hierarchy, "_renameAuthorityEpoch", null);
                     Change(hierarchy, "_renameScopeEnabled", false);
@@ -2986,8 +2987,21 @@ namespace EunSung.TeamForge.Tests
             bool children, bool removal, string pendingKind, string edit, bool primitive)
             => CheckLiveSiblingShift(children, edit, removal, pendingKind, primitive: primitive, additive: true);
 
+        [TestCase(false, false, "settings", false, false)]
+        [TestCase(true, true, "active", true, false)]
+        [TestCase(true, false, "active", true, true)]
+        [TestCase(false, true, "settings", false, true)]
+        [TestCase(true, true, "settings", false, true)]
+        [TestCase(false, false, "active", true, true)]
+        [TestCase(false, true, "correction", true, true)]
+        [TestCase(true, false, "locked", false, false)]
+        public void PeerPrimitiveShiftKeepsIndependentEditsDuringOrdinaryRename(
+            bool children, bool removal, string edit, bool additive, bool durable)
+            => CheckLiveSiblingShift(children, edit, removal, "rename_object", primitive: true,
+                additive: additive, durableRename: durable);
+
         private static void CheckLiveSiblingShift(bool children, string edit, bool removal, string pendingKind = null,
-            bool subtree = false, bool primitive = false, bool additive = false)
+            bool subtree = false, bool primitive = false, bool additive = false, bool durableRename = false)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -3098,6 +3112,8 @@ namespace EunSung.TeamForge.Tests
                                 deleted.Add(memberId);
                             }
                     }
+                    using var recovery = durableRename ? new InspectorRenameReviewScope(false) : null;
+                    if (durableRename) rename.SetValue(null, true);
                     var root = additive ? scenario.FirstRoot : scenario.SecondRoot;
                     var pendingScene = additive ? scenario.FirstSceneId : sceneId;
                     var pendingId = additive ? scenario.FirstRootId : scenario.SecondRootId;
@@ -3195,7 +3211,7 @@ namespace EunSung.TeamForge.Tests
                             .Invoke(null, new object[] { stale });
                         Assert.That(root.activeSelf, Is.True);
                         Assert.That(root.layer, Is.Zero);
-                        Assert.That(root.name, Is.EqualTo(originalName));
+                        Assert.That(root.name, Is.EqualTo(durableRename ? "Pending rename" : originalName));
                     }
                     if (edit == "locked") Assert.That(locks.Remove(sceneId, rows[offset].objectId), Is.True);
                     if (removal)
@@ -3261,6 +3277,20 @@ namespace EunSung.TeamForge.Tests
                     }
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(priorSends + 2 - skip), "No echo of the teammate's order.");
+                    if (durableRename)
+                    {
+                        var drafts = TeamForgeHierarchySyncService.RecoveryRenameRows();
+                        Assert.That(drafts, Has.Count.EqualTo(1));
+                        Assert.That(drafts[0].operationId, Is.EqualTo(scenario.SentOperations[0].operationId));
+                        Assert.That(drafts[0].objectId, Is.EqualTo(pendingId));
+                        Assert.That(drafts[0].needsReview, Is.True);
+                        var archive = new TeamForgeHierarchyRenameRecoveryStore(recovery.Path);
+                        Assert.That(archive.Load(out var loadError), Is.True, loadError);
+                        Assert.That(archive.TryGet(drafts[0].Key, out var savedName), Is.True);
+                        Assert.That(savedName.desiredName, Is.EqualTo("Pending rename"));
+                        Assert.That(savedName.operationId, Is.EqualTo(drafts[0].operationId));
+                        Assert.That(savedName.needsReview, Is.True);
+                    }
                     if (primitive)
                     {
                         using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(undoGroup);
