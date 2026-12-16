@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  durableHierarchySnapshot,
   hierarchyExceedsSnapshotAdmission,
   hierarchySnapshotMessage,
   hierarchyOperationFingerprint,
@@ -603,6 +604,35 @@ test("delete removes a full logical subtree, tombstones every ID, and prevents r
     { userId: "editor-a" }, wideConfig, false,
   );
   assert.equal(recreate.conflict, "object_id_tombstoned");
+});
+
+test("a restart cannot change which subtree tombstone survives the next eviction (#1143)", () => {
+  const limits = { ...wideConfig, maxHierarchyTombstones: 3 };
+  const live = session();
+  const rows = [
+    saved("z-old"), saved("parent", "", 1), saved("child", "parent"),
+    saved("next", "", 2), saved("leaf", "next"),
+  ];
+  commitPrepared(live, prepareHierarchySeed(live, seed("scene-ops", 0, rows), limits));
+  live.hierarchySceneIds.add("scene-ops");
+  function remove(state, objectId) {
+    const message = operation("delete_object", { objectId, baseRevision: state.revision, operationId: objectId });
+    const prepared = prepareHierarchyOperation(state, message, { userId: "editor-a" }, limits, false, 1000 + state.revision);
+    return commitPrepared(state, prepared).deletedObjectIds;
+  }
+  remove(live, "z-old");
+  assert.deepEqual(remove(live, "parent"), ["parent", "child"], "publish the parent first");
+  const checkpoint = durableHierarchySnapshot(live);
+  const restored = { ...restoreHierarchyCheckpoint(checkpoint, live.revision, limits), revision: live.revision };
+  assert.deepEqual(durableHierarchySnapshot(restored), checkpoint);
+
+  // Evict the oldest revision and just one member of the next revision.
+  for (const state of [live, restored]) {
+    assert.deepEqual(remove(state, "next"), ["next", "leaf"]);
+    assert.equal(state.hierarchyTombstones.size, 3);
+    assert.equal(state.hierarchyTombstones.has(JSON.stringify(["scene-ops", "z-old"])), false);
+  }
+  assert.deepEqual(hierarchySnapshotMessage(live, "", 0), hierarchySnapshotMessage(restored, "", 0));
 });
 
 test("missing parents, cycles, and concurrent same-revision edits fail closed without mutating authoritative state", () => {
