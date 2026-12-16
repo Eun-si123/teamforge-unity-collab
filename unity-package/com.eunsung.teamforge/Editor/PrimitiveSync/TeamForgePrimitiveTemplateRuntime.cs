@@ -240,23 +240,26 @@ namespace EunSung.TeamForge
                 collider.sharedMaterial != null ||
                 !Mathf.Approximately(collider.contactOffset, 0.01f))
                 return false;
+            // A new template carries no geometry overrides. The first catalog
+            // applies exact defaults with no previous row to recover an edit
+            // from. Match SameValue exactly on both submission and adoption.
             if (template == Cube && component.GetType() == typeof(BoxCollider))
             {
                 var box = (BoxCollider)component;
-                return box.center == Vector3.zero && box.size == Vector3.one;
+                return box.center.Equals(Vector3.zero) && box.size.Equals(Vector3.one);
             }
             if (template == Sphere && component.GetType() == typeof(SphereCollider))
             {
                 var sphere = (SphereCollider)component;
-                return sphere.center == Vector3.zero && Mathf.Approximately(sphere.radius, 0.5f);
+                return sphere.center.Equals(Vector3.zero) && sphere.radius == 0.5f;
             }
             // Capsule and Cylinder meshes are both 2 units tall with radius 0.5
             // along Y, so Unity fits the same capsule to each.
             if ((template == Capsule || template == Cylinder) && component.GetType() == typeof(CapsuleCollider))
             {
                 var capsule = (CapsuleCollider)component;
-                return capsule.center == Vector3.zero && Mathf.Approximately(capsule.radius, 0.5f) &&
-                    Mathf.Approximately(capsule.height, 2f) && capsule.direction == 1;
+                return capsule.center.Equals(Vector3.zero) && capsule.radius == 0.5f &&
+                    capsule.height == 2f && capsule.direction == 1;
             }
             return false;
         }
