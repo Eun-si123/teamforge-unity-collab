@@ -527,6 +527,7 @@ export class ProjectPeerEngine {
     try {
       previousPublication = await this.loadPublication({
         projectId,
+        projectUuid: source.project.projectUuid,
         manifestHash: coordinatorBaseline.manifestHash,
         requireApproved: true,
       });
@@ -693,8 +694,8 @@ export class ProjectPeerEngine {
     return (await exists(destination)) ? loadInvite(destination) : null;
   }
 
-  async createInvite({ projectId, serverAddress, realtimePath = "ws", sessionId, outputPath }) {
-    const project = await this.findProject(projectId);
+  async createInvite({ projectId, projectUuid = undefined, serverAddress, realtimePath = "ws", sessionId, outputPath }) {
+    const project = await this.findProject(projectId, { projectUuid });
     if (!project) {
       fail("project_not_initialized", "Publish the project once before creating an invite.");
     }
@@ -711,8 +712,8 @@ export class ProjectPeerEngine {
     return { invite, outputPath: path.resolve(outputPath) };
   }
 
-  async createBootstrapInvite({ projectId, projectInvite, sessionJoinCode }) {
-    const project = await this.findProject(projectId);
+  async createBootstrapInvite({ projectId, projectUuid = undefined, projectInvite, sessionJoinCode }) {
+    const project = await this.findProject(projectId, { projectUuid });
     if (!project || project.projectUuid !== projectInvite?.projectUuid) {
       fail("project_not_initialized", "Bootstrap invite Project identity is unavailable.");
     }
@@ -796,9 +797,11 @@ export class ProjectPeerEngine {
     };
   }
 
-  async loadPublication({ projectId, manifestHash = undefined, descriptorHash = undefined, requireApproved = false }) {
+  async loadPublication({
+    projectId, projectUuid = undefined, manifestHash = undefined, descriptorHash = undefined, requireApproved = false,
+  }) {
     if (manifestHash !== undefined) requireSha256(manifestHash, "manifestHash");
-    const project = await this.findProject(projectId);
+    const project = await this.findProject(projectId, { projectUuid });
     if (!project) fail("project_not_initialized", `Managed Project '${projectId}' is not initialized.`);
     return loadStoredPublication({managedRoot:this.managedRoot,
       projectId:project.projectId,projectUuid:project.projectUuid,manifestHash,descriptorHash,requireApproved});

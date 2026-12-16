@@ -81,6 +81,17 @@ test("unexpected positional words stop transfer commands before settings and ide
   }
 });
 
+test("launch settings reject a separate Project UUID before reading settings or writing state", async () => {
+  for (const command of ["publish", "seed", "repair-source-descriptor"]) {
+    await runCli([command, "--launch-settings", "no-such-settings.json",
+      "--project-uuid", "12345678-1234-4123-b123-123456789abc"], ({ status, stdout, stderr }) => {
+      assert.equal(status, 1);
+      assert.equal(stdout, "");
+      assert.match(stderr, /^unsafe_launch_override: --project-uuid cannot override /u);
+    }, { launchSettings: true });
+  }
+});
+
 test("transfer commands report missing required options without creating a Peer identity", async (t) => {
   for (const [args, field] of [
     [["publish"], "project-id"],
