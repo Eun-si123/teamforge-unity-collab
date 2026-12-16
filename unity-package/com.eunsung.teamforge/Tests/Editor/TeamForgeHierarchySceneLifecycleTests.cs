@@ -2956,6 +2956,16 @@ namespace EunSung.TeamForge.Tests
         public void LivePrimitiveLeafRemovalKeepsIndependentSiblingEditsAndUndo(bool children, string edit)
             => CheckLiveSiblingShift(children, edit, true, primitive: true);
 
+        [TestCase(false, "set_active_state", "settings", false)]
+        [TestCase(true, "set_object_settings", "active", false)]
+        [TestCase(true, "set_active_state", "settings", true)]
+        [TestCase(false, "set_object_settings", "active", true)]
+        [TestCase(true, "set_object_settings", "correction", false)]
+        [TestCase(false, "set_active_state", "locked", true)]
+        public void PeerPrimitiveRemovalKeepsSiblingEditsWhileAnUnrelatedRequestIsPending(
+            bool children, string pendingKind, string edit, bool additive)
+            => CheckLiveSiblingShift(children, edit, true, pendingKind, primitive: true, additive: additive);
+
         [TestCase(false, "set_active_state", "settings")]
         [TestCase(true, "set_object_settings", "active")]
         [TestCase(false, "set_object_settings", "name")]
@@ -3012,10 +3022,10 @@ namespace EunSung.TeamForge.Tests
                     var parent = children ? scenario.SecondRoot.transform : null;
                     var scene = scenario.SecondRoot.scene;
                     var sceneId = scenario.SecondSceneId;
-                    var separateParent = primitive && !removal && children;
+                    var separateParent = primitive && children && (!removal || (pendingKind != null && !additive));
                     if (separateParent)
                     {
-                        // The pending Inspector edit targets SecondRoot, not the destination.
+                        // A same-Scene pending Inspector edit targets SecondRoot, not the affected parent.
                         parent = new GameObject("Destination").transform;
                         if (parent.gameObject.scene != scene) SceneManager.MoveGameObjectToScene(parent.gameObject, scene);
                     }
@@ -3065,6 +3075,16 @@ namespace EunSung.TeamForge.Tests
                         });
                         ((Dictionary<string, GameObject>)Field(service, "LocalObjectByKey").GetValue(null))
                             [sceneId + "\n" + changedId] = removed;
+                        // A scan can visit this Scene before the pending edit's Scene.
+                        // Record the prior insertion now so that scan sees no local reorder.
+                        foreach (var siblingObject in pair)
+                        {
+                            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(siblingObject, out var siblingId), Is.True);
+                            Assert.That(scenario.Registry.TryGet(sceneId, siblingId, out var shifted), Is.True);
+                            shifted.SiblingIndex = siblingObject.transform.GetSiblingIndex();
+                            shifted.HierarchyRevision = created;
+                            scenario.Registry.Upsert(shifted);
+                        }
                         deleted.Add(changedId);
                     }
                     else if (removal)
@@ -3125,11 +3145,6 @@ namespace EunSung.TeamForge.Tests
                         var item = pair[i];
                         Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var id), Is.True);
                         Assert.That(scenario.Registry.TryGet(sceneId, id, out var before), Is.True);
-                        if (primitive && removal)
-                        {
-                            before.SiblingIndex = item.transform.GetSiblingIndex();
-                            before.HierarchyRevision = next - 1;
-                        }
                         before.ActiveState = TeamForgeHierarchyState.ActiveStateOf(item);
                         before.CaptureObjectSettings(item);
                         scenario.Registry.Upsert(before);

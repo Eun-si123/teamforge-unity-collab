@@ -2409,9 +2409,11 @@ namespace EunSung.TeamForge
             if (!CanIsolatePendingScene(pending, message) || !IndependentPendingObjectEdit(pending, message) ||
                 changed.Exists(row => row.ObjectId == pending.ObjectId)) return false;
 
-            // IsLiveInsertion still has to prove the new slot and template. Only
-            // allow a pending Inspector edit outside both the suffix and its parent.
-            return !message.componentTopologyChanged || (message.kind == "create_object" &&
+            // The live shift check below must still prove a primitive insertion
+            // or a single primitive leaf removal. Only isolate Inspector edits
+            // outside the affected suffix, its parent and the primitive itself.
+            return !message.componentTopologyChanged || (
+                (message.kind == "create_object" || (message.kind == "delete_object" && message.deletedObjectIds.Length == 1)) &&
                 (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings") &&
                 pending.ObjectId != changed[0].ParentObjectId);
         }
