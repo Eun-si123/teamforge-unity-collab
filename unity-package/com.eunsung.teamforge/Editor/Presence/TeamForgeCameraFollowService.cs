@@ -89,6 +89,7 @@ namespace EunSung.TeamForge
     public static class TeamForgeCameraFollowService
     {
         private const double ApplyIntervalSeconds = 0.2;
+        private const string StaleReason = "Teammate Presence updates went stale; camera follow stopped.";
         private const float OverlayTop = 58f;
         private static readonly Rect OverlayArea = new Rect(12, OverlayTop, 360, 50);
 
@@ -127,11 +128,15 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            public void Observe(PresenceRecord member, double now)
+            public bool TryObserve(PresenceRecord member, double observedAt)
             {
-                if (ReferenceEquals(member, _observed)) return;
+                if (ReferenceEquals(member, _observed)) return true;
+                // A queued Presence callback can run before Update after an Editor stall.
+                // A fresh pose permits a new Follow, not a silent restart of an expired one.
+                if (!TeamForgeCameraFollowPolicy.IsFresh(observedAt, LastObservedAt)) return false;
                 _observed = member;
-                LastObservedAt = now;
+                LastObservedAt = observedAt;
+                return true;
             }
 
             public bool TryAdvance(double now)
@@ -291,7 +296,7 @@ namespace EunSung.TeamForge
                 Stop("Camera follow stopped. " + reason);
                 return;
             }
-            _cursor.Observe(member, observedAt);
+            if (!_cursor.TryObserve(member, observedAt)) Stop(StaleReason);
         }
 
         private static void Update()
@@ -318,7 +323,7 @@ namespace EunSung.TeamForge
             var now = EditorApplication.timeSinceStartup;
             if (!TeamForgeCameraFollowPolicy.IsFresh(now, _cursor.LastObservedAt))
             {
-                Stop("Teammate Presence updates went stale; camera follow stopped.");
+                Stop(StaleReason);
                 return;
             }
             if (_cursor.TryAdvance(now)) Apply(member);

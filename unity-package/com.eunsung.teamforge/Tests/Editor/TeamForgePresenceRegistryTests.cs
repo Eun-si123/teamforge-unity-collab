@@ -94,7 +94,7 @@ namespace EunSung.TeamForge.Tests
             registry.Changed += () =>
             {
                 Assert.That(registry.TryGet(initial.userId, out var current), Is.True);
-                cursor.Observe(current, now);
+                cursor.TryObserve(current, now);
             };
 
             var moved = ValidPresence(initial.userId, initial.displayName);
@@ -167,6 +167,30 @@ namespace EunSung.TeamForge.Tests
             Assert.That(registry.TryGetObservedAt(fresh, out _), Is.False);
             registry.Clear();
             Assert.That(registry.TryGetObservedAt(other, out _), Is.False);
+        }
+
+        [TestCase(150d, true)]
+        [TestCase(150.001d, false)]
+        public void LateCameraArrivalCannotRestartExpiredFollowBeforeEditorUpdate(double pause, bool continued)
+        {
+            var now = 10d;
+            var registry = new TeamForgePresenceRegistry(() => now);
+            var first = ValidPresence("editor-a", "Editor A");
+            Assert.That(registry.Upsert(first, out var error), Is.True, error);
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, first, now, out var cursor), Is.True);
+
+            // The connection drains the next pose before the follower's next Editor update.
+            var next = ValidPresence(first.userId, first.displayName);
+            next.cameraPivot.x = 7;
+            now += pause;
+            Assert.That(registry.Upsert(next, out error), Is.True, error);
+            Assert.That(registry.TryGetObservedAt(next, out var received), Is.True);
+            Assert.That(cursor.TryObserve(next, received), Is.EqualTo(continued));
+            Assert.That(cursor.TryAdvance(now), Is.EqualTo(continued));
+            Assert.That(cursor.LastObservedAt, Is.EqualTo(continued ? now : 10d));
+            Assert.That(TeamForgeCameraFollowService.FollowCursor.TryStart(
+                registry, next, now, out _), Is.True, "An explicit Follow may use the fresh pose.");
         }
 
         [Test]
