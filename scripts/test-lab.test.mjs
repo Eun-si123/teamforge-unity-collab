@@ -100,8 +100,11 @@ test("fixture cleanup retains a bounded Windows handle-release retry budget", ()
 
 function executeFixture(scenarios, command = "validate", scenarioId = "", {
   preload, keepLogs = false, prepare, onResult, parent = os.tmpdir(), fixtureTimeoutMs = 10_000, env = process.env,
+  removeRoot = removeFixtureRoot,
 } = {}) {
   const root = mkdtempSync(path.join(parent, "teamforge-testlab-"));
+  let failed = false;
+  let primaryError;
   try {
     mkdirSync(path.join(root, "scripts"));
     copyFileSync(runner, path.join(root, "scripts", "test-lab.mjs"));
@@ -135,8 +138,17 @@ function executeFixture(scenarios, command = "validate", scenarioId = "", {
     const fixtureResult = { ...result, summary, logs };
     onResult?.(fixtureResult, checkout);
     return fixtureResult;
+  } catch (error) {
+    failed = true;
+    primaryError = error;
+    throw error;
   } finally {
-    removeFixtureRoot(root);
+    try {
+      removeRoot(root);
+    } catch (cleanupError) {
+      if (!failed) throw cleanupError;
+      throw new AggregateError([primaryError, cleanupError], "Test Lab fixture run and cleanup both failed");
+    }
   }
 }
 
@@ -297,6 +309,22 @@ test("fixture subprocess timeout is not masked by a missing summary", () => {
   assert.throws(() => executeFixture({}, "validate", "", { preload, fixtureTimeoutMs: 500 }),
     error => error.message === "Test Lab fixture subprocess failed before evidence could be read"
       && error.cause?.code === "ETIMEDOUT");
+});
+
+test("fixture teardown retains the original error when cleanup fails too", () => {
+  const cleanupError = Object.assign(new Error("synthetic fixture root busy"), { code: "EBUSY" });
+  const removeRoot = (root) => {
+    removeFixtureRoot(root);
+    throw cleanupError;
+  };
+  const observerError = new Error("synthetic observer failure");
+  assert.throws(() => executeFixture({}, "validate", "", {
+    onResult: () => { throw observerError; }, removeRoot,
+  }), error => error instanceof AggregateError
+    && error.errors.length === 2
+    && error.errors[0] === observerError
+    && error.errors[1] === cleanupError);
+  assert.throws(() => executeFixture({}, "validate", "", { removeRoot }), error => error === cleanupError);
 });
 
 test("Windows fixture cleanup waits for a recently exiting detached child cwd", {
@@ -702,8 +730,6 @@ test("timeout also terminates a descendant retaining command output pipes", { sk
 
 test("Windows timeout cleans an orphan whose parent exited with inherited output pipes", { skip: process.platform !== "win32" }, () => {
   const code = "const {spawn}=require('node:child_process');const kid=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','inherit','inherit'],windowsHide:true,detached:true});console.log('orphan-pid='+kid.pid);kid.unref();";
-  let orphanPid = null;
-  let leakedBeforeEmergencyCleanup = null;
   let probeFailure = null;
   let emergencyKillFailure = null;
   const isExactNodeAlive = (pid) => {
@@ -719,36 +745,42 @@ test("Windows timeout cleans an orphan whose parent exited with inherited output
   };
   // onResult executes before fixture temp-root teardown. Observe the actual
   // runner outcome; emergency PID-scoped cleanup never turns a leak into PASS.
-  const result = executeFixture({ orphan: {
+  executeFixture({ orphan: {
     description: "Orphan inherited stdout after parent exit",
     steps: [{ id: "orphan", kind: "command", command: process.execPath,
       args: ["-e", code], timeoutMs: 1800 }],
-  } }, "run", "orphan", { keepLogs: true, onResult: (fixture) => {
-    const pid = Number(fixture.logs[0]?.match(/orphan-pid=(\d+)/)?.[1]);
-    if (!Number.isSafeInteger(pid) || pid <= 0) return;
-    orphanPid = pid;
-    const deadline = Date.now() + 2500;
-    let alive = isExactNodeAlive(pid);
-    while (alive === true && Date.now() < deadline) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-      alive = isExactNodeAlive(pid);
-    }
-    leakedBeforeEmergencyCleanup = alive;
-    if (alive !== true) return;
-    const killed = spawnSync("taskkill", ["/PID", String(pid), "/F"], { timeout: 5000 });
-    if (killed.error || killed.status !== 0)
-      emergencyKillFailure = killed.error?.message ?? "taskkill status " + killed.status;
-  } });
-  assert.ok(result.summary, "No fixture summary: " + result.stderr);
-  assert.ok(Number.isSafeInteger(orphanPid) && orphanPid > 0,
-    "Orphan PID missing; stdout=" + result.stdout + " stderr=" + result.stderr);
-  assert.equal(probeFailure, null, "Windows PID liveness unknown: " + probeFailure);
-  assert.equal(emergencyKillFailure, null, "Windows emergency cleanup failed: " + emergencyKillFailure);
-  assert.equal(leakedBeforeEmergencyCleanup, false,
-    "Windows orphan survived the runner timeout (emergency cleanup is not a PASS)");
-  assert.equal(result.status, 1, "Test Lab must not mark abandoned descendants successful");
-  assert.equal(result.summary.steps[0].timedOut, true);
-  assert.doesNotMatch(result.logs[0], /cleanup could not be verified/);
+  } }, "run", "orphan", {
+    // Include the Windows runner's cleanup grace and helper deadlines.
+    // This does not change the command's 1.8 s timeout.
+    fixtureTimeoutMs: 22_000,
+    keepLogs: true,
+    onResult: (fixture) => {
+      const pid = Number(fixture.logs[0]?.match(/orphan-pid=(\d+)/)?.[1]);
+      const validPid = Number.isSafeInteger(pid) && pid > 0;
+      let alive = null;
+      if (validPid) {
+        const deadline = Date.now() + 2500;
+        alive = isExactNodeAlive(pid);
+        while (alive === true && Date.now() < deadline) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+          alive = isExactNodeAlive(pid);
+        }
+        if (alive === true) {
+          const killed = spawnSync("taskkill", ["/PID", String(pid), "/F"], { timeout: 5000 });
+          if (killed.error || killed.status !== 0)
+            emergencyKillFailure = killed.error?.message ?? "taskkill status " + killed.status;
+        }
+      }
+      assert.ok(fixture.summary, "No fixture summary: " + fixture.stderr);
+      assert.ok(validPid, "Orphan PID missing; stdout=" + fixture.stdout + " stderr=" + fixture.stderr);
+      assert.equal(probeFailure, null, "Windows PID liveness unknown: " + probeFailure);
+      assert.equal(emergencyKillFailure, null, "Windows emergency cleanup failed: " + emergencyKillFailure);
+      assert.equal(alive, false, "Windows orphan survived the runner timeout (emergency cleanup is not a PASS)");
+      assert.equal(fixture.status, 1, "Test Lab must not mark abandoned descendants successful");
+      assert.equal(fixture.summary.steps[0].timedOut, true);
+      assert.doesNotMatch(fixture.logs[0], /cleanup could not be verified/);
+    },
+  });
 });
 
 test("fixture observer receives summary before teardown", () => {
