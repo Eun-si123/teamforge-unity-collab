@@ -225,6 +225,7 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning($"Rejected Transform snapshot: {lockError}");
                 return;
             }
+            foreach (var lease in snapshot.locks) ObservePeerLock(lease, snapshot.serverTimestampUnixMs);
             SceneView.RepaintAll();
 
             validated.Sort((left, right) =>
