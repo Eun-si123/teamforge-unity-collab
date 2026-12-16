@@ -1,5 +1,7 @@
 # Trạng thái hiện tại của TeamForge
 
+**Xác minh thực địa trước khi phát hành:** Tệp ZIP r11 đã phát hành vượt qua kiểm tra tự động, nhưng chỉ dùng để xác minh phạm vi M1–M4 của chính r11. Gói này không có các bản sửa mã nguồn sau đó hoặc tính năng [đối chiếu chỉnh sửa trong Test Lab](TEST_LAB.md#compare-selected-edits-between-editors) mới hơn. Để kiểm tra cả tính năng đối chiếu trong một đợt, hãy đợi bản ứng viên Windows mới hơn có tính năng này và đã qua xác minh tệp ZIP, rồi dùng cùng bản ứng viên trên cả hai PC vật lý. Đối chiếu SHA-256 của tệp ZIP trên cả hai máy và làm theo [danh sách kiểm tra thực địa](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate): chỉnh sửa thông thường, lưu rồi mở lại, kết nối lại, khởi động lại Coordinator, và bảo toàn bản Active trước đó. Không gộp kết quả quan sát từ các bản ứng viên khác nhau. Trạng thái phát hành vẫn là **FIELD BLOCKED**.
+
 **2026-12-12 UTC:** Cập nhật mã nguồn (không có trong r11). [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) hỗ trợ tạo Capsule và Cylinder bằng thao tác gốc của Unity và Collider tương ứng. Kiểm thử tự động trên ba phiên bản Unity xác nhận thao tác tạo, dùng lại CapsuleCollider gốc và xoá dùng chung qua TeamForge. Chưa xác minh đầy đủ việc sửa, lưu rồi mở lại từng hình, mọi cách xoá gốc, dự án URP/HDRP thực tế hay hai máy vật lý. M5 vẫn chưa hoàn chỉnh: [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) hiển thị các tài nguyên có thể đã được di chuyển trong bản xem trước của Host; [#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) cho Guest thấy số thay đổi cục bộ đã lưu nếu so sánh thành công. Nếu phát hiện tệp thay đổi trước khi kích hoạt, hệ thống giữ dự án cũ và yêu cầu xem xét lại. Chưa có tự động hợp nhất, đổi Baseline tại chỗ trong phiên M4 bền vững đang chạy, hay chia sẻ trực tiếp thao tác đặt Prefab bất kỳ. ZIP mới nhất vẫn là r11; trạng thái **FIELD BLOCKED**. Plugin cũ không hỗ trợ kiểu này sẽ không nhận trạng thái không tương thích.
 
 [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) · [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219): Chỉ trong mã nguồn main (không có trong r11): kiểm thử trên ba phiên bản Unity xác nhận bản sao của bốn hình cơ bản giữ nguyên trạng thái bất hoạt, các thiết lập Tag và Layer tích hợp được hỗ trợ, thiết lập Static và Collider. Không bao gồm thiết lập riêng của dự án hay hai PC vật lý. Kiểm thử đầu cuối với máy chủ dùng bản sao Cube đã chỉnh thiết lập; cả bốn hình đều được kiểm tra điều kiện chấp nhận.
@@ -84,6 +86,8 @@ Presence, Selection, đồng bộ Transform, lock/ownership cơ bản, các thao
 Đồng bộ Component/Inspector tổng quát, Prefab/Asset tổng quát và Internet NAT traversal/relay tự động vẫn chưa được hỗ trợ. M4 lưu Session bền vững tùy chọn đã có trong mã nguồn nhưng chưa được kiểm chứng trên hai Editor vật lý hay gói phát hành mới.
 
 ## Kiểm chứng vật lý còn lại
+
+Nếu dùng r11, danh sách này chỉ dành cho việc kiểm chứng riêng r11.
 
 1. Giải nén mới **đúng r11** trên hai PC Windows và kiểm tra Firewall onboarding/UAC, rule giới hạn Private + `LocalSubnet` cùng lifecycle.
 2. Tạo xung đột/không khả dụng cho Seed port ưu tiên; xác nhận endpoint thực sự được quảng bá sau fallback có thể truy cập, cùng Host Stop/Start và Fresh Guest transfer.
