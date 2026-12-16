@@ -2566,13 +2566,13 @@ namespace EunSung.TeamForge
                 pending.ObjectId != message.objectId && pending.OperationId != message.operationId;
         }
 
-        // Revisions are session-wide. An ordinary object edit in another
-        // loaded Scene cannot affect an independently proven sibling shift.
-        // Keep cross-Scene reparenting and unready Scenes on the original path.
+        // Revisions are session-wide. The pending Inspector edit can be in a
+        // different loaded Scene, not the placement itself. OnlyMovedTail and
+        // IsolatedGroupMove still prove both parents in the mover's own Scene.
         private static bool CanIsolatePendingScene(TeamForgePendingHierarchyOperation pending, HierarchyAppliedMessage message)
         {
             if (pending.SceneId == message.sceneId) return true;
-            return message.kind != "reparent_object" && AuthoritativeSceneIds.Contains(pending.SceneId) &&
+            return AuthoritativeSceneIds.Contains(pending.SceneId) &&
                 !ReopenedSceneIds.Contains(pending.SceneId) && TeamForgeColliderSyncService.IsSceneEditReady(pending.SceneId) &&
                 LocalObjectByKey.TryGetValue(Key(pending.SceneId, pending.ObjectId), out var prior) && prior != null &&
                 TryGetSceneId(prior.scene, out var sceneId) && sceneId == pending.SceneId;
