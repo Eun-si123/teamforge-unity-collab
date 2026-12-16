@@ -2937,7 +2937,7 @@ namespace EunSung.TeamForge
             var allowUnsentRename = freshInspectorEdit && !TeamForgeConnectionService.HierarchyRenameRecoveryAvailable;
             var sameInspectorPose = freshInspectorEdit && capturedTransform != null &&
                 capturedTransform.ApproximatelyEquals(transformState);
-            var canProjectSettings = sameInspectorPose && _wasConnected && SnapshotReady &&
+            var canProjectSettings = freshInspectorEdit && _wasConnected && SnapshotReady &&
                 AuthoritativeSceneIds.Contains(state.SceneId) && !ReopenedSceneIds.Contains(state.SceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
             var settingsToApply = state;
@@ -2950,7 +2950,14 @@ namespace EunSung.TeamForge
             {
                 // A simultaneous local rename must not discard disjoint flags.
                 // Durable names still go through PreserveRenameBeforeApply below.
-                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged)
+                // A saved object can also have a local move awaiting its own
+                // Transform path. A settings-only receipt neither approves nor
+                // publishes that pose. Keep the stricter pose check for names.
+                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged &&
+                    (sameInspectorPose || (!nameChanged && _pendingOperation == null &&
+                     capturedTransform != null && !capturedTransform.HasRectLayout && capturedTransform.IsValidPose() &&
+                     !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(state.SceneId, state.ObjectId) &&
+                     TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == state.ObjectId)))
                     settingsToApply = ProjectIndependentInspectorEdits(isolatedBefore, state, target);
                 if (allowUnsentRename) nameChanged = false;
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
