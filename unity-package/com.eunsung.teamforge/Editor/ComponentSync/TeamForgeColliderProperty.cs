@@ -83,10 +83,19 @@ namespace EunSung.TeamForge
                 value.Path, value.Kind, value.Boolean, value.Number, value.Vector);
 
         internal static bool TryRead(TeamForgeColliderProperty target, out TeamForgeColliderProperty current,
-            out string error)
+            out string error) => TryObserve(target, out current, out error, out _);
+
+        internal enum ObservationFailure { None, Unresolved, Unreadable, OutsideBounds }
+
+        // A failed field read does not imply that the Component disappeared.
+        // Distinguish the two using the same exact native lookup, not error text.
+        internal static bool TryObserve(TeamForgeColliderProperty target, out TeamForgeColliderProperty current,
+            out string error, out ObservationFailure failure)
         {
             current = null;
+            failure = ObservationFailure.Unresolved;
             if (!Resolve(target, out var component, out error)) return false;
+            failure = ObservationFailure.Unreadable;
             try
             {
                 var serialized = new SerializedObject(component);
@@ -103,7 +112,11 @@ namespace EunSung.TeamForge
                     target.Kind == "float" ? property.floatValue : target.Kind == "int32" ? property.intValue : 0f,
                     target.Kind == "vector3" ? property.vector3Value : Vector3.zero, target.Revision);
                 if (!current.IsValid)
-                { current = null; error = "The local Collider value is outside the shared property bounds."; return false; }
+                {
+                    failure = ObservationFailure.OutsideBounds;
+                    current = null; error = "The local Collider value is outside the shared property bounds."; return false;
+                }
+                failure = ObservationFailure.None;
                 error = string.Empty; return true;
             }
             catch (Exception)

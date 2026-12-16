@@ -120,14 +120,14 @@ The test compares Cube, Sphere, Capsule and Cylinder made through the Editor fac
 
 The **same TeamForge pre-release Unity package** now contains a two-PC connection smoke panel under **Window → TeamForge → Test Lab**, alongside the original same-PC A/B/C clone lab. It is **not a separate downloadable Test Lab edition**.
 
-The single-PC clone lab creates fresh `TF-B-<batch>`, `TF-C-<batch>` (and optional `TF-D-<batch>`) folders on every run. Earlier labs, their edits, and existing `TF-B/C/D` folders are preserved. Clone destinations must be direct directory paths without symbolic links or reparse points. Launcher source aliases remain usable; their physical source directory is checked to reject destinations inside that Project. A failed copy keeps partial folders accessible through **Show Last Lab Folder** and does not launch clone Editors; remove unwanted labs manually after closing their Editors. These local path checks do not protect against another process changing filesystem links during a copy.
+The single-PC clone lab creates fresh `TF-B-<batch>`, `TF-C-<batch>` (and optional `TF-D-<batch>`) folders on every run. Earlier labs, their edits, and existing `TF-B/C/D` folders are preserved. Clone destinations must be direct directory paths without symbolic links or reparse points. Launcher source aliases remain usable; their physical source directory is checked to reject destinations inside that Project. Use **Cancel** in the copy progress dialog to stop between files (or stop the running Windows copy); package verification after copying is a separate step. A cancelled or failed copy keeps partial folders accessible through **Show Last Lab Folder** and does not launch clone Editors; remove unwanted labs manually after closing their Editors. These local path checks do not protect against another process changing filesystem links during a copy.
 
 For a source checkout that references TeamForge outside the Project through a local `file:` dependency, the clone lab checks the loaded package identity and copies a hash-verified snapshot into each clone's `Packages/com.eunsung.teamforge`. If the loaded TeamForge package is already embedded there while the manifest retains an old external reference, it instead verifies the project-copied package's complete effective inventory and hashes without replacing or repairing its files. It changes only that clone manifest's dependency value to `file:com.eunsung.teamforge`; other manifest bytes and the entire existing lock remain unchanged. Unity UPM owns subsequent local-package resolution and lock updates. Other external local packages require manual embedding **and a project-local manifest reference** first; nested local-package dependencies remain unsupported and produce an actionable refusal. Source package files, earlier clones and source manifest/lock are preserved; `.git` directories and worktree pointer files are omitted from new copies. Snapshot checks use bounded reads and reject static links and special files. Source/standalone fixture checks do not establish that a new Editor has resolved or opened the clone.
 
 1. Open the **same saved Host Project/Scene** (or a verified host copy/sync) with the same TeamForge package on both Unity Editors; back up important work first. The Guest must preserve Project UUID and Scene baseline rather than editing IDs to bypass them.
 2. PC A: click **Host: Start**, follow existing authenticated LAN, Windows Firewall, and explicit Publish Review prompts, and wait for Host Ready. Click **Copy TF1**, share that with PC B, then **Copy access code** and share it separately in a trusted channel. The session invite intentionally **does not include a password**.
 3. PC B: if the Guest is already connected to the intended Host, click **Run checks** without entering either code again. Otherwise, paste the TF1 session code and separate Host access code into the Test Lab Guest fields and click **Guest: Join & check**. If a different manual access code is already saved, the current source offers **Use for this join** or **Cancel**. The supplied code is scoped to that Host, Project and session; the saved code is not overwritten. To switch sessions, disconnect first and use the new Host's codes. A Project or Scene mismatch stops the join; use the existing TeamForge Home/Project Bootstrap verified copy/sync rather than bypassing validation.
-4. PC A: click **Run checks** as well. Both Editors report a live check result. Each check sends its own Ping after connecting and waits for that request's Pong on the same connection; an earlier RTT measurement or another Ping's response cannot satisfy it. A check waits at most 90 seconds for connection, negotiated Presence/Transform/Hierarchy capabilities, this fresh server response, authoritative Hierarchy snapshot, and another TeamForge Presence member. A changed connection fails the attempt; start the check again after reconnecting.
+4. PC A: click **Run checks** as well. Both Editors report a live check result. Each check sends its own Ping after connecting and waits for that request's Pong on the same connection; an earlier RTT measurement or another Ping's response cannot satisfy it. A check waits at most 90 seconds for connection, negotiated Presence/Transform/Hierarchy capabilities, this fresh server response, authoritative Hierarchy snapshot, and another TeamForge Presence member. A changed connection fails the attempt; start the check again after reconnecting. A displayed PASS expires when the local connection changes or none of the remote connections observed at PASS remain in Presence. A new or reconnected Editor does not inherit that result. Click **Run checks** again to check the current group.
 
 This smoke flow uses the packaged TeamForge Coordinator/Seed and existing Join Code/Host Flow mechanisms. A **smoke PASS** reports only the named observations. It does not prove the peers are physically distinct (two local Editors can also match Presence), mutate or compare Transform/Lock state, perform Launcher install/Project Transfer, inject faults, or close the exact release two-PC field gate. The separate CLI `field-two-pc-automated` suite remains a **developer diagnostic**, not a required install for this Editor smoke flow.
 
@@ -288,7 +288,7 @@ Only baseline Authority CI is configured to export one fresh Test Lab clone and 
 
 The host boundary regressions run before any Editor in that cell. On Linux with Bash and Python 3, run them separately with `python3 -m unittest discover -s scripts -p test_unity_clone_probe.py`; they use synthetic XML and temporary files, not Unity. CI retains logs, XML and bounded receipts under nonce-specific evidence paths, uploads them, then removes only that run's owned clone using a path-checked privileged cleanup command because container output can be root-owned. It does not upload the complete clone or remove earlier labs. Static path checks do not guarantee protection against another process changing filesystem links during execution.
 
-Both Unity flows prepare disk space before pulling the Editor image. `scripts/prepare-unity-runner.sh` runs only on disposable GitHub-hosted Linux runners, removes a fixed allowlist of unused host SDKs (.NET, Android, Haskell, Swift, PowerShell, CodeQL and Azure CLI), and checks for at least 30 GiB free on Docker storage. Node, system Python, the workspace, Docker data and the rest of the toolcache are preserved. It refuses local or self-hosted execution. Docker capacity is printed before and after cleanup, including when insufficient capacity blocks the job before Editor execution; this threshold is a prerequisite check, not a guarantee of successful image extraction. Host tests mock every cleanup command and never remove installed SDKs.
+Both Unity flows prepare disk space before pulling the Editor image. `scripts/prepare-unity-runner.sh` runs only on disposable GitHub-hosted Linux runners. It preserves all SDKs if Docker already has at least 80 GiB free; otherwise, it removes only the fixed allowlist of unused host SDKs (.NET, Android, Haskell, Swift, PowerShell, CodeQL and Azure CLI). On either path it still requires at least 30 GiB free on Docker storage before starting the Editor. Node, system Python, the workspace, Docker data and the rest of the toolcache are preserved. It refuses local or self-hosted execution. Docker capacity is printed before and after cleanup, including when insufficient capacity blocks the job before Editor execution; this threshold is a prerequisite check, not a guarantee of successful image extraction. Host tests mock every cleanup command and never remove installed SDKs.
 
 ## Result and evidence behavior
 
@@ -331,7 +331,8 @@ After the batch, run `npm run --silent testlab -- field-review "private workshee
 to check the candidate identity, flag incomplete setup and observations, and see
 the reported outcome of each step without printing private notes. Keep the generated
 headings, prompts and footer intact. Edit the `Status:` and observation fields in place;
-put notes in the corresponding observation field. Exit 0 means all
+put what you observed in the corresponding field; repeating only the outcome
+(e.g. `PASS`) does not fill it in. Exit 0 means all
 rows are marked PASS and filled in, 2 means incomplete or unsuccessful, and 1
 means invalid input. This is a completeness check, not proof that any test ran or passed.
 
@@ -359,6 +360,17 @@ These are observations to attach to existing worksheet rows, **not additional
 rows or completed evidence**. Follow each flow only if the exact candidate
 contains it. Use test-only credentials, disposable Scenes and harmless files.
 
+- **Rows 2–3 / Host self-connection and Guest reachability ([#223](https://github.com/Eun-si123/teamforge-unity-collab/issues/223)):**
+  Use this check only if the candidate contains the Host local-route fix from
+  [#630](https://github.com/Eun-si123/teamforge-unity-collab/pull/630). The published
+  r11 source predates that fix. After starting collaboration, record whether
+  the Host Editor itself connects and can run
+  Test Lab checks; a Launcher or bridge Ready label is not a connection result.
+  Separately record whether the other PC can join using the unchanged
+  Guest-advertised route. If the Guest cannot join, record that outcome and its
+  sanitized error code without treating the Host result as a Guest pass.
+  Use the existing test network and firewall rules; if a distinct Guest route
+  cannot be exercised safely, record that route as **NOT RUN**.
 - **Row 3 / Guest join ([#302](https://github.com/Eun-si123/teamforge-unity-collab/issues/302)):**
   On the disconnected Guest, preserve a different test-only saved manual code.
   Cancel the one-join prompt first and confirm no join. Then explicitly choose
@@ -433,6 +445,12 @@ Developer checks include `TeamForgeHostLanDiagnosticsTests`, the Home view/repor
 
 ### Compare selected edits between Editors
 
+**Check the candidate first.** The published r11 ZIP does not include this
+comparison tool. To include comparisons in a packaged field round, wait for a
+newer exact-validated candidate that contains it and use that same candidate on
+both PCs. Use the [candidate-specific field checklist](#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate);
+a connection smoke pass or an automated source run cannot fill these observations.
+
 In **Window → TeamForge → Test Lab**, choose **Compare edits between Editors**.
 Use the same candidate label on both Editors and keep both connected. Perform the
 ordinary edit, select the same shared object on both, and wait for synchronization.
@@ -456,6 +474,15 @@ or materials. Use the same Test Lab version on both Editors: older presence-only
 codes are not comparable. Kept summaries without the **Visual scope** line predate
 this check and cannot establish mesh identity. A visual change alone cannot qualify as the batch edit,
 but a changed visual observation after reopening or reconnecting is flagged.
+
+For a RectTransform, the Transform group compares anchored position (including Z),
+both anchors, pivot and size delta alongside rotation and scale. Different Game
+view sizes alone can change local position, so that derived position is not used
+for UI objects. Both connections must support UI layout. Older position-only
+codes cannot be compared for those selections. If the last shared pose has only
+a local position and that position differs after a viewport resize, the existing
+readiness check still reports **NOT READY**. A match is not a comparison of
+rendered pixels or proof that UI layout was sent.
 
 For multiple Colliders on one object, it pairs values by shared component ID, not Inspector
 order. This requires a ready shared Collider catalog in the active Scene and an
@@ -497,7 +524,10 @@ start another** after each batch. An incomplete batch or a disagreement can also
 be kept; unrun checkpoints still say **NOT RUN**. **Copy kept batches** copies up
 to 16 numbered summaries together, without the raw comparison codes, Scene/object
 names, or machine identities. Paste the report into your private field log and
-label the scenarios there. Kept summaries survive a script reload or reopening
+label the scenarios there. New summaries show the selection size, not the number
+of edited objects. After a matching edit they also show which observed groups
+changed (Hierarchy, Transform, or fully covered Collider), not the precise
+operation or affected objects. Kept summaries survive a script reload or reopening
 the window in the same Editor session; the current unkept batch does not.
 Copy the report before quitting Unity. A combined report keeps batches with the
 same operator-entered candidate label only. If the label changes, copy and clear

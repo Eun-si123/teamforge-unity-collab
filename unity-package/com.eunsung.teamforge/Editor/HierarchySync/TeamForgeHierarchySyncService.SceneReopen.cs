@@ -28,6 +28,30 @@ namespace EunSung.TeamForge
         // One-use, in-session evidence only; never write to the Scene/Library.
         private sealed class InspectorReceipt
         {
+            // Borrow only the saved rows. Cache verified disk values for one
+            // receipt, never for a later callback or the deferred Update.
+            internal InspectorReceipt ForDeletionPreflight() => (InspectorReceipt)MemberwiseClone();
+
+            // A full sibling row can already have applied an Inspector
+            // field before the next receipt or Update. A later change back
+            // to its disk value is no longer an untouched stale baseline.
+            private HashSet<(string Id, string Field)> _applied;
+            internal void Applied(string id, string field) =>
+                (_applied ??= new HashSet<(string, string)>()).Add((id, field));
+
+            internal bool WasApplied(string id, string field) => _applied?.Contains((id, field)) == true;
+
+            internal void ApplySettings(TeamForgeHierarchyState state, GameObject target)
+            {
+                var tag = target.tag;
+                var layer = target.layer;
+                var flags = TeamForgeHierarchyState.StaticFlagsOf(target);
+                state.ApplyObjectSettings(target);
+                if (tag != state.Tag) Applied(state.ObjectId, nameof(state.Tag));
+                if (layer != state.Layer) Applied(state.ObjectId, nameof(state.Layer));
+                if (flags != state.StaticFlags) Applied(state.ObjectId, nameof(state.StaticFlags));
+            }
+
             internal string Path;
             internal string Digest;
             internal Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> Verified;
@@ -159,11 +183,12 @@ namespace EunSung.TeamForge
             if (!activeChanged && !settingsChanged) return false;
             if (!saved.Verified.TryGetValue(row.FileId, out var disk) ||
                 disk != (row.Active, row.Tag, row.Layer, row.Flags)) return true;
-            return (activeChanged && target.activeSelf != row.Active) ||
-                   (settingsChanged && ((target.tag != state.Tag && target.tag != row.Tag) ||
-                       (target.layer != state.Layer && target.layer != row.Layer) ||
+            bool Applied(string field) => saved.WasApplied(state.ObjectId, field);
+            return (activeChanged && (target.activeSelf != row.Active || Applied(nameof(state.ActiveState)))) ||
+                   (settingsChanged && ((target.tag != state.Tag && (target.tag != row.Tag || Applied(nameof(state.Tag)))) ||
+                       (target.layer != state.Layer && (target.layer != row.Layer || Applied(nameof(state.Layer)))) ||
                        (TeamForgeHierarchyState.StaticFlagsOf(target) != state.StaticFlags &&
-                        TeamForgeHierarchyState.StaticFlagsOf(target) != row.Flags)));
+                        (TeamForgeHierarchyState.StaticFlagsOf(target) != row.Flags || Applied(nameof(state.StaticFlags))))));
         }
 
         // Only the exact preflighted state instances can identify a stale
@@ -226,10 +251,11 @@ namespace EunSung.TeamForge
         }
 
         // A non-final leaf deletion also carries complete rows for every
-        // shifted sibling. Deleting now can discard a local rename or clear
-        // its Undo before reopen preflight. Do not defer just one shift:
+        // shifted sibling. Deleting now can discard a pose on the deleted
+        // leaf or overwrite an Inspector edit before reopen preflight.
+        // Do not defer just one shift:
         // the next receipt in the batch relies on the new native order.
-        private static bool WouldLoseReopenedName(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        private static bool WouldLoseReopenedEdit(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
             if (message.kind != "delete_object" || changed.Count == 0 || message.componentTopologyChanged ||
                 !ReopenedSceneIds.Contains(message.sceneId) || !AuthoritativeSceneIds.Contains(message.sceneId) ||
@@ -238,32 +264,47 @@ namespace EunSung.TeamForge
                 Authority.SessionRevision != message.baseRevision || !TryFindLoadedScene(message.sceneId, out var scene) ||
                 !scene.isDirty || !IsLiveLeafRemoval(message, changed) ||
                 !LocalObjectByKey.TryGetValue(Key(message.sceneId, message.objectId), out var target) ||
-                target == null || target.scene != scene || target.transform.parent != null ||
+                target == null || target.scene != scene ||
                 target.transform.GetType() != typeof(Transform) || target.GetComponents<Component>().Length != 1) return false;
 
-            // Require the complete saved before-order, including the prefix.
+            // IsLiveLeafRemoval verified the target and the complete shifted
+            // suffix have the same parent. Match the saved prefix in that
+            // same group, whether these are Scene roots or saved children.
+            var parent = target.transform.parent;
+            var parentId = changed[0].ParentObjectId;
+            if (parent != null && (TeamForgeHierarchyIdentityRegistry.IsLogicalId(parentId) ||
+                !LocalObjectByKey.TryGetValue(Key(message.sceneId, parentId), out var knownParent) ||
+                knownParent != parent.gameObject ||
+                !TeamForgeObjectIdentity.TryGetCanonicalObjectId(parent.gameObject, null, out var actualParent) ||
+                actualParent != parentId)) return false;
+
             // A prior remote write can itself mark the Scene dirty; only hold
-            // if a name in this deletion actually differs.
+            // for an affected edit, not for unrelated dirty objects.
+            ClosedInspectorFlags.TryGetValue(message.sceneId, out var receipt);
+            var saved = receipt?.ForDeletionPreflight();
             var removedIndex = target.transform.GetSiblingIndex();
             var index = 0;
             var different = false;
             foreach (var row in Authoritative.SceneSnapshot(message.sceneId))
             {
                 if (row.ParentObjectId == message.objectId) return false;
-                if (!string.IsNullOrEmpty(row.ParentObjectId)) continue;
+                if (parent == null ? !string.IsNullOrEmpty(row.ParentObjectId) : row.ParentObjectId != parentId) continue;
                 if (row.SiblingIndex != index || row.HierarchyRevision > message.baseRevision ||
                     TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
-                    !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var root) ||
-                    root == null || root.scene != scene || root.transform.parent != null ||
-                    root.transform.GetSiblingIndex() != index || IsUnsafePrefabContext(root) ||
-                    !TeamForgeObjectIdentity.TryGetCanonicalObjectId(root, null, out var id) || id != row.ObjectId) return false;
+                    !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var sibling) ||
+                    sibling == null || sibling.scene != scene || sibling.transform.parent != parent ||
+                    sibling.transform.GetSiblingIndex() != index || IsUnsafePrefabContext(sibling) ||
+                    !TeamForgeObjectIdentity.TryGetCanonicalObjectId(sibling, null, out var id) || id != row.ObjectId) return false;
                 var shifted = index - removedIndex - 1;
                 if (shifted >= 0 && (shifted >= changed.Count || changed[shifted].ObjectId != id ||
-                    !OnlyShiftedSibling(changed[shifted], root, -1))) return false;
-                if (index >= removedIndex && root.name != row.Name) different = true;
+                    !OnlyShiftedSibling(changed[shifted], sibling, -1))) return false;
+                if (!different && index >= removedIndex)
+                    different = sibling.name != row.Name || InspectorConflict(row, sibling, saved) ||
+                        (index == removedIndex && row.Transform != null &&
+                         !row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(sibling.transform)));
                 index++;
             }
-            return different && index == scene.rootCount;
+            return different && index == (parent == null ? scene.rootCount : parent.childCount);
         }
 
         private static void NoteReopenedScene(string sceneId)

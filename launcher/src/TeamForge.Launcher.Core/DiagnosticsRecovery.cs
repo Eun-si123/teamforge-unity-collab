@@ -93,6 +93,9 @@ public static class RecoveryUx
                 title = "Host cannot be reached";
                 message = "Check that the Host collaboration is running and reachable, then retry.";
                 actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                if (actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject))
+                    message += " If Open existing verified project is available, it opens the local copy and does not join the session.";
                 break;
             case "baseline_unavailable":
                 title = "The Host Project is not ready to receive";
@@ -145,6 +148,26 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.UseLatestProject);
                 AddExistingAction(actions, state);
                 break;
+            case "matching_copy_picker_unavailable":
+                title = "The folder picker could not open";
+                message = "Retry without using a copy, or try the folder picker again in Advanced.";
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
+            case "matching_copy_path_unavailable":
+            case "matching_copy_descriptor_unavailable":
+            case "matching_copy_identity_mismatch":
+            case "matching_copy_version_mismatch":
+            case "matching_copy_identity_changed":
+            case "matching_copy_scan_limit":
+            case "matching_copy_scan_failed":
+                title = "The selected copy could not be reused";
+                message = stableCode == "matching_copy_scan_limit"
+                    ? "The selected copy exceeds the amount TeamForge can verify. Retry without using the selected copy."
+                    : "Retry without using the selected copy, or choose a different copy of this exact published revision in Advanced.";
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "project_destination_name_too_long":
                 title = "A Project path is too long for this drive";
                 message = "Try a shorter Projects folder. If a file or folder name is too long for this drive, ask the Host to shorten it in Unity and publish again.";
@@ -187,6 +210,10 @@ public static class RecoveryUx
                 title = "Project path is too long or unsafe";
                 message = "TeamForge could not establish a verified short Unity path on this PC. Choose another safe location or retry after checking Technical Details.";
                 actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
+                break;
+            case "runtime_start_failed":
+                title = "TeamForge Runtime could not start";
+                message = "Close the Launcher, check that the entire package is extracted, and open it again. If Windows blocks the Runtime, check with your administrator.";
                 break;
             case "runtime_integrity_failed":
             case "runtime_missing":

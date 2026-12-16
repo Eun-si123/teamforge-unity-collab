@@ -40,7 +40,9 @@ internal static class UnityLaunchTests
         f.ValidateActive = (_, _, _, _) => ++validations == 1 ? gate.Task : Task.FromResult(f.Project);
         f.Install();
         var receive = f.CompleteReceive();
-        Require(validations == 1 && !receive.IsCompleted, "Receive must wait for final Active validation.");
+        var stageCard = (Border)f.Window.FindName("ReadyBorder");
+        Require(validations == 1 && !receive.IsCompleted && stageCard.Visibility == Visibility.Collapsed,
+            "Receive must not present verified files until final Active validation completes.");
         if (cancel)
         {
             Set(f.Window, "_cancellingReceive", true); // Same intent set synchronously by the tested real-Bridge control owner.
@@ -49,16 +51,38 @@ internal static class UnityLaunchTests
         gate.SetResult(f.Project);
         f.Wait(receive);
         Require(f.Starts == (cancel ? 0 : 1), "Late cancellation must suppress automatic Unity start; healthy completion still starts once.");
+        var progress = (ProgressBar)f.Window.FindName("ReceiveProgress");
+        Require(progress.Value == 100 && !progress.IsIndeterminate,
+            "A committed and verified receive stays complete even when automatic opening is cancelled.");
+        if (!cancel)
+        {
+            Require(stageCard.Visibility == Visibility.Collapsed
+                && f.Status.Text.Contains("finish loading", StringComparison.Ordinal)
+                && f.Status.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+                "Process start must replace the files card with loading and join guidance, not collaboration readiness.");
+        }
         if (cancel)
         {
             Require(ReferenceEquals(Get(f.Window, "_readyProject"), f.Project) && Get(f.Window, "_receiving") is false,
                 "Already committed and validated Active must remain available for manual opening.");
-            Require(((Border)f.Window.FindName("ReadyBorder")).Visibility == Visibility.Visible
+            Require(stageCard.Visibility == Visibility.Visible
                 && ((Button)f.Window.FindName("OpenUnityButton")).IsEnabled,
                 "Cancelled automatic opening must offer the normal manual verified-project action.");
+            var stageText = (TextBlock)f.Window.FindName("ReadyStageText");
+            var nextStep = (TextBlock)f.Window.FindName("ReadyNextStepText");
+            Require(stageText.Text == "Project files received and verified"
+                && ((TextBlock)f.Window.FindName("ReadySummaryText")).Text.Contains(Version, StringComparison.Ordinal)
+                && nextStep.Text.Contains("wait for loading", StringComparison.Ordinal)
+                && nextStep.Text.Contains("check the collaboration connection", StringComparison.Ordinal),
+                "Manual opening distinguishes verified files, pending Unity loading and collaboration connection.");
             Require(f.Status.Text.Contains("Automatic Unity opening was cancelled", StringComparison.Ordinal), "Cancellation outcome must explain manual opening.");
             Require(f.Refreshed is null && File.Exists(f.Project.HandoffPath) && Directory.Exists(f.Project.ActivePath),
                 "Cancellation must not refresh a handoff or remove committed Active data.");
+            Set(f.Window, "_runtimeReady", true);
+            ((TextBox)f.Window.FindName("InviteTextBox")).Text = "public replacement invite";
+            Require(progress.Value == 0 && !progress.IsIndeterminate && stageCard.Visibility == Visibility.Collapsed
+                && f.Status.Text.StartsWith("Invite not yet verified.", StringComparison.Ordinal),
+                "A new invite must retire the verified receive card, progress and status together.");
         }
     }
 
@@ -139,6 +163,8 @@ internal static class UnityLaunchTests
             (new UnauthorizedAccessException("public Editor path access refusal"), new UnauthorizedAccessException("public manual access refusal"), "unity_executable_unavailable"),
             (new FileNotFoundException("public Editor disappeared after discovery"), new Win32Exception(2, "public missing executable"), "unity_executable_unavailable"),
             (new DirectoryNotFoundException("public Editor directory disappeared during verification"), new IOException("public manual probe I/O failure"), "unity_executable_unavailable"),
+            (new IOException("public automatic Editor probe could not confirm exit"), new FileNotFoundException("public manual Editor disappeared"), "unity_executable_unavailable"),
+            (new InvalidOperationException("public automatic Editor probe did not start"), new InvalidOperationException("public manual Editor probe did not start"), "unity_executable_unavailable"),
         })
         {
             using var f = new Fixture(pump);
@@ -461,6 +487,42 @@ internal static class UnityLaunchTests
                 "The actual recovery UI must name the sharing metadata limit, not the total project size.");
             Require(f.Starts == 0 && Directory.Exists(f.Existing.ActivePath),
                 "Displaying recovery must neither start Unity nor remove the existing project.");
+        }
+    }
+
+    public static void OfflineHostRecovery(Action pump)
+    {
+        foreach (var (reported, verified) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            using var f = new Fixture(pump);
+            Set(f.Window, "_readyProject", null);
+            Set(f.Window, "_readyResult", null);
+            Set(f.Window, "_existingVerifiedProject", verified ? f.Existing : null);
+            using var diagnostics = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                previousVerifiedActiveAvailable = reported,
+                activePath = f.Existing.ActivePath,
+            }));
+            var error = new BridgeException("coordinator_error", "Host cannot be reached.", "",
+                "fixture: finished receive with Host offline", diagnostics.RootElement);
+            typeof(MainWindow).GetMethod("ShowBridgeFailure", Private)!.Invoke(f.Window, new object[] { error });
+
+            var retry = (Button)f.Window.FindName("RetryButton");
+            var reopen = (Button)f.Window.FindName("OpenExistingProjectButton");
+            var canOpen = reported && verified;
+            Require(retry.Visibility == Visibility.Visible && f.Starts == 0 && !f.ExistingValidated,
+                "A Host connection failure must still offer Retry and never open Unity automatically.");
+            Require(reopen.Visibility == (canOpen ? Visibility.Visible : Visibility.Collapsed) &&
+                reopen.IsEnabled == canOpen,
+                "Only a prior project locally verified for this invite should be available to open.");
+            if (!canOpen) continue;
+
+            reopen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitUntil(() => f.Starts == 1, pump, "Offline recovery button did not reach Unity start.");
+            Require(f.ExistingValidated && !f.TokenSeen && f.Refreshed is null &&
+                !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH") &&
+                f.Status.Text.Contains("does not join the failed session", StringComparison.Ordinal),
+                "Offline recovery must reverify the local project and start without auth or session handoff.");
         }
     }
 

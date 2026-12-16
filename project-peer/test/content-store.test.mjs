@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { lstat, mkdir, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promises as filesystemPromises } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { ChunkStore } from "../src/content-store.mjs";
 import { MAXIMUM_CHUNK_SIZE } from "../src/constants.mjs";
 import { sha256 } from "../src/hash.mjs";
@@ -26,6 +28,85 @@ test("put atomically replaces a corrupt regular cache file with verified bytes",
     await assert.rejects(store.put(Buffer.alloc(bytes.length, 0xff), hash), { code: "chunk_hash_mismatch" });
     assert.deepEqual(await store.read(hash, bytes.length), bytes);
     assert.deepEqual((await readdir(store.root, { recursive: true })).filter(name => name.endsWith(".tmp")), []);
+  } finally { await cleanup(root); }
+});
+
+test("Windows rename denial accepts only an already verified concurrent chunk", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("The permission-denied rename result is Windows-specific.");
+    return;
+  }
+  const root = await temporaryRoot();
+  const bytes = Buffer.from("verified bytes committed by a competing writer");
+  const hash = sha256(bytes);
+  const denied = Object.assign(new Error("synthetic Windows rename permission denial"), { code: "EPERM" });
+  const denialSnapshot = filesystemPromises.rename;
+  try {
+    for (const outcome of ["valid", "missing", "corrupt", "inspection-failed"]) {
+      const store = new ChunkStore(path.join(root, outcome));
+      const destination = store.pathForHash(hash);
+      let renameAttempts = 0;
+      t.mock.method(filesystemPromises, "rename", async (from, to) => {
+        if (to !== destination) return denialSnapshot(from, to);
+        renameAttempts++;
+        if (outcome === "valid") await writeFile(destination, bytes);
+        if (outcome === "corrupt") await writeFile(destination, Buffer.alloc(bytes.length, 0x58));
+        throw denied;
+      });
+      syncBuiltinESMExports();
+      try {
+        if (outcome === "inspection-failed") {
+          const verify = store.has.bind(store);
+          let attempts = 0;
+          t.mock.method(store, "has", async (...args) => {
+            if (++attempts === 2) throw new Error("temporary read error");
+            return verify(...args);
+          });
+        }
+        if (outcome === "valid") assert.equal(await store.put(bytes, hash), hash);
+        else await assert.rejects(store.put(bytes, hash), error => error === denied);
+        assert.equal(renameAttempts, 1, "do not retry the rename");
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+      const files = await readdir(path.dirname(destination));
+      assert.deepEqual(files, outcome === "valid" || outcome === "corrupt" ? [hash] : []);
+      if (outcome === "valid") assert.deepEqual(await store.read(hash, bytes.length), bytes);
+      if (outcome === "corrupt") assert.deepEqual(await readFile(destination), Buffer.alloc(bytes.length, 0x58));
+    }
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await cleanup(root);
+  }
+});
+
+test("concurrent stores share a newly created bucket and keep verified sibling entries", async () => {
+  const root = await temporaryRoot();
+  try {
+    const directory = path.join(root, "shared-cache");
+    const writers = [new ChunkStore(directory), new ChunkStore(directory)];
+    const first = Buffer.from("retained-chunk-fixture-11");
+    const second = Buffer.from("retained-chunk-fixture-20");
+    const firstHash = sha256(first);
+    const secondHash = sha256(second);
+    assert.notEqual(firstHash, secondHash);
+    assert.equal(firstHash.slice(0, 2), secondHash.slice(0, 2));
+    const bucket = path.dirname(writers[0].pathForHash(firstHash));
+    await assert.rejects(lstat(bucket), { code: "ENOENT" });
+    for (let trial = 0; trial < 2; trial++) {
+      const operations = [
+        writers[0].put(first, firstHash), writers[1].put(second, secondHash),
+        writers[1].put(first, firstHash),
+      ];
+      const settled = await Promise.allSettled(operations);
+      for (const result of settled) if (result.status === "rejected") throw result.reason;
+      assert.deepEqual(settled.map(result => result.value), [firstHash, secondHash, firstHash]);
+      assert.deepEqual(await writers[0].read(firstHash, first.length), first);
+      assert.deepEqual(await writers[1].read(secondHash, second.length), second);
+      assert.deepEqual((await readdir(bucket)).sort(), [firstHash, secondHash].sort());
+    }
   } finally { await cleanup(root); }
 });
 

@@ -1,3 +1,4 @@
+import { rectLayoutFieldOf } from "./rect-transform-layout.mjs";
 import {
   validateQuaternion,
   validateText,
@@ -969,7 +970,7 @@ export function prepareHierarchyOperation(
     return nextObjects.get(recordKey);
   };
   const changedKeys = new Set();
-  const deletedObjectIds = [];
+  let deletedObjectIds = [];
   const affectedParentIds = new Set();
   let transformState = null;
   let reparentedFromDepth = 0;
@@ -1045,10 +1046,13 @@ export function prepareHierarchyOperation(
     case "delete_object": {
       const oldParent = existing.parentObjectId;
       affectedParentIds.add(oldParent);
-      for (const deletedObjectId of descendantsIncluding(nextObjects, sceneId, objectId)) {
+      deletedObjectIds = descendantsIncluding(nextObjects, sceneId, objectId);
+      // Eviction takes the oldest Map entry. Within this revision, use the
+      // same ID order as a restored checkpoint, without changing the subtree
+      // order sent to Editors or used for releasing locks.
+      for (const deletedObjectId of deletedObjectIds.toSorted((left, right) => left.localeCompare(right))) {
         const deletedKey = objectKey(sceneId, deletedObjectId);
         nextObjects.delete(deletedKey);
-        deletedObjectIds.push(deletedObjectId);
         nextTombstones.delete(deletedKey);
         nextTombstones.set(deletedKey, {
           sceneId,
@@ -1233,6 +1237,7 @@ export function hierarchyRecordForTransform(record, operationId, userId, baseRev
     localPosition: copyVector3(record.localPosition),
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
+    ...rectLayoutFieldOf(record),
     serverTimestampUnixMs: timestamp,
   };
 }

@@ -873,6 +873,53 @@ test("WP4 Host rejects a prior cached Scene fingerprint after a reviewed Scene s
   }
 });
 
+test("Host keeps a pinned Project usable across restart and republish beside a damaged sibling (#678)", async () => {
+  const root = await temporaryRoot("teamforge-host-pinned-");
+  const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const fixture = await hostFixture(root);
+    const engine = new ProjectPeerEngine({ managedRoot: path.join(fixture.projectRoot, "TeamForgeProjects") });
+    const plan = () => orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+    async function start(revision, reuse) {
+      const planned = await plan();
+      assert.equal(planned.state, "awaiting_publish_confirmation", JSON.stringify(planned.failure));
+      assert.equal(planned.review.reuseExistingBaseline, reuse);
+      const ready = await orchestrator.commitHost({
+        planId: planned.planId, reviewFingerprint: planned.reviewFingerprint, confirmation: "PUBLISH",
+        realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
+      });
+      assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+      assert.equal(ready.baseline.revision, revision);
+      const signed = validateInvite(JSON.parse(ready.invite));
+      assert.equal(signed.projectUuid, fixture.projectUuid);
+      assert.deepEqual(validateBootstrapInvite(JSON.parse(ready.bootstrapInvite)).projectInvite, signed);
+      assert.equal((await orchestrator.stop()).state, "idle");
+      return signed.ownerKeyId;
+    }
+    const owner = await start(1, false);
+    const sibling = await engine.ensureProject({ projectId: "another-project" });
+    const record = path.join(engine.metadataRoot(sibling.projectUuid), "project.json");
+    await writeFile(record, "{");
+    assert.equal(await start(1, true), owner);
+    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "saved changes\n");
+    assert.equal(await start(2, false), owner);
+    assert.equal(await readFile(record, "utf8"), "{");
+    // No fallback to ambiguous name-only lookup, a damaged target, or a new registration.
+    await assert.rejects(engine.loadPublication({ projectId: fixture.projectId }), { code: "invalid_project_metadata" });
+    await assert.rejects(engine.loadPublication({ projectId: fixture.projectId, projectUuid: sibling.projectUuid }),
+      { code: "invalid_project_metadata" });
+    await assert.rejects(engine.ensureProject({ projectId: "new", projectUuid: randomUUID() }),
+      { code: "invalid_project_metadata" });
+    await writeFile(record, JSON.stringify({ ...sibling, projectId: fixture.projectId }));
+    const duplicate = await plan();
+    assert.equal(duplicate.failure?.rawCode, "project_uuid_conflict");
+    assert.equal((await engine.publishedBaseline(fixture.projectUuid)).baselineRevision, 2);
+  } finally {
+    await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
 test("WP3 re-arms an empty Coordinator from revision 2, publishes only changed source, and resumes no-op Host without revision 3", async () => {
   const root = await temporaryRoot("teamforge-wp3-registry-rearm-");
   let orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
@@ -1282,6 +1329,47 @@ test("Host and Coordinator reflect verified owned Seed loss, corruption, and rep
     observer?.close();
     await backup?.stop();
     await orchestrator.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
+test("Host planning reports a path collision privately and invalidates the earlier approval", async t => {
+  const root = await temporaryRoot("teamforge-case-host-");
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const f = await hostFixture(root);
+    const plan = () => runner.planHost({ launchSettingsPath: f.launchPath });
+    const prior = await plan();
+    assert.equal(prior.state, "awaiting_publish_confirmation");
+    const names = ["PrivateName.txt", "privatename.txt"];
+    const asset = name => path.join(f.projectRoot, "Assets", name);
+    await writeFile(asset(names[0]), "first");
+    try {
+      await writeFile(asset(names[1]), "second", { flag: "wx" });
+    } catch (error) {
+      if (error.code === "EEXIST") return t.skip("This volume folds file casing.");
+      throw error;
+    }
+
+    const refusal = await plan();
+    assert.equal(refusal.state, "needs_action");
+    assert.equal(refusal.failure.rawCode, "case_collision");
+    assert.match(refusal.failure.message, /Windows/);
+    assert.match(refusal.failure.message, /rename/i);
+    assert.doesNotMatch(JSON.stringify(refusal), /PrivateName/i);
+    assert.ok(!JSON.stringify(refusal).includes(root));
+    const stale = await runner.commitHost({ planId: prior.planId,
+      reviewFingerprint: prior.reviewFingerprint, confirmation: "PUBLISH" });
+    assert.equal(stale.failure?.rawCode, "publish_cancelled");
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+
+    await fs.rename(asset(names[1]), asset("Distinct.txt"));
+    const corrected = await plan();
+    assert.equal(corrected.state, "awaiting_publish_confirmation");
+    assert.notEqual(corrected.reviewFingerprint, prior.reviewFingerprint);
+  } finally {
+    await runner.stop();
     await cleanup(root);
   }
 });

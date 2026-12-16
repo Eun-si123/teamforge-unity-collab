@@ -16,6 +16,9 @@ namespace EunSung.TeamForge
         private TextField _peerCode;
         private Label _result;
         private TeamForgeEditComparison.DisplayStamp _displayStamp;
+        private (string ProjectUuid, long Revision, string ManifestHash, string DescriptorHash)? _displayPublication;
+        private bool _displayRequiresReadyPublication;
+        private (Transform Target, Scene Scene, Transform Parent, int Index)[] _displayPlacements;
         private TeamForgeEditComparisonBatch _batch = new TeamForgeEditComparisonBatch();
         private Label _batchSummary;
         private Button _record;
@@ -93,9 +96,12 @@ namespace EunSung.TeamForge
             RestoreKeptReport();
             TeamForgeAuthorityView.Changed += InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed += InvalidateIfStale;
+            TeamForgeProjectService.Changed += OnProjectPublicationChanged;
+            TeamForgeColliderSyncService.Changed += OnColliderChanged;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             Selection.selectionChanged += InvalidateResult;
-            ObjectChangeEvents.changesPublished += OnLocalPropertiesChanged;
+            EditorApplication.hierarchyChanged += OnHierarchyChanged;
+            ObjectChangeEvents.changesPublished += OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneSaved += OnSceneSaved;
         }
@@ -104,27 +110,46 @@ namespace EunSung.TeamForge
         {
             TeamForgeAuthorityView.Changed -= InvalidateIfStale;
             TeamForgePresenceService.Registry.Changed -= InvalidateIfStale;
+            TeamForgeProjectService.Changed -= OnProjectPublicationChanged;
+            TeamForgeColliderSyncService.Changed -= OnColliderChanged;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             Selection.selectionChanged -= InvalidateResult;
-            ObjectChangeEvents.changesPublished -= OnLocalPropertiesChanged;
+            EditorApplication.hierarchyChanged -= OnHierarchyChanged;
+            ObjectChangeEvents.changesPublished -= OnLocalSelectionEdited;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             _reopenEvidence.Invalidate();
-            _displayStamp = null;
+            ClearObservation();
         }
 
-        private void OnLocalPropertiesChanged(ref ObjectChangeEventStream stream)
+        internal void OnLocalSelectionEdited(ref ObjectChangeEventStream stream)
         {
             if (_displayStamp == null) return;
             for (var i = 0; i < stream.length; i++)
             {
-                if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectOrComponentProperties) continue;
-                stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
+                UnityEngine.Object edited;
+                switch (stream.GetEventType(i))
+                {
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
 #if UNITY_6000_6_OR_NEWER
-                var edited = Resources.EntityIdToObject(change.entityId);
+                        edited = Resources.EntityIdToObject(change.entityId);
 #else
-                var edited = EditorUtility.InstanceIDToObject(change.instanceId);
+                        edited = EditorUtility.InstanceIDToObject(change.instanceId);
 #endif
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                        // A removed component is already gone. Unity identifies the live owner.
+                        stream.GetChangeGameObjectStructureEvent(i, out var structure);
+#if UNITY_6000_6_OR_NEWER
+                        edited = Resources.EntityIdToObject(structure.entityId);
+#else
+                        edited = EditorUtility.InstanceIDToObject(structure.instanceId);
+#endif
+                        break;
+                    default:
+                        continue;
+                }
                 if (ExpireSelectionObservation(edited)) return;
             }
         }
@@ -148,17 +173,83 @@ namespace EunSung.TeamForge
                 InvalidateResult();
         }
 
-        private void InvalidateResult()
+        // Project publication is a separate revision stream. Do not leave a
+        // live match on screen for a previous publication when hierarchy has
+        // not changed. Peer discovery and transfer progress are not new pins.
+        private static (string ProjectUuid, long Revision, string ManifestHash, string DescriptorHash)? CurrentPublication()
+        {
+            var baseline = TeamForgeProjectService.RegistrySnapshotReceived ? TeamForgeProjectService.Registry.Baseline : null;
+            return baseline == null ? null :
+                (baseline.projectUuid, baseline.baselineRevision, baseline.manifestHash, baseline.descriptorHash);
+        }
+
+        private static bool IsLocalPublicationReady =>
+            TeamForgeProjectService.State == TeamForgeProjectBootstrapState.Ready ||
+            TeamForgeProjectService.State == TeamForgeProjectBootstrapState.BaselineAvailableNoSeed;
+
+        private void OnProjectPublicationChanged()
+        {
+            if (_displayStamp != null && (_displayPublication != CurrentPublication() ||
+                (_displayRequiresReadyPublication && !IsLocalPublicationReady)))
+                InvalidateResult();
+        }
+
+        private void ClearObservation()
         {
             _displayStamp = null;
+            _displayPublication = null;
+            _displayRequiresReadyPublication = false;
+            _displayPlacements = null;
+        }
+
+        // Moving a different sibling can change the observed index without a
+        // property edit on the selection or a new server revision. Only check
+        // the placements captured by the live display (at most 16 objects).
+        internal void OnHierarchyChanged()
+        {
+            if (_displayStamp == null || _displayPlacements == null) return;
+            foreach (var entry in _displayPlacements)
+            {
+                if (entry.Target == null || entry.Target.gameObject.scene != entry.Scene ||
+                    !ReferenceEquals(entry.Target.parent, entry.Parent) || entry.Target.GetSiblingIndex() != entry.Index)
+                {
+                    InvalidateResult();
+                    return;
+                }
+            }
+        }
+
+        private void InvalidateResult()
+        {
+            ClearObservation();
             if (_result != null) _result.text = "NOT RUN — capture or compare the current selection again.";
         }
 
-        private void TrackObservation(PresenceRecord peer = null)
+        // Refresh and additive Scene switches can suspend and restore coverage at
+        // the same revision. An unchanged report acknowledgement is not an edit.
+        private static string ReadyCatalogScene => TeamForgeColliderSyncService.StructureReady &&
+            !TeamForgeColliderSyncService.Pending && TeamForgeColliderComponentBindings.IsActiveFor(TeamForgeColliderSyncService.SceneId)
+                ? TeamForgeColliderSyncService.SceneId : null;
+
+        private void OnColliderChanged()
+        {
+            if (_displayStamp != null && !_displayStamp.HasSameCatalog(ReadyCatalogScene))
+                InvalidateResult();
+        }
+
+        internal void TrackObservation(GameObject[] selected, PresenceRecord peer = null)
         {
             var authority = TeamForgeAuthorityView.Current;
+            // Only resolve Scene IDs on explicit capture, never on a status notification.
+            var scenes = TeamForgeConnectionService.ComponentStructureSyncAvailable
+                ? selected.Select(item => AssetDatabase.AssetPathToGUID(item.scene.path)).ToArray() : null;
+            _displayPlacements = selected.Select(item =>
+                (item.transform, item.scene, item.transform.parent, item.transform.GetSiblingIndex())).ToArray();
+            _displayPublication = CurrentPublication();
+            _displayRequiresReadyPublication = _displayPublication.HasValue && IsLocalPublicationReady;
             _displayStamp = new TeamForgeEditComparison.DisplayStamp(authority.ConnectionId,
-                TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId);
+                TeamForgeConnectionService.AuthorityEpoch, authority.SessionRevision, peer?.userId, peer?.connectionId,
+                scenes, ReadyCatalogScene);
         }
 
         [MenuItem("Window/TeamForge/Test Lab: Compare Edits", priority = 132)]
@@ -194,7 +285,10 @@ namespace EunSung.TeamForge
             _record = new Button(RecordCheckpoint);
             content.Add(_record);
             content.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = _batch.Summary()) { text = "Copy batch summary" });
-            content.Add(new Button(ResetBatch) { text = "Discard current batch" });
+            content.Add(new Button(() => DiscardCurrentBatch(() => EditorUtility.DisplayDialogComplex(
+                "Discard current Test Lab batch?",
+                "This removes the observations and differences in the current batch. Kept reports are unchanged.",
+                "Continue testing", "Cancel", "Discard current batch") == 2)) { text = "Discard current batch" });
             content.Add(new HelpBox("Keep multiple batches and copy them together. Kept summaries survive script reload and reopening this window in the same Editor session. Copy them before quitting Unity. The current unkept batch is not saved.", HelpBoxMessageType.Info));
             _keepBatch = new Button(() =>
             {
@@ -215,6 +309,14 @@ namespace EunSung.TeamForge
                 RefreshBatch();
             }) { text = "Clear kept batches" });
             RefreshBatch();
+        }
+
+        internal void DiscardCurrentBatch(Func<bool> confirmDiscard)
+        {
+            var batch = _batch;
+            if (batch.HasObservations && !confirmDiscard()) return;
+            if (!ReferenceEquals(_batch, batch)) return;
+            ResetBatch();
         }
 
         private void ResetBatch()
@@ -244,11 +346,14 @@ namespace EunSung.TeamForge
             _record.text = _batch.Complete ? "Batch recorded" : "Record: " + _batch.NextLabel;
         }
 
-        private bool TryCaptureSelection(out TeamForgeEditComparison.Receipt receipt, out string error)
+        private bool TryCaptureSelection(out GameObject[] selected, out TeamForgeEditComparison.Receipt receipt, out string error)
         {
-            var selected = Selection.gameObjects;
+            selected = Selection.gameObjects;
             if (selected.Length <= 1)
-                return TryCapture(Selection.activeGameObject, _candidate.value, out receipt, out error);
+            {
+                selected = new[] { Selection.activeGameObject };
+                return TryCapture(selected[0], _candidate.value, out receipt, out error);
+            }
 
             return TryCaptureSelection(selected, _candidate.value, out receipt, out error);
         }
@@ -300,7 +405,7 @@ namespace EunSung.TeamForge
 
         internal void RecordCheckpoint()
         {
-            _displayStamp = null;
+            ClearObservation();
             var selection = Selection.gameObjects;
             var target = selection.Length > 1 ? selection[0] : Selection.activeGameObject;
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var peer))
@@ -332,10 +437,10 @@ namespace EunSung.TeamForge
 
         private void CopyCode()
         {
-            _displayStamp = null;
-            if (TryCaptureSelection(out var receipt, out var error))
+            ClearObservation();
+            if (TryCaptureSelection(out var selected, out var receipt, out var error))
             {
-                TrackObservation();
+                TrackObservation(selected);
                 receipt.CopyId = Guid.NewGuid().ToString("N");
                 EditorGUIUtility.systemCopyBuffer = TeamForgeEditComparison.Encode(receipt);
                 _result.text = "COPIED — paste into Compare Edits on the other Editor. Copy again after another edit or reconnect.";
@@ -345,20 +450,20 @@ namespace EunSung.TeamForge
 
         internal void Compare()
         {
-            _displayStamp = null;
+            ClearObservation();
             if (!TeamForgeEditComparison.TryDecode(_peerCode.value, out var remote))
             {
                 _result.text = "NOT COMPARABLE — paste the other Editor’s observation code.";
                 return;
             }
-            if (!TryCaptureSelection(out var local, out var error))
+            if (!TryCaptureSelection(out var selected, out var local, out var error))
             {
                 _result.text = error;
                 return;
             }
             var peer = FindCurrentPeer(remote.Connection);
             _result.text = TeamForgeEditComparison.Compare(local, remote, _ => peer != null);
-            if (remote.Connection != local.Connection && peer != null) TrackObservation(peer);
+            if (remote.Connection != local.Connection && peer != null) TrackObservation(selected, peer);
         }
 
         private static bool IsCurrentPeer(string connection) => FindCurrentPeer(connection) != null;
@@ -427,21 +532,14 @@ namespace EunSung.TeamForge
                     pin.BaselineRevision.ToString(CultureInfo.InvariantCulture), pin.ManifestHash, pin.DescriptorHash);
             }
             var tr = selected.transform;
-            var q = tr.localRotation;
-            if (!Finite(tr.localPosition) || !Finite(tr.localScale) || !Finite(new Vector3(q.x, q.y, q.z)) || !Finite(q.w))
-            {
-                error = "NOT READY — the selected Transform contains a non-finite value.";
-                return false;
-            }
-            if (q.w < 0 || (q.w == 0 && (q.x < 0 || (q.x == 0 && (q.y < 0 || (q.y == 0 && q.z < 0))))))
-                q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+            if (!TryCapturePose(TeamForgeTransformState.Capture(tr), TeamForgeConnectionService.RectTransformLayoutAvailable,
+                out var policy, out var pose, out error)) return false;
             caseKey = TeamForgeEditComparison.Fingerprint(label.Trim(), Application.unityVersion, package.version,
                 settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                 baseline, sceneId, objectId);
             receipt = new TeamForgeEditComparison.Receipt
             {
-                // Older Test Lab codes recorded presence alone. Never compare across those policies.
-                Context = TeamForgeEditComparison.Fingerprint("built-in-mesh-v1", label.Trim(), Application.unityVersion, package.version,
+                Context = TeamForgeEditComparison.Fingerprint(policy, label.Trim(), Application.unityVersion, package.version,
                     settings.ProjectId.Trim(), settings.SessionId.Trim(), TeamForgeConnectionService.DurableSessionId,
                     TeamForgeConnectionService.AuthorityEpoch, baseline, sceneId, objectId),
                 Connection = TeamForgeEditComparison.Fingerprint("connection", authority.ConnectionId),
@@ -450,11 +548,45 @@ namespace EunSung.TeamForge
                     tr.GetSiblingIndex().ToString(CultureInfo.InvariantCulture), Flag(selected.activeSelf), selected.tag,
                     selected.layer.ToString(CultureInfo.InvariantCulture),
                     ((int)GameObjectUtility.GetStaticEditorFlags(selected)).ToString(CultureInfo.InvariantCulture)),
-                Pose = TeamForgeEditComparison.Fingerprint(Vec(tr.localPosition),
-                    Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w), Vec(tr.localScale)),
+                Pose = pose,
                 Collider = ColliderFingerprint(selected, sceneId, objectId),
             };
             CaptureVisual(selected, receipt);
+            error = string.Empty;
+            return true;
+        }
+
+        internal static bool TryCapturePose(TeamForgeTransformState state, bool layoutAvailable,
+            out string policy, out string pose, out string error)
+        {
+            // Use the session capability, not whether the last edit already carried a layout.
+            // A first layout edit must still compare to the before-edit observation.
+            policy = state.HasRectLayout ? "built-in-mesh-v1+rect-layout-v1" : "built-in-mesh-v1";
+            pose = null;
+            if (state.HasRectLayout && !layoutAvailable)
+            {
+                error = "NOT READY — this connection does not support RectTransform layout comparison.";
+                return false;
+            }
+            error = "NOT READY — the selected Transform contains a non-finite value.";
+            var q = state.LocalRotation;
+            if (!Finite(state.LocalPosition) || !Finite(state.LocalScale) || !Finite(new Vector3(q.x, q.y, q.z)) || !Finite(q.w))
+                return false;
+            if (q.w < 0 || (q.w == 0 && (q.x < 0 || (q.x == 0 && (q.y < 0 || (q.y == 0 && q.z < 0))))))
+                q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+
+            string position;
+            if (state.HasRectLayout)
+            {
+                // Screen-space localPosition changes when only the Game view resizes.
+                if (!Finite(state.AnchoredPosition) || !Finite(state.AnchorMin) || !Finite(state.AnchorMax) ||
+                    !Finite(state.Pivot) || !Finite(state.SizeDelta)) return false;
+                position = TeamForgeEditComparison.Fingerprint(Vec(state.AnchoredPosition), Vec(state.AnchorMin),
+                    Vec(state.AnchorMax), Vec(state.Pivot), Vec(state.SizeDelta));
+            }
+            else position = Vec(state.LocalPosition);
+            pose = TeamForgeEditComparison.Fingerprint(position, Scalar(q.x), Scalar(q.y), Scalar(q.z), Scalar(q.w),
+                Vec(state.LocalScale));
             error = string.Empty;
             return true;
         }

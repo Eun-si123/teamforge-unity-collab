@@ -40,15 +40,33 @@ export function parseConfig(env=process.env,ips=networkInterfaces()){
   if(!path.win32.isAbsolute(unity)||path.win32.basename(unity).toLowerCase()!=="unity.exe")fail("invalid_unity_editor");
   return {ssh,ipv4,script,unity};
 }
+// A passing Unity test can write ordinary editor messages as NUnit output
+// CDATA. Remove only complete literal output blocks, never search log text
+// for test-run or test-case elements.
+function discardNunitOutput(xml){
+  const open="<output><![CDATA[", cdata="<![CDATA[", close="</output>";
+  let cursor=0, start;
+  const chunks=[];
+  while((start=xml.indexOf(open,cursor))!==-1){
+    chunks.push(xml.slice(cursor,start),"<output/>");
+    let marker=start+"<output>".length;
+    do{
+      const end=xml.indexOf("]]>",marker+cdata.length);
+      if(end===-1)fail("unity_test_result_invalid");
+      marker=end+3;
+    }while(xml.startsWith(cdata,marker));
+    if(!xml.startsWith(close,marker))fail("unity_test_result_invalid");
+    cursor=marker+close.length;
+  }
+  chunks.push(xml.slice(cursor));
+  return chunks.join("");
+}
 export function readNunitResult(xml,expectedTest){
-  // NUnit evidence must not accept a forged test-case embedded in an XML comment
-  // or CDATA payload; these are text, not executable test result elements.
   if(typeof xml!=="string"||/<!DOCTYPE|<!ENTITY/iu.test(xml))fail("unity_test_result_invalid");
-  // Fail closed instead of trying to sanitize XML with regex: the field
-  // evidence format does not need comments or CDATA sections.
-  if(xml.includes("<!--")||xml.includes("-->")||xml.includes("<![CDATA[")||xml.includes("]]>")||xml.includes("--!>"))
-    fail("unity_test_result_invalid");
-  const visible=xml;
+  const visible=discardNunitOutput(xml);
+  // Other literal sections and comments are not NUnit assertion evidence.
+  if(visible.includes("<!--")||visible.includes("-->")||visible.includes("<![CDATA[")||
+    visible.includes("]]>")||visible.includes("--!>"))fail("unity_test_result_invalid");
   const match=visible.match(/<test-run\b([^>]*)>/u);
   if(!match)fail("unity_test_result_missing");
   const attrs=Object.fromEntries([...match[1].matchAll(/([a-zA-Z]+)="([^"]*)"/gu)].map(v=>[v[1],v[2]]));
@@ -74,12 +92,14 @@ export function validateGuestMachine(machine,frame,mode){
     fail("guest_machine_identity_mismatch");
   return machine;
 }
-export function session(config,mode,frame,startupTimeoutMs=30000){
-  const child=spawn("ssh",["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+export function session(config,mode,frame,startupTimeoutMs=30000,
+  {finishTimeoutMs=12000,stopTimeoutMs=3000,spawnGuest=spawn}={}){
+  const child=spawnGuest("ssh",["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
     "-o","ConnectTimeout=15",config.ssh,"node",config.script],{
     shell:false,windowsHide:true,stdio:["pipe","pipe","pipe"],
   });
   let pending="",outputBytes=0,done=false,ready=false,machine=null;
+  let finishStarted=false,finishExpired=false,finishTimer,stopTimer;
   let final; // undefined until a FINAL frame is received, including one containing JSON null.
   const events=new Set();
   let readyResolve,readyReject,exitResolve,exitReject;
@@ -91,15 +111,21 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     child.kill();
     failAll(failObject("guest_ready_timeout"));
   },startupTimeoutMs);
-  const failAll=e=>{
+  const clearWaits=()=>{
     clearTimeout(startup);
+    clearTimeout(finishTimer);
+    clearTimeout(stopTimer);
+  };
+  const failAll=e=>{
+    clearWaits();
     if(!done){done=true;readyReject(e);exitReject(e);}
   };
-  child.on("error",e=>failAll(failObject(e?.code??"ssh_spawn_failed")));
+  child.on("error",e=>{if(!finishExpired)failAll(failObject(e?.code??"ssh_spawn_failed"));});
   child.stdin.on("error",()=>{});
   child.stderr.resume(); // never write remote stderr to public evidence
   child.stdout.setEncoding("utf8");
   child.stdout.on("data",chunk=>{
+    if(done||finishExpired)return;
     outputBytes+=Buffer.byteLength(chunk,"utf8");
     if(outputBytes>131072){child.kill();failAll(failObject("guest_output_limit"));return;}
     pending+=chunk;
@@ -131,8 +157,9 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     }
   });
   child.on("close",code=>{
-    clearTimeout(startup);
+    clearWaits();
     if(done)return;
+    if(finishExpired){failAll(failObject("guest_finish_timeout"));return;}
     done=true;
     if(!ready)readyReject(failObject("guest_exited_before_ready"));
     if(code!==0||final?.complete!==true)return exitReject(failObject(final?.code??"guest_peer_failed"));
@@ -146,13 +173,55 @@ export function session(config,mode,frame,startupTimeoutMs=30000){
     exitResolve({name:machine.name,events:[...events].sort()});
   });
   child.stdin.write(JSON.stringify(frame)+"\n");
-  return {ready:readyPromise,finish:async()=>{
+  return {ready:readyPromise,finish:()=>{
+    if(finishStarted||done)return exitPromise;
+    finishStarted=true;
     if(!child.stdin.destroyed)child.stdin.end();
-    const timer=setTimeout(()=>child.kill(),12000);
-    try{return await exitPromise;}finally{clearTimeout(timer);}
-  },kill:()=>{child.kill();},child};
+    finishTimer=setTimeout(()=>{
+      finishExpired=true;
+      // If finish was called during startup, it now owns the outcome.
+      clearTimeout(startup);
+      stopTimer=setTimeout(()=>{
+        failAll(failObject("guest_stop_unconfirmed"));
+        // Stop waiting only on the owned SSH process and its local pipes.
+        child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
+        child.unref();
+      },stopTimeoutMs);
+      try{child.kill();}catch{/* Close can still arrive; otherwise report unconfirmed. */}
+    },finishTimeoutMs);
+    return exitPromise;
+  },kill:()=>{if(!finishExpired)child.kill();},child};
 }
 function failObject(code){return Object.assign(new Error(code),{code});}
+// Sending a termination signal does not confirm the Editor has exited.
+export function waitForFieldUnityProcess(child,{runTimeoutMs=420000,stopTimeoutMs=12000}={}){
+  return new Promise((resolve,reject)=>{
+    let spawned=false,timedOut=false,settled=false,stopTimer;
+    const finish=error=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(runTimer);
+      clearTimeout(stopTimer);
+      if(error)reject(failObject(error));else resolve();
+    };
+    const runTimer=setTimeout(()=>{
+      timedOut=true;
+      stopTimer=setTimeout(()=>{
+        // stdio is ignored; don't keep the runner alive for an Editor whose
+        // exit the OS has not confirmed. Retrying still needs an owner check.
+        child.unref();
+        finish("unity_stop_unconfirmed");
+      },stopTimeoutMs);
+      try{child.kill();}catch{/* Wait for close or explicitly report that exit is unconfirmed. */}
+    },runTimeoutMs);
+    child.once("spawn",()=>{spawned=true;});
+    child.on("error",error=>{
+      if(!timedOut)finish(error?.code??"unity_spawn_failed");
+    });
+    child.once("close",code=>finish(timedOut?"unity_timeout":
+      !spawned||code!==0?"unity_process_failed":null));
+  });
+}
 async function runUnity(editor,mode,httpPort,token,dir){
   if(!fs.existsSync(editor))fail("unity_editor_missing");
   const scene=scenarios[mode],testResults=path.join(dir,"unity-"+mode+".xml"),
@@ -166,14 +235,7 @@ async function runUnity(editor,mode,httpPort,token,dir){
       TEAMFORGE_FIELD_SERVER_HTTP:"http://127.0.0.1:"+httpPort,
       TEAMFORGE_FIELD_AUTH_TOKEN:token},
     stdio:"ignore"});
-  let spawned=false;
-  const exit=await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{child.kill();reject(failObject("unity_timeout"));},420000);
-    child.once("spawn",()=>{spawned=true;});
-    child.once("error",e=>{clearTimeout(timer);reject(failObject(e?.code??"unity_spawn_failed"));});
-    child.once("close",code=>{clearTimeout(timer);resolve(code);});
-  });
-  if(!spawned||exit!==0)fail("unity_process_failed");
+  await waitForFieldUnityProcess(child);
   if(!fs.existsSync(testResults))fail("unity_result_file_missing");
   return readNunitResult(fs.readFileSync(testResults,"utf8"),scene.test);
 }

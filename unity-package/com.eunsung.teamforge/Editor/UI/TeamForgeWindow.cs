@@ -537,7 +537,7 @@ namespace EunSung.TeamForge
             var followStatus = new Label(
                 "Live Camera Follow (opt-in, local Scene View only)\n" +
                 TeamForgeCameraFollowService.Status +
-                "\nEsc, Scene View navigation, or Stop ends follow; no Scene/Project edits.");
+                "\nTo stop, press Esc, choose Stop, or click, drag or scroll in the Scene View. Following never edits your Scene or Project.");
             followStatus.style.whiteSpace = WhiteSpace.Normal;
             followStatus.style.marginBottom = 8;
             _presenceContainer.Add(followStatus);
@@ -902,11 +902,20 @@ namespace EunSung.TeamForge
                 ApplyConfigurationEdit(field, getter, assign, SaveSettings, evt.newValue, cancelAutomaticResume));
             field.style.marginBottom = 3;
             parent.Add(field);
-            _configurationRefresh.Add(enabled =>
-            {
-                field.SetEnabled(enabled);
-                if (!enabled) field.SetValueWithoutNotify(getter());
-            });
+            _configurationRefresh.Add(enabled => RefreshConfigurationField(
+                field, getter, enabled, field.panel?.focusController?.focusedElement as VisualElement));
+        }
+
+        internal static void RefreshConfigurationField<T>(
+            BaseField<T> field, Func<T> getter, bool enabled, VisualElement focused)
+        {
+            field.SetEnabled(enabled);
+            // Collaboration can save a new value while Advanced stays open.
+            // Do not replace an unfinished delayed edit in the field or its input.
+            if (enabled && focused != null && (focused == field || field.Contains(focused))) return;
+            var saved = getter();
+            if (!enabled || !EqualityComparer<T>.Default.Equals(field.value, saved))
+                field.SetValueWithoutNotify(saved);
         }
 
         // A delayed edit can arrive after a Host or connection begins even if

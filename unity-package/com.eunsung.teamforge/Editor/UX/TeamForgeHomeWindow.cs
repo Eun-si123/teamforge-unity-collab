@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
             var statusCard = Card(scroll);
             _headline = new Label();
             _headline.style.fontSize = 16;
+            _headline.style.whiteSpace = WhiteSpace.Normal;
             _headline.style.unityFontStyleAndWeight = FontStyle.Bold;
             statusCard.Add(_headline);
             _detail = new Label();
@@ -766,6 +767,69 @@ namespace EunSung.TeamForge
                 "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
         }
 
+        // Host readiness covers the Coordinator and Seed. The local Editor
+        // can still be joining, have left, or be unable to share edits.
+        internal static string ReadyHostHeadline(TeamForgeConnectionState state,
+            bool hierarchyAndTransformAvailable, bool snapshotReady, bool korean)
+        {
+            if (state == TeamForgeConnectionState.Connected && hierarchyAndTransformAvailable && snapshotReady)
+                return korean ? "✓ 호스트 준비 완료" : "✓ Host Ready";
+
+            var editor = state switch
+            {
+                TeamForgeConnectionState.Connecting or TeamForgeConnectionState.Handshaking =>
+                    korean ? "에디터 연결 중" : "Editor connecting",
+                TeamForgeConnectionState.Reconnecting => korean ? "에디터 재연결 중" : "Editor reconnecting",
+                TeamForgeConnectionState.Disconnecting => korean ? "에디터 연결 해제 중" : "Editor disconnecting",
+                TeamForgeConnectionState.Faulted => korean ? "에디터 연결 실패" : "Editor connection failed",
+                TeamForgeConnectionState.Connected when hierarchyAndTransformAvailable =>
+                    korean ? "Hierarchy 준비 안 됨" : "Hierarchy not ready",
+                TeamForgeConnectionState.Connected => korean ? "에디터 동기화 제한" : "Editor sync limited",
+                _ => korean ? "에디터 오프라인" : "Editor offline",
+            };
+            return (korean ? "호스트 준비 완료 · " : "Host Ready · ") + editor;
+        }
+
+        internal static (string Headline, string Detail) ConnectedGuestStatus(
+            bool hierarchyAvailable, bool transformAvailable, bool snapshotReady, string hierarchyStatus, bool korean)
+        {
+            string headline;
+            if (!hierarchyAvailable || !transformAvailable)
+                headline = korean ? "⚠ 연결됨 · 에디터 동기화 제한" : "⚠ Connected · Editor sync limited";
+            else if (!snapshotReady)
+                headline = korean ? "⚠ 협업 일부 준비됨" : "⚠ Collaboration partially ready";
+            else
+                headline = korean ? "● 협업 활성화됨" : "● Collaboration active";
+
+            var unavailable = korean ? "사용 불가" : "unavailable";
+            var hierarchy = hierarchyAvailable ? hierarchyStatus : unavailable;
+            var transform = transformAvailable ? (korean ? "준비됨" : "ready") : unavailable;
+            var prefix = hierarchyAvailable && !snapshotReady
+                ? (korean ? "실시간: 연결됨 · " : "Realtime: connected · ") : string.Empty;
+            return (headline, $"{prefix}Hierarchy: {hierarchy} · Transform: {transform}");
+        }
+
+        internal static (string Headline, string Detail) GuestConnectionProgress(
+            TeamForgeConnectionState state, string lastError, bool korean)
+        {
+            // Leaving is intentional. A previous error must not look like a new connection attempt.
+            if (state == TeamForgeConnectionState.Disconnecting)
+                return korean
+                    ? ("◐ 연결 해제 중…", "TeamForge가 협업 세션에서 나가고 있습니다.")
+                    : ("◐ Disconnecting…", "TeamForge is leaving the collaboration session.");
+
+            var reconnecting = state == TeamForgeConnectionState.Reconnecting;
+            var headline = reconnecting
+                ? (korean ? "◐ 재연결 대기 중…" : "◐ Waiting to reconnect…")
+                : (korean ? "◐ 연결 중…" : "◐ Connecting…");
+            if (!string.IsNullOrWhiteSpace(lastError))
+                return (headline, TeamForgeQuickStartUtility.FriendlyConnectionError(lastError));
+
+            return (headline, reconnecting
+                ? (korean ? "TeamForge가 협업 세션에 다시 연결할 때까지 기다리고 있습니다." : "TeamForge is waiting to retry the connection to the collaboration session.")
+                : (korean ? "TeamForge가 협업 세션에 연결하고 있습니다." : "TeamForge is establishing the collaboration session."));
+        }
+
         private void Refresh()
         {
             if (_headline == null) return;
@@ -789,7 +853,9 @@ namespace EunSung.TeamForge
 
             if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
             {
-                _headline.text = T("✓ Host Ready", "✓ 호스트 준비 완료");
+                _headline.text = ReadyHostHeadline(state,
+                    TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable,
+                    connected && TeamForgeHierarchySyncService.SnapshotReady, UseKorean());
                 _detail.text = TeamForgeHostFlow.Detail;
             }
             else if (TeamForgeHostFlow.IsBusy)
@@ -804,33 +870,17 @@ namespace EunSung.TeamForge
             }
             else if (connected)
             {
-                var hierarchyWaiting = TeamForgeConnectionService.HierarchySyncAvailable &&
-                                       !TeamForgeHierarchySyncService.SnapshotReady;
-                if (hierarchyWaiting)
-                {
-                    _headline.text = T("⚠ Collaboration partially ready", "⚠ 협업 일부 준비됨");
-                    _detail.text = T(
-                        $"Realtime: connected · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"실시간: 연결됨 · Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
-                }
-                else
-                {
-                    _headline.text = T("● Collaboration active", "● 협업 활성화됨");
-                    _detail.text = T(
-                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "ready" : "unavailable")}",
-                        $"Hierarchy: {TeamForgeHierarchySyncService.StatusSummary} · " +
-                        $"Transform: {(TeamForgeConnectionService.TransformSyncAvailable ? "준비됨" : "사용 불가")}");
-                }
+                var status = ConnectedGuestStatus(
+                    TeamForgeConnectionService.HierarchySyncAvailable, TeamForgeConnectionService.TransformSyncAvailable,
+                    TeamForgeHierarchySyncService.SnapshotReady, TeamForgeHierarchySyncService.StatusSummary, UseKorean());
+                _headline.text = status.Headline;
+                _detail.text = status.Detail;
             }
             else if (busy)
             {
-                _headline.text = T("◐ Connecting…", "◐ 연결 중…");
-                _detail.text = string.IsNullOrWhiteSpace(TeamForgeConnectionService.LastError)
-                    ? T("TeamForge is establishing the collaboration session.", "TeamForge가 협업 세션에 연결하고 있습니다.")
-                    : TeamForgeQuickStartUtility.FriendlyConnectionError(TeamForgeConnectionService.LastError);
+                var progress = GuestConnectionProgress(state, TeamForgeConnectionService.LastError, UseKorean());
+                _headline.text = progress.Headline;
+                _detail.text = progress.Detail;
             }
             else if (!string.IsNullOrWhiteSpace(TeamForgeConnectionService.LastError))
             {
@@ -996,8 +1046,22 @@ namespace EunSung.TeamForge
                         "검토 중에 파일이 변경되었습니다. 저장이 끝나면 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.BaselineChanged => T("The approved revision changed. Check Host status before reviewing again.",
                         "승인 리비전이 변경되었습니다. 호스트 상태를 확인한 뒤 다시 검토하세요."),
+                    TeamForgeCheckpointPreviewState.CaseCollision => T("Two paths conflict on Windows. Rename one of the files or folders that differ only by case, then review again.",
+                        "Windows에서 경로가 겹칩니다. 대소문자만 다른 파일이나 폴더 중 하나의 이름을 바꾼 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.FileListTooLarge => T("The saved project file list is too large to publish. Remove unnecessary included files and review again.",
                         "저장된 프로젝트의 파일 목록이 너무 커서 게시할 수 없습니다. 포함된 불필요한 파일을 정리한 뒤 다시 검토하세요."),
+                    TeamForgeCheckpointPreviewState.MissingPackageManifest => T("Check that Packages/manifest.json exists as a regular file, then try again.",
+                        "Packages/manifest.json이 일반 파일로 있는지 확인한 뒤 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.MissingPackageLock => T("Check that Packages/packages-lock.json exists as a regular file, then try again.",
+                        "Packages/packages-lock.json이 일반 파일로 있는지 확인한 뒤 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.InvalidPackageManifest => T("Check that Packages/manifest.json contains a readable JSON object, then try again.",
+                        "Packages/manifest.json에 올바른 JSON 객체가 저장되어 있는지 확인한 뒤 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.InvalidPackageLock => T("Check that Packages/packages-lock.json contains a readable JSON object, then try again.",
+                        "Packages/packages-lock.json에 올바른 JSON 객체가 저장되어 있는지 확인한 뒤 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.PackageManifestBom => T("Save Packages/manifest.json as UTF-8 without BOM, then try again.",
+                        "Packages/manifest.json을 BOM 없는 UTF-8로 저장한 뒤 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.PackageLockBom => T("Save Packages/packages-lock.json as UTF-8 without BOM, then try again.",
+                        "Packages/packages-lock.json을 BOM 없는 UTF-8로 저장한 뒤 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.Failed => T("Could not compare saved files with this Host's approved revision.",
                         "저장된 파일을 이 호스트의 승인 리비전과 비교하지 못했습니다."),
                     _ => string.Empty,
@@ -1227,6 +1291,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (!CanEditConnectionConfiguration()) return;
             var folder = EditorUtility.OpenFolderPanel(
                 T("Choose the host Unity Project", "호스트 Unity 프로젝트 선택"),
                 string.Empty,
@@ -1236,30 +1301,52 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (!TeamForgeJoinProjectLocator.TryValidateMatchingProjectFolder(
-                    folder,
-                    payload.projectUuid,
-                    out _,
-                    out var error))
+            if (!TrySwitchToMatchingProject(folder, payload.projectUuid,
+                    EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo, () =>
+                    {
+                        // Do not dispatch log callbacks between final validation and OpenProject.
+                        StorePendingInvite(code, payload.projectUuid);
+                        EditorApplication.OpenProject(folder);
+                    }, out var error) && !string.IsNullOrEmpty(error))
+                EditorUtility.DisplayDialog(T("Project not opened", "프로젝트를 열지 않았습니다"), error, "OK");
+        }
+
+        internal static bool TrySwitchToMatchingProject(string folder, string projectUuid,
+            Func<bool> confirmSceneSave, Action switchProject, out string error)
+        {
+            // A folder picker or save callback can outlive the original idle state.
+            if (!CanSwitch(out error)) return false;
+            var promptedScenes = TeamForgeBaselineFingerprint.CaptureDirtyLoadedScenes();
+            if (!confirmSceneSave()) return false;
+
+            // Re-read the selected folder before replacing any pending invite.
+            if (!CanSwitch(out error)) return false;
+            if (TeamForgeBaselineFingerprint.HasDirtyLoadedScenes(promptedScenes))
             {
-                EditorUtility.DisplayDialog(
-                    T("That Project Does Not Match", "프로젝트가 일치하지 않습니다"),
-                    T(
-                        $"TeamForge did not open that folder.\n\n{error}\n\nChoose the actual copy/sync of the host Project. Do not edit ProjectSettings/TeamForgeProject.json to bypass this check.",
-                        $"TeamForge가 해당 폴더를 열지 않았습니다.\n\n{error}\n\n실제 호스트 프로젝트의 복사본/동기화본을 선택하세요. 이 검사를 우회하려고 ProjectSettings/TeamForgeProject.json을 수정하면 안 됩니다."),
-                    "OK");
-                return;
+                error = T("Another Scene has new unsaved changes. Review them before switching Projects.",
+                    "다른 씬에 저장하지 않은 변경 사항이 생겼습니다. 프로젝트를 전환하기 전에 확인하세요.");
+                return false;
             }
 
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
-            {
-                return;
-            }
+            switchProject();
+            return true;
 
-            StorePendingInvite(code, payload.projectUuid);
-            TeamForgeDiagnostics.Info(
-                "A matching host Project was selected. The secret-free session invite will be restored after Unity opens that Project.");
-            EditorApplication.OpenProject(folder);
+            bool CanSwitch(out string message)
+            {
+                if (!CanEditConnectionConfiguration() || EditorApplication.isPlayingOrWillChangePlaymode ||
+                    EditorApplication.isPlaying)
+                {
+                    message = T("Finish the current operation or leave Play Mode before switching Projects.",
+                        "진행 중인 작업을 마치거나 플레이 모드를 종료한 뒤 프로젝트를 전환하세요.");
+                    return false;
+                }
+                if (TeamForgeJoinProjectLocator.TryValidateMatchingProjectFolder(folder, projectUuid, out _, out message))
+                    return true;
+                message = T(
+                    $"{message}\n\nChoose the actual copy/sync of the host Project. Do not edit ProjectSettings/TeamForgeProject.json to bypass this check.",
+                    $"{message}\n\n실제 호스트 프로젝트의 복사본/동기화본을 선택하세요. 이 검사를 우회하려고 ProjectSettings/TeamForgeProject.json을 수정하면 안 됩니다.");
+                return false;
+            }
         }
 
         private void ShowProjectTransferGuide(TeamForgeJoinCodePayload payload)
@@ -1467,7 +1554,10 @@ namespace EunSung.TeamForge
         private void LeaveSession()
         {
             TeamForgeConnectionService.Disconnect();
-            ShowNotification(new GUIContent(T("Left TeamForge session", "TeamForge 세션에서 나감")));
+            var message = TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected
+                ? T("Left TeamForge session", "TeamForge 세션에서 나감")
+                : T("Leaving TeamForge session…", "TeamForge 세션에서 나가는 중…");
+            ShowNotification(new GUIContent(message));
         }
 
         private void FixSafeIssues()

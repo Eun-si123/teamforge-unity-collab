@@ -18,6 +18,9 @@ namespace EunSung.TeamForge
             internal long ParentCreatedRevision, ParentHierarchyRevision;
             internal TeamForgeHierarchyState Before;
             internal bool Accepted;
+            internal string PoseConnection;
+            internal bool ProjectedPendingPose;
+            internal TeamForgeTransformState AcceptedTransformBaseline;
             internal (GameObject Owner, string Id, long Created, long Hierarchy)[] SharedSiblings;
             internal LocalCopy[] Following;
         }
@@ -292,6 +295,8 @@ namespace EunSung.TeamForge
                 Parent = exactParent, ParentCreatedRevision = parentCreated, ParentHierarchyRevision = parentHierarchy,
             };
             CaptureFollowingCopies(origin);
+            if (origin.Following == null && TeamForgeTransformSyncService.CanTrackFreshNativePose(target, sceneId, state.ObjectId))
+                origin.PoseConnection = Authority.ConnectionId;
             if (!SendPrimitiveOperation(operation, out error)) return false;
             _nativePrimitiveOrigin = origin;
             return true;
@@ -357,21 +362,51 @@ namespace EunSung.TeamForge
             row.TracksObjectSettings && !row.ObjectSettingsDiffer(target) &&
             row.Transform != null && row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform));
 
-        private static bool MatchesLocalCopy(GameObject item, LocalCopy next, out string template)
+        private static bool MatchesLocalCopy(GameObject item, LocalCopy next, out string template,
+            NativePrimitiveOrigin origin = null, HierarchyAppliedMessage receipt = null)
         {
             template = null;
             var before = next.Before;
-            return item != null && item == next.Owner && item.name == before.Name &&
-                TeamForgeHierarchyRenameRecoveryRow.ValidName(before.Name) &&
-                next.Collider != null && item.GetComponent<Collider>() == next.Collider &&
+            if (item == null || item != next.Owner || before.Transform == null ||
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(before.Name)) return false;
+            // This later copy has no submitted create yet. Only a fresh ACK
+            // for the first copy can reserve its unchanged slot while the user
+            // edits it. The next scan submits its actual values.
+            var pose = TeamForgeTransformState.Capture(item.transform);
+            var checkbox = TeamForgeHierarchyState.TryGetActiveSelf(before.ActiveState, out var active) &&
+                item.activeSelf != active;
+            var settings = before.ObjectSettingsDiffer(item);
+            if ((checkbox || settings || item.name != before.Name || !before.Transform.ApproximatelyEquals(pose)) &&
+                (origin == null || receipt == null || !CanKeepPendingNativeEdit(origin, receipt) ||
+                 ParentLockedByOther(before.SceneId, before.ObjectId) ||
+                 ParentLockedByOther(before.SceneId, origin.Before.ParentObjectId) ||
+                 !TeamForgeHierarchyRenameRecoveryRow.ValidName(item.name) ||
+                 !TeamForgeTransformRecoveryRow.ValidPose(pose))) return false;
+            // Validate live, negotiated Inspector values without rewriting
+            // the captured slot or adding anything to the first receipt.
+            var expected = before;
+            if (checkbox || settings)
+            {
+                if (item.scene != origin.Owner.scene || ParentLockedByOther(origin.SceneId, origin.ObjectId) ||
+                    (checkbox && !TeamForgeConnectionService.HierarchyActiveStateAvailable)) return false;
+                if (settings)
+                {
+                    if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                        !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(before.Tag, before.Layer) ||
+                        !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(item.tag, item.layer)) return false;
+                    expected = before.Clone();
+                    expected.CaptureObjectSettings(item);
+                }
+            }
+            var activeState = checkbox ? TeamForgeHierarchyState.ActiveStateOf(item) : before.ActiveState;
+            return next.Collider != null && item.GetComponent<Collider>() == next.Collider &&
                 TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(item, out var id) && id == before.ObjectId &&
                 !Authoritative.Contains(before.SceneId, id) && !Authoritative.IsTombstoned(before.SceneId, id) &&
                 !(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var savedId) &&
                     (Authoritative.Contains(before.SceneId, savedId) || Authoritative.IsTombstoned(before.SceneId, savedId))) &&
                 !_nativePrimitiveShares.TryGetRefusal(before.SceneId, id, out _) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) && exact == item &&
-                before.Transform != null && before.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(item.transform)) &&
-                TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(item, out template, before.ActiveState, before) &&
+                TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(item, out template, activeState, expected) &&
                 (TeamForgeConnectionService.ExtendedColliderAvailable ||
                     (template != TeamForgePrimitiveTemplateRuntime.Capsule && template != TeamForgePrimitiveTemplateRuntime.Cylinder));
         }
@@ -389,21 +424,118 @@ namespace EunSung.TeamForge
             TeamForgeDiagnostics.Warning(message);
         }
 
-        private static bool NativeOriginUnchanged(NativePrimitiveOrigin origin)
+        // Name, Active and settings can all change before Collider adoption.
+        // Keep their native values only for this fresh create. After adoption
+        // each group still needs its own ordinary scan and acknowledgement.
+        private static bool CanKeepPendingNativeEdit(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt)
+        {
+            if (!_wasConnected || !SnapshotReady || EditorApplication.isPlayingOrWillChangePlaymode ||
+                string.IsNullOrEmpty(origin.Epoch) || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(origin.Owner.name)) return false;
+            var checkbox = NativeCheckboxChanged(origin);
+            var settings = origin.Before.ObjectSettingsDiffer(origin.Owner);
+            var inspector = checkbox || settings;
+            if (checkbox && !TeamForgeConnectionService.HierarchyActiveStateAvailable) return false;
+            if (settings && (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(origin.Before.Tag, origin.Before.Layer) ||
+                !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(origin.Owner.tag, origin.Owner.layer))) return false;
+            if (inspector && (ParentLockedByOther(origin.SceneId, origin.ObjectId) ||
+                ParentLockedByOther(origin.SceneId, origin.Before.ParentObjectId))) return false;
+            if (receipt != null)
+                return !receipt.replayed && IsOperationPendingFor(origin.SceneId, origin.ObjectId) &&
+                    _pendingOperation.AuthorityBeforeLocalMutation && _pendingOperation.OperationId == origin.OperationId &&
+                    origin.Before.HierarchyRevision == receipt.baseRevision &&
+                    receipt.baseRevision == Authority.SessionRevision && receipt.serverRevision == receipt.baseRevision + 1;
+            return origin.Accepted && !_appliedPrimitiveReplay && _appliedPrimitiveScene == origin.SceneId &&
+                origin.Before.HierarchyRevision + 1 == _appliedPrimitiveRevision &&
+                Authoritative.TryGet(origin.SceneId, origin.ObjectId, out var created) &&
+                created.Name == origin.Before.Name && created.CreatedRevision == _appliedPrimitiveRevision &&
+                (!inspector || created.ActiveState == origin.Before.ActiveState) &&
+                (!settings || (created.Tag == origin.Before.Tag && created.Layer == origin.Before.Layer &&
+                    created.StaticFlags == origin.Before.StaticFlags)) &&
+                created.HierarchyRevision == _appliedPrimitiveRevision;
+        }
+
+        private static bool NativeCheckboxChanged(NativePrimitiveOrigin origin) =>
+            TeamForgeHierarchyState.TryGetActiveSelf(origin.Before.ActiveState, out var submitted) &&
+            origin.Owner.activeSelf != submitted;
+
+        private static bool HasPendingNativeFlags(NativePrimitiveOrigin origin) =>
+            NativeCheckboxChanged(origin) || origin.Before.ObjectSettingsDiffer(origin.Owner);
+
+        private static bool HasPendingNativeEdit(NativePrimitiveOrigin origin) =>
+            origin.Owner.name != origin.Before.Name || HasPendingNativeFlags(origin);
+
+        // A move, rotation or resize made while creation is pending remains
+        // a local pose. Only the subsequent leased Transform can publish it.
+        private static bool CanKeepPendingNativePose(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt,
+            TeamForgeTransformState current)
+        {
+            if (origin.Following != null || string.IsNullOrEmpty(origin.PoseConnection) ||
+                Authority.ConnectionId != origin.PoseConnection ||
+                // A valid name can travel separately: reconciliation holds the
+                // Transform until the rename is acknowledged. Keep flags exact.
+                !CanKeepPendingNativeEdit(origin, receipt) || HasPendingNativeFlags(origin) ||
+                IsAwaitingReopenTransform(origin.SceneId) ||
+                !TeamForgeObjectIdentity.TryResolveGameObject(origin.ObjectId, out var exact) || exact != origin.Owner ||
+                Authority.Locks.TryGet(origin.SceneId, origin.ObjectId, out _) ||
+                ParentLockedByOther(origin.SceneId, origin.Before.ParentObjectId) ||
+                !TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(origin.Owner, out var template,
+                    origin.Before.ActiveState, origin.Before) || template != origin.Template ||
+                !TeamForgeTransformRecoveryRow.ValidPose(current) || origin.Before.Transform == null)
+                return false;
+            if (receipt != null)
+            {
+                // A new object in a saved Scene can have a usable provisional
+                // GlobalObjectId. Only a second *authority* key is a conflict.
+                var alias = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(origin.ObjectId);
+                return (string.IsNullOrEmpty(alias) ||
+                    (!Authoritative.Contains(origin.SceneId, alias) && !Authoritative.IsTombstoned(origin.SceneId, alias))) &&
+                    !Authoritative.Contains(origin.SceneId, origin.ObjectId) &&
+                    !Authoritative.IsTombstoned(origin.SceneId, origin.ObjectId) &&
+                    TeamForgeTransformSyncService.CanTrackFreshNativePose(origin.Owner, origin.SceneId, origin.ObjectId);
+            }
+            return origin.ProjectedPendingPose && Authority.SessionRevision == _appliedPrimitiveRevision &&
+                Authoritative.TryGet(origin.SceneId, origin.ObjectId, out var accepted) &&
+                origin.Before.Transform.ApproximatelyEquals(accepted.Transform) &&
+                TeamForgeTransformSyncService.HasNativePoseBaseline(origin.Owner, origin.SceneId, origin.ObjectId,
+                    origin.AcceptedTransformBaseline);
+        }
+
+        // Keep the ordinary Transform lock/send path paused for this owner
+        // until the Component transaction commits the exact native Collider.
+        private static bool IsPendingNativePose(string sceneId, string objectId, GameObject target) =>
+            _nativePrimitiveOrigin is { ProjectedPendingPose: true } origin && origin.Owner == target &&
+            origin.SceneId == sceneId && origin.ObjectId == objectId;
+
+        private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null)
         {
             if (origin?.Owner == null || origin.Before == null ||
-                origin.Owner.name != origin.Before.Name ||
+                (HasPendingNativeEdit(origin) && !CanKeepPendingNativeEdit(origin, receipt)) ||
                 !TryCaptureNativeParent(origin.Before, origin.Owner, out var parent, out var created, out var hierarchy) ||
                 parent != origin.Parent || created != origin.ParentCreatedRevision || hierarchy != origin.ParentHierarchyRevision ||
                 origin.Owner.transform.GetSiblingIndex() != origin.Before.SiblingIndex ||
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(origin.Owner, out var objectId) ||
                 objectId != origin.ObjectId ||
                 !TryGetSceneId(origin.Owner.scene, out var sceneId) ||
-                sceneId != origin.SceneId ||
-                !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    origin.Owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState, origin.Before)) return false;
+                sceneId != origin.SceneId) return false;
             var current = TeamForgeTransformState.Capture(origin.Owner.transform);
-            return current != null && current.ApproximatelyEquals(origin.Before.Transform);
+            if (current == null ||
+                ((origin.ProjectedPendingPose || !current.ApproximatelyEquals(origin.Before.Transform)) &&
+                    !CanKeepPendingNativePose(origin, receipt, current)))
+                return false;
+            // The template still validates the exact native Collider, mesh,
+            // material and current settings. Never mutate the signed before-image.
+            var expected = origin.Before;
+            if (expected.ObjectSettingsDiffer(origin.Owner))
+            {
+                expected = origin.Before.Clone();
+                expected.CaptureObjectSettings(origin.Owner);
+            }
+            var active = NativeCheckboxChanged(origin)
+                ? TeamForgeHierarchyState.ActiveStateOf(origin.Owner) : origin.Before.ActiveState;
+            return TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                origin.Owner, origin.Template, origin.NativeCollider, active, expected);
         }
 
         private static bool ValidateNativePrimitiveBeforeApply(HierarchyAppliedMessage message,
@@ -415,7 +547,7 @@ namespace EunSung.TeamForge
                 return true;
             if (origin.Accepted || message.kind != "create_object" ||
                 !message.componentTopologyChanged || message.sceneId != origin.SceneId ||
-                message.objectId != origin.ObjectId || !NativeOriginUnchanged(origin))
+                message.objectId != origin.ObjectId || !NativeOriginMatches(origin, message))
             { error = "The native primitive changed while its server approval was pending. Preserve local work and reconcile before retrying."; return false; }
             foreach (var row in changed)
                 if (row.SceneId == origin.SceneId && row.ObjectId == origin.ObjectId &&
@@ -449,7 +581,7 @@ namespace EunSung.TeamForge
                 message.sceneId != origin.SceneId || message.objectId != origin.ObjectId ||
                 origin.Before == null ||
                 !TryFindLoadedScene(origin.SceneId, out var scene) ||
-                !NativeOriginUnchanged(origin)) return false;
+                !NativeOriginMatches(origin, message)) return false;
             var parentId = origin.Before.ParentObjectId ?? string.Empty;
             var siblings = SiblingGroup(Authoritative.SceneSnapshot(origin.SceneId), origin.SceneId, parentId);
             var parent = origin.Parent;
@@ -472,7 +604,7 @@ namespace EunSung.TeamForge
                 for (var i = 0; i < origin.Following.Length; i++)
                 {
                     var next = origin.Following[i];
-                    if (!MatchesLocalCopy(NativeAt(inserted + 1 + i), next, out var template) ||
+                    if (!MatchesLocalCopy(NativeAt(inserted + 1 + i), next, out var template, origin, message) ||
                         template != next.Template) return false;
                 }
             }
@@ -537,6 +669,28 @@ namespace EunSung.TeamForge
             // omits the verified suffix: moving it to its interim server index
             // here would move the next unsent copy past it.
             if (projected) nativeChanges = changed.FindAll(row => row.ObjectId == origin.ObjectId);
+            var pose = TeamForgeTransformState.Capture(origin.Owner.transform);
+            if (pose == null) return false;
+            var keepPose = !pose.ApproximatelyEquals(origin.Before.Transform);
+            if (keepPose && !CanKeepPendingNativePose(origin, message, pose)) return false;
+            if (keepPose || HasPendingNativeEdit(origin))
+            {
+                // Project only the native apply. Keep the signed create untouched;
+                // after adoption the normal scan submits the latest local edit.
+                var index = nativeChanges.FindIndex(row => row.ObjectId == origin.ObjectId);
+                if (!projected) nativeChanges = new List<TeamForgeHierarchyState>(changed);
+                nativeChanges[index] = nativeChanges[index].Clone();
+                nativeChanges[index].Name = origin.Owner.name;
+                if (NativeCheckboxChanged(origin))
+                    nativeChanges[index].ActiveState = TeamForgeHierarchyState.ActiveStateOf(origin.Owner);
+                if (origin.Before.ObjectSettingsDiffer(origin.Owner))
+                    nativeChanges[index].CaptureObjectSettings(origin.Owner);
+                if (keepPose)
+                {
+                    nativeChanges[index].Transform = pose;
+                    origin.ProjectedPendingPose = true;
+                }
+            }
             error = string.Empty;
             return true;
         }
@@ -575,9 +729,7 @@ namespace EunSung.TeamForge
                 row.objectId != origin.ObjectId || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
                 row.typeName != TeamForgePrimitiveTemplateRuntime.ColliderTypeName(origin.Template) ||
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
-                state.PrimitiveTemplate != origin.Template || !NativeOriginUnchanged(origin) ||
-                !TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    owner, origin.Template, origin.NativeCollider, origin.Before.ActiveState, origin.Before))
+                state.PrimitiveTemplate != origin.Template || !NativeOriginMatches(origin))
                 return false;
             component = origin.NativeCollider;
             return true;
@@ -603,9 +755,12 @@ namespace EunSung.TeamForge
                 row.sceneId == origin.SceneId && row.objectId == origin.ObjectId &&
                 adopted != null && adopted == origin.NativeCollider)
             {
+                if (origin.ProjectedPendingPose && !NativeOriginMatches(origin))
+                    PauseHierarchyRecovery("The native pose changed context before Collider admission finished.");
                 _nativePrimitiveOrigin = null;
                 // The Hierarchy ACK and the topology frame can span Editor updates.
-                if (origin.Following != null) _scanScheduled = true;
+                if (origin.Following != null || (origin.Owner != null && HasPendingNativeEdit(origin)))
+                    _scanScheduled = true;
             }
         }
 

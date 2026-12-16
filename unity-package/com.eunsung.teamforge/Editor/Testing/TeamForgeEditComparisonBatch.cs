@@ -38,6 +38,9 @@ namespace EunSung.TeamForge
     {
         internal enum Checkpoint { BeforeEdit, AfterEdit, SavedAndReopened, Reconnected }
 
+        [Flags]
+        private enum EditGroups { None = 0, Hierarchy = 1, Transform = 2, Collider = 4 }
+
         private sealed class Row
         {
             public string Context, LocalConnection, RemoteConnection, Hierarchy, Pose, Visual, Collider;
@@ -61,6 +64,8 @@ namespace EunSung.TeamForge
         private readonly HashSet<string> _consumed = new HashSet<string>(StringComparer.Ordinal);
         private string _case;
         private int _count;
+        private int _selectionSize;
+        private EditGroups _observedEdit;
         private long _rejectedReopenEvidence;
         private HashSet<string> _rejectedReconnects;
 
@@ -105,8 +110,9 @@ namespace EunSung.TeamForge
                 message = "Use the same authority, peer and current state, or reset the batch.";
                 return false;
             }
+            var changes = checkpoint == Checkpoint.AfterEdit ? ObservedChanges(local, previous) : EditGroups.None;
             if (checkpoint == Checkpoint.AfterEdit && (local.Revision == previous.Revision ||
-                (outcome == Outcome.Match && !HasObservedChange(local, previous))))
+                (outcome == Outcome.Match && changes == EditGroups.None)))
             {
                 message = "No changed Hierarchy, Transform or fully covered Collider value was observed at a newer revision.";
                 return false;
@@ -135,6 +141,7 @@ namespace EunSung.TeamForge
                 return false;
             }
             _consumed.Add(peer.CopyId);
+            if (_case == null) _selectionSize = local.SelectionSize;
             _case = caseFingerprint;
             CandidateKey = candidateKey;
             var row = _rows[_count] ??= new Row();
@@ -162,6 +169,7 @@ namespace EunSung.TeamForge
                 row.LastDifference = message;
                 return false;
             }
+            if (checkpoint == Checkpoint.AfterEdit) _observedEdit = changes;
             row.Hierarchy = local.Hierarchy;
             row.Pose = local.Pose;
             row.Visual = local.Visual;
@@ -177,14 +185,24 @@ namespace EunSung.TeamForge
             a.Hierarchy == b.Hierarchy && a.Pose == b.Pose && a.Visual == b.Visual && a.Collider == b.Collider && a.PartialCollider == b.PartialCollider;
         // A visual change alone can be local to both Editors while an unrelated
         // edit advances the revision. Still require visual continuity on return.
-        private static bool HasObservedChange(Receipt a, Row b) =>
-            a.Hierarchy != b.Hierarchy || a.Pose != b.Pose ||
-            (a.Collider != "-" && b.Collider != "-" && !a.PartialCollider && !b.PartialCollider && a.Collider != b.Collider);
+        private static EditGroups ObservedChanges(Receipt a, Row b)
+        {
+            var changes = EditGroups.None;
+            if (a.Hierarchy != b.Hierarchy) changes |= EditGroups.Hierarchy;
+            if (a.Pose != b.Pose) changes |= EditGroups.Transform;
+            if (a.Collider != "-" && b.Collider != "-" && !a.PartialCollider && !b.PartialCollider && a.Collider != b.Collider)
+                changes |= EditGroups.Collider;
+            return changes;
+        }
 
         internal string Summary()
         {
             var text = new StringBuilder("Selected edit comparison — observations only\n");
             text.Append("Visual scope: renderer/mesh presence, renderer enabled and recognized built-in mesh references, not geometry.\n");
+            // Count the selection, not the number of edited objects. Only a matching
+            // AfterEdit confirms which groups changed relative to BeforeEdit.
+            if (HasObservations) text.Append("Selected objects: ").Append(_selectionSize).Append('\n');
+            if (_observedEdit != EditGroups.None) text.Append("Observed edit groups: ").Append(_observedEdit).Append('\n');
             for (var i = 0; i < Labels.Length; i++)
             {
                 var row = _rows[i];

@@ -14,6 +14,7 @@ import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { generateIdentity } from "../../project-peer/src/identity.mjs";
 import { createUnityProject } from "../../project-peer/test/helpers.mjs";
+import { createComponentFixtureWait } from "./ci-component-fixture-deadline.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const evidence = path.join(workspace, "test-results/component-structure-e2e");
@@ -30,7 +31,6 @@ const authorityEpochCommands = new Set([
   "hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request", "lock_release", "component_scene_join",
 ]);
 const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
-const deadline = Date.now() + 20 * 60_000;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
@@ -63,18 +63,11 @@ async function output(name, value) {
   await rename(file + ".tmp", file);
 }
 
-async function waitJson(name, predicate = () => true) {
-  while (!stopping && Date.now() < deadline) {
-    try {
-      const value = JSON.parse(await boundedRead(path.join(evidence, name), 512 * 1024));
-      if (predicate(value)) return value;
-    } catch (error) {
-      if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
-    }
-    await delay(100);
-  }
-  throw new Error("Unity Component structure fixture timed out or stopped.");
-}
+const { waitForEditorRequest, waitForTraffic: waitJson } = createComponentFixtureWait({
+  readJson: async name => JSON.parse(await boundedRead(path.join(evidence, name), 512 * 1024)),
+  isStopping: () => stopping,
+  trafficMinutes: 20,
+});
 
 async function client(url) {
   const socket = new WebSocket(url), queue = [], waiters = [];
@@ -241,7 +234,7 @@ try {
   assert(!durableSiblingEnabled || durableReparentEnabled, "Sibling E2E follows restored root placement.");
   await mkdir(evidence, { recursive: true });
   await output("waiting.json", { ready: true });
-  const request = await waitJson("request.json");
+  const request = await waitForEditorRequest();
   assert(/^Assets\/__TeamForgeM2E2E\/[a-f0-9]{32}\.unity$/u.test(request.scenePath),
     "Invalid fixed structure fixture Scene path.");
   assert(/^(?!0{32})[a-f0-9]{32}$/u.test(request.sceneId));
@@ -503,6 +496,32 @@ try {
     }));
     assert.equal(sphereEdit.type, "component_property_applied");
     await peer.request(envelope("lock_release", { userId, sceneId: request.sceneId, objectId: sphereOwnerId }));
+    // Do not race the ordinary Editor poll. Only after the Cube has an
+    // unsent center edit may this peer change the original saved owner.
+    const armed = await waitJson("phase.json", value => value.phase === "center-armed");
+    assert.equal(armed.sceneId, request.sceneId);
+    assert.equal(armed.objectId, cubeOwnerId);
+    assert.equal(armed.componentId, cubeColliderId);
+    const lock = { userId, sceneId: request.sceneId, objectId: request.objectId };
+    assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+    const extra = { sceneId: request.sceneId, epoch: sphereEdit.epoch, objectId: request.objectId,
+      componentId: "tf:c:" + randomUUID().replaceAll("-", ""), typeName: "UnityEngine.BoxCollider",
+      compensatesOperationId: "" };
+    const addBox = await peer.request(envelope("component_structure_set", { ...extra,
+      operationId: "ci-m3-peer-extra-add", baseRevision: sphereEdit.serverRevision,
+      kind: "add_component", expectedComponentRevision: 0 }));
+    assert.equal(addBox.type, "component_structure_applied");
+    const centerUpdate = await peer.next(row => row.type === "component_property_applied" &&
+      row.objectId === cubeOwnerId && row.componentId === cubeColliderId && row.propertyPath === "m_Center");
+    assert.equal(centerUpdate.userId, "ci-m2-unity");
+    assert.equal(centerUpdate.baseRevision, addBox.serverRevision);
+    assert.equal(centerUpdate.serverRevision, addBox.serverRevision + 1);
+    assert.deepEqual(centerUpdate.value, { x: 73, y: 0, z: 0 });
+    const removeBox = await peer.request(envelope("component_structure_set", { ...extra,
+      operationId: "ci-m3-peer-extra-remove", baseRevision: centerUpdate.serverRevision,
+      kind: "remove_component", expectedComponentRevision: addBox.serverRevision }));
+    assert.equal(removeBox.type, "component_structure_applied");
+    assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
     // Reconnect must recover the templates and catalog without another live
     // participant. Publish the marker only after this peer really closes.
     await new Promise(resolve => {
@@ -513,7 +532,7 @@ try {
     await output("primitive-peer-result.json", {
       primitiveVerified: true, cubeObjectId: cubeOwnerId, cubeComponentId: cubeColliderId,
       sphereObjectId: sphereOwnerId, sphereComponentId: sphereColliderId,
-      serverRevision: sphereEdit.serverRevision,
+      serverRevision: removeBox.serverRevision, centerOperationId: centerUpdate.operationId,
     });
     if (durableEnabled) {
       const restartPhase = await waitJson("phase.json", value => value.phase === "durable-restart");
@@ -562,6 +581,8 @@ try {
         row.propertyPath === "m_Size").value, { x: 2, y: 3, z: 4 });
       assert.equal(snapshot.properties.find(row => row.componentId === sphereColliderId &&
         row.propertyPath === "m_Radius").value, 1.25);
+      assert.deepEqual(snapshot.properties.find(row => row.componentId === cubeColliderId &&
+        row.propertyPath === "m_Center").value, centerUpdate.value);
       const authorityEpoch = peer.authorityEpoch;
       await new Promise(resolve => {
         peer.socket.once("close", resolve);

@@ -1,5 +1,7 @@
 # TeamForge 目前狀態
 
+**發行前待完成的實機驗證：** 已發佈的 r11 ZIP 通過自動驗證，但只能用來測試 r11 本身包含的 M1–M4。它不包含後續原始碼修正或新版的 [Test Lab 編輯比對](TEST_LAB.md#compare-selected-edits-between-editors)。若要在同一輪實機測試中納入編輯比對，請等到包含該功能、且 ZIP 已通過驗證的新版 Windows 候選版本可用後，再於兩台實體電腦上使用同一候選版本。核對兩台電腦上的 ZIP SHA-256，並依[實機檢查清單](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)實際檢查一般編輯、儲存後重新開啟、重新連線、Coordinator 重新啟動，以及保留原有的 Active 副本。不要合併不同候選版本的觀察結果。發行狀態仍為 **FIELD BLOCKED**。
+
 **2026-12-12 UTC:** 原始碼更新（未納入 r11）。[#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) 新增透過 Unity 原生操作建立 Capsule 和 Cylinder，並支援相應的 Collider 類型。三個 Unity 版本的自動測試驗證了建立、沿用原有的 CapsuleCollider，以及透過 TeamForge 共享刪除。尚未驗證兩種形狀各自編輯、儲存及重新開啟的完整流程、所有原生刪除動作、實際 URP/HDRP 專案或兩台實體電腦。M5 仍為部分實作：[#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) 在 Host 預覽中顯示可能移動的資產；[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) 在比對成功時向 Guest 顯示已儲存的本機變更數量。啟用前若檢查到檔案變動，會保留原專案並要求重新審查。尚不支援自動合併、執行中的持久化 M4 工作階段就地切換基準版本，以及一般 Prefab 的即時配置共享。最新發佈的 ZIP 仍是 r11，狀態維持 **FIELD BLOCKED**。 不支援此類型的舊版外掛不會收到不相容的狀態。
 
 [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) · [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219): 僅限 main 原始碼（未納入 r11）：三個 Unity 版本的測試確認，複製四種原生基本形狀時可保留停用狀態、受支援的內建 Tag 和 Layer、Static 設定及 Collider。不包含專案自訂設定，也未使用兩台實體電腦驗證。 伺服器端到端測試使用了調整過設定的 Cube 副本，並對四種形狀分別檢查了准入條件。
@@ -84,6 +86,8 @@ Presence、Selection、Transform 同步、基本 lock/ownership、受支援的 S
 一般 Component/Inspector 同步、Prefab/一般 Asset collaboration、自動 Internet NAT traversal/relay 仍不支援。M4 選擇式 Session 持久復原已在原始碼實作，但尚未通過新的雙機及發行套件驗證。
 
 ## 尚待實機驗證
+
+若使用 r11，本清單只適用於 r11 本身的驗證。
 
 1. 在兩台 Windows PC 上全新解壓**確切 r11**，驗證 Firewall onboarding/UAC、限制為 Private + `LocalSubnet` 的窄 rule 與其 lifecycle。
 2. 人為造成偏好的 Seed port 衝突/不可用，確認 fallback 後實際公布的 endpoint 可從另一台機器到達，並測試 Host Stop/Start 與 Fresh Guest transfer。

@@ -18,6 +18,17 @@ namespace EunSung.TeamForge
         public Quaternion LocalRotation = Quaternion.identity;
         public Vector3 LocalScale = Vector3.one;
 
+        // A UI object's place inside its Canvas. A Screen Space Canvas is as
+        // big as each Editor's Game view, so the same localPosition lands in
+        // different places; these values are what the Scene file keeps and
+        // mean the same on every screen (#1143).
+        public bool HasRectLayout;
+        public Vector3 AnchoredPosition;
+        public Vector2 AnchorMin;
+        public Vector2 AnchorMax;
+        public Vector2 Pivot;
+        public Vector2 SizeDelta;
+
         public static TeamForgeTransformState Capture(Transform transform)
         {
             if (transform == null)
@@ -25,12 +36,22 @@ namespace EunSung.TeamForge
                 return null;
             }
 
-            return new TeamForgeTransformState
+            var state = new TeamForgeTransformState
             {
                 LocalPosition = transform.localPosition,
                 LocalRotation = transform.localRotation,
                 LocalScale = transform.localScale,
             };
+            if (transform is RectTransform rect)
+            {
+                state.HasRectLayout = true;
+                state.AnchoredPosition = rect.anchoredPosition3D;
+                state.AnchorMin = rect.anchorMin;
+                state.AnchorMax = rect.anchorMax;
+                state.Pivot = rect.pivot;
+                state.SizeDelta = rect.sizeDelta;
+            }
+            return state;
         }
 
         public static bool TryFromMessage(
@@ -64,31 +85,88 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            var layout = message.hasRectLayout ? message.rectLayout : null;
+            if (message.hasRectLayout &&
+                (layout == null ||
+                 !IsFinite(layout.anchoredPosition) ||
+                 !IsFinite(layout.anchorMin) ||
+                 !IsFinite(layout.anchorMax) ||
+                 !IsFinite(layout.pivot) ||
+                 !IsFinite(layout.sizeDelta)))
+            {
+                error = "Transform message contains an invalid UI layout.";
+                return false;
+            }
+
             state = new TeamForgeTransformState
             {
                 LocalPosition = ToVector3(message.localPosition),
                 LocalRotation = rotation.normalized,
                 LocalScale = ToVector3(message.localScale),
             };
+            if (layout != null)
+            {
+                state.HasRectLayout = true;
+                state.AnchoredPosition = ToVector3(layout.anchoredPosition);
+                state.AnchorMin = ToVector2(layout.anchorMin);
+                state.AnchorMax = ToVector2(layout.anchorMax);
+                state.Pivot = ToVector2(layout.pivot);
+                state.SizeDelta = ToVector2(layout.sizeDelta);
+            }
             error = string.Empty;
             return true;
         }
 
+        /// <summary>
+        /// When both poses carry a UI layout, the layout decides where the
+        /// object sits and localPosition is left out: it changes with the
+        /// Game view's size alone, which must not read as a move. Otherwise
+        /// localPosition is compared as before.
+        /// </summary>
         public bool ApproximatelyEquals(TeamForgeTransformState other)
         {
-            return other != null &&
-                   (LocalPosition - other.LocalPosition).sqrMagnitude <= PositionThresholdSquared &&
-                   Quaternion.Angle(LocalRotation, other.LocalRotation) <= RotationThresholdDegrees &&
-                   (LocalScale - other.LocalScale).sqrMagnitude <= ScaleThresholdSquared;
+            if (other == null ||
+                Quaternion.Angle(LocalRotation, other.LocalRotation) > RotationThresholdDegrees ||
+                (LocalScale - other.LocalScale).sqrMagnitude > ScaleThresholdSquared)
+            {
+                return false;
+            }
+            if (!HasRectLayout || !other.HasRectLayout)
+            {
+                return (LocalPosition - other.LocalPosition).sqrMagnitude <= PositionThresholdSquared;
+            }
+            return (AnchoredPosition - other.AnchoredPosition).sqrMagnitude <= PositionThresholdSquared &&
+                   (AnchorMin - other.AnchorMin).sqrMagnitude <= PositionThresholdSquared &&
+                   (AnchorMax - other.AnchorMax).sqrMagnitude <= PositionThresholdSquared &&
+                   (Pivot - other.Pivot).sqrMagnitude <= PositionThresholdSquared &&
+                   (SizeDelta - other.SizeDelta).sqrMagnitude <= PositionThresholdSquared;
         }
+
+        internal bool IsValidPose() =>
+            TryFromMessage(new TransformAppliedMessage { localPosition = PositionDto(),
+                localRotation = RotationDto(), localScale = ScaleDto(),
+                hasRectLayout = HasRectLayout, rectLayout = HasRectLayout ? RectLayoutDto() : null }, out _, out _);
+
+        // A pending review also preserves newer edits below the ordinary send
+        // threshold. The Game view's derived localPosition is not an authored field.
+        internal bool SameAuthoredLayout(TeamForgeTransformState other) =>
+            AnchoredPosition.Equals(other.AnchoredPosition) && AnchorMin.Equals(other.AnchorMin) &&
+            AnchorMax.Equals(other.AnchorMax) && Pivot.Equals(other.Pivot) && SizeDelta.Equals(other.SizeDelta);
 
         public TeamForgeTransformState Clone()
         {
-            return new TeamForgeTransformState
+            return (TeamForgeTransformState)MemberwiseClone();
+        }
+
+        public TeamForgeRectLayoutDto RectLayoutDto()
+        {
+            return new TeamForgeRectLayoutDto
             {
-                LocalPosition = LocalPosition,
-                LocalRotation = LocalRotation,
-                LocalScale = LocalScale,
+                anchoredPosition = FromVector3(AnchoredPosition),
+                anchorMin = FromVector2(AnchorMin),
+                anchorMax = FromVector2(AnchorMax),
+                pivot = FromVector2(Pivot),
+                sizeDelta = FromVector2(SizeDelta),
             };
         }
 
@@ -104,7 +182,17 @@ namespace EunSung.TeamForge
         public static bool ApplyRemote(
             GameObject target,
             TeamForgeTransformState state,
-            bool keepLocalUndoWhenUnchanged = false)
+            bool keepLocalUndoWhenUnchanged = false) =>
+            ApplyRemoteCore(target, state, keepLocalUndoWhenUnchanged, exactReviewedLayout: false);
+
+        // A reviewed resize may be smaller than the send threshold. Skipping
+        // its restore would strand the submitted layout behind the live guard.
+        internal static bool ApplyReviewedRemote(GameObject target, TeamForgeTransformState state,
+            bool keepLocalUndoWhenUnchanged = false) =>
+            ApplyRemoteCore(target, state, keepLocalUndoWhenUnchanged, exactReviewedLayout: true);
+
+        private static bool ApplyRemoteCore(GameObject target, TeamForgeTransformState state,
+            bool keepLocalUndoWhenUnchanged, bool exactReviewedLayout)
         {
             if (target == null || state == null || !target.scene.IsValid() || !target.scene.isLoaded)
             {
@@ -112,7 +200,11 @@ namespace EunSung.TeamForge
             }
 
             var current = Capture(target.transform);
-            if (current != null && current.ApproximatelyEquals(state))
+            var reviewedLayout = exactReviewedLayout && state.HasRectLayout;
+            if (reviewedLayout && (current == null || !current.HasRectLayout ||
+                !current.IsValidPose() || !state.IsValidPose())) return false;
+            if (current != null && current.ApproximatelyEquals(state) &&
+                (!reviewedLayout || current.SameAuthoredLayout(state)))
             {
                 if (!keepLocalUndoWhenUnchanged)
                 {
@@ -128,8 +220,32 @@ namespace EunSung.TeamForge
             {
                 // A local Undo record created before this authoritative remote value could
                 // otherwise resurrect stale state later. Clear only this target's history.
-                ClearLocalUndo(target);
-                target.transform.localPosition = state.LocalPosition;
+                if (!reviewedLayout) ClearLocalUndo(target);
+                if (state.HasRectLayout && target.transform is RectTransform rect)
+                {
+                    WriteRectLayout(rect, state);
+                    if (reviewedLayout && Capture(rect)?.SameAuthoredLayout(state) != true)
+                    {
+                        // Unity can coalesce tiny assignments. Do not report an
+                        // exact write or erase Undo if the authored values did not land.
+                        if (rect == null || target == null || !target.scene.IsValid() || !target.scene.isLoaded) return false;
+                        WriteRectLayout(rect, current);
+                        if (rect != null && target != null && target.scene.IsValid() && target.scene.isLoaded &&
+                            Capture(rect)?.SameAuthoredLayout(current) != true)
+                        {
+                            if (PrefabUtility.IsPartOfPrefabInstance(target))
+                                PrefabUtility.RecordPrefabInstancePropertyModifications(rect);
+                            EditorSceneManager.MarkSceneDirty(target.scene);
+                            TeamForgeDiagnostics.Warning("A reviewed UI layout did not apply exactly; inspect this target before saving.");
+                        }
+                        return false;
+                    }
+                }
+                else
+                {
+                    target.transform.localPosition = state.LocalPosition;
+                }
+                if (reviewedLayout) ClearLocalUndo(target);
                 target.transform.localRotation = state.LocalRotation;
                 target.transform.localScale = state.LocalScale;
                 if (PrefabUtility.IsPartOfPrefabInstance(target))
@@ -139,6 +255,16 @@ namespace EunSung.TeamForge
                 EditorSceneManager.MarkSceneDirty(target.scene);
             }
             return true;
+        }
+
+        private static void WriteRectLayout(RectTransform rect, TeamForgeTransformState state)
+        {
+            // Anchors and pivot first: anchoredPosition and sizeDelta are measured from them.
+            rect.anchorMin = state.AnchorMin;
+            rect.anchorMax = state.AnchorMax;
+            rect.pivot = state.Pivot;
+            rect.sizeDelta = state.SizeDelta;
+            rect.anchoredPosition3D = state.AnchoredPosition;
         }
 
         private static void ClearLocalUndo(GameObject target)
@@ -176,6 +302,21 @@ namespace EunSung.TeamForge
         private static Vector3 ToVector3(TeamForgeVector3Dto value)
         {
             return new Vector3(value.x, value.y, value.z);
+        }
+
+        private static TeamForgeVector2Dto FromVector2(Vector2 value)
+        {
+            return new TeamForgeVector2Dto { x = value.x, y = value.y };
+        }
+
+        private static Vector2 ToVector2(TeamForgeVector2Dto value)
+        {
+            return new Vector2(value.x, value.y);
+        }
+
+        private static bool IsFinite(TeamForgeVector2Dto value)
+        {
+            return value != null && IsCoordinate(value.x) && IsCoordinate(value.y);
         }
 
         private static bool IsFinite(TeamForgeVector3Dto value)

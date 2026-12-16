@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { mkdir } from "node:fs/promises";
 import { createHash, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline/promises";
 import { ProjectPeerEngine, CoordinatorClient } from "./project-peer.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
+import { validateMatchingCopySource } from "./matching-copy-preview.mjs";
+import { loadInvite } from "./invite.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { inspectWp6ActiveSceneProvenance, inspectWp6ActivePrefabSource } from "./wp6-active-scene-provenance.mjs";
 import { DOWNLOAD_STATES, PRODUCT_VERSION } from "./constants.mjs";
@@ -155,7 +158,7 @@ function coordinatorOptions(
 
 
 function rejectUnsafeLaunchOverrides(options) {
-  for (const name of ["project-root", "project-id", "session", "managed-root", "manifest-hash"]) {
+  for (const name of ["project-root", "project-id", "project-uuid", "session", "managed-root", "manifest-hash"]) {
     if (options[name] !== undefined) {
       fail(
         "unsafe_launch_override",
@@ -308,6 +311,10 @@ Commands:
   seed --project-id NAME --session NAME [--server URL]
   repair-source-descriptor --launch-settings FILE
   sync --invite FILE [--approve-publisher FINGERPRINT]
+    [--reuse-matching-copy ABSOLUTE_PROJECT_PATH] (first receive; separate exact signed Project copy)
+    Specify a new --managed-root under an existing directory. The pilot checks up
+    to 64 MiB of signed files and reuses up to 8 MiB. Retry without this option
+    to use the network and any verified chunks already cached.
   status --project-id NAME [--project-uuid UUID] [--verbose]
   wp6-scene-source --project-uuid UUID --scene-path Assets/.../Name.unity --scene-guid LOWERCASE_HEX32
   wp6-prefab-source --project-uuid UUID --scene-path Assets/.../Name.unity --scene-guid LOWERCASE_HEX32
@@ -356,6 +363,9 @@ async function main() {
   }
   if (command === "status" && valuedVerbose) {
     fail("invalid_cli_option", "--verbose does not take a value.");
+  }
+  if (options["reuse-matching-copy"] !== undefined && command !== "sync") {
+    fail("invalid_cli_option", "--reuse-matching-copy is supported only by sync.");
   }
   let launch = null;
   if (options["launch-settings"] !== undefined) {
@@ -621,6 +631,7 @@ async function main() {
       LEGACY_CONNECTION_DEFAULTS.realtimePath;
     const publication = await engine.loadPublication({
       projectId,
+      projectUuid: launch?.settings.projectUuid ?? (lifecycleEnabled ? options["project-uuid"] : undefined),
       manifestHash: options["manifest-hash"],
       requireApproved: true,
     });
@@ -694,8 +705,29 @@ async function main() {
     const retryMaximumMilliseconds = integerOption(
       options, "retry-max-ms", LEGACY_TRANSFER_DEFAULTS.retryMaximumMilliseconds, 1, 60_000,
     );
+    const selectedMatchingCopy = options["reuse-matching-copy"] === undefined
+      ? undefined
+      : await validateMatchingCopySource(required(options, "reuse-matching-copy"), managedRoot);
+    let matchingCopyInvite;
+    if (selectedMatchingCopy) {
+      required(options, "managed-root");
+      matchingCopyInvite = await loadInvite(invitePath);
+      // Claim the destination without adopting existing contents. A retry
+      // without this option can use the verified cache at this location.
+      await mkdir(managedRoot, { mode: 0o700 }).catch(error => {
+        if (error.code === "EEXIST") {
+          fail("matching_copy_destination_exists", "Select a new managed destination or retry without local copy reuse.");
+        }
+        if (error.code === "ENOENT") {
+          fail("matching_copy_parent_missing", "Choose a new managed destination under an existing directory.");
+        }
+        throw error;
+      });
+    }
     const identity = await peerIdentity(managedRoot);
-    const imported = await engine.importInvite({ invitePath });
+    const imported = matchingCopyInvite
+      ? await engine.importInviteValue({ invite: matchingCopyInvite })
+      : await engine.importInvite({ invitePath });
     const invite = imported.invite;
     const coordinator = new CoordinatorClient(
       coordinatorOptions(
@@ -737,6 +769,7 @@ async function main() {
         }
       }
       const synced = await engine.syncFromSnapshot({
+        selectedMatchingCopy,
         projectId: invite.projectId,
         snapshot,
         coordinator,
@@ -790,6 +823,7 @@ async function main() {
         activePath: synced.activation.activePath ?? "",
         stagingPath: synced.activation.stagingPath ?? "",
         warnings: synced.activation.warnings,
+        ...(synced.matchingCopy ? { matchingCopy: synced.matchingCopy } : {}),
         totalChunks: synced.download.totalChunks,
         transferredChunks: synced.download.transferredChunks,
         resumedChunks: synced.download.resumedChunks,

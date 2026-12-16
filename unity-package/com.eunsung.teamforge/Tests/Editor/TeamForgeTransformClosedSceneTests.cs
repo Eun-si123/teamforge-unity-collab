@@ -31,6 +31,11 @@ namespace EunSung.TeamForge.Tests
         public void HierarchyManagedReopenWaitsForCallbacksAndKeepsNewestReceipt(bool lateLocalEdit) =>
             CheckReopening(lateLocalEdit, true, true);
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PlayReceiptWaitsForReopenPreflightAndKeepsLocalUndo(bool lateLocalEdit) =>
+            CheckReopening(lateLocalEdit, true, true, playReceipt: true);
+
         [TestCase("Active")]
         [TestCase("Tag")]
         [TestCase("Layer")]
@@ -67,11 +72,37 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Delete", "clean")]
         [TestCase("ShiftedDelete", "local")]
         [TestCase("ShiftedDelete", "sibling")]
+        [TestCase("ShiftedDelete", "move")]
+        [TestCase("ShiftedDelete", "inactive")]
+        [TestCase("ShiftedDelete", "siblingLayer")]
+        [TestCase("ShiftedDelete", "siblingActive")]
+        [TestCase("ShiftedDelete", "peerActive")]
+        [TestCase("ShiftedDelete", "peerPose")]
+        [TestCase("ShiftedDelete", "activeAgain")]
+        [TestCase("ShiftedDelete", "layerAgain")]
         [TestCase("ShiftedDelete", "clean")]
         [TestCase("ShiftedDelete", "other")]
         [TestCase("Name", "other")]
         public void LiveReceiptBeforeReopenUpdateUsesTheSameUnsavedEditPreflight(string field, string edit) =>
             CheckReopenedInspectorSource(field, false, duringReopen: edit);
+
+        [TestCase("local")]
+        [TestCase("sibling")]
+        [TestCase("move")]
+        [TestCase("inactive")]
+        [TestCase("siblingLayer")]
+        [TestCase("siblingActive")]
+        [TestCase("peerActive")]
+        [TestCase("peerPose")]
+        [TestCase("activeAgain")]
+        [TestCase("layerAgain")]
+        [TestCase("clean")]
+        [TestCase("other")]
+        [TestCase("otherRoot")]
+        [TestCase("nestedLocal")]
+        [TestCase("prefix")]
+        public void ReopenedChildDeletionChecksTheSavedSiblingGroupBeforeAnyWrite(string edit) =>
+            CheckReopenedInspectorSource("ChildDelete", false, duringReopen: edit);
 
         private static void CheckPendingReceipt(string field, string edit, string path,
             TeamForgeHierarchyRegistry registry, TeamForgeHierarchyState initial, TeamForgeHierarchyState sibling,
@@ -82,21 +113,51 @@ namespace EunSung.TeamForge.Tests
             var status = service.GetField("_status", StaticNonPublic);
             var oldRevision = revision.GetValue(null);
             var oldStatus = status.GetValue(null);
-            var shifted = field == "ShiftedDelete";
+            var shifted = field == "ShiftedDelete" || field == "ChildDelete";
             var change = shifted ? sibling.Clone() : initial.Clone();
             var id = initial.ObjectId;
             var sceneId = initial.SceneId;
             var deleting = field == "Delete" || shifted;
-            if (field == "Active")
+            if (field == "Active" || edit == "peerActive" || edit == "siblingLayer" || edit == "activeAgain")
             {
-                // Peer deactivated A while closed, then reactivates it after sceneOpened.
+                // Peer deactivated the object while closed. For a shifted
+                // sibling this stale disk flag alone is not an unsent edit.
                 change.ActiveState = TeamForgeHierarchyState.Inactive;
                 registry.Upsert(change);
             }
+            else if (edit == "layerAgain")
+            {
+                change.Layer = 4;
+                registry.Upsert(change);
+            }
+            else if (edit == "peerPose")
+            {
+                // The saved pose is stale, but no local edit followed reopen.
+                var moved = initial.Transform.Clone();
+                moved.LocalPosition = Vector3.right;
+                TeamForgeHierarchySyncService.ObserveAuthoritativeTransform(
+                    sceneId, id, moved, TeamForgeAuthorityView.Current.SessionRevision);
+                Assert.That(registry.TryGet(sceneId, id, out var updated), Is.True);
+                Assert.That(updated.Transform.LocalPosition, Is.EqualTo(Vector3.right));
+            }
             var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
             Assert.That(pending.Contains(sceneId), Is.True);
-            var a = reopened.GetRootGameObjects().Single(item => item.name == "A");
-            var b = reopened.GetRootGameObjects().Single(item => item.name == "B").GetComponent<BoxCollider>();
+            var roots = reopened.GetRootGameObjects();
+            var nested = edit == "nestedLocal" || edit == "prefix";
+            var first = nested ? 1 : 0;
+            if (edit == "nestedLocal") edit = "local";
+            var parent = nested ? roots.Single().transform.Find("Parent") :
+                field == "ChildDelete" ? roots.Single(item => item.name == "Parent").transform : null;
+            if (field == "ChildDelete")
+            {
+                Assert.That(parent != null, Is.True);
+                var byKey = (System.Collections.IDictionary)service.GetField("LocalObjectByKey", StaticNonPublic).GetValue(null);
+                Assert.That(byKey[sceneId + "\n" + initial.ParentObjectId], Is.SameAs(parent.gameObject));
+            }
+            var a = parent != null ? parent.GetChild(first).gameObject : roots.Single(item => item.name == "A");
+            var b = (parent != null ? parent.GetChild(first + 1).gameObject : roots.Single(item => item.name == "B"))
+                .GetComponent<BoxCollider>();
+            var otherRoot = edit == "otherRoot" ? roots.Single(item => item.name == "Other").GetComponent<BoxCollider>() : null;
             Undo.IncrementCurrentGroup();
             var group = Undo.GetCurrentGroup();
             try
@@ -113,8 +174,23 @@ namespace EunSung.TeamForge.Tests
                     Undo.RegisterCompleteObjectUndo(b.gameObject, "Rename shifted sibling before Hierarchy replay");
                     b.gameObject.name = "Local B";
                 }
-                else if (edit == "other") b.center = new Vector3(3, 5, 7);
-                if (edit != "clean") EditorSceneManager.MarkSceneDirty(reopened);
+                else if (edit == "move")
+                {
+                    Undo.RegisterCompleteObjectUndo(a.transform, "Move before Hierarchy replay");
+                    a.transform.localPosition = new Vector3(7, 2, 4);
+                }
+                else if (edit == "inactive" || edit == "siblingActive" || edit == "siblingLayer")
+                {
+                    var target = edit == "inactive" ? a : b.gameObject;
+                    Undo.RegisterCompleteObjectUndo(target, "Edit Inspector before Hierarchy replay");
+                    if (edit == "siblingLayer") target.layer = 2;
+                    else target.SetActive(false);
+                }
+                else if (edit == "other" || edit == "peerActive") b.center = new Vector3(3, 5, 7);
+                else if (edit == "otherRoot") otherRoot.center = new Vector3(2, 4, 6);
+                else if (edit == "prefix") parent.GetChild(0).GetComponent<BoxCollider>().center = Vector3.right;
+                if (edit == "peerPose") Assert.That(a.transform.localPosition, Is.EqualTo(Vector3.zero));
+                if (edit != "clean" && edit != "peerPose") EditorSceneManager.MarkSceneDirty(reopened);
                 else Assert.That(reopened.isDirty, Is.False);
                 if (field == "Name") change.Name = "Peer";
                 if (field == "Active") change.ActiveState = TeamForgeHierarchyState.Active;
@@ -122,9 +198,9 @@ namespace EunSung.TeamForge.Tests
                 var next = TeamForgeAuthorityView.Current.SessionRevision + 1;
                 if (shifted)
                 {
-                    Assert.That(a.transform.GetSiblingIndex(), Is.Zero);
-                    Assert.That(b.transform.GetSiblingIndex(), Is.EqualTo(1));
-                    change.SiblingIndex = 0;
+                    Assert.That(a.transform.GetSiblingIndex(), Is.EqualTo(first));
+                    Assert.That(b.transform.GetSiblingIndex(), Is.EqualTo(first + 1));
+                    change.SiblingIndex = first;
                     revision.SetValue(null, next - 1);
                 }
                 change.HierarchyRevision = next;
@@ -140,7 +216,8 @@ namespace EunSung.TeamForge.Tests
                 void Deliver() => service.GetMethod("OnHierarchyMessageReceived", StaticNonPublic)
                     .Invoke(null, new object[] { message.type, JsonUtility.ToJson(message) });
                 Deliver();
-                if (shifted && (edit == "local" || edit == "sibling"))
+                if (shifted && (edit == "local" || edit == "sibling" || edit == "move" ||
+                    edit == "inactive" || edit == "siblingActive" || edit == "siblingLayer"))
                 {
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
                     Assert.That(status.GetValue(null) as string, Does.Contain("local Scene was kept"));
@@ -148,13 +225,20 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(next - 1));
                     Assert.That(registry.IsTombstoned(sceneId, id), Is.False);
                     Assert.That(registry.TryGet(sceneId, sibling.ObjectId, out var survivor), Is.True);
-                    Assert.That(survivor.SiblingIndex, Is.EqualTo(1));
+                    Assert.That(survivor.SiblingIndex, Is.EqualTo(first + 1));
                     Assert.That(pending.Contains(sceneId), Is.True);
                     Assert.That(a != null, Is.True);
                     Assert.That(a.name, Is.EqualTo(edit == "local" ? "Local" : "A"));
                     Assert.That(b.gameObject.name, Is.EqualTo(edit == "sibling" ? "Local B" : "B"));
-                    Assert.That(b.transform.GetSiblingIndex(), Is.EqualTo(1));
+                    Assert.That(b.transform.GetSiblingIndex(), Is.EqualTo(first + 1));
+                    Assert.That(a.transform.localPosition, Is.EqualTo(edit == "move" ? new Vector3(7, 2, 4) : Vector3.zero));
+                    Assert.That(a.activeSelf, Is.EqualTo(edit != "inactive"));
+                    Assert.That(b.gameObject.activeSelf, Is.EqualTo(edit != "siblingActive"));
+                    Assert.That(b.gameObject.layer, Is.EqualTo(edit == "siblingLayer" ? 2 : 0));
                     Undo.PerformUndo();
+                    Assert.That(a.transform.localPosition, Is.EqualTo(Vector3.zero));
+                    Assert.That(a.activeSelf && b.gameObject.activeSelf, Is.True);
+                    Assert.That(b.gameObject.layer, Is.Zero);
                     Assert.That(a.name, Is.EqualTo("A"));
                     Assert.That(b.gameObject.name, Is.EqualTo("B"));
                     return;
@@ -169,11 +253,35 @@ namespace EunSung.TeamForge.Tests
                 if (shifted)
                 {
                     Assert.That(a == null, Is.True);
-                    Assert.That(b.transform.GetSiblingIndex(), Is.Zero);
+                    Assert.That(b.transform.GetSiblingIndex(), Is.EqualTo(first));
+                    if (edit == "activeAgain" || edit == "layerAgain")
+                    {
+                        // The first live write consumed this field's disk value.
+                        // A new edit back to that value must keep its Undo.
+                        var activeAgain = edit == "activeAgain";
+                        Assert.That(b.gameObject.activeSelf, Is.EqualTo(!activeAgain));
+                        Assert.That(b.gameObject.layer, Is.EqualTo(activeAgain ? 0 : 4));
+                        Undo.RegisterCompleteObjectUndo(b.gameObject, "Edit after a sibling shift");
+                        if (activeAgain) b.gameObject.SetActive(true);
+                        else b.gameObject.layer = 0;
+                        Assert.That(service.GetMethod("ReconcileReopenedScenes", StaticNonPublic).Invoke(null, null), Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(pending.Contains(sceneId), Is.True);
+                        Assert.That(b.gameObject.activeSelf, Is.True);
+                        Assert.That(b.gameObject.layer, Is.Zero);
+                        Undo.PerformUndo();
+                        Assert.That(b.gameObject.activeSelf, Is.EqualTo(!activeAgain));
+                        Assert.That(b.gameObject.layer, Is.EqualTo(activeAgain ? 0 : 4));
+                        return;
+                    }
                     Assert.That(service.GetMethod("ReconcileReopenedScenes", StaticNonPublic).Invoke(null, null), Is.True);
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
                     Assert.That(pending.Contains(sceneId), Is.False);
-                    if (edit == "other") Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
+                    if (edit == "prefix")
+                        Assert.That(parent.GetChild(0).GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.right));
+                    if (edit == "otherRoot") Assert.That(otherRoot.center, Is.EqualTo(new Vector3(2, 4, 6)));
+                    if (edit == "peerActive") Assert.That(b.gameObject.activeSelf, Is.False);
+                    if (edit == "other" || edit == "peerActive") Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
                     return;
                 }
                 Assert.That(a != null, Is.True, "The receipt must not delete A ahead of deferred preflight.");
@@ -226,29 +334,57 @@ namespace EunSung.TeamForge.Tests
             var connected = hierarchy.GetField("_wasConnected", StaticNonPublic);
             var path = $"Assets/TeamForgeReopenFlags-{Guid.NewGuid():N}.unity";
             string sceneId = null;
-            var states = new TeamForgeHierarchyState[2];
+            var states = Array.Empty<TeamForgeHierarchyState>();
             try
             {
                 connected.SetValue(null, false);
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                var roots = new[] { new GameObject("A"), new GameObject("B") };
-                roots[1].AddComponent<BoxCollider>();
-                if (field == "Delete") roots[0].transform.SetAsLastSibling(); // No shifted rows.
+                var objects = new[] { new GameObject("A"), new GameObject("B") };
+                objects[1].AddComponent<BoxCollider>();
+                if (field == "Delete") objects[0].transform.SetAsLastSibling(); // No shifted rows.
+                if (field == "ChildDelete")
+                {
+                    var parent = new GameObject("Parent");
+                    foreach (var item in objects) item.transform.SetParent(parent.transform, false);
+                    objects = new[] { objects[0], objects[1], parent };
+                    if (duringReopen == "otherRoot")
+                    {
+                        var other = new GameObject("Other");
+                        other.AddComponent<BoxCollider>();
+                        objects = new[] { objects[0], objects[1], parent, other };
+                    }
+                    else if (duringReopen == "nestedLocal" || duringReopen == "prefix")
+                    {
+                        var ancestor = new GameObject("Ancestor");
+                        parent.transform.SetParent(ancestor.transform, false);
+                        var prefix = new GameObject("Prefix");
+                        prefix.AddComponent<BoxCollider>();
+                        prefix.transform.SetParent(parent.transform, false);
+                        prefix.transform.SetAsFirstSibling();
+                        objects = new[] { objects[0], objects[1], parent, ancestor, prefix };
+                    }
+                }
                 Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
                 sceneId = AssetDatabase.AssetPathToGUID(path);
-                for (int i = 0; i < roots.Length; ++i)
+                states = new TeamForgeHierarchyState[objects.Length];
+                for (int i = 0; i < objects.Length; ++i)
                 {
-                    var root = roots[i];
-                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(root, out var id), Is.True);
+                    var item = objects[i];
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var id), Is.True);
                     states[i] = new TeamForgeHierarchyState
                     {
-                        SceneId = sceneId, ObjectId = id, Name = root.name, SiblingIndex = root.transform.GetSiblingIndex(),
-                        ActiveState = TeamForgeHierarchyState.ActiveStateOf(root),
-                        Transform = TeamForgeTransformState.Capture(root.transform),
+                        SceneId = sceneId, ObjectId = id, Name = item.name, SiblingIndex = item.transform.GetSiblingIndex(),
+                        ActiveState = TeamForgeHierarchyState.ActiveStateOf(item),
+                        Transform = TeamForgeTransformState.Capture(item.transform),
                     };
-                    states[i].CaptureObjectSettings(root);
+                    if (item.transform.parent != null)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(item.transform.parent.gameObject, out var parentId), Is.True);
+                        states[i].ParentObjectId = parentId;
+                    }
+                    states[i].CaptureObjectSettings(item);
                     registry.Upsert(states[i]);
-                    byKey[sceneId + "\n" + id] = root;
+                    byKey[sceneId + "\n" + id] = item;
                 }
                 known.Add(sceneId);
                 connected.SetValue(null, true);
@@ -273,8 +409,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(found, Is.InRange(start, text.IndexOf("--- !u!", start + 1, StringComparison.Ordinal) - 1));
                     var index = found + line.Length - 1;
                     System.IO.File.WriteAllText(file, text.Substring(0, index) + (localRename ? "X" : "4") + text.Substring(index + 1));
-                    Assert.That(roots[0].name, Is.EqualTo("A"));
-                    Assert.That(roots[0].layer, Is.Zero);
+                    Assert.That(objects[0].name, Is.EqualTo("A"));
+                    Assert.That(objects[0].layer, Is.Zero);
                     Assert.That(scene.isDirty, Is.False);
                 }
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -376,7 +512,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         private static void CheckReopening(bool dirtyBeforeReplay, bool reconcileHierarchy, bool coordinated = false,
-            string inspectorEdit = null)
+            string inspectorEdit = null, bool playReceipt = false)
         {
             using (var shared = new TeamForgeSharedEditorStateScope())
             {
@@ -421,6 +557,20 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeTransformSyncService.ClosedSceneTransformCount, Is.EqualTo(2),
                         "One held update each for the present and missing objects.");
 
+                    if (playReceipt)
+                    {
+                        // Model a receipt during Play before the restored Scene opens.
+                        var previous = TeamForgeTransformSyncService.PlayModeOverrideForTests;
+                        try
+                        {
+                            TeamForgeTransformSyncService.PlayModeOverrideForTests = () => true;
+                            newest = Pose(new Vector3(47, 53, 59));
+                            Receive(Applied(sceneId, objectId, newest, 5));
+                            Assert.That(TeamForgeTransformSyncService.PlayModeDeferredTransformCount, Is.EqualTo(1));
+                        }
+                        finally { TeamForgeTransformSyncService.PlayModeOverrideForTests = previous; }
+                    }
+
                     var queue = (System.Collections.IDictionary)typeof(TeamForgeTransformSyncService)
                         .GetField("ClosedSceneTransforms", StaticNonPublic).GetValue(null);
                     if (coordinated)
@@ -448,12 +598,25 @@ namespace EunSung.TeamForge.Tests
                         }
                         if (dirtyBeforeReplay)
                         {
+                            if (playReceipt)
+                            {
+                                Undo.IncrementCurrentGroup();
+                                Undo.RegisterCompleteObjectUndo(reopenedTarget.transform, "Move on return to Edit Mode");
+                            }
                             reopenedTarget.transform.localPosition = new Vector3(31, 37, 41);
                             EditorSceneManager.MarkSceneDirty(reopened);
                             expected = TeamForgeTransformState.Capture(reopenedTarget.transform);
                         }
-                        newest = Pose(new Vector3(47, 53, 59));
-                        Receive(Applied(sceneId, objectId, newest, 5));
+                        if (playReceipt)
+                        {
+                            TeamForgeTransformSyncService.ApplyPlayModeDeferredTransforms();
+                            Assert.That(TeamForgeTransformSyncService.PlayModeDeferredTransformCount, Is.Zero);
+                        }
+                        else
+                        {
+                            newest = Pose(new Vector3(47, 53, 59));
+                            Receive(Applied(sceneId, objectId, newest, 5));
+                        }
                         Assert.That(queue.Count, Is.EqualTo(2), "A newer receipt replaces the held one before replay.");
                         Assert.That(reopenedTarget.transform.localPosition, Is.EqualTo(dirtyBeforeReplay
                             ? new Vector3(31, 37, 41) : new Vector3(2, 3, 5)));
@@ -483,9 +646,18 @@ namespace EunSung.TeamForge.Tests
                         Does.Contain($"Applied {(dirtyBeforeReplay ? 0 : 1)} Transform change(s) confirmed while {reopened.name} was closed."));
                     Assert.That(TeamForgeDiagnostics.Snapshot(),
                         Does.Not.Contain($"Applied 2 Transform change(s) confirmed while {reopened.name} was closed."));
+                    if (playReceipt && dirtyBeforeReplay)
+                    {
+                        Assert.That(TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(sceneId, objectId), Is.True);
+                        Undo.PerformUndo();
+                        Assert.That(reopenedTarget.transform.localPosition, Is.EqualTo(new Vector3(2, 3, 5)));
+                    }
                 }
                 finally
                 {
+                    if (playReceipt)
+                        ((System.Collections.IDictionary)typeof(TeamForgeTransformSyncService)
+                            .GetField("PlayModeDeferredTransforms", StaticNonPublic).GetValue(null)).Remove(sceneId + "\n" + objectId);
                     if (coordinated)
                     {
                         knownScenes.Remove(sceneId);

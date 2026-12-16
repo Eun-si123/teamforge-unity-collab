@@ -17,19 +17,27 @@ namespace EunSung.TeamForge
         private static string _lastRecoveryEpoch;
         private static bool _recoverySnapshotReady;
         private sealed class RecoverySharedState
-        { internal TeamForgeTransformState Pose; internal long Revision; internal string ParentId; }
+        {
+            internal TeamForgeTransformState Pose, PreservedReviewEdit;
+            internal long Revision;
+            internal string ParentId;
+        }
         [Serializable] private sealed class RecoveryTransformCommand : ProtocolEnvelope
         {
             public string operationId, userId, sceneId, objectId;
             public long baseRevision, expectedTransformRevision;
             public TeamForgeVector3Dto localPosition, localScale;
             public TeamForgeQuaternionDto localRotation;
+            public bool hasRectLayout;
+            public TeamForgeRectLayoutDto rectLayout = new TeamForgeRectLayoutDto();
         }
         private sealed class ReviewedTransformSubmission
         {
             internal GameObject Target;
             internal string ConnectionId;
             internal RecoveryTransformCommand Command;
+            internal bool LayoutWriteDeclined;
+            internal TeamForgeTransformState CheckpointedEdit;
         }
         internal static string TransformRecoveryArchiveError { get; private set; } = string.Empty;
         private static void InitializeTransformRecovery()
@@ -86,6 +94,7 @@ namespace EunSung.TeamForge
                 row.needsReview |= previous.needsReview;
                 if (string.IsNullOrEmpty(operationId)) row.operationId = previous.operationId;
             }
+            if (shared != null) shared.PreservedReviewEdit = null;
             return _transformRecovery.Put(row, out error);
         }
         private static void PreserveCurrentRecoveryIntent(bool review)
@@ -93,17 +102,120 @@ namespace EunSung.TeamForge
             if (_selectedObject == null || TeamForgeRemoteApplyScope.IsActive) return;
             var current = TeamForgeTransformState.Capture(_selectedObject.transform);
             if (current == null) return;
+            // This exact edit was already checkpointed at receipt time. A
+            // passive save or deselection must not recreate a discarded row.
+            if (_lastObservedState != null &&
+                RecoveryShared.TryGetValue(ObjectKey(_selectedSceneId, _selectedObjectId), out var shared) &&
+                ReferenceEquals(shared.PreservedReviewEdit, _lastObservedState) &&
+                StillAtReviewedPose(_selectedObject.transform, _lastObservedState) &&
+                !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId)) return;
+            // A reviewed request leaves the native pose untouched until acceptance.
+            // Match the receipt's exact edit check on save/deselect too; otherwise
+            // accepting the old request can retire a newer, sub-threshold edit.
+            PendingTransformOperation reviewed = null;
             foreach (var pending in PendingOperationByRequestId.Values)
-                if (pending.SceneId == _selectedSceneId && pending.ObjectId == _selectedObjectId &&
-                    pending.RecoveryKey != null && pending.LiveAtSend != null && current.ApproximatelyEquals(pending.LiveAtSend))
-                    return; // A manual intent has not optimistically changed the native pose.
+            {
+                if (pending.SceneId != _selectedSceneId || pending.ObjectId != _selectedObjectId ||
+                    pending.RecoveryKey == null || pending.LiveAtSend == null) continue;
+                if (pending.Review != null && ReferenceEquals(_selectedObject, pending.Review.Target))
+                {
+                    if (!StillAtReviewedPose(_selectedObject.transform, pending.LiveAtSend))
+                    { reviewed = pending; continue; }
+                    if (Authority.IsConnected) RestoreRevertedReviewCheckpoint(pending);
+                    return;
+                }
+                if (current.ApproximatelyEquals(pending.LiveAtSend)) return;
+            }
             var changed = _lastConfirmedState != null && !_lastConfirmedState.ApproximatelyEquals(current);
             if (!changed && !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId)) return;
-            if (!ArchiveTransformIntent(current, null, review, out _, out var error)) SetStatus(error);
+            if (!ArchiveTransformIntent(current, null, review, out var key, out var error)) SetStatus(error);
+            if (reviewed != null && key == reviewed.RecoveryKey) reviewed.Review.CheckpointedEdit = current;
         }
+
+        // Only the edit captured by this pending review can become obsolete
+        // when the exact original pose returns. Never replace another draft.
+        private static bool IsRevertedReviewCheckpoint(PendingTransformOperation pending,
+            TeamForgeTransformRecoveryRow row, GameObject target, string epoch)
+        {
+            var edit = pending.Review?.CheckpointedEdit;
+            return edit != null && !PlayModeActive && pending.Desired != null && pending.LiveAtSend != null &&
+                ReferenceEquals(target, pending.Review.Target) && row.operationId == pending.OperationId &&
+                row.authorityEpoch == epoch &&
+                StillAtReviewedPose(target.transform, pending.LiveAtSend) &&
+                ExactlySameReviewedPose(row.desired, edit);
+        }
+
+        private static bool RestoreRevertedReviewCheckpoint(PendingTransformOperation pending)
+        {
+            if (pending.Review?.CheckpointedEdit == null) return false;
+            TeamForgeTransformRecoveryRow row;
+            GameObject target;
+            string epoch;
+            if (Authority.IsConnected)
+            {
+                if (pending.Review.ConnectionId != Authority.ConnectionId ||
+                    !TryRecoveryTarget(pending.RecoveryKey, out row, out target, out _, out _, out _)) return false;
+                epoch = TeamForgeConnectionService.AuthorityEpoch;
+            }
+            else
+            {
+                // Transport loss clears live authority before local checkpointing.
+                // Only the original object and its last verified scope can qualify.
+                if (!_transformRecovery.TryGet(pending.RecoveryKey, out row) ||
+                    row.scope.Key != _lastRecoveryScope?.Key || row.sceneId != pending.SceneId ||
+                    row.objectId != pending.ObjectId ||
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out target) || target == null ||
+                    row.scenePath != target.scene.path ||
+                    !TryGetSceneId(target, out var sceneId) || sceneId != row.sceneId ||
+                    PrefabStageUtility.GetPrefabStage(target) != null ||
+                    !Baseline.Contains(sceneId, row.objectId) ||
+                    !Baseline.MatchesParent(sceneId, row.objectId, row.parentObjectId)) return false;
+                // The connection epoch has already retired its canonical IDs.
+                // Resolve the recorded parent directly instead of asking which
+                // ID a future network update would use.
+                var parent = target.transform.parent;
+                if (parent == null ? !string.IsNullOrEmpty(row.parentObjectId) :
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.parentObjectId, out var priorParent) ||
+                    !ReferenceEquals(parent.gameObject, priorParent)) return false;
+                epoch = _lastRecoveryEpoch;
+            }
+            if (!IsRevertedReviewCheckpoint(pending, row, target, epoch)) return false;
+            row.desired = pending.Desired.Clone();
+            row.needsReview = true;
+            if (!_transformRecovery.Put(row, out var error)) SetStatus(error);
+            else pending.Review.CheckpointedEdit = null;
+            return true;
+        }
+
+        private static bool ApplyAcceptedReview(PendingTransformOperation pending, TeamForgeTransformRecoveryRow row,
+            GameObject target, TeamForgeTransformState state, bool afterDeselect)
+        {
+            var reverted = pending.Review.ConnectionId == Authority.ConnectionId &&
+                IsRevertedReviewCheckpoint(pending, row, target, TeamForgeConnectionService.AuthorityEpoch);
+            if (afterDeselect && !reverted && !TeamForgeTransformRecoveryRow.MatchesReview(row.desired, pending.Desired)) return false;
+            if (!TeamForgeTransformState.ApplyReviewedRemote(target, state, keepLocalUndoWhenUnchanged: afterDeselect))
+            {
+                if (state.HasRectLayout) pending.Review.LayoutWriteDeclined = true;
+                return false;
+            }
+            // Normal matching poses retire in ObserveRecoveryTransform. A reverted
+            // intermediate must not block an accepted pose on a failed disk write.
+            if (reverted && !TeamForgeTransformRecoveryRow.MatchesReview(row.desired, state) &&
+                !_transformRecovery.Remove(pending.RecoveryKey, out _))
+                TeamForgeDiagnostics.Warning("The reviewed Transform was accepted, but its prior checkpoint could not be retired.");
+            return true;
+        }
+
         private static void PreserveRecoveryBeforeEndingScope()
         {
             ForEachTrackedTarget(() => PreserveCurrentRecoveryIntent(true));
+            // A locked Inspector can revert the intermediate edit after selection
+            // moved elsewhere. Only revisit edits checkpointed by a pending review.
+            if (!TeamForgeRemoteApplyScope.IsActive && PendingOperationByRequestId.Count > 0)
+                foreach (var pending in new List<PendingTransformOperation>(PendingOperationByRequestId.Values))
+                    if (pending.Review?.CheckpointedEdit != null &&
+                        (!Authority.IsConnected || TargetFor(pending.SceneId, pending.ObjectId) == null))
+                        RestoreRevertedReviewCheckpoint(pending);
             foreach (var row in _transformRecovery.Rows())
             {
                 if (!row.needsReview) { row.needsReview = true; if (!_transformRecovery.Put(row, out var error)) SetStatus(error); }
@@ -157,6 +269,11 @@ namespace EunSung.TeamForge
             shared.Pose = state.Clone(); shared.Revision = message.serverRevision;
             if (!TryRecoveryScope(out var scope)) return;
             _lastRecoveryScope = scope; _lastRecoveryEpoch = TeamForgeConnectionService.AuthorityEpoch;
+            // The authority may have accepted an exact layout the local Editor
+            // could not write. Keep only this own reviewed draft for another review.
+            if (state.HasRectLayout && PendingOperationByRequestId.TryGetValue(message.requestId ?? string.Empty, out var pending) &&
+                pending.Review?.LayoutWriteDeclined == true && pending.OperationId == message.operationId &&
+                pending.SceneId == message.sceneId && pending.ObjectId == message.objectId) return;
             if (!_transformRecovery.ConfirmShared(scope.Key, message.sceneId, message.objectId, state, out var error)) SetStatus(error);
         }
         private static void BeforeRecoveryReceipt(TransformAppliedMessage message, TeamForgeTransformState state)
@@ -165,14 +282,31 @@ namespace EunSung.TeamForge
                 pending.OperationId != message.operationId || pending.SceneId != message.sceneId || pending.ObjectId != message.objectId) return;
             if (_selectedObject != null && _selectedSceneId == pending.SceneId && _selectedObjectId == pending.ObjectId)
             {
-                var current = TeamForgeTransformState.Capture(_selectedObject.transform);
-                if (current != null && pending.LiveAtSend != null && !current.ApproximatelyEquals(pending.LiveAtSend))
-                    if (!ArchiveTransformIntent(current, null, true, out _, out var captureError))
-                    { SetStatus(captureError); return; }
-                if (pending.Review != null && pending.Desired != null && state.ApproximatelyEquals(pending.Desired))
+                if (pending.Review != null && !ReferenceEquals(_selectedObject, pending.Review.Target)) return;
+                var live = _selectedObject.transform;
+                var current = TeamForgeTransformState.Capture(live);
+                var newerEdit = current != null && pending.LiveAtSend != null && (pending.Review != null
+                    ? !StillAtReviewedPose(live, pending.LiveAtSend)
+                    : !current.ApproximatelyEquals(pending.LiveAtSend));
+                if (newerEdit && !ArchiveTransformIntent(current, null, true, out _, out var captureError))
+                { SetStatus(captureError); return; }
+                if (pending.Review != null && pending.Desired != null && TeamForgeTransformRecoveryRow.MatchesReview(pending.Desired, state))
                 {
-                    if (!TryRecoveryTarget(pending.RecoveryKey, out _, out var target, out _, out _, out _) ||
-                        target != _selectedObject || !TeamForgeTransformState.ApplyRemote(target, state))
+                    if (newerEdit)
+                    {
+                        // The receipt still advances shared/confirmed state. Keep the newer
+                        // native edit and Undo; do not echo it even if review is discarded.
+                        _lastObservedState = current;
+                        if (RecoveryShared.TryGetValue(ObjectKey(pending.SceneId, pending.ObjectId), out var shared))
+                            shared.PreservedReviewEdit = current;
+                        _dirty = false;
+                        SetStatus(TeamForgeTransformRecoveryRow.MatchesReview(current, state)
+                            ? "Recovery Transform accepted by the Coordinator. Saving the Scene remains a separate action."
+                            : "The recovered pose was accepted. Review the newer local pose in Session Recovery.");
+                        return;
+                    }
+                    if (!TryRecoveryTarget(pending.RecoveryKey, out var row, out var target, out _, out _, out _) ||
+                        target != _selectedObject || !ApplyAcceptedReview(pending, row, target, state, afterDeselect: false))
                     {
                         SetStatus("The Coordinator accepted the recovered pose. Review the current local target before applying it.");
                         return;
@@ -196,26 +330,36 @@ namespace EunSung.TeamForge
             var command = review.Command;
             if (review.Target == null || PlayModeActive || review.ConnectionId != Authority.ConnectionId ||
                 message.userId != command.userId || message.baseRevision != command.baseRevision ||
-                message.serverRevision != command.baseRevision + 1 || !state.ApproximatelyEquals(pending.Desired) ||
+                message.serverRevision != command.baseRevision + 1 || !TeamForgeTransformRecoveryRow.MatchesReview(pending.Desired, state) ||
                 ProtectedConflictKeys.Contains(ObjectKey(pending.SceneId, pending.ObjectId)) ||
                 RecoverableTransformConflicts.IsKeepingLocal(pending.SceneId, pending.ObjectId) ||
                 TeamForgeHierarchySyncService.IsAwaitingReopenTransform(pending.SceneId) ||
                 !TryRecoveryTarget(pending.RecoveryKey, out var row, out var target, out var shared, out var revision, out _) ||
                 !ReferenceEquals(target, review.Target) || revision != command.expectedTransformRevision ||
                 row.operationId != command.operationId || row.authorityEpoch != TeamForgeConnectionService.AuthorityEpoch ||
-                !row.desired.ApproximatelyEquals(pending.Desired) || !shared.ApproximatelyEquals(pending.LiveAtSend)) return;
+                !shared.ApproximatelyEquals(pending.LiveAtSend)) return;
 
             // Do not touch newer edits (including their Undo), or the newly
             // selected object's tracking, even when the reviewed pose was accepted.
-            var live = target.transform;
-            if (live.localPosition.Equals(pending.LiveAtSend.LocalPosition) &&
-                live.localRotation.Equals(pending.LiveAtSend.LocalRotation) &&
-                live.localScale.Equals(pending.LiveAtSend.LocalScale))
-                TeamForgeTransformState.ApplyRemote(target, state, keepLocalUndoWhenUnchanged: true);
+            if (StillAtReviewedPose(target.transform, pending.LiveAtSend))
+                ApplyAcceptedReview(pending, row, target, state, afterDeselect: true);
+        }
+
+        // Even an edit below the network send threshold belongs to the local Undo stack.
+        private static bool StillAtReviewedPose(Transform live, TeamForgeTransformState atSend) =>
+            ExactlySameReviewedPose(TeamForgeTransformState.Capture(live), atSend);
+
+        private static bool ExactlySameReviewedPose(TeamForgeTransformState now, TeamForgeTransformState earlier)
+        {
+            if (now == null || earlier == null || now.HasRectLayout != earlier.HasRectLayout ||
+                !now.LocalRotation.Equals(earlier.LocalRotation) || !now.LocalScale.Equals(earlier.LocalScale)) return false;
+            if (!earlier.HasRectLayout) return now.LocalPosition.Equals(earlier.LocalPosition);
+            return now.SameAuthoredLayout(earlier);
         }
 
         private static void MarkRejectedRecovery(PendingTransformOperation pending)
         {
+            if (RestoreRevertedReviewCheckpoint(pending)) return;
             if (pending.RecoveryKey != null && _transformRecovery.TryGet(pending.RecoveryKey, out var row))
             { row.needsReview = true; if (!_transformRecovery.Put(row, out var error)) SetStatus(error); }
         }
@@ -254,13 +398,19 @@ namespace EunSung.TeamForge
             if (!TryRecoveryTarget(key, out var row, out var target, out var shared, out _, out error)) return false;
             if (HasPendingTransformForObject(row.sceneId, row.objectId)) { error = "Wait for this target's pending Transform result."; return false; }
             var current = TeamForgeTransformState.Capture(target.transform);
-            if (current != null && !current.ApproximatelyEquals(shared) && !current.ApproximatelyEquals(row.desired))
+            if ((row.desired.HasRectLayout || shared.HasRectLayout) && current?.HasRectLayout != true)
+            { error = "Review this UI layout on a matching RectTransform."; return false; }
+            if (row.desired.HasRectLayout && !shared.HasRectLayout &&
+                (!ExactlySameReviewedPose(current, row.desired) || !current.ApproximatelyEquals(shared)))
+            { error = "The shared pose has no UI layout to restore. Review the preserved layout separately."; return false; }
+            if (current != null && !TeamForgeTransformRecoveryRow.MatchesReview(shared, current) &&
+                !TeamForgeTransformRecoveryRow.MatchesReview(row.desired, current))
             {
                 row.desired = current; row.needsReview = true;
                 if (!_transformRecovery.Put(row, out error)) return false;
                 error = "A newer local pose was preserved. Review the updated local value before restoring the shared pose."; return false;
             }
-            if (!TeamForgeTransformState.ApplyRemote(target, shared)) { error = "The exact shared Transform could not be restored."; return false; }
+            if (!TeamForgeTransformState.ApplyReviewedRemote(target, shared)) { error = "The exact shared Transform could not be restored."; return false; }
             var objectKey = ObjectKey(row.sceneId, row.objectId);
             if (ProtectedConflictKeys.Remove(objectKey)) SnapshotConflictCount = Math.Max(0, SnapshotConflictCount - 1);
             RecoverableTransformConflicts.Remove(row.sceneId, row.objectId);
@@ -271,9 +421,20 @@ namespace EunSung.TeamForge
         {
             if (!TryRecoveryTarget(key, out var row, out var target, out var shared, out var revision, out error)) return false;
             if (reviewedRevision != revision) { error = "The shared pose changed. Review it again before resubmitting."; return false; }
-            if (row.desired.ApproximatelyEquals(shared)) return _transformRecovery.Remove(key, out error);
+            if (row.desired.HasRectLayout && (!(target.transform is RectTransform) || !TeamForgeConnectionService.RectTransformLayoutAvailable))
+            { error = "Review this UI layout on a matching RectTransform with layout sharing available."; return false; }
             var live = TeamForgeTransformState.Capture(target.transform);
-            if (_selectedObject != target || _syncBlocked || !live.ApproximatelyEquals(shared) ||
+            if (TeamForgeTransformRecoveryRow.MatchesReview(row.desired, shared))
+            {
+                if (row.desired.HasRectLayout && !TeamForgeTransformRecoveryRow.MatchesReview(shared, live))
+                { error = "The layout is shared but not applied here. Restore the shared layout before retiring this review."; return false; }
+                return _transformRecovery.Remove(key, out error);
+            }
+            // A position-only baseline cannot authorize overwriting another
+            // layout. Bootstrap only the exact UI intent already present here.
+            if (row.desired.HasRectLayout && !shared.HasRectLayout && !ExactlySameReviewedPose(live, row.desired))
+            { error = "The shared pose has no UI layout and the local layout differs from this review."; return false; }
+            if (_selectedObject != target || _syncBlocked || !TeamForgeTransformRecoveryRow.MatchesReview(shared, live) ||
                 HasPendingTransformForObject(row.sceneId, row.objectId) || !Authority.Locks.TryGet(row.sceneId, row.objectId, out var lease) ||
                 lease.ownerConnectionId != Authority.ConnectionId || !_selectedLockGranted ||
                 PendingLocalOperations.Count >= MaximumPendingLocalOperations ||
@@ -284,6 +445,11 @@ namespace EunSung.TeamForge
                 userId = TeamForgeConnectionService.Settings.UserId.Trim(), sceneId = row.sceneId, objectId = row.objectId,
                 baseRevision = Authority.SessionRevision, expectedTransformRevision = revision,
                 localPosition = row.desired.PositionDto(), localRotation = row.desired.RotationDto(), localScale = row.desired.ScaleDto() };
+            if (row.desired.HasRectLayout)
+            {
+                command.hasRectLayout = true;
+                command.rectLayout = row.desired.RectLayoutDto();
+            }
             row.operationId = command.operationId; row.authorityEpoch = TeamForgeConnectionService.AuthorityEpoch;
             row.before = shared.Clone(); row.needsReview = true;
             if (!_transformRecovery.Put(row, out error)) return false;

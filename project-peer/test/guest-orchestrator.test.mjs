@@ -1236,6 +1236,70 @@ test("Guest cancel at the Complete event does not acknowledge a cancelled receiv
   }
 });
 
+test("Guest emits each unchanged download display once without hiding progress across a diagnostic boundary", async () => {
+  const root = await temporaryRoot();
+  let fixture;
+  try {
+    fixture = await transferFixture(root, { large: true });
+    const events = [];
+    let barrierInjected = false;
+    const orchestrator = new TeamForgeGuestOrchestrator({
+      coordinatorFactory: fixture.coordinatorFactory,
+      engineFactory: (managedRoot) => {
+        const engine = new ProjectPeerEngine({ managedRoot });
+        const sync = engine.syncFromSnapshot.bind(engine);
+        engine.syncFromSnapshot = (options) => sync({
+          ...options,
+          onProgress(progress) {
+            options.onProgress(progress);
+            if (progress.state === "Downloading" && !barrierInjected) {
+              barrierInjected = true;
+              options.onProgress({ ...progress });
+              options.onDiagnostic({ operation: "fixture_display_barrier", errorKind: "fixture_display_barrier" });
+              options.onProgress({ ...progress });
+            }
+          },
+        });
+        return engine;
+      },
+    });
+    approveTrust(orchestrator, events);
+    const result = await orchestrator.start({
+      invite: JSON.stringify(fixture.bootstrapInvite),
+      managedRoot: path.join(root, "TeamForge Projects"),
+      stateRoot: path.join(root, "LauncherState"),
+    });
+    assert.ok(result.activePath);
+    assert.equal(await readFile(path.join(result.activePath, "Assets/Payload-0.bin")).then(bytes => bytes.length), 65_536);
+    assert.ok(barrierInjected);
+    const barrier = events.findIndex(event => event.code === "fixture_display_barrier");
+    assert.ok(barrier > 0 && barrier + 1 < events.length);
+    const before = events[barrier - 1];
+    const after = events[barrier + 1];
+    assert.equal(before.state, "Downloading");
+    assert.deepEqual(after, before, "a diagnostic must be delivered between two observations, even at identical counters");
+    const downloads = events.filter(event => event.event === "progress" && event.state === "Downloading");
+    assert.equal(downloads[0].completedChunks, 0);
+    assert.equal(downloads.at(-1).completedChunks, downloads.at(-1).totalChunks);
+    assert.equal(downloads.at(-1).completedBytes, downloads.at(-1).totalBytes);
+    assert.deepEqual([...new Set(downloads.map(event => event.completedChunks))],
+      Array.from({ length: downloads.at(-1).totalChunks + 1 }, (_, count) => count));
+    assert.ok(events.some(event => event.event === "progress" && event.state === "Verifying"));
+    assert.ok(events.some(event => event.event === "progress" && event.state === "Materializing" &&
+      event.completedFiles === event.totalFiles));
+    assert.equal(events.at(-1).state, "Complete");
+    for (let i = 1; i < events.length; i++) {
+      const previous = events[i - 1], current = events[i];
+      if (previous.state === "Downloading" && current.state === "Downloading") {
+        assert.notDeepEqual(previous, current, "the same display does not need a second queued Launcher callback");
+      }
+    }
+  } finally {
+    await fixture?.seed.stop().catch(() => {});
+    await cleanup(root);
+  }
+});
+
 test("Guest ignores late progress callbacks after a completed receive", async () => {
   const root = await temporaryRoot();
   let fixture;

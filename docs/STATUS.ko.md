@@ -55,7 +55,7 @@ M4 이후 `main`에 추가로 병합된 안정성·보안 작업은 Runtime 파�
 
 **2026-11-21 보류 결정(이후 해소된 과거 기록):** [#578](https://github.com/Eun-si123/teamforge-unity-collab/pull/578)은 당시 Publisher 신뢰 기록 시점·활성화 이후 취소·최신 게시본 일관성 검토로 병합을 보류했으나, **2026-11-22에 이후 병합**됐습니다. 소스 병합이 현장·배포 검증 완료를 뜻하지는 않습니다. 기본 오브젝트 삭제 복구 Draft [#587](https://github.com/Eun-si123/teamforge-unity-collab/pull/587), 외부 에셋/Prefab 실시간 배치, M5 물리 PC 2대의 최종 검증은 여전히 미완료입니다.
 
-**출시 전 남은 검증:** r11 Windows ZIP의 빌드·게시·정확한 Windows Release 검증은 통과했습니다. 다음에는 두 Windows Editor에 동일한 r11 ZIP을 적용해 M1 반복 Collider 편집·충돌·조건부 Undo, M2 Component ID·저장/재오픈, M3 오브젝트 생성, 선택형 M4 Coordinator 재시작 후 SQLite 복구를 실제로 확인해야 합니다. 각 PC ZIP 해시·네트워크 단절/복귀·기존 Active 보존·다중 사용자 조건을 검증하기 전에는 **FIELD BLOCKED**를 유지합니다.
+**출시 전 남은 현장 검증:** r11 ZIP은 자동 검사를 통과했고, r11에 포함된 M1–M4 동작 검증에만 쓸 수 있습니다. 이후 소스 수정이나 최신 [Test Lab 편집 비교](TEST_LAB.md#compare-selected-edits-between-editors)는 r11에 없습니다. 편집 비교까지 한 번에 확인하려면, 이 기능이 들어 있고 ZIP 검증을 마친 새 Windows 후보가 나왔을 때 두 PC에서 같은 후보를 사용하세요. 양쪽 ZIP SHA-256을 확인하고 [현장 검증표](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)의 기본 편집, 저장·다시 열기, 재연결, Coordinator 재시작 및 이전 Active 보존을 실제로 확인합니다. 서로 다른 후보의 결과를 합치지 않습니다. 출시 상태는 계속 **FIELD BLOCKED**입니다.
 
 ### M1 소스 통합: Collider 속성 공동 편집
 

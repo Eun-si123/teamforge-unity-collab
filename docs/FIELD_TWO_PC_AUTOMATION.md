@@ -88,6 +88,8 @@ npm run testlab -- run field-realtime-two-pc
 
 The runner runs two scenarios sequentially and stops on the first failure. It fails closed on no SSH identity/ready evidence, mismatched Git commit, no remote named evidence, missing NUnit XML, zero/ignored tests, non-passing Unity assertions, peer termination, and timeouts. Logs do not print the temporary access code or remote peer's stderr; nonetheless, **review all local generated Unity logs before sharing**. The user must not claim a pass until the command actually finishes with PASS on two distinct Windows machines.
 
+If the Host Unity Editor exceeds the realtime field deadline, the run fails and requests termination of only the Editor process it started. `unity_timeout` means the process closed; `unity_stop_unconfirmed` means it did not confirm closure within the cleanup grace. In the latter case, check that the test Editor has exited before retrying on the same checkout. Neither result is field PASS. A Guest that reports completion but does not close its SSH process before the finish deadline also fails. `guest_finish_timeout` means the owned SSH process eventually closed; `guest_stop_unconfirmed` means closure was not confirmed. Check the local test SSH process and the remote Guest before retrying; this runner does not certify that a remote process ended.
+
 Supported test commands:
 
 ~~~powershell

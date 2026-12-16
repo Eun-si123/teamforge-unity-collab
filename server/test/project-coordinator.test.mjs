@@ -34,6 +34,22 @@ const goldenCompatibility = JSON.parse(await readFile(new URL(
   import.meta.url,
 ), "utf8"));
 
+test("Coordinator uses the shared published Baseline revision bounds before signature validation", () => {
+  const rows = goldenCompatibility.publishedBaselineRevisionCases;
+  assert.equal(rows.length, 6);
+  const type = "project_baseline_publish";
+  const wire = Object.fromEntries(descriptorFields().map(field => [
+    field, field === "userId" ? "revision-fixture" : goldenCompatibility.descriptor[field],
+  ]));
+  for (const { id, revision, accepted } of rows) {
+    const envelope = publishMessage({ ...wire, baselineRevision: Number(revision) }, { requestId: id });
+    assert.equal(envelope.type, type);
+    const error = validateProjectCoordinatorMessage(envelope, type);
+    if (accepted) assert.equal(error, null, id);
+    else assert.match(error, /^baselineRevision /u, id);
+  }
+});
+
 function openWebSocket(url, options = {}) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url, options);

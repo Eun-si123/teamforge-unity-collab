@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private string? _pendingAccessCode;
     private bool _runtimeReady;
     private bool _receiving;
+    private CancellationTokenSource? _receiveInspection;
     private bool _paused;
     private long _receiveEpoch;
     private bool _pauseCommandPending;
@@ -123,7 +124,19 @@ public partial class MainWindow : Window
         if (_closing) return;
         var runtime = await verifyRuntime();
         if (_closing) return;
-        _bridge = startBridge(runtime);
+        try
+        {
+            _bridge = startBridge(runtime);
+        }
+        catch (Win32Exception exception)
+        {
+            // A verified executable can still be moved or refused by Windows.
+            // The OS message may contain the user's full extraction path.
+            if (!_closing)
+                SetFailure("Windows could not start the bundled TeamForge Runtime.", "runtime_start_failed",
+                    $"Bundled Runtime process start failed (Windows error {exception.NativeErrorCode}).");
+            return;
+        }
         _bridge.EventReceived += Bridge_EventReceived;
         _bridge.DiagnosticReceived += Bridge_DiagnosticReceived;
         JsonElement health;
@@ -173,6 +186,7 @@ public partial class MainWindow : Window
         RetireTrustDialog();
         SetProjectUpdateReview(null);
         RetirePreview();
+        _receiveInspection?.Cancel();
         var unityOperation = _unityOperation;
         unityOperation?.Cancel();
         _runtimeReady = false;
@@ -218,10 +232,22 @@ public partial class MainWindow : Window
 
         // An access code for one signed invite must never be reused after the invite changes.
         ClearPendingAccessCode(clearUserInput: true);
-        PreviewBorder.Visibility = Visibility.Collapsed;
         InvalidateReadyProject();
+        ResetInputFeedback();
         ClearFailure();
         UpdateButtons();
+    }
+
+    private void ResetInputFeedback()
+    {
+        // The previous invite or folder no longer owns the visible result.
+        // Startup, shutdown and an active receive have their own feedback.
+        if (!_runtimeReady || _closing || _receiving) return;
+        ReceiveProgress.Value = 0;
+        ReceiveProgress.IsIndeterminate = false;
+        StatusText.Text = string.IsNullOrWhiteSpace(InviteTextBox.Text)
+            ? "Ready. Paste the invite from your host."
+            : "Invite not yet verified. Preview it or receive the project.";
     }
 
     private void RememberCodeForRetries_Unchecked(object sender, RoutedEventArgs e)
@@ -401,7 +427,7 @@ public partial class MainWindow : Window
         public void Dispose() => _cancellation.Dispose();
     }
 
-    private async Task<JsonElement> InspectInviteAsync(CancellationToken cancellationToken = default)
+    private async Task<JsonElement> InspectInviteAsync(CancellationToken cancellationToken, bool finishStartedFrameOnCancellation = false)
     {
         var bridge = _bridge ?? throw new InvalidOperationException("The verified runtime is not ready.");
         var invite = RequireInviteText();
@@ -411,7 +437,7 @@ public partial class MainWindow : Window
             ["invite"] = invite,
             ["managedRoot"] = managedRoot,
             ["stateRoot"] = _userPaths.StateDirectory,
-        }, cancellationToken);
+        }, cancellationToken, finishStartedFrameOnCancellation);
     }
 
     private async Task CaptureInspectionStateAsync(JsonElement result, Func<bool>? isCurrent = null, CancellationToken cancellationToken = default)
@@ -474,7 +500,50 @@ public partial class MainWindow : Window
 
     private async void Receive_Click(object sender, RoutedEventArgs e) => await ReceiveAsync();
 
-    private async Task ReceiveAsync()
+    private Task ReceiveAsync() => ReceiveWithMatchingCopyAsync(null);
+
+    private async void ReceiveUsingCopy_Click(object sender, RoutedEventArgs e)
+        => await ChooseMatchingCopyAndReceiveAsync(ChooseMatchingCopyFolder);
+
+    private string? ChooseMatchingCopyFolder()
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Choose a separate, existing copy of this Project",
+            AddToRecent = false,
+            Multiselect = false,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+    }
+
+    private async Task ChooseMatchingCopyAndReceiveAsync(Func<string?> chooseFolder)
+    {
+        if (!CanMutateRecovery || !ReceiveUsingCopyButton.IsEnabled) return;
+        var context = _unityProjectContext;
+        var invite = InviteTextBox.Text;
+        var destination = DestinationTextBox.Text;
+        var epoch = _receiveEpoch;
+        bool Current() => CanMutateRecovery && ReceiveUsingCopyButton.IsEnabled &&
+            epoch == _receiveEpoch && ReferenceEquals(context, _unityProjectContext) &&
+            string.Equals(invite, InviteTextBox.Text, StringComparison.Ordinal) &&
+            string.Equals(destination, DestinationTextBox.Text, StringComparison.Ordinal);
+        string? selected;
+        try
+        {
+            selected = chooseFolder();
+        }
+        catch (Exception exception) when (exception is COMException or Win32Exception or InvalidOperationException)
+        {
+            if (Current())
+                ShowFailure("The folder picker could not open. Try again, or receive without using a copy.",
+                    "matching_copy_picker_unavailable", "The Windows folder picker did not return a selection.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(selected) || !Current()) return;
+        await ReceiveWithMatchingCopyAsync(selected);
+    }
+
+    private async Task ReceiveWithMatchingCopyAsync(string? selectedMatchingCopy)
     {
         if (_closing || _unityOperation is not null || _bridge is null || _receiving)
         {
@@ -489,6 +558,8 @@ public partial class MainWindow : Window
             AccessCodeBox.Clear();
         }
         ClearFailure();
+        using var inspection = new CancellationTokenSource();
+        _receiveInspection = inspection;
         SetReceiving(true);
         var epoch = _receiveEpoch;
         InvalidateReadyProject();
@@ -498,16 +569,18 @@ public partial class MainWindow : Window
         {
             var invite = RequireInviteText();
             var managedRoot = RequireManagedRoot();
-            var preview = await InspectInviteAsync();
-            if (!ContinueReceiveAfterInspection(epoch)) return;
+            var preview = await InspectInviteAsync(inspection.Token, finishStartedFrameOnCancellation: true);
+            if (!IsCurrentReceive(epoch)) return;
             RequireRealtimeSession(preview);
-            await CaptureInspectionStateAsync(preview, () => IsCurrentReceive(epoch) && !_cancellingReceive);
-            if (!ContinueReceiveAfterInspection(epoch)) return;
+            await CaptureInspectionStateAsync(preview, () => IsCurrentReceive(epoch), inspection.Token);
+            if (!IsCurrentReceive(epoch)) return;
             _verifiedServerHost = ReadString(preview, "serverHost");
             PreviewSummaryText.Text = FormatInvitePreview(preview);
             PreviewBorder.Visibility = Visibility.Visible;
 
-            RememberProjectsRootForNextRun(managedRoot);
+            // The runtime must first check that our state directory is
+            // outside the selected copy; never write preferences for this opt-in.
+            if (selectedMatchingCopy is null) RememberProjectsRootForNextRun(managedRoot);
             var values = new Dictionary<string, object?>
             {
                 ["invite"] = invite,
@@ -520,13 +593,24 @@ public partial class MainWindow : Window
                 values["authenticationToken"] = _pendingAccessCode;
             }
 
+            if (selectedMatchingCopy is not null)
+            {
+                values["selectedMatchingCopy"] = selectedMatchingCopy;
+            }
+
+            _receiveInspection = null;
             var receiveTask = _bridge.SendRequestAsync("start", values);
             values.Remove("authenticationToken");
-            StatusText.Text = "Receiving the approved project…";
+            values.Remove("selectedMatchingCopy");
+            StatusText.Text = selectedMatchingCopy is null
+                ? "Receiving the approved project…"
+                : "Checking the selected copy and receiving the approved project…";
             _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = "receiving" };
+            UpdateButtons();
             var result = await receiveTask;
             await CompleteReceiveAsync(managedRoot, result, epoch);
         }
+        catch (OperationCanceledException) when (inspection.IsCancellationRequested) { }
         catch (BridgeException exception)
         {
             if (!IsCurrentReceive(epoch)) return;
@@ -590,17 +674,11 @@ public partial class MainWindow : Window
                 ClearPendingAccessCode();
             }
         }
-    }
-
-    private bool ContinueReceiveAfterInspection(long epoch)
-    {
-        if (!IsCurrentReceive(epoch)) return false;
-        if (!_cancellingReceive) return true;
-        ClearPendingAccessCode();
-        _diagnosticContext = _diagnosticContext with { TransferState = "cancelled" };
-        SetReceiving(false);
-        StatusText.Text = "Receive cancelled before transfer started. Verified progress is preserved.";
-        return false;
+        finally
+        {
+            // A retired inspector may finish after another receive has started.
+            if (ReferenceEquals(_receiveInspection, inspection)) _receiveInspection = null;
+        }
     }
 
     private async Task CompleteReceiveAsync(string managedRoot, JsonElement result, long epoch)
@@ -652,7 +730,8 @@ public partial class MainWindow : Window
 
     private bool IsCurrentReceive(long epoch) => !_closing && _receiving && _receiveEpoch == epoch;
 
-    private bool PauseControlPending => _pauseCommandPending || _awaitingReceiveControlPhase is not null;
+    // Until inspection finishes there is no runtime receive to pause.
+    private bool PauseControlPending => _receiveInspection is not null || _pauseCommandPending || _awaitingReceiveControlPhase is not null;
 
     // Retire only a transition the runtime has not already confirmed by event.
     private bool RetireUnconfirmedControlPhase(string phase)
@@ -667,6 +746,17 @@ public partial class MainWindow : Window
     {
         if (_closing || _bridge is null || !_receiving ||
             (cancel ? _cancelCommandPending : PauseControlPending || _cancellingReceive)) return;
+        if (cancel && _receiveInspection is { } inspection)
+        {
+            // Inspection only reads local state. Retire its UI/request ownership
+            // even if the child or a local filesystem read has yet to finish.
+            ClearPendingAccessCode();
+            _diagnosticContext = _diagnosticContext with { TransferState = "cancelled" };
+            SetReceiving(false);
+            StatusText.Text = "Receive cancelled before transfer started. Verified progress is preserved.";
+            inspection.Cancel();
+            return;
+        }
         var epoch = _receiveEpoch;
         var command = cancel ? "cancel" : _paused ? "resume" : "pause";
         var expectedPhase = command == "pause" ? "paused" : "resumed";
@@ -822,7 +912,7 @@ public partial class MainWindow : Window
             };
             RememberProjectsRootForNextRun(DestinationTextBox.Text);
             InvalidateReadyProject();
-            _existingVerifiedProject = null;
+            ResetInputFeedback();
             ClearFailure();
             UpdateButtons();
         }
@@ -1083,9 +1173,15 @@ public partial class MainWindow : Window
 
     private void SetReceiving(bool receiving)
     {
-        if (receiving) RetirePreview();
+        if (receiving)
+        {
+            RetirePreview();
+            StatusText.Text = "Checking the invite and destination folder…";
+            _diagnosticContext = _diagnosticContext with { Operation = "invite_inspection", TransferState = "inspecting" };
+        }
         Interlocked.Increment(ref _receiveEpoch);
         _receiving = receiving;
+        if (!receiving) _receiveInspection = null;
         RetireTrustDialog();
         SetProjectUpdateReview(null);
         _paused = false;
@@ -1095,12 +1191,9 @@ public partial class MainWindow : Window
         _cancellingReceive = false;
         _invalidTrustChallenge = false;
         PauseButton.Content = "Pause";
+        // A full download or file count is not a completed activation.
+        ReceiveProgress.Value = !receiving && _readyProject is not null ? 100 : 0;
         ReceiveProgress.IsIndeterminate = receiving;
-        if (!receiving && _readyProject is not null)
-        {
-            ReceiveProgress.IsIndeterminate = false;
-            ReceiveProgress.Value = 100;
-        }
 
         UpdateButtons();
     }
@@ -1113,6 +1206,7 @@ public partial class MainWindow : Window
         var hasInput = !string.IsNullOrWhiteSpace(InviteTextBox.Text) && !string.IsNullOrWhiteSpace(DestinationTextBox.Text);
         PreviewButton.IsEnabled = interactive && _runtimeReady && !_receiving && _previewOperation is null && hasInput;
         ReceiveButton.IsEnabled = interactive && _runtimeReady && !_receiving && hasInput;
+        ReceiveUsingCopyButton.IsEnabled = ReceiveButton.IsEnabled;
         PauseButton.IsEnabled = interactive && _runtimeReady && _receiving && !PauseControlPending && !_cancellingReceive;
         CancelButton.IsEnabled = interactive && _runtimeReady && _receiving && !_cancelCommandPending;
         InviteTextBox.IsEnabled = interactive && !_receiving;
