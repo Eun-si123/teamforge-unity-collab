@@ -118,6 +118,18 @@ namespace EunSung.TeamForge
             lease.ownerUserId == TeamForgeConnectionService.Settings.UserId &&
             SelectionReleases.TryGetValue(lease, out _);
 
+        // A registry entry alone can outlive a deselection, release or
+        // local deadline. Carry an Inspector gesture only on the same grant.
+        internal static TeamForgeLockRecord LiveColliderLease(string sceneId, string objectId, GameObject owner)
+        {
+            var target = TargetFor(sceneId, objectId);
+            return target != null && target.Object == owner && target.LockGranted &&
+                !target.SyncBlocked && !target.AwaitingColliderScene && target.LockExpiresAt > EditorApplication.timeSinceStartup &&
+                Authority.Locks.TryGet(sceneId, objectId, out var lease) &&
+                lease.ownerConnectionId == Authority.ConnectionId && !SelectionReleases.TryGetValue(lease, out _)
+                ? lease : null;
+        }
+
         private static bool SendLockReleaseFor(string sceneId, string objectId,
             bool colliderAdmissionRelease = false, bool leavingSelection = false)
         {
