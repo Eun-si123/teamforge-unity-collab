@@ -196,7 +196,7 @@ internal static class PreviewTests
             "Late inspection validation republished state after Close.");
     }
 
-    public static void CancelledReceiveValidationCannotRetireReplacement(Action pump)
+    public static void CancelledReceiveValidationCannotRetireReplacement(Action pump, bool rememberCode)
     {
         using var fixture = new Fixture(pump, "receive-replacement");
         var staleError = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -205,19 +205,31 @@ internal static class PreviewTests
             Invoke(fixture.Window, "Bridge_EventReceived", sender!, frame);
             if (frame.EventName == "error") staleError.TrySetResult();
         };
+        var remember = (CheckBox)fixture.Window.FindName("RememberCodeForRetriesCheckBox");
+        remember.IsChecked = rememberCode;
         var access = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
-        access.Password = "public-old-inspection-code";
+        const string oldCode = "public-old-inspection-code";
+        const string newCode = "public-new-inspection-code";
+        access.Password = oldCode;
         var old = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
         fixture.ReleaseA();
         fixture.WaitForValidation();
+        Require(!old.IsCompleted && Equals(Get(fixture.Window, "_pendingAccessCode"), oldCode),
+            "The old validator must still own an in-flight receive and its working copy of the code.");
         fixture.Wait((Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!);
-        Require(!old.IsCompleted && Get(fixture.Window, "_pendingAccessCode") is null &&
-            access.Password.Length == 0, "Cancel must not wait for the retired local validator or keep its code.");
+        Require(!old.IsCompleted && ((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled,
+            "Cancel must permit another receive without waiting for the retired local validator.");
+        Require(Get(fixture.Window, "_pendingAccessCode") is null,
+            "Cancel must retire the in-flight copy of the access code in both retry modes.");
+        Require(access.Password == (rememberCode ? oldCode : string.Empty),
+            "Cancel must follow the same-invite, in-memory retry preference for the masked input.");
 
         fixture.UseInviteB();
+        Require(access.Password.Length == 0,
+            "Changing the invite must forget even a remembered access code.");
         var replacementRoot = Path.Combine(fixture.Root, "new-projects");
         fixture.Destination.Text = replacementRoot;
-        access.Password = "public-new-inspection-code";
+        access.Password = newCode;
         var replacement = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
         var owner = Get(fixture.Window, "_receiveInspection");
         Require(owner is not null && !replacement.IsCompleted && fixture.PendingCount == 1,
@@ -226,7 +238,7 @@ internal static class PreviewTests
         fixture.Wait(old);
         fixture.Wait(staleError.Task);
         Require(ReferenceEquals(owner, Get(fixture.Window, "_receiveInspection")) &&
-            Get(fixture.Window, "_pendingAccessCode") is "public-new-inspection-code" &&
+            Equals(Get(fixture.Window, "_pendingAccessCode"), newCode) &&
             Get(fixture.Window, "_existingVerifiedProject") is null &&
             fixture.Destination.Text == replacementRoot && fixture.PendingCount == 1 &&
             !fixture.Visible && !fixture.FailureVisible &&
@@ -239,6 +251,8 @@ internal static class PreviewTests
         fixture.Wait(replacement);
         Require(fixture.FailureVisible && Get(fixture.Window, "_pendingAccessCode") is null &&
             fixture.PendingCount == 0, "The replacement transfer-only invite must end in its own safe failure.");
+        Require(access.Password == (rememberCode ? newCode : string.Empty),
+            "Ending the replacement receive must not resurrect the old invite's code.");
     }
 
     public static void CurrentFailure(Action pump)
