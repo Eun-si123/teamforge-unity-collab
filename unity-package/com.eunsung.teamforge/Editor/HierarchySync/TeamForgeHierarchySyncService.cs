@@ -3025,11 +3025,13 @@ namespace EunSung.TeamForge
             // A live name or flag edit replaces GameObject history, not the
             // user's own Transform move. A rename without durable recovery
             // must be a single live edit with unchanged placement and shared pose.
+            // Its isolated baseline already excludes competing pending requests;
+            // waiting on a different object's edit does not invalidate a local move.
             var objectOnly = liveObjectEdit != null && exists && !applyTransform && !parentChanged && !siblingChanged &&
                 (liveObjectEdit == "rename_object"
                     ? nameChanged && !activeChanged && !settingsChanged && capturedTransform != null &&
                         (capturedTransform.ApproximatelyEquals(transformState) ||
-                         (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && _pendingOperation == null &&
+                         (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
                           CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform) &&
                           target.name == isolatedBefore.Name))
                     : !nameChanged && (activeChanged || settingsChanged));

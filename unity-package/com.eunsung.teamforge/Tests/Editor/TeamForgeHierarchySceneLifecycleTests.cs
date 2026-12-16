@@ -3673,7 +3673,16 @@ namespace EunSung.TeamForge.Tests
         public void PeerRenameBeforeMoveConfirmationKeepsOnlyPersonalTransformUndo(bool child, bool correction)
             => CheckPersonalMoveUndo("rename_object", true, child, correction);
 
-        private static void CheckPersonalMoveUndo(string kind, bool unconfirmed, bool child, bool correction = false)
+        [TestCase("set_active_state", false, false)]
+        [TestCase("set_object_settings", true, false)]
+        [TestCase("rename_object", false, false)]
+        [TestCase("set_active_state", true, true)]
+        public void PeerRenamePreservesMoveUndoWhileAnotherObjectAwaitsItsReply(
+            string pendingKind, bool child, bool correction)
+            => CheckPersonalMoveUndo("rename_object", true, child, correction, pendingKind);
+
+        private static void CheckPersonalMoveUndo(string kind, bool unconfirmed, bool child, bool correction = false,
+            string pendingKind = null)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -3710,6 +3719,28 @@ namespace EunSung.TeamForge.Tests
                         state.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
                         state.CaptureObjectSettings(target);
                     }
+                    HierarchyOperationMessage pending = null;
+                    TeamForgeHierarchyState originalOther = null;
+                    if (pendingKind != null)
+                    {
+                        scenario.Registry.Upsert(state);
+                        var other = child ? scenario.SecondRoot : scenario.FirstRoot.transform.GetChild(0).gameObject;
+                        var otherId = child ? scenario.SecondRootId : scenario.FirstChildId;
+                        var otherScene = child ? scenario.SecondSceneId : scenario.FirstSceneId;
+                        Assert.That(scenario.Registry.TryGet(otherScene, otherId, out originalOther), Is.True);
+                        originalOther.ActiveState = TeamForgeHierarchyState.ActiveStateOf(other);
+                        originalOther.CaptureObjectSettings(other);
+                        scenario.Registry.Upsert(originalOther);
+                        if (pendingKind == "set_active_state") other.SetActive(false);
+                        else if (pendingKind == "rename_object") other.name = "Pending rename";
+                        else other.layer = 2;
+                        Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                        scenario.Update();
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                        pending = scenario.SentOperations[0];
+                        Assert.That(pending.objectId, Is.EqualTo(otherId));
+                        Assert.That(pending.kind, Is.EqualTo(pendingKind));
+                    }
                     var before = target.transform.localPosition;
                     var moved = before + new Vector3(11, 13, 17);
                     Undo.RecordObject(scenario.SecondRoot.transform, "Earlier unrelated move");
@@ -3733,7 +3764,14 @@ namespace EunSung.TeamForge.Tests
                     scenario.ReceiveTeammateChange(kind, id, state);
                     Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var received), Is.True);
                     Assert.That(received.Transform.LocalPosition, Is.EqualTo(state.Transform.LocalPosition));
-                    Assert.That(scenario.SentOperations, Is.Empty);
+                    if (pending == null) Assert.That(scenario.SentOperations, Is.Empty);
+                    else
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.IsOperationPendingFor(pending.sceneId, pending.objectId), Is.True);
+                        RefuseStaleInspectorEdit(pending, originalOther, state.HierarchyRevision);
+                        Assert.That(TeamForgeHierarchySyncService.IsOperationPendingFor(pending.sceneId, pending.objectId), Is.False);
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    }
 
                     void Check(Vector3 expected)
                     {
