@@ -1723,7 +1723,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false)]
         public void OwnNativeInsertKeepsShiftedChildInspectorEditForSeparateSend(bool checkbox)
         {
-            using var scenario = new SceneLifecycleScenario();
+            using var scenario = new SceneLifecycleScenario(activeSceneOnly: true);
             using var project = new InspectorRenameReviewScope(false);
             var service = typeof(TeamForgeHierarchySyncService);
             var scene = scenario.FirstRoot.scene;
@@ -1779,6 +1779,7 @@ namespace EunSung.TeamForge.Tests
                     child.layer = 2;
                     GameObjectUtility.SetStaticEditorFlags(child, StaticEditorFlags.BatchingStatic);
                 }
+                Undo.FlushUndoRecordObjects();
 
                 // An Editor tick before the create reply must not send another operation.
                 scenario.Update();
@@ -2467,6 +2468,8 @@ namespace EunSung.TeamForge.Tests
             // Scope the same live project pin and negotiated Editor state to this test only.
             internal void PrepareNativeInsert(Scene scene, string sceneId)
             {
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene), "Native sharing requires the active saved Scene.");
+                Assert.That(scene.isDirty, Is.False, "The fixture Scene was saved before joining Collider sync.");
                 var settings = TeamForgeConnectionService.Settings;
                 var priorUser = settings.UserId;
                 _restore.Push(() => settings.UserId = priorUser);
@@ -2476,6 +2479,7 @@ namespace EunSung.TeamForge.Tests
                     "HierarchyObjectSettingsAvailable", "ComponentStructureSyncAvailable", "ComponentPropertySyncAvailable" })
                     Change(connection, "<" + flag + ">k__BackingField", true);
                 Change(connection, "<RequiredComponentSceneId>k__BackingField", sceneId);
+                Change(connection, "<RequiredComponentStructureSceneId>k__BackingField", sceneId);
                 Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
                 var collider = typeof(TeamForgeColliderSyncService);
                 Change(collider, "_pin", pin);
@@ -2485,9 +2489,13 @@ namespace EunSung.TeamForge.Tests
                 Change(collider, "_stateSessionId", pin.SessionId);
                 Change(collider, "_joinedConnection", pin.ConnectionId);
                 Change(collider, "_structureVersion", 1);
-                Change(collider, "_epoch", Guid.NewGuid().ToString("D"));
+                var epoch = Guid.NewGuid().ToString("D");
+                Change(collider, "_epoch", epoch);
+                Change(collider, "_pending", null);
+                Change(collider, "_structurePending", null);
                 Change(collider, "_ready", true);
-                Assert.That(TeamForgeColliderSyncService.CurrentStructureEpoch, Is.Not.Empty);
+                Assert.That(TeamForgeColliderSyncService.CurrentStructureEpoch, Is.EqualTo(epoch),
+                    "This connection must have Collider structure admission for the active saved Scene.");
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
                 Change(hierarchy, "_nativePrimitiveOrigin", null);
                 Change(hierarchy, "_primitiveOperationJson", null);
@@ -4180,7 +4188,7 @@ namespace EunSung.TeamForge.Tests
             private Scene _firstScene;
             private bool _disposed;
 
-            internal SceneLifecycleScenario(bool ui = false)
+            internal SceneLifecycleScenario(bool ui = false, bool activeSceneOnly = false)
             {
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
                 _oldStatus = Field(hierarchy, "_status").GetValue(null);
@@ -4221,14 +4229,18 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
                     FirstSceneId = AssetDatabase.AssetPathToGUID(_firstPath);
 
-                    var secondScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                    SecondRoot = new GameObject("Second Scene Root");
-                    SceneManager.MoveGameObjectToScene(SecondRoot, secondScene);
-                    Assert.That(EditorSceneManager.SaveScene(secondScene, _secondPath), Is.True);
-                    SecondSceneId = AssetDatabase.AssetPathToGUID(_secondPath);
+                    if (!activeSceneOnly)
+                    {
+                        var secondScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                        SecondRoot = new GameObject("Second Scene Root");
+                        SceneManager.MoveGameObjectToScene(SecondRoot, secondScene);
+                        Assert.That(EditorSceneManager.SaveScene(secondScene, _secondPath), Is.True);
+                        SecondSceneId = AssetDatabase.AssetPathToGUID(_secondPath);
+                    }
                     FirstRootId = Register(FirstRoot, FirstSceneId, string.Empty);
                     FirstChildId = Register(child, FirstSceneId, FirstRootId);
-                    SecondRootId = Register(SecondRoot, SecondSceneId, string.Empty);
+                    if (!activeSceneOnly)
+                        SecondRootId = Register(SecondRoot, SecondSceneId, string.Empty);
 
                     var connection = typeof(TeamForgeConnectionService);
                     Field(connection, "_transport").SetValue(null, _transport);
