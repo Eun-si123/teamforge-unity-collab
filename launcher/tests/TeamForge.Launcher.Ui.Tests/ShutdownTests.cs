@@ -939,10 +939,16 @@ internal static class ShutdownTests
             Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.StartsWith("Checking the invite", StringComparison.Ordinal),
                 "A premature Pause must not overwrite inspection feedback.");
             var cancel = (Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!;
-            fixture.Release();
-            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump, "Cancelled inspection did not settle.");
+            WaitUntil(() => receive.IsCompleted && cancel.IsCompleted, pump,
+                "Cancelling inspection must settle before the held child replies.", seconds: 3);
             receive.GetAwaiter().GetResult();
             cancel.GetAwaiter().GetResult();
+            Require(PendingCount(fixture.Bridge) == 0 &&
+                ((Button)fixture.Window.FindName("ReceiveButton")).IsEnabled,
+                "Cancelled inspection must remove the pending request and permit a new receive.");
+            fixture.Release();
+            fixture.Bridge.SendRequestAsync("health").WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult(); // Child has sent the late response.
+            pump();
             Require(GetField(fixture.Window, "_receiving") is false, "Cancelled inspection kept receiving active.");
             Require(((TextBlock)fixture.Window.FindName("StatusText")).Text.Contains("before transfer started", StringComparison.Ordinal),
                 "Cancel during inspection must stop the local continuation before start.");

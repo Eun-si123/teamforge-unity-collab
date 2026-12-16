@@ -19,6 +19,7 @@ internal static class PreviewTests
         using var releaseA = EventWaitHandle.OpenExisting(args[1] + ".a");
         using var releaseB = EventWaitHandle.OpenExisting(args[1] + ".b");
         var replies = new List<Task>();
+        string? previousInspection = null;
         ready.Set();
         while (Console.ReadLine() is { } line)
         {
@@ -36,6 +37,16 @@ internal static class PreviewTests
             var id = frame.GetProperty("id").GetString();
             var managedRoot = frame.GetProperty("managedRoot").GetString()!;
             var isB = frame.GetProperty("invite").GetString() == "public-invite-B";
+            if (args[2] == "receive-replacement")
+            {
+                if (!isB) previousInspection = id;
+                else Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id = previousInspection, @event = "error",
+                    error = new { code = "invite_invalid", userMessage = "Public stale inspection error.",
+                        diagnostics = new { managedRoot = "stale-root" } },
+                }));
+            }
             replies.Add(Task.Run(() =>
             {
                 if (!(isB ? releaseB : releaseA).WaitOne(TimeSpan.FromSeconds(15))) return;
@@ -52,10 +63,10 @@ internal static class PreviewTests
                 {
                     id, @event = "complete", result = new
                     {
-                        includesRealtimeSession = true, managedRoot,
+                        includesRealtimeSession = !isB || args[2] != "receive-replacement", managedRoot,
                         projectId = isB ? "public-project-B" : "public-project-A", projectUuid = ProjectUuid,
                         serverHost = isB ? "public-host-B" : "public-host-A", baselineRevision = 1,
-                        previousVerifiedActiveAvailable = !isB && args[2] == "existing",
+                        previousVerifiedActiveAvailable = !isB && (args[2] is "existing" or "receive-replacement"),
                         activePath = Path.Combine(managedRoot, ProjectUuid, "active", "1-aaaaaaaaaaaa"),
                         activeUnityVersion = "6000.0.65f1", activeRevision = 1, activeManifestHash = new string('a', 64),
                     },
@@ -183,6 +194,51 @@ internal static class PreviewTests
         fixture.Wait(preview);
         Require(!fixture.Visible && Get(fixture.Window, "_existingVerifiedProject") is null,
             "Late inspection validation republished state after Close.");
+    }
+
+    public static void CancelledReceiveValidationCannotRetireReplacement(Action pump)
+    {
+        using var fixture = new Fixture(pump, "receive-replacement");
+        var staleError = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Bridge.EventReceived += (sender, frame) =>
+        {
+            Invoke(fixture.Window, "Bridge_EventReceived", sender!, frame);
+            if (frame.EventName == "error") staleError.TrySetResult();
+        };
+        var access = (AccessCodeInput)fixture.Window.FindName("AccessCodeBox");
+        access.Password = "public-old-inspection-code";
+        var old = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+        fixture.ReleaseA();
+        fixture.WaitForValidation();
+        fixture.Wait((Task)Invoke(fixture.Window, "SendReceiveControlAsync", true)!);
+        Require(!old.IsCompleted && Get(fixture.Window, "_pendingAccessCode") is null &&
+            access.Password.Length == 0, "Cancel must not wait for the retired local validator or keep its code.");
+
+        fixture.UseInviteB();
+        var replacementRoot = Path.Combine(fixture.Root, "new-projects");
+        fixture.Destination.Text = replacementRoot;
+        access.Password = "public-new-inspection-code";
+        var replacement = (Task)Invoke(fixture.Window, "ReceiveAsync")!;
+        var owner = Get(fixture.Window, "_receiveInspection");
+        Require(owner is not null && !replacement.IsCompleted && fixture.PendingCount == 1,
+            "Replacement inspection must start before the retired local validator responds.");
+        fixture.Validation.SetResult(fixture.Existing);
+        fixture.Wait(old);
+        fixture.Wait(staleError.Task);
+        Require(ReferenceEquals(owner, Get(fixture.Window, "_receiveInspection")) &&
+            Get(fixture.Window, "_pendingAccessCode") is "public-new-inspection-code" &&
+            Get(fixture.Window, "_existingVerifiedProject") is null &&
+            fixture.Destination.Text == replacementRoot && fixture.PendingCount == 1 &&
+            !fixture.Visible && !fixture.FailureVisible &&
+            fixture.Status.Text.StartsWith("Checking the invite", StringComparison.Ordinal),
+            "A late retired validator must not alter replacement ownership, credentials, destination, or UI.");
+        Require(!File.Exists(Path.Combine(fixture.Root, "state", "state.json")),
+            "A retired validator must not persist the old destination or start a transfer.");
+
+        fixture.ReleaseB();
+        fixture.Wait(replacement);
+        Require(fixture.FailureVisible && Get(fixture.Window, "_pendingAccessCode") is null &&
+            fixture.PendingCount == 0, "The replacement transfer-only invite must end in its own safe failure.");
     }
 
     public static void CurrentFailure(Action pump)

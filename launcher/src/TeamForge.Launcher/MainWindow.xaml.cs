@@ -25,7 +25,7 @@ public partial class MainWindow : Window
     private string? _pendingAccessCode;
     private bool _runtimeReady;
     private bool _receiving;
-    private bool _receiveInspecting;
+    private CancellationTokenSource? _receiveInspection;
     private bool _paused;
     private long _receiveEpoch;
     private bool _pauseCommandPending;
@@ -186,6 +186,7 @@ public partial class MainWindow : Window
         RetireTrustDialog();
         SetProjectUpdateReview(null);
         RetirePreview();
+        _receiveInspection?.Cancel();
         var unityOperation = _unityOperation;
         unityOperation?.Cancel();
         _runtimeReady = false;
@@ -426,7 +427,7 @@ public partial class MainWindow : Window
         public void Dispose() => _cancellation.Dispose();
     }
 
-    private async Task<JsonElement> InspectInviteAsync(CancellationToken cancellationToken = default)
+    private async Task<JsonElement> InspectInviteAsync(CancellationToken cancellationToken, bool finishStartedFrameOnCancellation = false)
     {
         var bridge = _bridge ?? throw new InvalidOperationException("The verified runtime is not ready.");
         var invite = RequireInviteText();
@@ -436,7 +437,7 @@ public partial class MainWindow : Window
             ["invite"] = invite,
             ["managedRoot"] = managedRoot,
             ["stateRoot"] = _userPaths.StateDirectory,
-        }, cancellationToken);
+        }, cancellationToken, finishStartedFrameOnCancellation);
     }
 
     private async Task CaptureInspectionStateAsync(JsonElement result, Func<bool>? isCurrent = null, CancellationToken cancellationToken = default)
@@ -514,7 +515,8 @@ public partial class MainWindow : Window
             AccessCodeBox.Clear();
         }
         ClearFailure();
-        _receiveInspecting = true;
+        using var inspection = new CancellationTokenSource();
+        _receiveInspection = inspection;
         SetReceiving(true);
         var epoch = _receiveEpoch;
         InvalidateReadyProject();
@@ -524,11 +526,11 @@ public partial class MainWindow : Window
         {
             var invite = RequireInviteText();
             var managedRoot = RequireManagedRoot();
-            var preview = await InspectInviteAsync();
-            if (!ContinueReceiveAfterInspection(epoch)) return;
+            var preview = await InspectInviteAsync(inspection.Token, finishStartedFrameOnCancellation: true);
+            if (!IsCurrentReceive(epoch)) return;
             RequireRealtimeSession(preview);
-            await CaptureInspectionStateAsync(preview, () => IsCurrentReceive(epoch) && !_cancellingReceive);
-            if (!ContinueReceiveAfterInspection(epoch)) return;
+            await CaptureInspectionStateAsync(preview, () => IsCurrentReceive(epoch), inspection.Token);
+            if (!IsCurrentReceive(epoch)) return;
             _verifiedServerHost = ReadString(preview, "serverHost");
             PreviewSummaryText.Text = FormatInvitePreview(preview);
             PreviewBorder.Visibility = Visibility.Visible;
@@ -546,15 +548,16 @@ public partial class MainWindow : Window
                 values["authenticationToken"] = _pendingAccessCode;
             }
 
+            _receiveInspection = null;
             var receiveTask = _bridge.SendRequestAsync("start", values);
             values.Remove("authenticationToken");
             StatusText.Text = "Receiving the approved project…";
             _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = "receiving" };
-            _receiveInspecting = false;
             UpdateButtons();
             var result = await receiveTask;
             await CompleteReceiveAsync(managedRoot, result, epoch);
         }
+        catch (OperationCanceledException) when (inspection.IsCancellationRequested) { }
         catch (BridgeException exception)
         {
             if (!IsCurrentReceive(epoch)) return;
@@ -618,17 +621,11 @@ public partial class MainWindow : Window
                 ClearPendingAccessCode();
             }
         }
-    }
-
-    private bool ContinueReceiveAfterInspection(long epoch)
-    {
-        if (!IsCurrentReceive(epoch)) return false;
-        if (!_cancellingReceive) return true;
-        ClearPendingAccessCode();
-        _diagnosticContext = _diagnosticContext with { TransferState = "cancelled" };
-        SetReceiving(false);
-        StatusText.Text = "Receive cancelled before transfer started. Verified progress is preserved.";
-        return false;
+        finally
+        {
+            // A retired inspector may finish after another receive has started.
+            if (ReferenceEquals(_receiveInspection, inspection)) _receiveInspection = null;
+        }
     }
 
     private async Task CompleteReceiveAsync(string managedRoot, JsonElement result, long epoch)
@@ -681,7 +678,7 @@ public partial class MainWindow : Window
     private bool IsCurrentReceive(long epoch) => !_closing && _receiving && _receiveEpoch == epoch;
 
     // Until inspection finishes there is no runtime receive to pause.
-    private bool PauseControlPending => _receiveInspecting || _pauseCommandPending || _awaitingReceiveControlPhase is not null;
+    private bool PauseControlPending => _receiveInspection is not null || _pauseCommandPending || _awaitingReceiveControlPhase is not null;
 
     // Retire only a transition the runtime has not already confirmed by event.
     private bool RetireUnconfirmedControlPhase(string phase)
@@ -696,6 +693,17 @@ public partial class MainWindow : Window
     {
         if (_closing || _bridge is null || !_receiving ||
             (cancel ? _cancelCommandPending : PauseControlPending || _cancellingReceive)) return;
+        if (cancel && _receiveInspection is { } inspection)
+        {
+            // Inspection only reads local state. Retire its UI/request ownership
+            // even if the child or a local filesystem read has yet to finish.
+            ClearPendingAccessCode();
+            _diagnosticContext = _diagnosticContext with { TransferState = "cancelled" };
+            SetReceiving(false);
+            StatusText.Text = "Receive cancelled before transfer started. Verified progress is preserved.";
+            inspection.Cancel();
+            return;
+        }
         var epoch = _receiveEpoch;
         var command = cancel ? "cancel" : _paused ? "resume" : "pause";
         var expectedPhase = command == "pause" ? "paused" : "resumed";
@@ -1120,7 +1128,7 @@ public partial class MainWindow : Window
         }
         Interlocked.Increment(ref _receiveEpoch);
         _receiving = receiving;
-        if (!receiving) _receiveInspecting = false;
+        if (!receiving) _receiveInspection = null;
         RetireTrustDialog();
         SetProjectUpdateReview(null);
         _paused = false;
