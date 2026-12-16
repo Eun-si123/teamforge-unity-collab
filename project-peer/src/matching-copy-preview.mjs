@@ -10,6 +10,7 @@ import {
 } from "./filesystem-safety.mjs";
 import { scanMatchingManifestFiles, uniqueManifestChunks, validateManifest } from "./manifest.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
+import { parseUnityProjectVersionMarker } from "./unity-version-policy.mjs";
 
 const VERSION_PATH = "ProjectSettings/ProjectVersion.txt";
 const MAXIMUM_VERSION_BYTES = 65_536;
@@ -124,8 +125,7 @@ async function inspectMatchingProjectCopy({
     fail("matching_copy_version_mismatch", "The selected Unity version file differs from the signed Baseline.");
   }
   const versionText = Buffer.concat(targetVersion.chunks.map(chunk => versionContent.get(chunk.hash))).toString("utf8");
-  const versions = [...versionText.matchAll(/^m_EditorVersion:[ \t]*(\S+)[ \t]*\r?$/gm)];
-  if (versions.length !== 1 || versions[0][1] !== pin.unityVersion) {
+  if (parseUnityProjectVersionMarker(versionText, { requireInline: true }) !== pin.unityVersion) {
     fail("matching_copy_version_mismatch", "The selected Unity Editor version differs from the signed Baseline.");
   }
 
