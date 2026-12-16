@@ -1471,6 +1471,9 @@ namespace EunSung.TeamForge
                 message.localPosition = transform.PositionDto();
                 message.localRotation = transform.RotationDto();
                 message.localScale = transform.ScaleDto();
+                // A UI object's localPosition depends on this Editor's Game view.
+                message.hasRectLayout = transform.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable;
+                if (message.hasRectLayout) message.rectLayout = transform.RectLayoutDto();
             }
             return message;
         }
@@ -1697,9 +1700,7 @@ namespace EunSung.TeamForge
                 if (kind == "reparent_object")
                 {
                     target.transform.SetParent(parent, false);
-                    target.transform.localPosition = state.Transform.LocalPosition;
-                    target.transform.localRotation = state.Transform.LocalRotation;
-                    target.transform.localScale = state.Transform.LocalScale;
+                    state.Transform.WritePose(target.transform);
                     TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, objectId, state.Transform);
                 }
                 target.transform.SetSiblingIndex(state.SiblingIndex);
@@ -3062,9 +3063,7 @@ namespace EunSung.TeamForge
             }
             if (applyTransform)
             {
-                target.transform.localPosition = transformState.LocalPosition;
-                target.transform.localRotation = transformState.LocalRotation;
-                target.transform.localScale = transformState.LocalScale;
+                transformState.WritePose(target.transform);
             }
             // SetParent can change the index even when the old index matched.
             if (parentChanged ? target.transform.GetSiblingIndex() != state.SiblingIndex : siblingChanged)

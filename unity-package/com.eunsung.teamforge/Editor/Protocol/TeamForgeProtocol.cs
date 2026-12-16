@@ -482,6 +482,9 @@ namespace EunSung.TeamForge
         public TeamForgeVector3Dto localPosition;
         public TeamForgeQuaternionDto localRotation;
         public TeamForgeVector3Dto localScale;
+        // A UI object's anchored layout, when the server has one (#1143).
+        public bool hasRectLayout;
+        public TeamForgeRectLayoutDto rectLayout;
         public long createdRevision;
         public long hierarchyRevision;
     }
@@ -545,6 +548,10 @@ namespace EunSung.TeamForge
         public TeamForgeVector3Dto localPosition;
         public TeamForgeQuaternionDto localRotation;
         public TeamForgeVector3Dto localScale;
+        // A created or reparented UI object's anchored layout; sent only on
+        // a connection that negotiated it (#1143).
+        public bool hasRectLayout;
+        public TeamForgeRectLayoutDto rectLayout;
     }
 
     [Serializable]

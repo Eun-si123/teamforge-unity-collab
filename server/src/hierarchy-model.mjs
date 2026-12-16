@@ -1,4 +1,4 @@
-import { rectLayoutFieldOf } from "./rect-transform-layout.mjs";
+import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import {
   validateQuaternion,
   validateText,
@@ -128,6 +128,7 @@ function cloneRecord(record) {
     localPosition: copyVector3(record.localPosition),
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
+    ...rectLayoutFieldOf(record),
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
     ...(isPrimitiveTemplate(record.primitiveTemplate) ? {primitiveTemplate:record.primitiveTemplate} : {}),
@@ -135,6 +136,14 @@ function cloneRecord(record) {
     ...objectSettingsOf(record),
     ...objectSettingsChangeOf(record),
   };
+}
+
+// A UI object's layout goes with its pose: a pose that comes without one
+// replaces the old layout too, since the old anchors no longer describe it.
+function setRecordRectLayout(record, source) {
+  delete record.hasRectLayout;
+  delete record.rectLayout;
+  Object.assign(record, rectLayoutFieldOf(source));
 }
 
 function cloneTombstone(record) {
@@ -341,6 +350,10 @@ export function validateHierarchyOperation(message, config) {
     return "activeState must be active or inactive, on a create_object or set_active_state only.";
   const settingsError = validateOptionalObjectSettings(message, "");
   if (settingsError) return settingsError;
+  const layoutError = validateOptionalRectLayout(message);
+  if (layoutError) return layoutError;
+  if (carriesRectLayout(message) && !["create_object", "reparent_object"].includes(message.kind))
+    return "rectLayout is allowed on a create_object or reparent_object only.";
   if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
     return "tag, layer and staticFlags are allowed on a create_object or set_object_settings only.";
   if (message.componentEpoch !== undefined && message.componentEpoch !== null && message.componentEpoch !== "" &&
@@ -414,6 +427,7 @@ export function hierarchyOperationFingerprint(message) {
     localPosition: message.localPosition ? copyVector3(message.localPosition) : null,
     localRotation: message.localRotation ? copyQuaternion(message.localRotation) : null,
     localScale: message.localScale ? copyVector3(message.localScale) : null,
+    ...rectLayoutFieldOf(message),
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
     ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
@@ -545,10 +559,15 @@ export function hierarchySnapshotAdmissionByteLength(session) {
 }
 
 // The JSON of a record's Transform fields as projectHierarchySnapshot writes them.
+// Every other field is the same before and after, so the change in this
+// object's JSON is the change in the record's.
 function recordTransformByteLength(record) {
-  return Buffer.byteLength(JSON.stringify(copyVector3(record.localPosition))) +
-    Buffer.byteLength(JSON.stringify(copyQuaternion(record.localRotation))) +
-    Buffer.byteLength(JSON.stringify(copyVector3(record.localScale)));
+  return Buffer.byteLength(JSON.stringify({
+    localPosition: copyVector3(record.localPosition),
+    localRotation: copyQuaternion(record.localRotation),
+    localScale: copyVector3(record.localScale),
+    ...rectLayoutFieldOf(record),
+  }));
 }
 
 // Replaces the Transform of a record held in session.hierarchyObjects. The
@@ -560,6 +579,7 @@ export function setHierarchyRecordTransform(session, record, transform) {
   record.localPosition = transform.localPosition;
   record.localRotation = transform.localRotation;
   record.localScale = transform.localScale;
+  setRecordRectLayout(record, transform);
   if (tracked) memo.bytes += recordTransformByteLength(record) - before;
   else if (memo) hierarchyAdmissionMemo.delete(session);
 }
@@ -620,6 +640,7 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         !Number.isSafeInteger(row.hierarchyRevision) || row.hierarchyRevision < row.createdRevision || row.hierarchyRevision > revision ||
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
         (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
+        validateOptionalRectLayout(row) !== null ||
         ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
         (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
@@ -682,10 +703,15 @@ function normalizedSeedObjects(message) {
   return objects;
 }
 
+// A seed carries no UI layout, and the same Scene seeded again is the same
+// Hierarchy whatever layout its UI objects were given since.
 function sceneFingerprint(records, sceneId) {
   return JSON.stringify(
     sceneRecords(records, sceneId)
-      .map(cloneRecord)
+      .map(record => {
+        const { hasRectLayout, rectLayout, ...rest } = cloneRecord(record);
+        return rest;
+      })
       .sort((left, right) => left.objectId.localeCompare(right.objectId)),
   );
 }
@@ -847,6 +873,7 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
     record.localPosition = copyVector3(confirmed.localPosition);
     record.localRotation = copyQuaternion(confirmed.localRotation);
     record.localScale = copyVector3(confirmed.localScale);
+    setRecordRectLayout(record, confirmed);
     reconciledCount += 1;
   }
 
@@ -1028,6 +1055,7 @@ export function prepareHierarchyOperation(
         localPosition: copyVector3(message.localPosition),
         localRotation: normalizedQuaternion(message.localRotation),
         localScale: copyVector3(message.localScale),
+        ...rectLayoutFieldOf(message),
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
@@ -1101,6 +1129,7 @@ export function prepareHierarchyOperation(
       existing.localPosition = copyVector3(message.localPosition);
       existing.localRotation = normalizedQuaternion(message.localRotation);
       existing.localScale = copyVector3(message.localScale);
+      setRecordRectLayout(existing, message);
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       affectedParentIds.add(oldParent);
