@@ -237,7 +237,53 @@ namespace EunSung.TeamForge.Tests
                 Selection.activeGameObject = owner;
                 yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock");
 
+                // Advance a leased Inspector field again without yielding
+                // to Unity's socket pump. Both values must reach authority
+                // in order without a manual trip through Recovery.
                 var count = messages.Count;
+                var centers = new[] { Vector3.right * 55f, Vector3.right * 73f };
+                for (var i = 0; i < centers.Length; i++)
+                {
+                    using (var inspector = new SerializedObject(box))
+                    {
+                        inspector.Update();
+                        inspector.FindProperty("m_Center").vector3Value = centers[i];
+                        Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                    }
+                    if (i == 0)
+                    {
+                        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+                        var service = typeof(TeamForgeColliderSyncService);
+                        service.GetField("_nextObservation", flags).SetValue(null, 0d);
+                        service.GetMethod("Update", flags).Invoke(null, null);
+                    }
+                    Assert.That(TeamForgeColliderSyncService.Pending, Is.True);
+                    Assert.That(messages.Count, Is.EqualTo(count));
+                }
+                yield return Wait(() => messages.Count >= count + 2 && !TeamForgeColliderSyncService.Pending,
+                    15, "Second leased Inspector value after the first Collider reply");
+                Assert.That(messages.Count, Is.EqualTo(count + 2));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                Assert.That(box.center, Is.EqualTo(centers[1]));
+                var firstRevision = snapshots[1].serverRevision;
+                for (var i = 0; i < centers.Length; i++)
+                {
+                    var json = messages[count + i];
+                    var ack = JsonUtility.FromJson<TeamForgeComponentMessage>(json);
+                    Assert.That(ack.requestId, Is.Not.Null.And.Not.Empty);
+                    Assert.That(ack.userId, Is.EqualTo(settings.UserId));
+                    Assert.That(ack.replayed, Is.False);
+                    Assert.That(ack.compensatesOperationId, Is.Empty);
+                    Assert.That(ack.serverRevision, Is.GreaterThan(firstRevision));
+                    Assert.That(TeamForgeColliderProperty.TryParseRow(json, out var row, out error), Is.True, error);
+                    Assert.That(row.ComponentId, Is.EqualTo(boxId.ComponentId));
+                    Assert.That(row.Path, Is.EqualTo("m_Center"));
+                    Assert.That(row.Vector, Is.EqualTo(centers[i]));
+                    firstRevision = ack.serverRevision;
+                }
+                Debug.Log("TeamForge leased Collider center 55 -> 73 confirmed without manual recovery.");
+
+                count = messages.Count;
                 box.center = new Vector3(0.1f, 0.2f, 0.3f);
                 // This test drives the same observed native property through
                 // code; emulate the Inspector's normal dirty-Scene marking.
