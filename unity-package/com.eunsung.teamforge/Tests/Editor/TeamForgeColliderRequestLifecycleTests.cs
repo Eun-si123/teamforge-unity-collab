@@ -1129,6 +1129,48 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void ColliderCheckpointRemovesOnlyItsOwnTemporaryFileWhenFinalMoveFails()
+        {
+            using (var scenario = new RequestScenario())
+            {
+                Assert.That(scenario.SaveColliderCheckpointPersisted(), Is.True);
+                var prior = scenario.CheckpointBytes;
+                var path = scenario.CheckpointPath;
+                var directory = Path.GetDirectoryName(path);
+                var pattern = Path.GetFileName(path) + ".*.tmp";
+                var sibling = path + ".unrelated.tmp";
+                var backup = path + ".prior";
+                var pending = scenario.Before.WithValue(Vector3.right * 41);
+                scenario.Recovery.Add(pending.Key, pending);
+                Assert.That(Directory.GetFiles(directory, pattern), Is.Empty);
+                File.Move(path, backup);
+                try
+                {
+                    Directory.CreateDirectory(path);
+                    using (var sentinel = new FileStream(sibling, FileMode.CreateNew))
+                        sentinel.WriteByte(0x5a);
+                    Assert.That(scenario.SaveColliderCheckpointPersisted(), Is.False);
+                    Assert.That(Directory.Exists(path), Is.True);
+                    Assert.That(File.ReadAllBytes(backup), Is.EqualTo(prior));
+                    Assert.That(Directory.GetFiles(directory, pattern), Is.EqualTo(new[] { sibling }));
+                    Assert.That(File.ReadAllBytes(sibling), Is.EqualTo(new byte[] { 0x5a }));
+                    Assert.That(ReadRecoveryCheckpoint(scenario)[pending.Key].Vector, Is.EqualTo(pending.Vector));
+                }
+                finally
+                {
+                    if (Directory.Exists(path)) Directory.Delete(path);
+                    File.Move(backup, path);
+                    // This fixture owns this unique slot; also clean up when testing a regression.
+                    foreach (var temp in Directory.GetFiles(directory, pattern)) File.Delete(temp);
+                }
+                Assert.That(scenario.CheckpointBytes, Is.EqualTo(prior));
+                Assert.That(scenario.SaveColliderCheckpointPersisted(), Is.True);
+                Assert.That(ReadRecoveryCheckpoint(scenario)[pending.Key].Vector, Is.EqualTo(pending.Vector));
+                Assert.That(scenario.Transport.Messages, Is.Empty);
+            }
+        }
+
         [Serializable] private class DiskCheckpointIdentity
         {
             public string sceneId, scenePath, projectId, sessionId;
@@ -1279,6 +1321,7 @@ namespace EunSung.TeamForge.Tests
                     "An existing recovery slot still accepts an in-memory checkpoint if the disk write fails.");
                 return (bool)result[0];
             }
+            internal string CheckpointPath => recoveryPath;
             internal byte[] CheckpointBytes => File.Exists(recoveryPath) ? File.ReadAllBytes(recoveryPath) : null;
             internal void RestoreCheckpoint(string json, bool fromDisk = false)
             {
