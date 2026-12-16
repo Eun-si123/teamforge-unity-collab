@@ -440,9 +440,11 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyState.TryGetActiveSelf(origin.Before.ActiveState, out var submitted) &&
             origin.Owner.activeSelf != submitted;
 
+        private static bool HasPendingNativeFlags(NativePrimitiveOrigin origin) =>
+            NativeCheckboxChanged(origin) || origin.Before.ObjectSettingsDiffer(origin.Owner);
+
         private static bool HasPendingNativeEdit(NativePrimitiveOrigin origin) =>
-            origin.Owner.name != origin.Before.Name || NativeCheckboxChanged(origin) ||
-            origin.Before.ObjectSettingsDiffer(origin.Owner);
+            origin.Owner.name != origin.Before.Name || HasPendingNativeFlags(origin);
 
         // A move, rotation or resize made while creation is pending remains
         // a local pose. Only the subsequent leased Transform can publish it.
@@ -451,7 +453,9 @@ namespace EunSung.TeamForge
         {
             if (origin.Following != null || string.IsNullOrEmpty(origin.PoseConnection) ||
                 Authority.ConnectionId != origin.PoseConnection ||
-                !CanKeepPendingNativeEdit(origin, receipt) || HasPendingNativeEdit(origin) ||
+                // A valid name can travel separately: reconciliation holds the
+                // Transform until the rename is acknowledged. Keep flags exact.
+                !CanKeepPendingNativeEdit(origin, receipt) || HasPendingNativeFlags(origin) ||
                 IsAwaitingReopenTransform(origin.SceneId) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(origin.ObjectId, out var exact) || exact != origin.Owner ||
                 Authority.Locks.TryGet(origin.SceneId, origin.ObjectId, out _) ||

@@ -234,6 +234,64 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReconnectDropsOnlyTheOldSelectionTickAndStillWaitsForAdmissionAndLock(bool duringSend)
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The reconnect fixture requires an idle Editor.");
+            using var scenario = new ReadinessScenario();
+            scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+            scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", true);
+            scenario.ConnectionField("<MaxLocksPerConnection>k__BackingField", 64);
+            scenario.ConnectionField("_maxRealtimeBatchItems", 128);
+            // 64 selected objects at one rate unit per second cost eight
+            // seconds. Use a future deadline, not a timing-sensitive sleep.
+            var deadline = EditorApplication.timeSinceStartup + 8;
+            scenario.TransformField("_nextSharedTransformTickAt", deadline);
+            scenario.RefreshTransformConnection();
+            Assert.That(scenario.ReadTransform<double>("_nextSharedTransformTickAt"), Is.EqualTo(deadline),
+                "Repeated notifications on the same connection must not reset throttling.");
+
+            scenario.TransformField("_sharedTransformTickOpen", duringSend);
+            scenario.TransformField("_sentOnSharedTransformTick", duringSend);
+            scenario.ConnectionField("<State>k__BackingField", TeamForgeConnectionState.Reconnecting);
+            scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+            scenario.RefreshTransformConnection();
+            Assert.That(scenario.ReadTransform<bool>("_sharedTransformTickOpen"), Is.False);
+            Assert.That(scenario.ReadTransform<bool>("_sentOnSharedTransformTick"), Is.False);
+            scenario.UpdateTransform();
+            Assert.That(scenario.Transport.Messages, Is.Empty);
+
+            scenario.KnownSource();
+            scenario.ConnectionField("<ConnectionId>k__BackingField", "new-connection");
+            scenario.ConnectionField("<State>k__BackingField", TeamForgeConnectionState.Connected);
+            scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", true);
+            scenario.RefreshTransformConnection();
+            scenario.UpdateTransform();
+            Assert.That(scenario.Transport.Messages, Is.Empty, "Scene admission still gates the new connection.");
+            Assert.That(scenario.ReadTransform<double>("_nextSharedTransformTickAt"), Is.Zero);
+            scenario.ColliderField("_ready", true);
+            scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+            scenario.UpdateTransform();
+            Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(1));
+            var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(scenario.Transport.Messages[0]);
+            Assert.That(request.type, Is.EqualTo("lock_request"));
+
+            scenario.Box.transform.localPosition = new Vector3(7, 0, 0);
+            scenario.UpdateTransform();
+            Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(1), "No move before the grant.");
+            scenario.GrantSelectedLock(request.requestId);
+            var beforeSend = EditorApplication.timeSinceStartup;
+            scenario.UpdateTransform();
+            Assert.That(scenario.Transport.Messages, Has.Count.EqualTo(2));
+            var update = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(scenario.Transport.Messages[1]);
+            Assert.That(update.type, Is.EqualTo("transform_update"));
+            Assert.That(update.objectId, Is.EqualTo(request.objectId));
+            Assert.That(update.localPosition.x, Is.EqualTo(7f));
+            Assert.That(scenario.ReadTransform<double>("_nextSharedTransformTickAt"), Is.GreaterThan(beforeSend));
+        }
+
         [Test]
         public void ColliderReadinessBlocksLockAndTransformUntilOneAutomaticRearmForUnchangedSelection()
         {
@@ -2258,6 +2316,11 @@ namespace EunSung.TeamForge.Tests
             internal T ReadTransform<T>(string name) => (T)Field(typeof(TeamForgeTransformSyncService), name).GetValue(null);
             internal bool SendLock() => (bool)Invoke(typeof(TeamForgeTransformSyncService), "SendLockRequest", false);
             internal bool SendTransform() => (bool)Invoke(typeof(TeamForgeTransformSyncService), "TrySendCurrentTransform", true);
+            internal void RefreshTransformConnection()
+            {
+                Invoke(typeof(TeamForgeAuthorityView), "ObserveConnection");
+                Invoke(typeof(TeamForgeTransformSyncService), "OnConnectionChanged");
+            }
             internal void UpdateTransform() => Invoke(typeof(TeamForgeTransformSyncService), "Update");
             internal void NotifySceneSaved() => Invoke(typeof(TeamForgeTransformSyncService), "OnTransformSceneSaved", Box.gameObject.scene);
             internal void RejectTransformRequest(ProtocolErrorMessage message) =>

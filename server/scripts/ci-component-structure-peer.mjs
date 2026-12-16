@@ -14,6 +14,7 @@ import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { generateIdentity } from "../../project-peer/src/identity.mjs";
 import { createUnityProject } from "../../project-peer/test/helpers.mjs";
+import { createComponentFixtureWait } from "./ci-component-fixture-deadline.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const evidence = path.join(workspace, "test-results/component-structure-e2e");
@@ -30,7 +31,6 @@ const authorityEpochCommands = new Set([
   "hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request", "lock_release", "component_scene_join",
 ]);
 const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
-const deadline = Date.now() + 20 * 60_000;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
@@ -63,18 +63,11 @@ async function output(name, value) {
   await rename(file + ".tmp", file);
 }
 
-async function waitJson(name, predicate = () => true) {
-  while (!stopping && Date.now() < deadline) {
-    try {
-      const value = JSON.parse(await boundedRead(path.join(evidence, name), 512 * 1024));
-      if (predicate(value)) return value;
-    } catch (error) {
-      if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
-    }
-    await delay(100);
-  }
-  throw new Error("Unity Component structure fixture timed out or stopped.");
-}
+const { waitForEditorRequest, waitForTraffic: waitJson } = createComponentFixtureWait({
+  readJson: async name => JSON.parse(await boundedRead(path.join(evidence, name), 512 * 1024)),
+  isStopping: () => stopping,
+  trafficMinutes: 20,
+});
 
 async function client(url) {
   const socket = new WebSocket(url), queue = [], waiters = [];
@@ -241,7 +234,7 @@ try {
   assert(!durableSiblingEnabled || durableReparentEnabled, "Sibling E2E follows restored root placement.");
   await mkdir(evidence, { recursive: true });
   await output("waiting.json", { ready: true });
-  const request = await waitJson("request.json");
+  const request = await waitForEditorRequest();
   assert(/^Assets\/__TeamForgeM2E2E\/[a-f0-9]{32}\.unity$/u.test(request.scenePath),
     "Invalid fixed structure fixture Scene path.");
   assert(/^(?!0{32})[a-f0-9]{32}$/u.test(request.sceneId));
