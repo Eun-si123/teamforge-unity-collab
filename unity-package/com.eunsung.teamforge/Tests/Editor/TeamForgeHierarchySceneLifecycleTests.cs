@@ -2006,10 +2006,18 @@ namespace EunSung.TeamForge.Tests
             string peer, bool durable, bool named, string pendingKind, bool additive)
             => CheckUnsentNameAndInspectorEdits(peer, durable, false, true, pendingKind, additive, named);
 
+        [TestCase("layer", false, false)]
+        [TestCase("active", false, false)]
+        [TestCase("tag", false, false)]
+        [TestCase("layer", true, false)]
+        [TestCase("layer", true, true)]
+        public void SavedUiInspectorEditsSurviveAnUnsentNameAndLayout(string peer, bool durable, bool unavailableArchive)
+            => CheckUnsentNameAndInspectorEdits(peer, durable, unavailableArchive, true, ui: true);
+
         private static void CheckUnsentNameAndInspectorEdits(string peer, bool durable, bool unavailableArchive, bool moved,
-            string pendingKind = null, bool additive = false, bool named = true)
+            string pendingKind = null, bool additive = false, bool named = true, bool ui = false)
         {
-            using var scenario = new SceneLifecycleScenario();
+            using var scenario = new SceneLifecycleScenario(ui);
             var connection = typeof(TeamForgeConnectionService);
             var hierarchy = typeof(TeamForgeHierarchySyncService);
             var fields = new[]
@@ -2019,6 +2027,8 @@ namespace EunSung.TeamForge.Tests
                 Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField"),
                 Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
                 Field(hierarchy, "_appliedHierarchyRevision"),
+                Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                Field(connection, "<TransformSyncAvailable>k__BackingField"),
             };
             var saved = Array.ConvertAll(fields, field => field.GetValue(null));
             try
@@ -2029,7 +2039,12 @@ namespace EunSung.TeamForge.Tests
                 fields[3].SetValue(null, false);
                 fields[4].SetValue(null, 0L);
                 using var recovery = durable ? new InspectorRenameReviewScope(unavailableArchive) : null;
-                var child = moved && peer == "active";
+                if (ui)
+                {
+                    fields[5].SetValue(null, true);
+                    fields[6].SetValue(null, true);
+                }
+                var child = ui || (moved && peer == "active");
                 var target = child ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
                 var id = child ? scenario.FirstChildId : scenario.FirstRootId;
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var row), Is.True);
@@ -2062,7 +2077,13 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.SentOperations[0].kind, Is.EqualTo(pendingKind));
                 }
 
-                if (moved)
+                if (ui)
+                {
+                    var rect = (RectTransform)target.transform;
+                    rect.anchoredPosition += new Vector2(17.5f, -2.25f);
+                    rect.sizeDelta = new Vector2(8f + 0.00007f, 119.625f);
+                }
+                else if (moved)
                 {
                     target.transform.localPosition += new Vector3(17, 2, 3);
                     target.transform.localRotation = Quaternion.Euler(0, 90, 0);
@@ -2169,6 +2190,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(count), "No echo after the last ACK.");
                 Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
                 Assert.That(personalPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                if (ui) Assert.That(personalPose.SameAuthoredLayout(TeamForgeTransformState.Capture(target.transform)), Is.True);
                 Assert.That(confirmed.Transform.ApproximatelyEquals(before.Transform), Is.True);
                 Assert.That(confirmed.Name, Is.EqualTo(durable || !named ? before.Name : "새 이름"));
                 Assert.That(confirmed.ActiveState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
@@ -3764,10 +3786,16 @@ namespace EunSung.TeamForge.Tests
             string pendingKind, bool child, bool correction)
             => CheckPersonalMoveUndo("rename_object", true, child, correction, pendingKind);
 
+        [TestCase(false, null)]
+        [TestCase(false, "set_object_settings")]
+        [TestCase(true, null)]
+        public void PeerRenameKeepsOnlyIndependentSavedUiLayoutUndo(bool correction, string pendingKind)
+            => CheckPersonalMoveUndo("rename_object", true, true, correction, pendingKind, ui: true);
+
         private static void CheckPersonalMoveUndo(string kind, bool unconfirmed, bool child, bool correction = false,
-            string pendingKind = null)
+            string pendingKind = null, bool ui = false)
         {
-            using (var scenario = new SceneLifecycleScenario())
+            using (var scenario = new SceneLifecycleScenario(ui))
             {
                 var active = kind == "set_active_state";
                 var rename = kind == "rename_object";
@@ -3783,6 +3811,8 @@ namespace EunSung.TeamForge.Tests
                     Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
                     Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
                     Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                    Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                    Field(connection, "<TransformSyncAvailable>k__BackingField"),
                 };
                 var saved = Array.ConvertAll(capabilities, capability => capability.GetValue(null));
                 Undo.IncrementCurrentGroup();
@@ -3790,6 +3820,11 @@ namespace EunSung.TeamForge.Tests
                 try
                 {
                     field.SetValue(null, !rename); // Ordinary live rename, without the durable recovery path.
+                    if (ui)
+                    {
+                        capabilities[3].SetValue(null, true);
+                        capabilities[4].SetValue(null, true);
+                    }
                     var target = child ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
                     var id = child ? scenario.FirstChildId : scenario.FirstRootId;
                     Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var state), Is.True);
@@ -3834,6 +3869,7 @@ namespace EunSung.TeamForge.Tests
                     if (!correction) Undo.IncrementCurrentGroup();
                     Undo.RecordObject(target.transform, "My move");
                     target.transform.localPosition = moved;
+                    if (ui) ((RectTransform)target.transform).sizeDelta = new Vector2(86, 119.625f);
                     Undo.FlushUndoRecordObjects();
 
                     if (!unconfirmed) state.Transform = TeamForgeTransformState.Capture(target.transform);
@@ -3862,6 +3898,8 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(target.layer, Is.EqualTo(active || rename ? 0 : 2));
                         Assert.That(target.name, Is.EqualTo(state.Name));
                         Assert.That(target.transform.localPosition, Is.EqualTo(expected));
+                        if (ui) Assert.That(((RectTransform)target.transform).sizeDelta,
+                            Is.EqualTo(expected == before ? new Vector2(8, 120) : new Vector2(86, 119.625f)));
                         Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.right));
                     }
                     Check(moved);
@@ -3869,6 +3907,7 @@ namespace EunSung.TeamForge.Tests
                     if (correction)
                     {
                         Assert.That(target.transform.localPosition, Is.EqualTo(moved));
+                        if (ui) Assert.That(((RectTransform)target.transform).sizeDelta, Is.EqualTo(new Vector2(86, 119.625f)));
                         Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
                         Assert.That(target.name, Is.EqualTo(state.Name));
                         Undo.PerformRedo();
