@@ -1350,6 +1350,8 @@ namespace EunSung.TeamForge.Tests
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId);
+                yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId, editInspector: true);
+                yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId, editInspector: true);
 
                 // The checkbox can change in the same Editor frame as Duplicate.
                 // It must travel on the create itself, not a later toggle.
@@ -1679,7 +1681,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExerciseNativePair(GameObject parent, string parentId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, string suffixId, string pendingSceneId = null)
+            List<HierarchyAppliedMessage> accepted, string suffixId, string pendingSceneId = null, bool editInspector = false)
         {
             // Two native copies before Unity can deliver one hierarchyChanged scan.
             var priorOrder = parent.transform.Cast<Transform>().ToArray();
@@ -1702,7 +1704,7 @@ namespace EunSung.TeamForge.Tests
             second.name = label + " B";
             first.transform.localPosition = new Vector3(10, 1, -2);
             second.transform.localPosition = new Vector3(11, 1, -2);
-            second.SetActive(false);
+            second.SetActive(editInspector && !interior);
             var boxes = new[] { first.GetComponent<BoxCollider>(), second.GetComponent<BoxCollider>() };
             var prior = accepted.Count;
             EditorSceneManager.MarkSceneDirty(parent.scene);
@@ -1719,8 +1721,23 @@ namespace EunSung.TeamForge.Tests
                     TeamForgeHierarchySyncService.IsOperationPendingFor(pendingSceneId, secondId)) return;
                 submitted = firstId;
                 reserved = secondId;
-                second.name = editedName;
-                second.transform.localPosition = editedPosition;
+                // Tail: checkbox alone. Interior: combine settings, checkbox,
+                // name and pose before this copy's first signed create.
+                if (!editInspector || interior)
+                {
+                    second.name = editedName;
+                    second.transform.localPosition = editedPosition;
+                }
+                if (editInspector)
+                {
+                    second.SetActive(interior);
+                    if (interior)
+                    {
+                        second.tag = "Player";
+                        second.layer = 2;
+                        GameObjectUtility.SetStaticEditorFlags(second, StaticEditorFlags.BatchingStatic);
+                    }
+                }
                 EditorSceneManager.MarkSceneDirty(parent.scene);
             }
             if (pendingSceneId != null) TeamForgeHierarchySyncService.Changed += EditSecondCopy;
@@ -1760,24 +1777,34 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(record.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
                 Assert.That(record.parentObjectId, Is.EqualTo(parentId));
                 Assert.That(record.siblingIndex, Is.EqualTo(start + i));
-                var edited = pendingSceneId != null && i == 1;
+                var edited = pendingSceneId != null && i == 1 && (!editInspector || interior);
+                var configured = editInspector && interior && i == 1;
+                var active = i == 0 || configured;
                 var expectedPosition = edited ? editedPosition : new Vector3(10 + i, 1, -2);
                 Assert.That(record.name, Is.EqualTo(edited ? editedName : label + (i == 0 ? " A" : " B")));
                 Assert.That(native.name, Is.EqualTo(record.name));
-                Assert.That(record.activeState, Is.EqualTo(i == 0 ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive));
+                Assert.That(record.activeState, Is.EqualTo(active ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive));
+                Assert.That(record.tag, Is.EqualTo(configured ? "Player" : "Untagged"));
+                Assert.That(record.layer, Is.EqualTo(configured ? 2 : 4));
+                Assert.That(record.staticFlags, Is.EqualTo(configured ? (int)StaticEditorFlags.BatchingStatic : 0));
+                Assert.That(native.tag, Is.EqualTo(record.tag));
+                Assert.That(native.layer, Is.EqualTo(record.layer));
+                Assert.That((int)GameObjectUtility.GetStaticEditorFlags(native), Is.EqualTo(record.staticFlags));
                 Assert.That(new Vector3(record.localPosition.x, record.localPosition.y, record.localPosition.z),
                     Is.EqualTo(expectedPosition));
                 rows[i] = TeamForgeColliderSyncService.CatalogRows().Single(row => row.objectId == record.objectId);
                 Assert.That(ResolvePrimitiveOwner(rows[i]), Is.SameAs(native));
                 Assert.That(native.transform.localPosition, Is.EqualTo(expectedPosition));
-                Assert.That(native.activeSelf, Is.EqualTo(i == 0));
+                Assert.That(native.activeSelf, Is.EqualTo(active));
                 Assert.That(Resolve<BoxCollider>(rows[i]), Is.SameAs(boxes[i]));
             }
             Assert.That(rows[0].componentId, Is.Not.EqualTo(rows[1].componentId));
             yield return DeleteSharedPrimitive(second, rows[1], 3, "Second simultaneous native copy");
             yield return DeleteSharedPrimitive(first, rows[0], 2, "First simultaneous native copy");
             Assert.That(parent.transform.Cast<Transform>().ToArray(), Is.EqualTo(priorOrder));
-            if (pendingSceneId != null)
+            if (editInspector)
+                Debug.Log("TeamForge verified unsent copy Inspector edits on its own signed create: " + label);
+            else if (pendingSceneId != null)
                 Debug.Log("TeamForge verified an unsent copy moved and renamed during first admission: " + label);
             else if (interior) Debug.Log("TeamForge verified two signed native copies inserted before the same shared sibling.");
         }

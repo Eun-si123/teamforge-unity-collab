@@ -371,14 +371,34 @@ namespace EunSung.TeamForge
                 !TeamForgeHierarchyRenameRecoveryRow.ValidName(before.Name)) return false;
             // This later copy has no submitted create yet. Only a fresh ACK
             // for the first copy can reserve its unchanged slot while the user
-            // moves or renames it. The next scan submits its actual values.
+            // edits it. The next scan submits its actual values.
             var pose = TeamForgeTransformState.Capture(item.transform);
-            if ((item.name != before.Name || !before.Transform.ApproximatelyEquals(pose)) &&
+            var checkbox = TeamForgeHierarchyState.TryGetActiveSelf(before.ActiveState, out var active) &&
+                item.activeSelf != active;
+            var settings = before.ObjectSettingsDiffer(item);
+            if ((checkbox || settings || item.name != before.Name || !before.Transform.ApproximatelyEquals(pose)) &&
                 (origin == null || receipt == null || !CanKeepPendingNativeEdit(origin, receipt) ||
                  ParentLockedByOther(before.SceneId, before.ObjectId) ||
                  ParentLockedByOther(before.SceneId, origin.Before.ParentObjectId) ||
                  !TeamForgeHierarchyRenameRecoveryRow.ValidName(item.name) ||
                  !TeamForgeTransformRecoveryRow.ValidPose(pose))) return false;
+            // Validate live, negotiated Inspector values without rewriting
+            // the captured slot or adding anything to the first receipt.
+            var expected = before;
+            if (checkbox || settings)
+            {
+                if (item.scene != origin.Owner.scene || ParentLockedByOther(origin.SceneId, origin.ObjectId) ||
+                    (checkbox && !TeamForgeConnectionService.HierarchyActiveStateAvailable)) return false;
+                if (settings)
+                {
+                    if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                        !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(before.Tag, before.Layer) ||
+                        !TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(item.tag, item.layer)) return false;
+                    expected = before.Clone();
+                    expected.CaptureObjectSettings(item);
+                }
+            }
+            var activeState = checkbox ? TeamForgeHierarchyState.ActiveStateOf(item) : before.ActiveState;
             return next.Collider != null && item.GetComponent<Collider>() == next.Collider &&
                 TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(item, out var id) && id == before.ObjectId &&
                 !Authoritative.Contains(before.SceneId, id) && !Authoritative.IsTombstoned(before.SceneId, id) &&
@@ -386,7 +406,7 @@ namespace EunSung.TeamForge
                     (Authoritative.Contains(before.SceneId, savedId) || Authoritative.IsTombstoned(before.SceneId, savedId))) &&
                 !_nativePrimitiveShares.TryGetRefusal(before.SceneId, id, out _) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) && exact == item &&
-                TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(item, out template, before.ActiveState, before) &&
+                TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(item, out template, activeState, expected) &&
                 (TeamForgeConnectionService.ExtendedColliderAvailable ||
                     (template != TeamForgePrimitiveTemplateRuntime.Capsule && template != TeamForgePrimitiveTemplateRuntime.Cylinder));
         }
