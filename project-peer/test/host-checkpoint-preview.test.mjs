@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -83,9 +84,9 @@ function cliOptions({ launchSettingsPath, launchSettingsDigest, projectUuid, rev
     "--manifest-hash", manifestHash, "--descriptor-hash", descriptorHash];
 }
 
-async function runCli(options) {
+async function runCli(options, env = {}) {
   const { stdout, stderr } = await runProcess(process.execPath, [cliPath, ...options], {
-    env: { ...process.env, PRIVATE_TEST_CODE: "SYNTHETIC_PRIVATE_TEST_CODE", PRIVATE_TEST_KEY: "missing-private-fixture-key" },
+    env: { ...process.env, PRIVATE_TEST_CODE: "SYNTHETIC_PRIVATE_TEST_CODE", PRIVATE_TEST_KEY: "missing-private-fixture-key", ...env },
     maxBuffer: 131_072,
     timeout: 20_000,
   });
@@ -500,4 +501,257 @@ test("Host preview explains a malformed local Package without exposing its ident
   assert.equal(ready.state, "preview_ready");
   assert.deepEqual(ready.baseline, d.baseline);
   assert.equal(ready.review.reuseExistingBaseline, true);
+});
+
+test("Host private checkpoint stores the next signed revision without changing live Host files", { skip: process.platform !== "linux" }, async t => {
+  const { preparePrivateHostCheckpoint } = await import("../src/host-private-checkpoint.mjs");
+  const d = await fixture(t);
+  const directory = path.join(d.root, "Private");
+  await mkdir(directory, { mode: 0o700 });
+  const prepare = (extra = {}) => preparePrivateHostCheckpoint(d.input,
+    { directory, maxChunkBytes: 256 * 1024, ...extra });
+  await assert.rejects(prepare(), { code: "checkpoint_no_saved_changes" });
+  assert.deepEqual(await readdir(directory), []);
+  await writeFile(path.join(d.source, "Assets", "Change.txt"), "locally saved changes");
+  const snapshot = await treeSnapshot(d.root);
+  await assert.rejects(prepare({ maxChunkBytes: 1 }), { code: "checkpoint_storage_budget" });
+  assert.deepEqual(await treeSnapshot(d.root), snapshot);
+  await assert.rejects(prepare({ directory: d.source }), { code: "invalid_checkpoint_directory" });
+  const attempts = await Promise.allSettled([prepare(), prepare()]);
+  const accepted = attempts.filter(result => result.status === "fulfilled");
+  assert.equal(accepted.length, 1);
+  assert.equal(attempts.find(result => result.status === "rejected").reason.code, "checkpoint_slot_occupied");
+  const result = accepted[0].value;
+  assert.equal(result.shared, false);
+  assert.equal(result.revision, 2);
+  const record = JSON.parse(await readFile(path.join(directory, "candidate.json"), "utf8"));
+  assert.equal(record.descriptor.ownerKeyId, d.approved.ownerKeyId);
+  assert.equal(record.descriptor.manifestHash, result.manifestHash);
+  assert.deepEqual((await treeSnapshot(d.root)).filter(([name]) => !name.startsWith("Private/")), snapshot);
+  await assert.rejects(prepare(), { code: "checkpoint_slot_occupied" });
+});
+
+test("Host private checkpoint cannot sign without the existing owner key or exact approved pin", { skip: process.platform !== "linux" }, async t => {
+  const { preparePrivateHostCheckpoint } = await import("../src/host-private-checkpoint.mjs");
+  const d = await fixture(t);
+  const directory = path.join(d.root, "Private");
+  await mkdir(directory, { mode: 0o700 });
+  const options = { directory, maxChunkBytes: 256 * 1024 };
+  await assert.rejects(preparePrivateHostCheckpoint({ ...d.input, revision: 2 }, options),
+    { code: "host_checkpoint_stale" });
+  await unlink(d.ownerPath);
+  await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "identity_load_failed" });
+  assert.deepEqual(await readdir(directory), []);
+});
+
+test("Private checkpoint exact readback is read-only and rejects stale authority and chunk damage", { skip: process.platform !== "linux" }, async t => {
+  const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint, recoverPrivateHostCheckpoint } = await import("../src/host-private-checkpoint.mjs");
+  const { ChunkStore } = await import("../src/content-store.mjs");
+  const d = await fixture(t);
+  const directory = path.join(d.root, "Private");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(path.join(d.source, "Assets", "Change.txt"), "next local revision");
+  const prepared = await preparePrivateHostCheckpoint(d.input, { directory, maxChunkBytes: 1_000_000 });
+  const opts = { directory, expectedManifestHash: prepared.manifestHash, expectedDescriptorHash: prepared.descriptorHash };
+  const recordPath = path.join(directory, "candidate.json");
+  const record = JSON.parse(await readFile(recordPath, "utf8"));
+  const good = await treeSnapshot(d.root);
+  assert.deepEqual(await readPrivateHostCheckpoint(d.input, opts), prepared);
+  assert.deepEqual(await treeSnapshot(d.root), good);
+  await assert.rejects(readPrivateHostCheckpoint(d.input, { ...opts, expectedDescriptorHash: "0".repeat(64) }),
+    { code: "invalid_checkpoint_record" });
+  const link = path.join(d.root, "Link");
+  await fs.symlink(directory, link);
+  await assert.rejects(readPrivateHostCheckpoint(d.input, { ...opts, directory: link }));
+  await unlink(link);
+  await writeFile(d.approvedPath, JSON.stringify({ ...d.approved, baselineRevision: 2 }));
+  const stale = await treeSnapshot(d.root);
+  await assert.rejects(readPrivateHostCheckpoint(d.input, opts), { code: "host_checkpoint_stale" });
+  await assert.rejects(recoverPrivateHostCheckpoint(d.input, { directory }), { code: "host_checkpoint_stale" });
+  assert.deepEqual(await treeSnapshot(d.root), stale);
+  await writeFile(d.approvedPath, JSON.stringify(d.approved));
+  const chunk = record.manifest.files.find(file => file.path === "Assets/Change.txt").chunks[0];
+  const store = new ChunkStore(path.join(directory,"chunks"));
+  await writeFile(store.pathForHash(chunk.hash), Buffer.alloc(chunk.size, 0x41));
+  const damaged = await treeSnapshot(d.root);
+  await assert.rejects(readPrivateHostCheckpoint(d.input, opts), { code: "invalid_stored_chunk" });
+  await assert.rejects(recoverPrivateHostCheckpoint(d.input, { directory }), { code: "invalid_stored_chunk" });
+  assert.deepEqual(await treeSnapshot(d.root), damaged);
+  assert.deepEqual(damaged.filter(([name]) => !name.startsWith("Private/")), good.filter(([name]) => !name.startsWith("Private/")));
+});
+
+test("Unconfirmed commit surfaces its expected hashes for exact readback", { skip: process.platform !== "linux" }, async t => {
+  const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint } = await import("../src/host-private-checkpoint.mjs");
+  const d = await fixture(t);
+  const directory = path.join(d.root, "Private");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(path.join(d.source,"Assets","Change.txt"), "next local revision");
+  const originalRename = fs.rename;
+  let recovery;
+  try {
+    fs.rename = async (...args) => {
+      await originalRename(...args);
+      if (args[1] === path.join(directory, "candidate.json")) throw new Error("synthetic post-rename acknowledgment failure");
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(preparePrivateHostCheckpoint(d.input, { directory, maxChunkBytes: 1_000_000 }), error => {
+      assert.equal(error.code, "checkpoint_commit_unconfirmed");
+      recovery = error.recovery;
+      return true;
+    });
+  } finally {
+    fs.rename = originalRename;
+    syncBuiltinESMExports();
+  }
+  const before = await treeSnapshot(d.root);
+  const recovered = await readPrivateHostCheckpoint(d.input, { directory, ...recovery });
+  assert.equal(recovered.manifestHash, recovery.expectedManifestHash);
+  assert.equal(recovered.descriptorHash, recovery.expectedDescriptorHash);
+  assert.equal(recovered.shared, false);
+  assert.deepEqual(await treeSnapshot(d.root), before);
+});
+
+test("explicit private CLI verifies exact candidate in a separate process without changing Host files", { skip: process.platform !== "linux" }, async t => {
+  const d = await fixture(t);
+  const home = path.join(d.root, "IsolatedHome");
+  await mkdir(home, { mode: 0o700 });
+  const args = cliOptions(d.input);
+  const run = options => runCli(options, { HOME: home });
+  await writeFile(path.join(d.source, "Assets", "Change.txt"), "new saved version");
+  const original = await treeSnapshot(d.root);
+  const preview = await run(args);
+  assert.equal(preview.state, "preview_ready");
+  assert.deepEqual(await treeSnapshot(d.root), original);
+  const wrong = await run(["prepare-private", ...args, "--private-directory", d.source, "--max-chunk-bytes", "8192"]);
+  assert.equal(wrong.state, "needs_action");
+  assert.deepEqual(await treeSnapshot(d.root), original);
+  const oversized = await run(["prepare-private", ...args, "--max-chunk-bytes", "1073741825"]);
+  assert.equal(oversized.state, "needs_action");
+  assert.deepEqual(await treeSnapshot(d.root), original);
+  const uuidIndex = args.indexOf("--project-uuid") + 1;
+  const noncanonical = [...args];
+  noncanonical[uuidIndex] = "not-a-canonical-uuid";
+  const invalid = await run(["prepare-private", ...noncanonical, "--max-chunk-bytes", "262144"]);
+  assert.equal(invalid.failure.rawCode, "invalid_host_checkpoint_request");
+  assert.deepEqual(await treeSnapshot(d.root), original);
+  const prepare = ["prepare-private", ...args, "--max-chunk-bytes", "262144"];
+  const candidate = await run(prepare);
+  assert.equal(candidate.state, "prepared_locally");
+  assert.equal(candidate.shared, false);
+  assert.equal(candidate.revision, 2);
+  const read = ["read-private", ...args, "--candidate-manifest-hash", candidate.manifestHash,
+    "--candidate-descriptor-hash", candidate.descriptorHash];
+  const complete = await treeSnapshot(d.root);
+  assert.deepEqual(await run(read), candidate);
+  assert.deepEqual(await run(["recover-private", ...args]), { ...candidate, state: "recovered_locally" });
+  assert.equal((await run(["recover-private", ...read.slice(1)])).state, "needs_action");
+  assert.deepEqual(await treeSnapshot(d.root), complete);
+  assert.equal((await run(prepare)).failure.rawCode, "checkpoint_slot_occupied");
+  assert.deepEqual(complete.filter(([name]) => !name.startsWith("IsolatedHome/")), original);
+  const privateRoot = path.join(home, ".local", "state", "teamforge-private-checkpoints");
+  assert.equal((await fs.stat(privateRoot)).mode & 0o077, 0);
+  assert.equal((await fs.stat(path.join(privateRoot, d.baseline.projectUuid))).mode & 0o077, 0);
+  await fs.chmod(privateRoot, 0o755);
+  assert.equal((await run(read)).failure.rawCode, "invalid_checkpoint_directory");
+  await fs.chmod(privateRoot, 0o700);
+  assert.deepEqual(await treeSnapshot(d.root), complete);
+});
+
+for (const afterCommit of [false, true]) test(
+  afterCommit ? "A real interruption after private commit preserves a readable candidate" :
+    "A real interrupted private prepare safely retries without claiming unmarked data", { skip: process.platform !== "linux" }, async t => {
+  const peerModule = new URL("../src/host-private-checkpoint.mjs", import.meta.url).href;
+  const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint } = await import(peerModule);
+  const d = await fixture(t);
+  const home = path.join(d.root, "Private");
+  const directory = afterCommit ? path.join(home, ".local", "state",
+    "teamforge-private-checkpoints", d.baseline.projectUuid) : home;
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  await writeFile(path.join(d.source, "Assets", "Change.txt"), "saved version after initial baseline");
+  const options = { directory, maxChunkBytes: 1_000_000 };
+  const chunkPath = path.join(directory, "chunks");
+  await mkdir(chunkPath, { mode: 0o700 });
+  await writeFile(path.join(chunkPath, "unrelated.txt"), "do not claim");
+  const unmarked = await treeSnapshot(d.root);
+  await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
+  assert.deepEqual(await treeSnapshot(d.root), unmarked);
+  await fs.rm(chunkPath, { recursive: true });
+  const before = await treeSnapshot(d.root);
+  const controlled = `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const [moduleName, raw, opts, stage] = process.argv.slice(1);
+    const options = JSON.parse(opts);
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      await rename(from, to);
+      if (stage === "committed" ? to === options.directory + "/candidate.json" :
+          to.startsWith(options.directory + "/chunks/")) {
+        process.stdout.write("checkpoint stage reached\\n");
+        await new Promise(resolve => setTimeout(resolve, 15000));
+      }
+    };
+    syncBuiltinESMExports();
+    const { preparePrivateHostCheckpoint } = await import(moduleName);
+    await preparePrivateHostCheckpoint(JSON.parse(raw), options);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", controlled, peerModule,
+    JSON.stringify(d.input), JSON.stringify(options), afterCommit ? "committed" : "staging"], { stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => child.kill("SIGKILL"));
+  const closed = once(child, "close");
+  let diagnostics = "";
+  child.stderr.on("data", bytes => { diagnostics += String(bytes); });
+  let timer;
+  try {
+    await new Promise((resolve, reject) => {
+      let seen = "";
+      child.stdout.on("data", bytes => {
+        seen += String(bytes);
+        if (seen.includes("checkpoint stage reached\n")) resolve();
+      });
+      closed.then(() => reject(new Error("Child stopped early: " + diagnostics)), reject);
+      timer = setTimeout(() => reject(new Error("Child did not reach the expected checkpoint stage")), 8_000);
+    });
+  } finally { clearTimeout(timer); }
+  await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
+  assert.equal(await fs.stat(path.join(directory, ".prepare-chunks.json")).then(x => x.isFile()), true);
+  const candidatePath = path.join(directory, "candidate.json");
+  if (!afterCommit) await assert.rejects(readFile(candidatePath), { code: "ENOENT" });
+  child.kill("SIGKILL");
+  const [exitCode, signalName] = await closed;
+  assert.equal(exitCode, null);
+  assert.equal(signalName, "SIGKILL");
+  if (afterCommit) {
+    const snapshot = await treeSnapshot(d.root);
+    const recovered = await runCli(["recover-private", ...cliOptions(d.input)], { HOME: home });
+    assert.equal(recovered.state, "recovered_locally");
+    assert.equal(recovered.shared, false);
+    assert.equal(recovered.revision, 2);
+    const { manifestHash: expectedManifestHash, descriptorHash: expectedDescriptorHash } = recovered;
+    assert.deepEqual(await readPrivateHostCheckpoint(d.input, { directory, expectedManifestHash,
+      expectedDescriptorHash }), { state: "prepared_locally", shared: false, revision: 2,
+      manifestHash: expectedManifestHash, descriptorHash: expectedDescriptorHash });
+    assert.deepEqual(await treeSnapshot(d.root), snapshot);
+    await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
+    // Retry may reclaim the stale outer lock, but not the candidate or chunks.
+    const lockRelative = path.relative(d.root, path.join(directory, ".prepare.lock")).split(path.sep).join("/");
+    assert.deepEqual(await treeSnapshot(d.root), snapshot.filter(([name]) => name !== lockRelative));
+    assert.deepEqual(snapshot.filter(([name]) => !name.startsWith("Private/")),
+      before.filter(([name]) => !name.startsWith("Private/")));
+    return;
+  }
+  const unexpected = path.join(chunkPath, "unexpected.txt");
+  await writeFile(unexpected, "unrelated data in an interrupted staging slot");
+  const interrupted = await treeSnapshot(d.root);
+  await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
+  assert.deepEqual(await treeSnapshot(d.root), interrupted.filter(([name]) => name !== "Private/.prepare.lock"));
+  await fs.unlink(unexpected);
+  const result = await preparePrivateHostCheckpoint(d.input, options);
+  assert.equal(result.shared, false);
+  assert.equal(result.revision, 2);
+  const readback = await readPrivateHostCheckpoint(d.input, { directory, expectedManifestHash: result.manifestHash,
+    expectedDescriptorHash: result.descriptorHash });
+  assert.deepEqual(readback, result);
+  await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
+  assert.deepEqual((await treeSnapshot(d.root)).filter(([name]) => !name.startsWith("Private/")), before);
 });
