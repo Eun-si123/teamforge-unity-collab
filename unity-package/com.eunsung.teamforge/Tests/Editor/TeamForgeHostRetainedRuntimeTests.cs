@@ -313,6 +313,9 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator OwnedHostDefersInPrivatePlayAndRejoinsAfterExitAndScriptCompilation() =>
             VerifyOwnedReload(privatePlay: true);
 
+        private static readonly Vector3 UnsavedEditPosition = new Vector3(31, 37, 41);
+        private static readonly Vector3 PrivatePlayPosition = new Vector3(13, 17, 19);
+
         private static IEnumerator VerifyOwnedReload(bool privatePlay)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), ReloadFlag) < 0 ||
@@ -422,6 +425,10 @@ namespace EunSung.TeamForge.Tests
                     Connection.Connect();
                     yield return WaitForSavedEdit();
                     SessionState.SetString(ReloadKey + "editConnection", Connection.ConnectionId);
+                    var editRoot = OwnedPlayRoot();
+                    Assert.That(editRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
+                    editRoot.transform.localPosition = UnsavedEditPosition;
+                    Assert.That(EditorSceneManager.MarkSceneDirty(editRoot.scene), Is.True);
                 }
                 else WriteReloadScript(script, 1);
             }
@@ -433,28 +440,39 @@ namespace EunSung.TeamForge.Tests
                 {
                     var until = EditorApplication.timeSinceStartup + 30;
                     while (!RetainedHostReady() && EditorApplication.timeSinceStartup < until) yield return null;
+                    SessionState.SetString(ReloadKey + "playDomain", DomainMarker);
                     var held = DomainMarker != SessionState.GetString(ReloadKey + "initialDomain", DomainMarker) &&
                         HeldWithoutSocket() && SameRecordedBridge();
                     var scene = SceneManager.GetSceneByPath(SessionState.GetString(ReloadKey + "scene", string.Empty));
                     var runtimeRoot = scene.IsValid() && scene.isLoaded && scene.rootCount == 1
                         ? scene.GetRootGameObjects()[0] : null;
-                    if (runtimeRoot != null && runtimeRoot.name == "Saved Edit root")
+                    if (runtimeRoot != null && runtimeRoot.name == "Saved Edit root" &&
+                        runtimeRoot.transform.localPosition == UnsavedEditPosition)
+                    {
                         runtimeRoot.name = "Private runtime edit";
+                        runtimeRoot.transform.localPosition = PrivatePlayPosition;
+                    }
                     else held = false;
                     for (var frame = 0; frame < 3; frame++)
                     {
                         yield return null;
-                        held &= HeldWithoutSocket() && runtimeRoot != null && runtimeRoot.name == "Private runtime edit";
+                        held &= HeldWithoutSocket() && runtimeRoot != null &&
+                            runtimeRoot.name == "Private runtime edit" &&
+                            runtimeRoot.transform.localPosition == PrivatePlayPosition;
                     }
                     SessionState.SetBool(ReloadKey + "held", held);
                 }
                 yield return new ExitPlayMode();
                 if (string.IsNullOrEmpty(SessionState.GetString(ReloadKey + "exitDomain", string.Empty)))
                 {
+                    var playDomain = SessionState.GetString(ReloadKey + "playDomain", string.Empty);
+                    Assert.That(playDomain, Is.Not.Empty);
+                    Assert.That(DomainMarker, Is.Not.EqualTo(playDomain), "Exiting Play must reload the Editor domain.");
                     Assert.That(SessionState.GetBool(ReloadKey + "held", false), Is.True,
-                        "A fresh Play domain must reattach its owned control while holding the automatic Editor connection.");
+                        "Private Play must keep its own pose and hold the automatic Editor connection.");
                     yield return WaitForSavedEdit();
                     AssertResumedEditor("editConnection");
+                    AssertOwnedPlayEditPosition();
                     SessionState.SetString(ReloadKey + "exitConnection", Connection.ConnectionId);
                     SessionState.SetString(ReloadKey + "exitDomain", DomainMarker);
                     WriteReloadScript(SessionState.GetString(ReloadKey + "script", string.Empty), 1);
@@ -557,24 +575,44 @@ namespace EunSung.TeamForge.Tests
         {
             var deadline = EditorApplication.timeSinceStartup + 30;
             while ((Connection.State != TeamForgeConnectionState.Connected ||
-                   !TeamForgeHierarchySyncService.SnapshotReady || TeamForgeHierarchySyncService.TrackedObjectCount != 1) &&
+                   !TeamForgeHierarchySyncService.SnapshotReady || TeamForgeHierarchySyncService.TrackedObjectCount != 1 ||
+                   WaitingForOwnedPlayTransformSnapshot()) &&
                    EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(Application.isPlaying || EditorApplication.isPlaying, Is.False);
             Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Connected), Connection.LastError);
             Assert.That(Connection.OwnedHostConnectionDesired && Connection.HierarchySyncAvailable &&
                 TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
             Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(1));
+            Assert.That(Connection.TransformSyncAvailable && !WaitingForOwnedPlayTransformSnapshot(), Is.True,
+                "The real reconnect must consume the initial Transform snapshot before checking local edits.");
             Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.Zero);
             Assert.That(Connection.ConnectionId, Is.Not.Null.And.Not.Empty);
             Assert.That(Connection.Settings.ProjectId, Is.EqualTo("ci-owned-host-play"));
             Assert.That(Connection.Settings.SessionId, Is.EqualTo(SessionState.GetString(ReloadKey + "room", string.Empty)));
             // The standalone realtime CI Coordinator does not itself enable M3.
             Assert.That((bool)typeof(Connection).GetField("_primitiveTemplateOffered", HostMembers).GetValue(null), Is.True);
+            Assert.That(OwnedPlayRoot().name, Is.EqualTo("Saved Edit root"));
+        }
+
+        private static bool WaitingForOwnedPlayTransformSnapshot() =>
+            (bool)typeof(TeamForgeTransformSyncService).GetField("_awaitingInitialTransformSnapshot", HostMembers)
+                .GetValue(null);
+
+        private static GameObject OwnedPlayRoot()
+        {
             var scene = SceneManager.GetSceneByPath(SessionState.GetString(ReloadKey + "scene", string.Empty));
             Assert.That(scene.IsValid() && scene.isLoaded, Is.True);
             var roots = scene.GetRootGameObjects();
             Assert.That(roots.Length, Is.EqualTo(1));
-            Assert.That(roots[0].name, Is.EqualTo("Saved Edit root"));
+            return roots[0];
+        }
+
+        private static void AssertOwnedPlayEditPosition()
+        {
+            var root = OwnedPlayRoot();
+            Assert.That(root.scene.isDirty, Is.True, "The pre-Play movement must stay unsaved.");
+            Assert.That(root.transform.localPosition, Is.EqualTo(UnsavedEditPosition),
+                "Neither the private Play movement nor the reconnect may replace the unsaved Edit movement.");
         }
 
         private static void AssertResumedEditor(string previousKey)
@@ -703,7 +741,7 @@ namespace EunSung.TeamForge.Tests
             }
             DeleteRoot(root);
             foreach (var field in new[] { "root", "script", "start", "address", "listen", "initialDomain", "secondDomain", "verifiedIdentity",
-                         "project", "session", "room", "path", "scene", "editConnection", "exitConnection", "exitDomain" })
+                         "project", "session", "room", "path", "scene", "editConnection", "playDomain", "exitConnection", "exitDomain" })
                 SessionState.EraseString(ReloadKey + field);
             SessionState.EraseInt(ReloadKey + "pid");
             foreach (var field in new[] { "hasSettings", "removeLanRules", "resume", "auto", "options", "held" })
