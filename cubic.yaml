@@ -13,6 +13,9 @@ reviews:
   ultrareview: disabled
   auto_ultrareview: disabled
   ignore:
+    # Preserve explicit PR-comment reviews; suppress automatic reviews on all source branches.
+    head_branches:
+      - "**"
     files:
       - package-lock.json
       - project-peer/package-lock.json
