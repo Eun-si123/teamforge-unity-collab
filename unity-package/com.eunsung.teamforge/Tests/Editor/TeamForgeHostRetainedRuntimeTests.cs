@@ -510,6 +510,10 @@ namespace EunSung.TeamForge.Tests
                             TeamForgeSharedEditorStateScope.SetSingleSelection(OwnedPlayRoot());
                             try
                             {
+                                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanUseSharedTransform, Is.True);
+                                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.True);
+                                for (var frame = 0; frame < 3; frame++) yield return null;
+                                AssertOwnedPlayEditPosition();
                                 Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(
                                     out var resolution), Is.True, resolution);
                                 Assert.That(OwnedPlayRoot().transform.localPosition, Is.EqualTo(TeammatePosition));
