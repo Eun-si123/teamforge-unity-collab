@@ -961,6 +961,7 @@ namespace EunSung.TeamForge.Tests
                 ("invalid_packages_lock", "", TeamForgeCheckpointPreviewState.InvalidPackageLock),
                 ("invalid_packages_manifest", "utf8_bom", TeamForgeCheckpointPreviewState.PackageManifestBom),
                 ("invalid_packages_lock", "utf8_bom", TeamForgeCheckpointPreviewState.PackageLockBom),
+                ("invalid_embedded_package", "utf8_bom", TeamForgeCheckpointPreviewState.InvalidLocalPackage),
                 ("unknown", "utf8_bom", TeamForgeCheckpointPreviewState.Failed),
             })
             {
