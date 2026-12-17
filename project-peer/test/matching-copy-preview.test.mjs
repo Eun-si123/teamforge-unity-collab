@@ -333,7 +333,10 @@ test("the real CLI reuses a separately selected signed copy over a live Coordina
 test("the real CLI reuses small verified files and downloads skipped content when the copy exceeds 64 MiB", { timeout: 40_000 }, t =>
   assertMatchingCopyCli(t, true));
 
-async function assertMatchingCopyCli(t, large) {
+test("a signed BOM-prefixed Unity version survives real CLI matching-copy reuse and activation", { timeout: 25_000 }, t =>
+  assertMatchingCopyCli(t, false, "\uFEFFm_EditorVersion: 6000.3.21f1 \t\r\nm_EditorVersionWithRevision: 6000.3.21f1 (fixture)\r\n"));
+
+async function assertMatchingCopyCli(t, large, marker) {
   const root = await temporaryRoot();
   t.after(() => cleanup(root));
   const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
@@ -347,6 +350,7 @@ async function assertMatchingCopyCli(t, large) {
   const oversizedPath = "Assets/A-Large.bin";
   const oversized = large ? Buffer.alloc(65 * 1024 * 1024, 7) : undefined;
   await createUnityProject(source, { assetFiles: { [ASSET]: original, ...(large ? { [oversizedPath]: oversized } : {}) } });
+  if (marker) await writeFile(path.join(source, VERSION), marker);
   const server = createTeamForgeServer({ host: "127.0.0.1", port: 0,
     logger: { info() {}, warn() {}, error() {} } });
   const listening = await server.start();
@@ -381,6 +385,7 @@ async function assertMatchingCopyCli(t, large) {
   await assert.rejects(stat(unsafeRoot), { code: "ENOENT" });
   const asJson = stdout => JSON.parse(stdout.slice(stdout.indexOf("{")));
   await assert.rejects(run([...prefix, "--managed-root", path.join(root, "awaiting-trust")]), error => {
+    assert.equal(error.stderr.includes("matching_copy_version_mismatch"), false, "Guest refused the signed copy with matching_copy_version_mismatch");
     const result = asJson(error.stdout);
     return error.code === 3 && result.state === "AwaitingTrust" && !result.activePath &&
       result.transferredBytes === chunkSize * (large ? 2 : 1) && result.matchingCopy.missingChunkCount === 1 &&
@@ -406,6 +411,7 @@ async function assertMatchingCopyCli(t, large) {
   assert.equal(stdout.includes(donor), false);
   assert.deepEqual(await readFile(path.join(received.activePath, ASSET)), original);
   if (large) assert.deepEqual(await readFile(path.join(received.activePath, oversizedPath)), oversized);
+  if (marker) assert.deepEqual(await readFile(path.join(received.activePath, VERSION)), Buffer.from(marker));
   assert.deepEqual(await snapshot(donor), donorBefore);
 }
 
