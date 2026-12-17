@@ -634,6 +634,10 @@ test("explicit private CLI verifies exact candidate in a separate process withou
   const invalid = await run(["prepare-private", ...noncanonical, "--max-chunk-bytes", "262144"]);
   assert.equal(invalid.failure.rawCode, "invalid_host_checkpoint_request");
   assert.deepEqual(await treeSnapshot(d.root), original);
+  const beforePrepare = await run(["check-private-current", ...args,
+    "--candidate-manifest-hash", "a".repeat(64), "--candidate-descriptor-hash", "b".repeat(64)]);
+  assert.equal(beforePrepare.state, "needs_action");
+  assert.deepEqual(await treeSnapshot(d.root), original); // A check does not create the private slot.
   const prepare = ["prepare-private", ...args, "--max-chunk-bytes", "262144"];
   const candidate = await run(prepare);
   assert.equal(candidate.state, "prepared_locally");
@@ -645,6 +649,19 @@ test("explicit private CLI verifies exact candidate in a separate process withou
   assert.deepEqual(await run(read), candidate);
   assert.deepEqual(await run(["recover-private", ...args]), { ...candidate, state: "recovered_locally" });
   assert.equal((await run(["recover-private", ...read.slice(1)])).state, "needs_action");
+  const check = ["check-private-current", ...read.slice(1)];
+  assert.deepEqual(await run(check), { ...candidate, state: "source_matches_candidate" });
+  assert.equal((await run(["check-private-current", ...args])).state, "needs_action");
+  const wrongHash = [...check];
+  wrongHash[wrongHash.indexOf("--candidate-descriptor-hash") + 1] = "a".repeat(64);
+  assert.equal((await run(wrongHash)).failure.rawCode, "invalid_checkpoint_record");
+  const file = path.join(d.source, "Assets", "Change.txt");
+  await writeFile(file, "new saved VERSION");  // Same length, changed bytes, unchanged r1 descriptor.
+  const laterSave = await treeSnapshot(d.root);
+  assert.deepEqual(await run(read), candidate);  // Historical receipt remains readable.
+  assert.equal((await run(check)).failure.rawCode, "checkpoint_source_differs");
+  assert.deepEqual(await treeSnapshot(d.root), laterSave);
+  await writeFile(file, "new saved version");
   assert.deepEqual(await treeSnapshot(d.root), complete);
   assert.equal((await run(prepare)).failure.rawCode, "checkpoint_slot_occupied");
   assert.deepEqual(complete.filter(([name]) => !name.startsWith("IsolatedHome/")), original);
