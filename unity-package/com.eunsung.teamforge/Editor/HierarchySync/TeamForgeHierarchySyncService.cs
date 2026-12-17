@@ -1976,7 +1976,7 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        private static bool PrepareInitialSnapshot(
+        internal static bool PrepareInitialSnapshot(
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             IEnumerable<string> authoritativeSceneIds,
