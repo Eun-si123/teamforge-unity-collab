@@ -4,7 +4,7 @@
 The ordinary GameCI step can succeed when a particular test class was not
 discovered or was silently skipped. Read *this run's exact source XML* and
 require every [Test] method declared in WP6 EditMode C# sources to be Passed.
-The workflow can also require an exact NUnit method outside WP6.
+The workflow can also require exact NUnit methods or enum cases outside WP6.
 Do not consume stale artifacts, a clone-only filtered XML, or Unity logs.
 """
 import argparse
@@ -51,15 +51,22 @@ def source_methods(test_directory: Path) -> dict[str, str]:
 
 
 def verify(results: Path, test_directory: Path, allow_empty_legacy: bool = False,
-           required_methods: tuple[str, ...] = ()) -> tuple[int, int]:
+           required_methods: tuple[str, ...] = (),
+           required_cases: tuple[str, ...] = ()) -> tuple[int, int]:
+    case_methods = {}
+    for name in required_cases:
+        match = re.fullmatch(r"(?:[A-Za-z_]\w*\.)+([A-Za-z_]\w*)\([A-Za-z_]\w*\)", name)
+        if not match:
+            raise ValueError("required NUnit case must name one exact enum value")
+        case_methods[name] = match[1]
     expected = source_methods(test_directory)
     if not expected:
         if not allow_empty_legacy:
             raise ValueError("WP6 source test set is empty; this CI gate requires execution evidence")
-        if not required_methods:
+        if not required_methods and not required_cases:
             print("SKIP: this checkout has no WP6 EditMode NUnit source tests")
             return (0, 0)
-    additional = set(required_methods) - set(expected)
+    additional = (set(required_methods) | set(required_cases)) - set(expected)
     required_names = set(expected) | additional
 
     if results.is_symlink() or not results.is_file() or not 0 < results.stat().st_size <= MAX_XML_BYTES:
@@ -114,7 +121,10 @@ def verify(results: Path, test_directory: Path, allow_empty_legacy: bool = False
                 scope = "WP6" if name in expected else "required NUnit"
                 raise ValueError(f"duplicate {scope} result: {name}")
             actual[name] = case.get("result", "")
-            if case.get("methodname") != name.rsplit(".", 1)[-1]:
+            class_name, short_name = name.rsplit(".", 1)
+            if (case.get("methodname") != case_methods.get(name, short_name)
+                    or (name in case_methods and (case.get("name") != short_name
+                                                 or case.get("classname") != class_name))):
                 raise ValueError(f"WP6 test identity mismatched in NUnit XML: {name}")
 
     missing = sorted(required_names - set(actual))
@@ -145,12 +155,15 @@ def main():
                         help="Explicit compatibility for older branches without WP6 tests; not used by current CI")
     parser.add_argument("--require-method", action="append", default=[],
                         help="Also require this exact non-parameterized NUnit method name")
+    parser.add_argument("--require-case", action="append", default=[],
+                        help="Also require this exact enum-parameterized NUnit case")
     parser.add_argument("--tests-dir", type=Path,
                         default=Path(__file__).resolve().parent.parent /
                         "unity-package/com.eunsung.teamforge/Tests/Editor")
     args = parser.parse_args()
     try:
-        verify(args.results, args.tests_dir, args.allow_empty_legacy, tuple(args.require_method))
+        verify(args.results, args.tests_dir, args.allow_empty_legacy,
+               tuple(args.require_method), tuple(args.require_case))
     except (OSError, ValueError, UnicodeError) as error:
         print(f"WP6 Unity execution evidence refused: {error}", file=sys.stderr)
         return 1
