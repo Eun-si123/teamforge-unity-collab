@@ -1062,7 +1062,15 @@ export class ProjectPeerEngine {
       candidate.baselineRevision === baseline.baselineRevision && candidate.manifestHash === baseline.manifestHash &&
       candidate.descriptorHash === baseline.descriptorHash && candidate.ownerKeyId === baseline.ownerKeyId &&
       candidate.publisherKeyId === baseline.publisherKeyId;
+    const assertCoordinatorView = latest => {
+      // Losing the registry still blocks activation, but it does not prove a
+      // different revision was published. Offer a network retry, not a review.
+      if (coordinator && latest == null) {
+        fail("coordinator_closed", "Coordinator disconnected before the selected Baseline could be confirmed.");
+      }
+    };
     const assertSelectedBaseline = latest => {
+      assertCoordinatorView(latest);
       if (!matchesSelectedBaseline(latest?.baseline, latest?.projectUuid)) {
         fail("project_update_stale", "The Host Baseline changed after the Guest selected it.");
       }
@@ -1331,6 +1339,8 @@ export class ProjectPeerEngine {
       stopPartialUpdates();
       throwIfDownloadCancelled(signal);
       if (coordinator) {
+        // A successful HTTP transfer does not imply the live registry survived.
+        assertCoordinatorView(coordinator.snapshot);
         await coordinator.announce({
           descriptor,
           completeBaseline: true,
