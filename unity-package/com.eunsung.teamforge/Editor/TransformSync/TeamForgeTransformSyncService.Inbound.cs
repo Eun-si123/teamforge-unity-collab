@@ -238,14 +238,24 @@ namespace EunSung.TeamForge
             ClosedSceneTransforms.Clear();
             ProtectedConflictKeys.Clear();
             RecoverableTransformConflicts.Clear();
+            RestoreOwnedPlaySnapshotProtection();
             foreach (var item in validated)
             {
                 var objectKey = ObjectKey(item.Message.sceneId, item.Message.objectId);
+                if (IsHoldingOwnedPlaySnapshotPose(item.Message.sceneId, item.Message.objectId) &&
+                    (snapshot.serverRevision < _ownedPlayHierarchyRevision ||
+                     (LatestObjectRevisions.TryGetValue(objectKey, out var heldRevision) &&
+                      heldRevision >= item.Message.serverRevision))) continue;
                 RememberOperation(item.Message.operationId);
                 LatestObjectRevisions[objectKey] = item.Message.serverRevision;
                 ObserveRecoveryTransform(item.Message, item.State);
                 TeamForgeHierarchySyncService.ObserveAuthoritativeTransform(
                     item.Message.sceneId, item.Message.objectId, item.State, item.Message.serverRevision);
+                if (IsHoldingOwnedPlaySnapshotPose(item.Message.sceneId, item.Message.objectId))
+                {
+                    ObserveOwnedPlaySnapshotChoice(item.Message, item.State, snapshot.serverRevision);
+                    continue;
+                }
                 if (!ApplyOrDeferAuthoritativeTransform(
                         item.Message,
                         item.State,
@@ -323,6 +333,10 @@ namespace EunSung.TeamForge
                 message.objectId == _selectedObjectId)
             {
                 _lastConfirmedState = state.Clone();
+            }
+            else if (!ownPending && IsHoldingOwnedPlaySnapshotPose(message.sceneId, message.objectId))
+            {
+                ObserveOwnedPlaySnapshotChoice(message, state, Math.Max(Authority.SessionRevision, message.serverRevision));
             }
             else if (!ownPending && ProtectedConflictKeys.Contains(objectKey))
             {

@@ -447,6 +447,14 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (states.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
+                Array.Exists(snapshot.tombstones, item =>
+                    TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(item.sceneId, item.objectId)))
+            {
+                RejectSnapshot("Hierarchy changed the object with an unresolved Edit pose. Keep a local copy before reconnecting.");
+                return;
+            }
+
             var firstSnapshot = !_receivedSnapshot;
             if (firstSnapshot && (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || TeamForgeConnectionService.HierarchyReparentRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchySiblingRecoveryAvailable) &&
@@ -460,12 +468,16 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery(siblingError);
                 return;
             }
-            if (firstSnapshot && !PrepareInitialSnapshot(states, snapshot.tombstones, snapshotSceneIds, out var safetyError))
+            TeamForgeHierarchyState protectedPlayRow = null;
+            if (firstSnapshot && !PrepareInitialSnapshot(states, snapshot.tombstones, snapshotSceneIds, out var safetyError,
+                    out protectedPlayRow))
             {
                 RejectSnapshot(safetyError);
                 return;
             }
 
+            if (protectedPlayRow != null)
+                TeamForgeTransformSyncService.HoldOwnedPlaySnapshotPose(protectedPlayRow, snapshot.serverRevision);
             if (!ApplyAuthoritativeSnapshot(states, snapshot.tombstones, firstSnapshot, out var applyError))
             {
                 RejectSnapshot(applyError);
@@ -1964,12 +1976,14 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        private static bool PrepareInitialSnapshot(
+        internal static bool PrepareInitialSnapshot(
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             IEnumerable<string> authoritativeSceneIds,
-            out string error)
+            out string error,
+            out TeamForgeHierarchyState protectedPlayRow)
         {
+            protectedPlayRow = null;
             // A server tombstone is authoritative even if this Editor was offline long enough to
             // dirty the stale local object. Apply only tombstone deletes before the dirty-scene
             // safety gate; live objects are still protected from silent overwrite below.
@@ -1989,15 +2003,18 @@ namespace EunSung.TeamForge
                 _suppressLocalChanges = false;
             }
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
-            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, out error);
+            var witness = TeamForgeOwnedPlayReturn.TakeForFirstHierarchy(TeamForgeConnectionService.ConnectionId);
+            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, witness, out protectedPlayRow, out error);
         }
 
         private static bool CanApplyInitialSnapshot(
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             IEnumerable<string> authoritativeSceneIds,
-            out string error)
+            (TeamForgeOwnedPlayPoseFence fence, string runtime, string route) witness,
+            out TeamForgeHierarchyState protectedPlayRow, out string error)
         {
+            protectedPlayRow = null;
             var scenes = new HashSet<string>(authoritativeSceneIds ?? Array.Empty<string>(), StringComparer.Ordinal);
             foreach (var state in states) scenes.Add(state.SceneId);
             foreach (var tombstone in tombstones) scenes.Add(tombstone.sceneId);
@@ -2008,7 +2025,7 @@ namespace EunSung.TeamForge
                 {
                     continue;
                 }
-                if (scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, out error))
+                if (scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
                 {
                     return false;
                 }
@@ -2078,7 +2095,8 @@ namespace EunSung.TeamForge
             Scene scene,
             string sceneId,
             List<TeamForgeHierarchyState> states,
-            out string error)
+            (TeamForgeOwnedPlayPoseFence fence, string runtime, string route) witness,
+            ref TeamForgeHierarchyState protectedPlayRow, out string error)
         {
             var authoritativeById = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             foreach (var state in states)
@@ -2178,7 +2196,16 @@ namespace EunSung.TeamForge
                     (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target)) ||
                     (siblingChanged && !savedSiblingGroups[state.ParentObjectId]) ||
                     currentTransform == null ||
-                    !currentTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()))
+                    (!currentTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()) &&
+                     !(protectedPlayRow == null && witness.fence != null && witness.fence.MatchesObject(state.SceneId, state.ObjectId) &&
+                       TeamForgeConnectionService.TransformSyncAvailable &&
+                       target.name == state.Name && !siblingChanged && target.transform.parent == null &&
+                       string.IsNullOrEmpty(state.ParentObjectId) && string.IsNullOrEmpty(state.PrimitiveTemplate) &&
+                       PrefabStageUtility.GetPrefabStage(target) == null && !PrefabUtility.IsPartOfPrefabInstance(target) &&
+                       !currentTransform.HasRectLayout && state.Transform != null && !state.Transform.HasRectLayout &&
+                       witness.fence.TryConsumeVerifiedReturn(witness.runtime, witness.route, state.SceneId, state.ObjectId,
+                           localParentId, TeamForgeConnectionService.ConnectionId, OwnedPlayPoseValues(currentTransform)) &&
+                       (protectedPlayRow = state) != null)))
                 {
                     error =
                         $"Scene '{scene.name}' has unsaved Hierarchy/Transform changes on live object '{target.name}'. " +
@@ -2322,7 +2349,8 @@ namespace EunSung.TeamForge
                             {
                                 continue;
                             }
-                            if (!EnsureAndApplyObjectCore(state, out var target, out error, true, reopenedScene))
+                            var writePose = !TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(state.SceneId, state.ObjectId);
+                            if (!EnsureAndApplyObjectCore(state, out var target, out error, writePose, reopenedScene))
                             {
                                 return false;
                             }
@@ -2362,6 +2390,13 @@ namespace EunSung.TeamForge
             List<TeamForgeHierarchyState> changed,
             out string error)
         {
+            if (changed.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
+                Array.Exists(message.deletedObjectIds, objectId =>
+                    TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(message.sceneId, objectId)))
+            {
+                error = "A teammate moved or deleted the object with an unresolved Edit pose. Keep a local copy before reconnecting.";
+                return false;
+            }
             if (message.componentTopologyChanged && message.deletedObjectIds.Length > 0 &&
                 !ValidatePrimitiveDeletionFrame(message, out error)) return false;
             _suppressLocalChanges = true;

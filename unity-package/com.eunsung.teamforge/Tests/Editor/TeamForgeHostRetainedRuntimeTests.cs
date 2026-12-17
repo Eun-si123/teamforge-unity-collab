@@ -317,10 +317,15 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator OwnedHostKeepsUnsavedEditMovementDuringPrivatePlayReconnect() =>
             VerifyOwnedReload(privatePlay: true, preserveUnsavedMove: true);
 
+        [UnityTest]
+        public IEnumerator OwnedHostKeepsBothPosesWhenPeerMovesDuringPrivatePlay() =>
+            VerifyOwnedReload(privatePlay: true, preserveUnsavedMove: true, competingPeer: true);
+
+        private static readonly Vector3 TeammatePosition = new Vector3(20, 30, 40);
         private static readonly Vector3 UnsavedEditPosition = new Vector3(31, 37, 41);
         private static readonly Vector3 PrivatePlayPosition = new Vector3(13, 17, 19);
 
-        private static IEnumerator VerifyOwnedReload(bool privatePlay, bool preserveUnsavedMove = false)
+        private static IEnumerator VerifyOwnedReload(bool privatePlay, bool preserveUnsavedMove = false, bool competingPeer = false)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), ReloadFlag) < 0 ||
                 (privatePlay && Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0))
@@ -432,6 +437,13 @@ namespace EunSung.TeamForge.Tests
                     if (preserveUnsavedMove)
                     {
                         var editRoot = OwnedPlayRoot();
+                        if (competingPeer)
+                        {
+                            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(editRoot, out var objectId), Is.True);
+                            StartOwnedPlayPeer(runtime.NodeExecutable, root, settings.SessionId,
+                                AssetDatabase.AssetPathToGUID(editRoot.scene.path), objectId);
+                            yield return WaitForOwnedPlayPeer(root, "ready");
+                        }
                         Assert.That(editRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
                         editRoot.transform.localPosition = UnsavedEditPosition;
                         Assert.That(EditorSceneManager.MarkSceneDirty(editRoot.scene), Is.True);
@@ -466,6 +478,15 @@ namespace EunSung.TeamForge.Tests
                             runtimeRoot.name == "Private runtime edit" &&
                             (!preserveUnsavedMove || runtimeRoot.transform.localPosition == PrivatePlayPosition);
                     }
+                    if (competingPeer)
+                    {
+                        Assert.That(held, Is.True);
+                        var peerRoot = SessionState.GetString(ReloadKey + "root", string.Empty);
+                        File.WriteAllText(Path.Combine(peerRoot, "peer-go"), string.Empty);
+                        yield return WaitForOwnedPlayPeer(peerRoot, "applied");
+                        Assert.That(HeldWithoutSocket(), Is.True);
+                        Assert.That(runtimeRoot.transform.localPosition, Is.EqualTo(PrivatePlayPosition));
+                    }
                     SessionState.SetBool(ReloadKey + "held", held);
                 }
                 yield return new ExitPlayMode();
@@ -483,6 +504,23 @@ namespace EunSung.TeamForge.Tests
                     if (preserveUnsavedMove)
                     {
                         AssertOwnedPlayEditPosition();
+                        if (competingPeer)
+                        {
+                            Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(1));
+                            TeamForgeSharedEditorStateScope.SetSingleSelection(OwnedPlayRoot());
+                            try
+                            {
+                                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanUseSharedTransform, Is.True);
+                                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanKeepLocalTransform, Is.True);
+                                for (var frame = 0; frame < 3; frame++) yield return null;
+                                AssertOwnedPlayEditPosition();
+                                Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(
+                                    out var resolution), Is.True, resolution);
+                                Assert.That(OwnedPlayRoot().transform.localPosition, Is.EqualTo(TeammatePosition));
+                                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.Zero);
+                            }
+                            finally { Selection.objects = Array.Empty<UnityEngine.Object>(); }
+                        }
                         yield break;
                     }
                     SessionState.SetString(ReloadKey + "exitConnection", Connection.ConnectionId);
@@ -572,6 +610,89 @@ namespace EunSung.TeamForge.Tests
             new GameObject("Saved Edit root");
             Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
         }
+
+        private static void StartOwnedPlayPeer(string node, string root, string room, string scene, string target)
+        {
+            var scriptPath = Path.Combine(root, "play-peer.mjs");
+            File.WriteAllText(scriptPath, OwnedPlayPeerScript);
+            var start = new ProcessStartInfo
+            {
+                FileName = node,
+                Arguments = "\"" + scriptPath + "\" " + room + " " + scene + " \"" + target + "\"",
+                WorkingDirectory = root,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var peer = Process.Start(start);
+            Assert.That(peer, Is.Not.Null);
+        }
+
+        private static IEnumerator WaitForOwnedPlayPeer(string root, string stage)
+        {
+            var observed = Path.Combine(root, "peer-" + stage);
+            var error = Path.Combine(root, "peer-error");
+            var deadline = EditorApplication.timeSinceStartup + 15;
+            while (!File.Exists(observed) && !File.Exists(error) && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.That(File.Exists(error), Is.False, File.Exists(error) ? File.ReadAllText(error) : "");
+            Assert.That(File.Exists(observed), Is.True, "Independent peer did not reach " + stage);
+        }
+
+        private const string OwnedPlayPeerScript = @"
+import fs from 'node:fs';
+const [sessionId, sceneId, objectId] = process.argv.slice(2);
+const projectId = 'ci-owned-host-play', userId = 'ci-owned-play-peer';
+const socket = new WebSocket('ws://127.0.0.1:5080/ws');
+const latest = { version: 0 };
+const target = { sceneId, objectId };
+let greeted = false, snapshot = false, sentLock = false;
+const mark = (stage, text = '') => {
+    fs.writeFileSync('peer-' + stage + '.tmp', text);
+    fs.renameSync('peer-' + stage + '.tmp', 'peer-' + stage);
+};
+const send = (type, fields) => socket.send(JSON.stringify({type, protocolVersion: 1, userId, ...fields}));
+const fail = (error) => { mark('error', String(error)); quit(1); };
+const quit = (status) => { socket.close(); mark('stopped'); process.exit(status); };
+socket.addEventListener('open', () => send('hello', {
+    requestId: 'hello', userName: 'Owned Play independent peer', userColor: '#4FC3F7', projectId, sessionId,
+    supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+    supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true, supportsProjectTransfer: false
+}));
+socket.addEventListener('error', () => fail('Independent peer transport failed'));
+socket.addEventListener('close', () => fail('Independent peer closed before Editor teardown'));
+socket.addEventListener('message', ({data}) => {
+    const m = JSON.parse(data);
+    if (m.type === 'hello_ack' && m.requestId === 'hello') {
+        if (!m.transformSyncEnabled || !m.hierarchySyncEnabled) return fail('Expected realtime capabilities');
+        greeted = true;
+    }
+    if (m.type === 'transform_snapshot' || m.type === 'transform_applied')
+        latest.version = Math.max(latest.version, m.serverRevision ?? 0);
+    if (m.type === 'transform_snapshot') snapshot = true;
+    if (greeted && snapshot && !fs.existsSync('peer-ready')) mark('ready');
+    if (m.type === 'lock_granted' && m.requestId === 'compete-lock') {
+        if (m.lockState?.ownerUserId !== userId || m.lockState.objectId !== objectId) return fail('Wrong lease');
+        send('transform_update', {
+            requestId: 'compete-move', operationId: 'compete-move', ...target, baseRevision: latest.version,
+            localPosition: {x: 20, y:30, z:40}, localRotation: {x:0,y:0,z:0,w:1}, localScale: {x:1,y:1,z:1}
+        });
+    }
+    if (m.type === 'transform_applied' && m.userId === userId && m.operationId === 'compete-move') {
+        if (m.sceneId !== sceneId || m.objectId !== objectId || m.serverRevision <= 0 ||
+            m.localPosition?.x !== 20 || m.localPosition.y !== 30 || m.localPosition.z !== 40) return fail('Wrong transform ACK');
+        mark('applied');
+    }
+    if (m.type === 'error' || (m.type === 'lock_denied' && m.requestId === 'compete-lock'))
+        fail(m.type + ' / ' + (m.errorCode ?? m.code ?? m.reason ?? ''));
+});
+setInterval(() => {
+    if (fs.existsSync('peer-stop')) quit(0);
+    if (!greeted || !snapshot || sentLock || !fs.existsSync('peer-go')) return;
+    sentLock = true;
+    send('lock_request', {requestId: 'compete-lock', ...target});
+}, 50);
+setTimeout(() => fail('Independent peer lease fixture timed out'), 70000);
+";
 
         private static int ConnectionEpoch =>
             (int)typeof(Connection).GetField("_connectionEpoch", HostMembers).GetValue(null);
@@ -752,6 +873,13 @@ namespace EunSung.TeamForge.Tests
             {
                 File.Delete(script);
                 File.Delete(script + ".meta");
+            }
+            if (File.Exists(Path.Combine(root, "play-peer.mjs")))
+            {
+                File.WriteAllText(Path.Combine(root, "peer-stop"), string.Empty);
+                var peerDeadline = EditorApplication.timeSinceStartup + 3;
+                while (!File.Exists(Path.Combine(root, "peer-stopped")) &&
+                    EditorApplication.timeSinceStartup < peerDeadline) yield return null;
             }
             DeleteRoot(root);
             foreach (var field in new[] { "root", "script", "start", "address", "listen", "initialDomain", "secondDomain", "verifiedIdentity",

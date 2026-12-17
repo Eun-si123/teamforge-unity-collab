@@ -59,6 +59,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            ReleaseOwnedPlaySnapshotProtection(sceneId, objectId);
             if (wasProtected) SnapshotConflictCount = Math.Max(0, SnapshotConflictCount - 1);
             TrackAfterConflictChoice(false);
             message = "The shared Transform replaced your unsaved local one.";
@@ -82,6 +83,7 @@ namespace EunSung.TeamForge
             }
 
             RecoverableTransformConflicts.BeginKeepingLocal(sceneId, objectId);
+            ReleaseOwnedPlaySnapshotProtection(sceneId, objectId);
             if (ProtectedConflictKeys.Remove(ObjectKey(sceneId, objectId)))
             {
                 SnapshotConflictCount = Math.Max(0, SnapshotConflictCount - 1);

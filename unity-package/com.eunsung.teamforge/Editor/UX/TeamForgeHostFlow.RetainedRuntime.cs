@@ -73,6 +73,19 @@ namespace EunSung.TeamForge
         internal static bool RetainedRuntimeStopRequired => _retainedRuntimeStopRequired;
         internal static bool HasRetainedRuntimeControl => _control != null && _control.IsAlive;
 
+        internal static bool TryBindOwnedPlayReturn(out string runtime, out string route)
+        {
+            runtime = route = null;
+            var identity = _controlIdentity;
+            if (State != TeamForgeHostFlowState.Ready || _workflowRunning || _retainedRuntimeStopRequired ||
+                identity == null || !_ownedHostRoute.Matches(TeamForgeConnectionService.Settings) ||
+                !((_control != null && _control.IsAlive) || (_bridge != null && !_bridge.HasExited)))
+                return false;
+            (runtime, route) = TeamForgeOwnedPlayReturn.Bind(identity.BridgePid, identity.BridgeStartedAtUnixMs,
+                identity.WorkspaceRootHash, _ownedHostRoute.ProjectId, _ownedHostRoute.SessionId, _ownedHostRoute.RealtimePath);
+            return runtime != null && route != null;
+        }
+
         // SessionState survives domain reloads but not quitting the Editor.
         // Never overwrite the last authenticated on-disk ownership record just
         // to update reconnect intent for an already attached control client.
@@ -335,7 +348,9 @@ namespace EunSung.TeamForge
                 }
                 else if (ReadControlledReloadIntent(record) && settings.AutoReconnect)
                 {
-                    TeamForgeConnectionService.ResumeAfterRetainedHostReattach();
+                    var binding = TeamForgeOwnedPlayReturn.Bind(record.bridgePid, record.bridgeStartedAtUnixMs,
+                        record.workspaceRootHash, record.projectId, record.sessionId, record.realtimePath);
+                    TeamForgeConnectionService.ResumeAfterRetainedHostReattach(binding.runtime, binding.route);
                 }
                 else
                 {

@@ -126,6 +126,8 @@ namespace EunSung.TeamForge
 
             EditorApplication.update += Update;
             EditorApplication.quitting += OnEditorQuitting;
+            EditorApplication.playModeStateChanged += state =>
+                TeamForgeOwnedPlayReturn.OnPlayStateChanged(state, ConnectionId, _connectionEpoch);
             AssemblyReloadEvents.beforeAssemblyReload += BeforeAssemblyReload;
 
             if (Settings.ResumeAfterAssemblyReload && ResolvedProfile.Connection.AutoReconnect)
@@ -314,6 +316,7 @@ namespace EunSung.TeamForge
 
         public static void Disconnect()
         {
+            TeamForgeOwnedPlayReturn.Clear();
             if (DurableSessionRecoveryAvailable) TeamForgeHierarchyIdentityRegistry.PreserveIdentitiesUntilReconnect();
             if (State == TeamForgeConnectionState.Connected && _transport != null)
             {
@@ -416,6 +419,7 @@ namespace EunSung.TeamForge
             var attempt = attempts[0];
             var transport = TransportFactory.Create(attempt);
             var epoch = ++_connectionEpoch;
+            TeamForgeOwnedPlayReturn.StartSocket(epoch);
             _transport = transport;
             CurrentEndpoint = attempt.Endpoint.ToString();
             ConnectionId = string.Empty;
@@ -753,6 +757,7 @@ namespace EunSung.TeamForge
             DurableSessionId = DurableSessionRecoveryAvailable ? acknowledgement.durableSessionId : string.Empty;
             TeamForgeColliderSyncService.ObserveDurableAuthority(AuthorityEpoch, DurableSessionId);
             ConnectionId = acknowledgement.connectionId;
+            TeamForgeOwnedPlayReturn.ObserveHello(epoch, ConnectionId);
             ServerVersion = acknowledgement.serverVersion ?? string.Empty;
             PresenceAvailable = acknowledgement.presenceEnabled;
             TransformSyncAvailable = acknowledgement.transformSyncEnabled;
@@ -1971,11 +1976,12 @@ namespace EunSung.TeamForge
 
         // Called only after a retained owned Host runtime proved its recorded
         // control identity and its local route was registered again.
-        internal static void ResumeAfterRetainedHostReattach()
+        internal static void ResumeAfterRetainedHostReattach(string runtime = null, string route = null)
         {
             if (_editorIsShuttingDown || _connectionDesired || !Settings.AutoReconnect ||
                 string.IsNullOrEmpty(_ownedHostControlAddress)) return;
             Settings.ResumeAfterAssemblyReload = false;
+            TeamForgeOwnedPlayReturn.VerifiedReattach(runtime, route);
             StartConnection(retainedHost: true);
         }
 
@@ -1983,6 +1989,7 @@ namespace EunSung.TeamForge
         // Editor connect to a stale address or a different listener.
         internal static void CancelResumeAfterRetainedHostReattach()
         {
+            TeamForgeOwnedPlayReturn.Clear();
             ClearPendingReloadResume();
             if (!Settings.ResumeAfterAssemblyReload) return;
             Settings.ResumeAfterAssemblyReload = false;
