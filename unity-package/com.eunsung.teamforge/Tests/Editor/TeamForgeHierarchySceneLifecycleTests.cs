@@ -1719,9 +1719,11 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(true)]
-        [TestCase(false)]
-        public void OwnNativeInsertKeepsShiftedChildInspectorEditForSeparateSend(bool checkbox)
+        [TestCase(true, null)]
+        [TestCase(false, null)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void OwnNativeInsertKeepsShiftedChildInspectorEditForSeparateSend(bool checkbox, bool? fittedCylinder)
         {
             using var scenario = new SceneLifecycleScenario(activeSceneOnly: true);
             using var project = new InspectorRenameReviewScope(false);
@@ -1733,13 +1735,38 @@ namespace EunSung.TeamForge.Tests
             prior.ActiveState = TeamForgeHierarchyState.ActiveStateOf(child);
             prior.CaptureObjectSettings(child);
             scenario.Registry.Upsert(prior);
-            project.PrepareNativeInsert(scene, sceneId);
-            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            var collider = cube.GetComponent<BoxCollider>();
-            cube.transform.SetParent(scenario.FirstRoot.transform, false);
-            cube.transform.SetSiblingIndex(0);
+            project.PrepareNativeInsert(scene, sceneId, fittedCylinder.HasValue);
+            var shape = fittedCylinder.HasValue ? PrimitiveType.Cylinder : PrimitiveType.Cube;
+            var primitive = GameObject.CreatePrimitive(shape);
+            var collider = primitive.GetComponent<Collider>();
+            var cylinder = collider as CapsuleCollider;
+            var factoryCenter = new Vector3(5.9604645e-8f, 0f, -8.940697e-8f);
+            const float tiny = 0.000004f;
+            void SetGeometry(bool changed)
+            {
+                if (cylinder == null)
+                    ((BoxCollider)collider).center = new Vector3(0f, changed ? tiny : 0f, 0f);
+                else
+                {
+                    var fitted = changed != fittedCylinder.Value;
+                    cylinder.center = fitted ? factoryCenter : Vector3.zero;
+                    cylinder.radius = fitted ? 0.5000001f : 0.5f;
+                }
+            }
+            void AssertEditRemains()
+            {
+                if (cylinder == null) Assert.That(((BoxCollider)collider).center.y, Is.EqualTo(tiny));
+                else
+                {
+                    Assert.That(cylinder.center.Equals(fittedCylinder.Value ? Vector3.zero : factoryCenter), Is.True);
+                    Assert.That(cylinder.radius, Is.EqualTo(fittedCylinder.Value ? 0.5f : 0.5000001f));
+                }
+            }
+            SetGeometry(false);
+            primitive.transform.SetParent(scenario.FirstRoot.transform, false);
+            primitive.transform.SetSiblingIndex(0);
             var undo = -1;
-            var id = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(cube);
+            var id = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(primitive);
             var locks = TeamForgeTransformSyncService.Locks;
             try
             {
@@ -1750,13 +1777,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(sent.kind, Is.EqualTo("create_object"));
                 Assert.That(sent.objectId, Is.EqualTo(id));
                 Assert.That(sent.parentObjectId, Is.EqualTo(scenario.FirstRootId));
-                Assert.That(sent.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                Assert.That(sent.primitiveTemplate, Is.EqualTo(fittedCylinder.HasValue
+                    ? TeamForgePrimitiveTemplateRuntime.Cylinder : TeamForgePrimitiveTemplateRuntime.Cube));
                 var created = new TeamForgeHierarchyState
                 {
                     SceneId = sceneId, ObjectId = id, PrimitiveTemplate = sent.primitiveTemplate,
                     ParentObjectId = sent.parentObjectId, Name = sent.name, SiblingIndex = sent.siblingIndex,
                     ActiveState = sent.activeState, Tag = sent.tag, Layer = sent.layer, StaticFlags = sent.staticFlags,
-                    Transform = TeamForgeTransformState.Capture(cube.transform),
+                    Transform = TeamForgeTransformState.Capture(primitive.transform),
                     CreatedRevision = sent.baseRevision + 1, HierarchyRevision = sent.baseRevision + 1,
                 };
                 var shifted = prior.Clone();
@@ -1802,14 +1830,13 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Accept(), Is.False);
                 Assert.That(locks.Remove(sceneId, prior.ObjectId), Is.True);
 
-                // A tiny edit to the new Cube itself must veto the pending receipt,
-                // even though the other child's separate Inspector edit is safe.
-                const float tiny = 0.000004f;
+                // A tiny Cube edit or a swap to the other valid Cylinder fit vetoes
+                // the pending receipt despite the independent sibling change.
                 Assert.That(Accept(), Is.True);
-                collider.center = new Vector3(0f, tiny, 0f);
+                SetGeometry(true);
                 Assert.That(Accept(), Is.False);
-                Assert.That(collider.center.y, Is.EqualTo(tiny));
-                collider.center = Vector3.zero;
+                AssertEditRemains();
+                SetGeometry(false);
 
                 var receive = service.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
                 receive.Invoke(null, new object[] { ack });
@@ -1830,16 +1857,17 @@ namespace EunSung.TeamForge.Tests
                 }
                 var row = new TeamForgeColliderComponentCatalogRow
                 {
-                    sceneId = sceneId, objectId = id, typeName = TeamForgeColliderContract.Box,
+                    sceneId = sceneId, objectId = id,
+                    typeName = TeamForgePrimitiveTemplateRuntime.ColliderTypeName(sent.primitiveTemplate),
                     componentId = "tf:c:" + Guid.NewGuid().ToString("N"), serverRevision = ack.serverRevision,
                 };
                 // The Collider can also change between the create reply and the first catalog.
-                collider.center = new Vector3(0f, tiny, 0f);
-                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, cube, out var refused), Is.False);
+                SetGeometry(true);
+                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, primitive, out var refused), Is.False);
                 Assert.That(refused, Is.Null);
-                Assert.That(collider.center.y, Is.EqualTo(tiny));
-                collider.center = Vector3.zero;
-                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, cube, out var adopted), Is.True);
+                AssertEditRemains();
+                SetGeometry(false);
+                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, primitive, out var adopted), Is.True);
                 Assert.That(adopted, Is.SameAs(collider));
                 TeamForgeHierarchySyncService.CompleteNativePrimitiveOrigin(row, adopted);
                 scenario.Update();
@@ -1890,7 +1918,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(child.tag, Is.EqualTo(prior.Tag));
                 Assert.That(child.layer, Is.EqualTo(prior.Layer));
                 Assert.That(TeamForgeHierarchyState.StaticFlagsOf(child), Is.EqualTo(prior.StaticFlags));
-                Assert.That(cube.transform.GetSiblingIndex(), Is.Zero);
+                Assert.That(primitive.transform.GetSiblingIndex(), Is.Zero);
             }
             finally
             {
@@ -2481,7 +2509,7 @@ namespace EunSung.TeamForge.Tests
             }
 
             // Scope the same live project pin and negotiated Editor state to this test only.
-            internal void PrepareNativeInsert(Scene scene, string sceneId)
+            internal void PrepareNativeInsert(Scene scene, string sceneId, bool extendedCollider)
             {
                 Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene), "Native sharing requires the active saved Scene.");
                 Assert.That(scene.isDirty, Is.False, "The fixture Scene was saved before joining Collider sync.");
@@ -2493,6 +2521,7 @@ namespace EunSung.TeamForge.Tests
                 foreach (var flag in new[] { "PrimitiveTemplateSyncAvailable", "HierarchyActiveStateAvailable",
                     "HierarchyObjectSettingsAvailable", "ComponentStructureSyncAvailable", "ComponentPropertySyncAvailable" })
                     Change(connection, "<" + flag + ">k__BackingField", true);
+                Change(connection, "<ExtendedColliderAvailable>k__BackingField", extendedCollider);
                 Change(connection, "<RequiredComponentSceneId>k__BackingField", sceneId);
                 Change(connection, "<RequiredComponentStructureSceneId>k__BackingField", sceneId);
                 Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);

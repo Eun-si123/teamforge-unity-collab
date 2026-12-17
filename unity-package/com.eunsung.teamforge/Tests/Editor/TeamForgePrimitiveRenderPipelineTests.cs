@@ -61,6 +61,8 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(TeamForgePrimitiveTemplateRuntime.DisplayName(template), Is.EqualTo(shape.ToString()));
                         Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
                             native, template, native.GetComponent<Collider>()), Is.True, shape.ToString());
+                        if (shape == PrimitiveType.Cylinder)
+                            VerifyCylinderFitIsNotATolerance(native, template);
                         Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out remote, out var error),
                             Is.True, error);
                         Assert.That(remote.scene, Is.EqualTo(scene), "Keep reconstruction inside the disposable Project’s active Scene.");
@@ -82,6 +84,37 @@ namespace EunSung.TeamForge.Tests
             {
                 Selection.objects = previousSelection;
             }
+        }
+
+        private static void VerifyCylinderFitIsNotATolerance(GameObject native, string template)
+        {
+            var fit = native.GetComponent<CapsuleCollider>();
+            var factoryCenter = new Vector3(5.9604645e-8f, 0f, -8.940697e-8f);
+            const float factoryRadius = 0.5000001f;
+            var originalCenter = fit.center;
+            var originalRadius = fit.radius;
+            void Check(Vector3 center, float radius, bool expected)
+            {
+                fit.center = center;
+                fit.radius = radius;
+                Assert.That(fit.center.Equals(center) && fit.radius == radius, Is.True,
+                    "The intended geometry must actually reach the native Collider.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out _), Is.EqualTo(expected));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(native, template, fit),
+                    Is.EqualTo(expected));
+                Assert.That(fit.center.Equals(center) && fit.radius == radius, Is.True,
+                    "Detection must not mutate the native fit.");
+            }
+            // These controls are still valid if one supported Editor has an
+            // ideal menu fit. The original real menu result was tested above.
+            Check(factoryCenter, factoryRadius, true);
+            Check(new Vector3(0f, factoryCenter.y, factoryCenter.z), factoryRadius, false);
+            Check(new Vector3(factoryCenter.x, factoryCenter.y, 0f), factoryRadius, false);
+            Check(new Vector3(factoryCenter.x, 0.000004f, factoryCenter.z), factoryRadius, false);
+            Check(Vector3.zero, factoryRadius, false);
+            Check(factoryCenter, 0.5f, false);
+            Check(Vector3.zero, 0.5f, true);
+            Check(originalCenter, originalRadius, true);
         }
     }
 

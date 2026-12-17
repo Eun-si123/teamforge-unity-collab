@@ -1052,13 +1052,21 @@ try {
   assert(snapshot.tombstones.length >= 4, "Removed Component identities must remain tombstoned.");
   assert(!snapshot.tombstones.some(row => row.componentId === snapshot.components[0].componentId));
   if (primitiveEnabled) {
-    // The two native shapes share a Collider type, not a logical owner.
+    // The axis-edit Cylinder and Capsule plus the fitted Editor Cylinder
+    // share a Collider type, not a logical owner or Component identity.
     // Verify the retained typed rows over this fresh connection, not just the
     // Editor's local disappearance or the peer's earlier operation stream.
     const typed = snapshot.tombstones.filter(row => row.typeName === "UnityEngine.CapsuleCollider");
-    assert.equal(typed.length, 2);
-    assert.equal(new Set(typed.map(row => row.objectId)).size, 2);
+    assert.equal(typed.length, 3);
+    assert.equal(new Set(typed.map(row => row.objectId)).size, 3);
+    assert.equal(new Set(typed.map(row => row.componentId)).size, 3);
+    assert.equal(result.nativeCapsuleRows.length, 3);
     for (const row of typed) {
+      assert(result.nativeCapsuleRows.some(created => created.sceneId === request.sceneId &&
+        created.sceneId === row.sceneId && created.typeName === row.typeName &&
+        created.objectId === row.objectId && created.componentId === row.componentId &&
+        Number.isSafeInteger(created.serverRevision) && created.serverRevision > 0 &&
+        created.serverRevision < row.serverRevision), "A late join must retain each exact native Collider deletion.");
       assert(latestHierarchy.tombstones.some(owner => owner.objectId === row.objectId &&
         owner.deletedRevision === row.serverRevision));
       assert(!latestHierarchy.objects.some(owner => owner.objectId === row.objectId));

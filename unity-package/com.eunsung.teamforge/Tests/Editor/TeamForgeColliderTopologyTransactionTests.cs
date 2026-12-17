@@ -150,6 +150,9 @@ namespace EunSung.TeamForge.Tests
         [TestCase(PrimitiveType.Capsule, "m_Center")]
         [TestCase(PrimitiveType.Capsule, "m_Radius")]
         [TestCase(PrimitiveType.Capsule, "m_Height")]
+        [TestCase(PrimitiveType.Cylinder, "m_Center")]
+        [TestCase(PrimitiveType.Cylinder, "m_Radius")]
+        [TestCase(PrimitiveType.Cylinder, "m_Height")]
         public void NativeTemplatePreservesTinyColliderEditsBeforeSubmissionAndAdoption(PrimitiveType shape, string path)
         {
             var primitive = GameObject.CreatePrimitive(shape);
