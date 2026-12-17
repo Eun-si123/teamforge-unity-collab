@@ -733,6 +733,7 @@ export class ProjectPeerEngine {
     requireSourceDescriptor = false,
     expectedOwnerKeyId = "",
     chunkSize = undefined,
+    retainSourceCheck = false,
   }) {
     const source = await this.resolveSourceProject({
       projectRoot,
@@ -751,13 +752,14 @@ export class ProjectPeerEngine {
     const metadataRoot = this.metadataRoot(project.projectUuid);
     const store = new ChunkStore(path.join(metadataRoot, "chunks"));
     const unityVersion = source.unityVersion;
-    const { manifest, manifestHash, embeddedPackages } = await buildManifest({
+    const { manifest, manifestHash, embeddedPackages, assertSourceUnchanged } = await buildManifest({
       projectRoot,
       projectUuid: project.projectUuid,
       baselineRevision,
       ...(chunkSize === undefined ? {} : { chunkSize }),
       store,
       checkPublicationBudget: true,
+      retainSourceCheck,
     });
     const descriptor = createDescriptor({
       projectId: project.projectId,
@@ -795,6 +797,7 @@ export class ProjectPeerEngine {
       store,
       sourceProjectRoot: source.projectRoot,
       sourceDescriptorState: source.sourceDescriptorState,
+      ...(retainSourceCheck ? { assertSourceUnchanged } : {}),
     };
   }
 
