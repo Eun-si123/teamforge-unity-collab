@@ -172,6 +172,39 @@ test("every edit's remembered Hierarchy length equals a fresh measurement (#1143
   }
 });
 
+test("edits reuse deletion history but never evict from a published Hierarchy (#622)", () => {
+  const state = seededState([saved("live"), saved("other", "", 1), saved("gone", "", 2), saved("child", "gone")]);
+  const settings = config({ maxHierarchyTombstones: 2 });
+  const prepare = (message, limits = settings) => prepareHierarchyOperation(state, message, editor, limits, false);
+  commit(state, prepare(operation(state, "delete_object", "gone")));
+  const history = state.hierarchyTombstones;
+  const before = structuredClone(history);
+  const rename = operation(state, "rename_object", "live", { name: "수정 중" });
+  const edit = prepare(rename);
+  assert.equal(edit.nextTombstones, history);
+  commit(state, edit);
+  assert.equal(hierarchySnapshotAdmissionByteLength(state), measuredFresh(state));
+
+  const deletion = operation(state, "delete_object", "other");
+  const reduced = operation(state, "set_active_state", "live", { activeState: "inactive" });
+  for (const [message, limits, kept] of [
+    [deletion, settings, ["gone", "other"]],
+    [reduced, config({ maxHierarchyTombstones: 1 }), ["gone"]],
+  ]) {
+    const proposed = prepare(message, limits);
+    assert.notEqual(proposed.nextTombstones, history);
+    assert.deepEqual([...proposed.nextTombstones.keys()], kept.map(key));
+    const projected = { ...state };
+    commit(projected, proposed);
+    const exact = measuredFresh(projected);
+    assert.equal(hierarchySnapshotAdmissionByteLength(projected), exact);
+    assert.equal(prepare(message, { ...limits, maxHierarchySnapshotBytes: exact - 1 }).conflict, "hierarchy_snapshot_size_limit");
+    assert.equal(prepare(message, { ...limits, maxHierarchySnapshotBytes: exact }).conflict, undefined);
+    assert.equal(state.hierarchyTombstones, history);
+    assert.deepEqual([...history], [...before]);
+  }
+});
+
 test("an edit exactly at the Hierarchy budget is accepted and one byte over is refused with the size it needs (#1143)", () => {
   const state = seededState([saved("root"), saved("child", "root")]);
   const rename = operation(state, "rename_object", "child", { name: "a considerably longer replacement name 이름" });

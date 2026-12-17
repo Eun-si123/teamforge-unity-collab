@@ -443,7 +443,10 @@ namespace EunSung.TeamForge
             if (livePeer && message.serverRevision == _revision && message.snapshotHash == _snapshotHash) return true;
             var ordinary = livePeer && message.baseRevision == _revision && message.structureRevision > _structureRevision &&
                 Recovery.Count == 0 && StructureRecovery.Count == 0 && !string.IsNullOrEmpty(message.objectId);
+            if (_sibling != null && (!requested || !_sibling.MatchingSnapshot(message))) _sibling = null;
             CaptureUnconfirmedChanges(); PreservePendingLocal();
+            var sibling = _sibling;
+            var held = sibling?.Captured();
             // Unsent values stay in recovery until the entire transaction
             // commits. Only the same live, independently leased Component
             // can continue through the ordinary observer after that.
@@ -496,6 +499,8 @@ namespace EunSung.TeamForge
                         // A replaced or revived catalog entry must have a
                         // newer property revision (ValidCatalog). Do not
                         // merge changes to the same authoritative field.
+                        if (held != null && previous == sibling.Sent.Before && incoming.Revision == previous.Revision &&
+                            incoming.SameValue(previous) && sibling.Unchanged(held, local)) continue;
                         if (incoming.Revision == previous.Revision && incoming.SameValue(previous) && SameLiveEdit(local))
                         {
                             retained ??= new List<TeamForgeColliderProperty>();
@@ -551,6 +556,17 @@ namespace EunSung.TeamForge
                 foreach (var item in retained)
                     if (TeamForgeColliderProperty.TryRead(item, out var actual, out _) && SameLiveEdit(actual))
                         Recovery.Remove(item.Key);
+            if (held != null && savedCheckpoint && persisted && !Pending && CurrentContext() &&
+                Authoritative.TryGetValue(held.Key, out var fresh) && fresh.Revision == sibling.Sent.Before.Revision &&
+                fresh.SameValue(sibling.Sent.Before) && TeamForgeColliderProperty.TryRead(fresh, out var actualNow, out _) &&
+                sibling.Unchanged(held, actualNow))
+            {
+                // Do not remove Recovery. Its presence also prevents a second
+                // continuation. Only the actual new ACK can create history.
+                _sibling = null;
+                if (Send(fresh, actualNow, string.Empty, 0)) return true;
+            }
+            _sibling = null;
             SetStatus("Shared Collider structure ready · " + Catalog.Count + " Components. Local recovery remains explicit.");
             return true;
         }

@@ -33,11 +33,29 @@ namespace EunSung.TeamForge
             internal static readonly ConditionalWeakTable<TeamForgeColliderProperty, UnlockedEdit> Drafts =
                 new ConditionalWeakTable<TeamForgeColliderProperty, UnlockedEdit>();
             internal TeamForgeColliderProperty Before;
+            internal EntityId? Target;
+            private readonly Scene scene = SceneManager.GetActiveScene();
+            private readonly int admission = _admissionEpoch;
+            internal TeamForgeLockRecord RetypeLease()
+            {
+                if (!Target.HasValue || admission != _admissionEpoch || scene != SceneManager.GetActiveScene() ||
+                    !Authoritative.TryGetValue(Before.Key, out var current) || !Current(current) ||
+                    !TeamForgeColliderComponentBindings.TryResolve(Before.SceneId, Before.ObjectId,
+                        Before.ComponentId, Before.TypeName, out var target, out _) ||
+                    target.GetEntityId() != Target.Value ||
+                    target.gameObject.scene != scene || Selection.activeGameObject != target.gameObject) return null;
+                return TeamForgeTransformSyncService.LiveColliderLease(Before.SceneId, Before.ObjectId, target.gameObject);
+            }
             private readonly string connection = _joinedConnection, epoch = _epoch;
             private readonly long topology = _structureRevision;
             internal bool Current(TeamForgeColliderProperty before) => Before == before &&
                 connection == _joinedConnection && epoch == _epoch && topology == _structureRevision;
         }
+
+        // One fresh, selected Inspector correction can repeat a value rolled
+        // back before the lock arrived. Neither the grant nor a matching poll
+        // is a gesture. Keep the draft until authority acknowledges the retry.
+        private static (TeamForgeColliderProperty Draft, TeamForgeLockRecord Lease) _retyped;
 
         // Local observation only, never permission to send or apply. A
         // transport change alone doesn't make reopened disk values a new
@@ -190,7 +208,7 @@ namespace EunSung.TeamForge
             AssemblyReloadEvents.beforeAssemblyReload += PreserveBeforeDisconnect;
             EditorApplication.quitting += PreserveBeforeDisconnect;
             Undo.undoRedoEvent += OnUndoRedo;
-            Undo.postprocessModifications += modifications => { _nextObservation = 0; return modifications; };
+            Undo.postprocessModifications += ObserveInspectorRetry;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorSceneManager.sceneOpened += OnColliderSceneOpened;
             EditorSceneManager.sceneClosing += OnColliderSceneClosing;
@@ -281,6 +299,7 @@ namespace EunSung.TeamForge
 
         private static void CancelAutomaticRefresh()
         {
+            _sibling = null; _inspectorGesture = default;
             // Losing the receipt before an exact reply must keep the
             // persisted pause even on a new epoch of the same Session.
             if (_privatePlay.Pin != null) { _manualRetryRequired = true; _rejoinRequested = false; }
@@ -626,6 +645,8 @@ namespace EunSung.TeamForge
         }
         private static void CaptureUnconfirmedChanges()
         {
+            _inspectorGesture = default;
+            _retyped = default;
             _continued = default;
             // Exiting Edit Mode still owns real editor objects. Once Play is
             // active, an Undo, disconnect or reload must not save runtime values.
@@ -734,13 +755,66 @@ namespace EunSung.TeamForge
             }
             if (now < _nextObservation) return;
             _nextObservation = now + 0.25;
-            if (TryFindColliderEdit(out var before, out var desired)) Send(before, desired, string.Empty, 0);
+            var gesture = _inspectorGesture;
+            _inspectorGesture = default;
+            if (TryFindColliderEdit(out var before, out var desired)) Send(before, desired, string.Empty, 0, gesture: gesture);
+        }
+
+        private static UndoPropertyModification[] ObserveInspectorRetry(UndoPropertyModification[] modifications)
+        {
+            _nextObservation = 0;
+            // Also invalidate while waiting for a requested snapshot, when
+            // !Ready would otherwise hide an edit that returned to its value.
+            _sibling = null;
+            _inspectorGesture = _ready && !Pending && Recovery.Count == 0 && _structureVersion == 1 &&
+                !Undo.isProcessing && !TeamForgeRemoteApplyScope.IsActive && modifications?.Length == 1 &&
+                modifications[0].currentValue?.target is Collider target && target != null
+                ? new SiblingEdit(target, modifications[0]) : null;
+            _retyped = default;
+            if (!_ready || Pending || Recovery.Count == 0 || Undo.isProcessing || TeamForgeRemoteApplyScope.IsActive ||
+                modifications == null || modifications.Length != 1) return modifications;
+            var previous = modifications[0].previousValue;
+            var current = modifications[0].currentValue;
+            if (!(current?.target is Collider collider) || collider == null || previous?.target != collider ||
+                current.propertyPath != previous.propertyPath || !CurrentContext()) return modifications;
+            var id = collider.GetEntityId();
+            foreach (var draft in Recovery.Values)
+            {
+                if (!UnlockedEdit.Drafts.TryGetValue(draft, out var origin) || origin.Target != id ||
+                    !MatchesRetype(origin.Before, draft, previous, current)) continue;
+                var lease = origin.RetypeLease();
+                if (lease == null) continue;
+                _retyped = (draft, lease);
+                break;
+            }
+            return modifications;
+        }
+
+        // Do not promote a vector assembled from other unsent axis changes.
+        private static bool MatchesRetype(TeamForgeColliderProperty before, TeamForgeColliderProperty draft,
+            PropertyModification previous, PropertyModification current)
+        {
+            if (before.SameValue(draft)) return false;
+            if (draft.Kind == "boolean")
+                return current.propertyPath == draft.Path && previous.value == (before.Boolean ? "1" : "0") &&
+                    current.value == (draft.Boolean ? "1" : "0");
+            if (!float.TryParse(previous.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var from) ||
+                !float.TryParse(current.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var to)) return false;
+            if (draft.Kind != "vector3")
+                return current.propertyPath == draft.Path && before.Number == from && draft.Number == to;
+            var a = before.Vector;
+            var b = draft.Vector;
+            return current.propertyPath == draft.Path + ".x" && a.x == from && b.x == to && a.y == b.y && a.z == b.z ||
+                current.propertyPath == draft.Path + ".y" && a.y == from && b.y == to && a.x == b.x && a.z == b.z ||
+                current.propertyPath == draft.Path + ".z" && a.z == from && b.z == to && a.x == b.x && a.y == b.y;
         }
 
         private static bool TryFindColliderEdit(out TeamForgeColliderProperty before, out TeamForgeColliderProperty desired)
         {
             const string outside = "A Collider value is outside the shared bounds. Correct it in the Inspector to resume sharing that field.";
             before = desired = null;
+            var retry = _retyped;
+            _retyped = default;
             var next = _continued;
             _continued = default;
             if (next.Sent != null && Authoritative.TryGetValue(next.Shared.Key, out var shared) && shared == next.Shared &&
@@ -775,7 +849,10 @@ namespace EunSung.TeamForge
                     else { _ready = false; SetStatus("Collider identity changed: " + error + " Use shared Component controls or repair the local target before rejoining."); }
                     return false;
                 }
-                if (actual.SameValue(pair.Value) || Recovery.ContainsKey(pair.Key)) continue;
+                if (actual.SameValue(pair.Value)) continue;
+                if (Recovery.TryGetValue(pair.Key, out var heldDraft) &&
+                    (retry.Draft != heldDraft || !actual.SameValue(heldDraft) || retry.Lease == null ||
+                     !UnlockedEdit.Drafts.TryGetValue(heldDraft, out var origin) || origin.RetypeLease() != retry.Lease)) continue;
                 before = pair.Value; desired = actual;
                 return true;
             }
@@ -891,6 +968,8 @@ namespace EunSung.TeamForge
 
         private static void OnUndoRedo(in UndoRedoInfo info)
         {
+            _sibling = null; _inspectorGesture = default;
+            _retyped = default;
             _continued = default;
             if (_pending != null) _pending.InspectorLease = null;
             if (EditorApplication.isPlaying) return;
@@ -971,10 +1050,17 @@ namespace EunSung.TeamForge
             Keep(desired);
             if (TeamForgeColliderProperty.TryApply(desired, before, out _) && ordinary &&
                 Recovery.TryGetValue(desired.Key, out var held) && held == desired)
-                UnlockedEdit.Drafts.Add(desired, new UnlockedEdit { Before = before });
+            {
+                var origin = new UnlockedEdit { Before = before };
+                if (!TeamForgeAuthorityView.Current.Locks.TryGet(before.SceneId, before.ObjectId, out _) &&
+                    TeamForgeColliderComponentBindings.TryResolve(before.SceneId, before.ObjectId, before.ComponentId,
+                        before.TypeName, out var target, out _)) origin.Target = target.GetEntityId();
+                UnlockedEdit.Drafts.Add(desired, origin);
+            }
         }
         private static bool Send(TeamForgeColliderProperty before, TeamForgeColliderProperty desired,
-            string compensates, int historyDirection, bool reviewedResubmission = false)
+            string compensates, int historyDirection, bool reviewedResubmission = false,
+            SiblingEdit gesture = null)
         {
             if (!_ready || Pending || !CurrentContext()) return false;
             if (!OwnsLock(before))
@@ -1013,6 +1099,7 @@ namespace EunSung.TeamForge
                 HistoryDirection = historyDirection, SentAt = EditorApplication.timeSinceStartup, SendAttempts = 1, Json = json,
             };
             _continued = default;
+            _sibling = null; _inspectorGesture = default;
             if (historyDirection == 0 && !reviewedResubmission &&
                 !Recovery.ContainsKey(before.Key) &&
                 TeamForgeColliderComponentBindings.TryResolve(before.SceneId, before.ObjectId, before.ComponentId,
@@ -1020,10 +1107,14 @@ namespace EunSung.TeamForge
             {
                 _pending.InspectorLease = TeamForgeTransformSyncService.LiveColliderLease(before.SceneId, before.ObjectId, target.gameObject);
                 _pending.InspectorTarget = target.GetEntityId();
+                if (gesture != null && Recovery.Count == 0 && liveAtSend.SameValue(desired) &&
+                    string.IsNullOrEmpty(compensates) && gesture.Attach(_pending, metadata.baseRevision))
+                    _sibling = gesture;
             }
             if (!TeamForgeConnectionService.SendComponentJson(json, "Collider property edit"))
-            { Keep(desired); _pending = null; Save(); return false; }
-            Save(); SetStatus("Sending Collider edit — server acceptance pending."); return true;
+            { Keep(desired); _pending = null; _sibling = null; Save(); return false; }
+            if (!SaveColliderCheckpoint(out var saved) || !saved) _sibling = null;
+            SetStatus("Sending Collider edit — server acceptance pending."); return true;
         }
 
         internal static bool UndoOwnEdit()
@@ -1119,6 +1210,7 @@ namespace EunSung.TeamForge
 
         internal static void DiscardRecovery()
         {
+            _sibling = null; _inspectorGesture = default;
             _continued = default;
             _reopenedInbox = null;
             Recovery.Clear(); StructureRecovery.Clear(); Save(); SetStatus("Recovery inbox cleared explicitly. Shared server state retained.");
@@ -1239,12 +1331,14 @@ namespace EunSung.TeamForge
                 PauseRequests("Collider Scene join/snapshot rejected: " + message.error + ".");
                 return; // Retrying recovery after a recovery refusal forms a request loop.
             }
+            if (_sibling != null && (!_sibling.Refused(message) || !string.IsNullOrEmpty(_snapshotRequest))) _sibling = null;
             PreservePendingLocal(); _pending = null; _ready = false;
             if (message.epoch != _epoch || !CanRecoverPropertyRejection(message.error))
             { PauseRequests("Collider edit rejected: " + message.error + "."); return; }
-            Save();
+            if (!SaveColliderCheckpoint(out var written) || !written) _sibling = null;
             SetStatus("Collider edit rejected: " + message.error + ". Requesting one current server snapshot; local intent is preserved.");
             RequestSnapshot();
+            if (_sibling != null) _sibling.Request = _snapshotRequest;
         }
         private static bool CanRecoverPropertyRejection(string error)
         {
@@ -1333,6 +1427,8 @@ namespace EunSung.TeamForge
         }
         private static void ApplyOperation(TeamForgeComponentMessage message, string json)
         {
+            _inspectorGesture = default;
+            if (_sibling?.PeerHash != null || message.replayed) _sibling = null;
             if (!_ready || message.structureVersion != _structureVersion ||
                 (_structureVersion == 1 && message.structureRevision != _structureRevision) ||
                 message.serverRevision < 1 || message.baseRevision >= message.serverRevision ||
@@ -1432,7 +1528,14 @@ namespace EunSung.TeamForge
             EditorApplyStatus = applied ? "Collider property applied in this Editor at revision " + _revision + "." :
                 "Server committed revision " + _revision + "; this Editor could not apply it.";
             Report(applied ? "applied" : "conflict");
-            if (SaveColliderCheckpoint(out var persisted) && persisted && continued && applied && !Pending && CurrentContext())
+            var checkpoint = SaveColliderCheckpoint(out var persisted) && persisted;
+            if (_sibling != null)
+            {
+                if (checkpoint && applied && !localConflict && ownPending == null && _sibling.Independent(message, row))
+                    _sibling.PeerHash = message.snapshotHash;
+                else _sibling = null;
+            }
+            if (checkpoint && continued && applied && !Pending && CurrentContext())
                 _continued = (ownPending, row, local);
             SetStatus("Server accepted Collider operation at revision " + _revision +
                 (!applied ? ". Editor apply failed; local work remains preserved for review." :
@@ -1442,6 +1545,7 @@ namespace EunSung.TeamForge
         }
         private static void RequestSnapshot()
         {
+            if (_sibling != null && (_pending != null || _sibling.Request != null)) _sibling = null;
             if (_manualRetryRequired || !string.IsNullOrEmpty(_snapshotRequest)) return;
             if (string.IsNullOrEmpty(_epoch) || !CurrentContext())
             { PauseRequests("Collider recovery cannot use the current Scene/Session context."); return; }

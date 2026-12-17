@@ -2837,6 +2837,8 @@ namespace EunSung.TeamForge
         // A teammate may rename or change flags between a native move
         // and our first lock. Keep that exact saved object's personal edit
         // separate; do not accept or send its pose through Hierarchy.
+        // The same isolation applies to negotiated UI layout edits. The
+        // Hierarchy row carries localPosition, not the authored UI layout.
         private static bool CanIsolatePersonalMove(TeamForgeHierarchyState before,
             TeamForgeHierarchyState shared, GameObject target, TeamForgeTransformState local) =>
             before != null && _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
@@ -2846,7 +2848,7 @@ namespace EunSung.TeamForge
             !ParentLockedByOther(shared.SceneId, shared.ParentObjectId) && !IsUnsafePrefabContext(target) &&
             LocalObjectByKey.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var known) && known == target &&
             TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == shared.ObjectId &&
-            !local.HasRectLayout && local.IsValidPose() &&
+            (!local.HasRectLayout || TeamForgeConnectionService.RectTransformLayoutAvailable) && local.IsValidPose() &&
             before.Transform.LocalPosition.Equals(shared.Transform.LocalPosition) &&
             before.Transform.LocalRotation.Equals(shared.Transform.LocalRotation) &&
             before.Transform.LocalScale.Equals(shared.Transform.LocalScale);
@@ -2972,7 +2974,12 @@ namespace EunSung.TeamForge
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
             // For an Inspector receipt, IsolatedObjectEditBaseline already proved
             // that any pending request edits another object. Leave its send slot alone.
-            var independentMove = canProjectSettings && !sameInspectorPose && (nameChanged || _pendingOperation != null) &&
+            // Hierarchy rows carry localPosition but not the authored UI layout.
+            // A different Game view or a local Rect edit must not erase a separate
+            // Inspector choice. This receipt applies neither a pose nor a rename.
+            var uiSettings = !nameChanged && liveObjectEdit == "set_object_settings" &&
+                capturedTransform?.HasRectLayout == true && TeamForgeConnectionService.RectTransformLayoutAvailable;
+            var independentMove = canProjectSettings && !sameInspectorPose && (nameChanged || _pendingOperation != null || uiSettings) &&
                 capturedTransform != null && CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform);
             var settingsToApply = state;
             if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&

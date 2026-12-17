@@ -544,7 +544,8 @@ namespace EunSung.TeamForge.Tests
             }
             finally { poll.SetValue(null, resume); }
 
-            yield return Wait(() => File.Exists(peerPath) && CatalogReady(3) && properties.Count > count,
+            var armed = Path.Combine(root, "sibling-armed.json");
+            yield return Wait(() => File.Exists(armed) && CatalogReady(3) && properties.Count > count,
                 30, "Ordinary Cube center ACK, peer receipt and removal of its temporary Box");
             Assert.That(properties.Count, Is.EqualTo(count + 1));
             Assert.That(FindRow(addition.componentId), Is.Null);
@@ -553,9 +554,94 @@ namespace EunSung.TeamForge.Tests
             Assert.That(ack.requestId, Is.Not.Null.And.Not.Empty);
             Assert.That(ack.replayed, Is.False);
             Assert.That(ack.baseRevision, Is.EqualTo(addition.serverRevision));
-            Assert.That(ack.operationId, Is.EqualTo(JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath)).centerOperationId));
+            Assert.That(ack.operationId, Is.EqualTo(JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(armed)).centerOperationId));
+
+            var history = (IList)typeof(TeamForgeColliderSyncService).GetField("Undoable",
+                BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            var receipts = history.Cast<object>().ToArray();
+            EditCubeTrigger(box, true);
+            yield return Wait(() => CatalogReady(3) && properties.Count > count + 1 &&
+                FindRecovery(cube.componentId, "m_IsTrigger") != null && !box.isTrigger,
+                15, "After a non-Undo round trip the stale Cube edit returns to recovery, not a second send");
+            for (var i = 0; i < 3; i++)
+            {
+                var last = (double)poll.GetValue(null);
+                yield return Wait(() => (double)poll.GetValue(null) > last, 5, "Ordinary Collider poll after refusal");
+                Assert.That(CatalogReady(3) && OwnsSelectedLock(), Is.True);
+                Assert.That(properties.Count, Is.EqualTo(count + 2));
+                Assert.That(history.Cast<object>(), Is.EqualTo(receipts), "No own ACK means no new shared Undo.");
+                Assert.That(box.isTrigger, Is.False);
+                Assert.That(FindRecovery(cube.componentId, "m_IsTrigger")?.Boolean, Is.True);
+            }
+            WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
+            { phase = "sibling-held", componentId = cube.componentId }));
+            yield return Wait(() => File.Exists(Path.Combine(root, "sibling-positive.json")), 15,
+                "Node confirms no second send and re-arms the same two owners");
+            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+            Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
+            Assert.That(FindRecovery(cube.componentId, "m_IsTrigger")?.Boolean, Is.True);
+            TeamForgeColliderSyncService.DiscardRecovery(); // only our synthetic Cube draft
+            EditCubeTrigger(box, false);
+            yield return Wait(() => File.Exists(peerPath) && CatalogReady(3) && properties.Count >= count + 4,
+                30, "One Sphere peer change and one fresh leased Cube Inspector commit after stale refusal");
+            Assert.That(properties.Count, Is.EqualTo(count + 4));
+            var fresh = JsonUtility.FromJson<TeamForgeComponentMessage>(properties[count + 3]);
+            Assert.That(fresh.requestId, Is.Not.Null.And.Not.Empty);
+            Assert.That(fresh.replayed, Is.False);
+            Assert.That(fresh.operationId, Is.EqualTo(JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath)).triggerOperationId));
+            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+            Assert.That(box.isTrigger, Is.True);
+            Assert.That(history.Count, Is.EqualTo(receipts.Length + 1));
+
             Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
             Selection.activeObject = null;
+        }
+
+        private static void EditCubeTrigger(BoxCollider box, bool changedBack)
+        {
+            var callbacks = 0;
+            var initialDirty = EditorUtility.GetDirtyCount(box);
+            var observedDirty = -1;
+            UndoPropertyModification[] Observe(UndoPropertyModification[] edits)
+            {
+                callbacks++;
+                if (edits.Length == 1 && edits[0].currentValue?.target == box &&
+                    edits[0].currentValue.propertyPath == "m_IsTrigger")
+                    observedDirty = EditorUtility.GetDirtyCount(box);
+                return edits;
+            }
+            Undo.IncrementCurrentGroup();
+            Undo.postprocessModifications += Observe;
+            try
+            {
+                using (var inspector = new SerializedObject(box))
+                {
+                    inspector.Update();
+                    inspector.FindProperty("m_IsTrigger").boolValue = true;
+                    Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                }
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Assert.That(observedDirty, Is.GreaterThan(initialDirty),
+                    "The callback must already see this serialized edit.");
+                Assert.That(EditorUtility.GetDirtyCount(box), Is.EqualTo(observedDirty));
+                if (changedBack)
+                {
+                    // Synchronous: no Update or ordinary send between the
+                    // original Inspector gesture and this non-Undo round trip.
+                    using var extra = new SerializedObject(box);
+                    foreach (var value in new[] { false, true })
+                    {
+                        extra.Update();
+                        extra.FindProperty("m_IsTrigger").boolValue = value;
+                        Assert.That(extra.ApplyModifiedPropertiesWithoutUndo(), Is.True);
+                        Assert.That(box.isTrigger, Is.EqualTo(value));
+                    }
+                    Assert.That(EditorUtility.GetDirtyCount(box), Is.GreaterThan(observedDirty));
+                }
+                Assert.That(callbacks, Is.EqualTo(1));
+            }
+            finally { Undo.postprocessModifications -= Observe; }
         }
 
         private IEnumerator ExerciseSharedPrimitives(string sceneId, Scene scene, GameObject originalOwner,
@@ -616,6 +702,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(remote.cubeComponentId, Is.EqualTo(cubeColliderId));
             Assert.That(remote.sphereComponentId, Is.EqualTo(sphereRow.componentId));
             Assert.That(remote.sphereObjectId, Is.EqualTo(sphereRow.objectId));
+            Assert.That(Resolve<SphereCollider>(sphereRow).isTrigger, Is.True);
+            Assert.That(Resolve<SphereCollider>(sphereRow).center, Is.EqualTo(Vector3.right * 3f));
             _primitiveColliderEdit = true;
 
             // The fixture's Node peer closes before publishing its result.
@@ -773,6 +861,9 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Resolve<BoxCollider>(cubeRow).size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
             Assert.That(Resolve<BoxCollider>(cubeRow).center, Is.EqualTo(Vector3.right * 73f));
             Assert.That(Resolve<SphereCollider>(sphereRow).radius, Is.EqualTo(1.25f));
+            Assert.That(Resolve<BoxCollider>(cubeRow).isTrigger, Is.True);
+            Assert.That(Resolve<SphereCollider>(sphereRow).isTrigger, Is.True);
+            Assert.That(Resolve<SphereCollider>(sphereRow).center, Is.EqualTo(Vector3.right * 3f));
             if (_durableTransformEnabled)
             {
                 var unsent = FindTransformRecovery(sceneId, cubeId);
@@ -2585,7 +2676,7 @@ namespace EunSung.TeamForge.Tests
         {
             public bool primitiveVerified; public string cubeObjectId; public string cubeComponentId;
             public string sphereObjectId; public string sphereComponentId; public long serverRevision;
-            public string centerOperationId;
+            public string centerOperationId; public string triggerOperationId;
         }
         [Serializable] private sealed class PrimitiveTransformCommit
         {
