@@ -581,7 +581,7 @@ export function indexPlainPrefabSource(bytes) {
   }]));
 }
 
-export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map() } = {}) {
+export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map(), stableTagManager = false } = {}) {
   const parsed = [];
   for (const bytes of [baseBytes,localBytes,hostBytes]) {
     const value = parse(bytes);
@@ -692,7 +692,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
             ancestor=next;
           }
         }
-        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
+        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
       } else text=mergeDocument(b,l,h);

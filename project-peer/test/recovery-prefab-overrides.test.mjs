@@ -28,6 +28,29 @@ test("independent new overrides and override reverts preserve Host ordering and 
   assert.equal(merge(b,scene([]),scene([x("1"),y("0")])).state,"prefab_override_conflict");
 });
 
+test("direct Prefab GameObject settings compose with a rename, not competing or unclassified rows",()=>{
+  const options={prefabSources:sources,stableTagManager:true};
+  const name=row("10","m_Name","Renamed");
+  const layer=value=>row("10","m_Layer",value);
+  for (const [key,value] of [["m_Layer","31"],["m_StaticEditorFlags","4"],["m_TagString","Blue Team"]]) {
+    const setting=row("10",key,value);
+    assert.equal(merge(scene([]),scene([setting]),scene([name]),options).bytes.toString(),scene([name,setting]));
+    assert.equal(merge(scene([]),scene([name]),scene([setting]),options).bytes.toString(),scene([setting,name]));
+    // Revert to Prefab default on one side and rename on the other.
+    assert.equal(merge(scene([setting]),scene([]),scene([setting,name]),options).bytes.toString(),scene([name]));
+    if(key!=="m_StaticEditorFlags")
+      assert.equal(merge(scene([]),scene([setting]),scene([name])).state,"prefab_override_conflict");
+  }
+  for (const invalid of [layer("32"),layer("01"),layer("-1"),row("10","m_TagString","Blue "),
+    row("10","m_TagString","*alias"),row("10","m_StaticEditorFlags","2147483648"),
+    row("10","m_StaticEditorFlags","1e2"),row("10","m_Layer","","{fileID: 101}"),
+    row("12","m_Layer","3"),row("11","m_TagString","Player")])
+    assert.equal(merge(scene([]),scene([invalid]),scene([name]),options).state,"prefab_override_conflict",invalid);
+  const flags=value=>row("10","m_StaticEditorFlags",value);
+  assert.equal(merge(scene([]),scene([flags("1")]),scene([flags("2")]),options).state,"prefab_override_conflict");
+  assert.equal(merge(scene([layer("1")]),scene([layer("2")]),scene([layer("3")]),options).state,"prefab_override_conflict");
+});
+
 test("same override conflict, coupled rotation and unknown script edits stay unresolved",()=>{
   assert.equal(merge(scene([x("0")]),scene([x("1")]),scene([x("2")])).state,"prefab_override_conflict");
   const rx=v=>row("11","m_LocalRotation.x",v), rw=v=>row("11","m_LocalRotation.w",v);

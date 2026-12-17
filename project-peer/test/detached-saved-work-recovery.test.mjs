@@ -52,6 +52,10 @@ const prefabRoom = (x="0",y="0",guid=prefabGuid) => instanceScene([
   overrideRow("11","m_LocalPosition.x",x,"{fileID: 0}",guid),
   overrideRow("11","m_LocalPosition.y",y,"{fileID: 0}",guid),
 ],{guid});
+const guestSettings = [overrideRow("10","m_TagString","Player"),overrideRow("10","m_Layer","5"),
+  overrideRow("10","m_StaticEditorFlags","4")];
+const hostRename = overrideRow("10","m_Name","Renamed");
+const tagManager = "ProjectSettings/TagManager.asset";
 const invalidPrefabBinding = (x="0",y="0") => prefabRoom(x,y).replace(
   "m_CorrespondingSourceObject: {fileID: 11","m_CorrespondingSourceObject: {fileID: 10");
 const prefabVariant = (x="0",y="0") => {
@@ -109,6 +113,7 @@ RectTransform:
   const span=b=>{const s=b.toString().split('--- !u!224 &202')[1]; return 100*(Number(s.match(/m_AnchorMax: \{x: ([^,]+)/)[1])-Number(s.match(/m_AnchorMin: \{x: ([^,]+)/)[1]));};
 
 async function fixture(t, extra = false, guidCases = false, semantic = false) {
+  const inspectorCase = typeof semantic === "string" && semantic.startsWith("prefab-inspector-");
   const panelCase = semantic === "opposing-panel";
   if (panelCase) semantic = "prefab-file-conflicts";
   const root = await temporaryRoot("teamforge-detached-recovery-");
@@ -161,6 +166,12 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/VariantInstance.unity":prefabRoom("0","0","7".repeat(32)), "Assets/VariantInstance.unity.meta":meta("6"),
         "Assets/Stable.prefab":prefabSource(), "Assets/Stable.prefab.meta":meta("2"),
         "Assets/Independent.unity":prefabRoom("0","0","2".repeat(32)), "Assets/Independent.unity.meta":meta("3"),
+      } : inspectorCase ? {
+        "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
+        "Assets/Instance.unity":instanceScene([]), "Assets/Instance.unity.meta":meta("4"),
+        ...(semantic === "prefab-inspector-missing" ? {} : {
+          [tagManager]:"TagManager:\n  tags: []\n  layers:\n  - Default\n  - TransparentFX\n  - Ignore Raycast\n  -\n  - Water\n  - UI\n",
+        }),
       } : semantic === "prefab-overrides" ? {
         "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
         "Assets/Changing.prefab":prefabSource(), "Assets/Changing.prefab.meta":meta("9"),
@@ -306,6 +317,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"GuestVariant.prefab",prefabRoom("5","0","9".repeat(32)));
     await edit(old.activePath,"VariantInstance.unity",prefabRoom("6","0","7".repeat(32)));
     await edit(old.activePath,"Independent.unity",prefabRoom("7","0","2".repeat(32)));
+  } else if (inspectorCase) {
+    await edit(old.activePath,"Instance.unity",instanceScene(guestSettings));
+    await edit(source,"Instance.unity",instanceScene([hostRename]));
+    if (semantic === "prefab-inspector-host" || semantic === "prefab-inspector-guest")
+      await writeFile(path.join(semantic.endsWith("-host") ? source : old.activePath,tagManager),"TagManager:\n  tags: [Other]\n");
   } else if (semantic === "prefab-overrides") {
     await edit(old.activePath,"Instance.unity",prefabRoom("3","0"));
     await edit(source,"Instance.unity",prefabRoom("0","4"));
@@ -899,6 +915,23 @@ test("recovery checks references against final merged bytes, including assets de
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Review.unity"),"utf8"),referenceScene(true));
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Review.unity"),"utf8"),referenceScene(false,"0"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed Guest recovery keeps independent Prefab Inspector overrides only with stable project settings",async t=>{
+  for (const settings of ["stable","host","guest","missing"]) {
+    const changed=settings!=="stable";
+    const d=await fixture(t,false,false,"prefab-inspector-"+settings);
+    const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+    assert.equal(frame.event,"complete",JSON.stringify(frame));
+    const {output,semanticMerged}=frame.result;
+    const read=root=>readFile(path.join(root,"Assets/Instance.unity"),"utf8");
+    assert.equal(semanticMerged,changed?0:1,settings);
+    assert.equal(await read(path.join(output,"candidate")),instanceScene(changed?[hostRename]:[hostRename,...guestSettings]));
+    if(changed) assert.equal(await read(path.join(output,"unmerged-local")),instanceScene(guestSettings));
+    assert.equal(await read(d.old.activePath),instanceScene(guestSettings));
+    assert.equal(await read(d.active.activePath),instanceScene([hostRename]));
+    assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  }
 });
 
 test("actual recovery combines Scene and variant Prefab overrides only against an unchanged verified source",async t=>{

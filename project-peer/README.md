@@ -221,9 +221,13 @@ override lists in Scenes and containing Prefab/Variant files. It resolves
 the source GUID against exactly one ordinary, unchanged source Prefab in
 the base, Guest, Host and candidate, reads the source object classes and
 fileIDs, and compares overrides by source target ID and propertyPath.
-Independent known Transform position/scale axes, GameObject names and
-active flags, one-sided changes, and additions/reverts of compatible
-override rows can be combined. Coupled rotation/Euler groups, differing
+Independent known Transform position/scale axes, GameObject names, active
+flags and whole Static masks (nonnegative Int32), one-sided changes and
+additions/reverts of compatible override rows can be combined. A plain Tag
+or canonical Layer (0–31) can join an independent edit on the same GameObject
+only when the base, Guest, Host and candidate share the same nonempty
+`ProjectSettings/TagManager.asset`. This checks file identity, not whether
+a tag is defined or resolves in the Editor. Coupled rotation/Euler groups, differing
 unknown fields on the same object, duplicate rows, invalid target IDs,
 invalid or changed stripped bindings (including mismatched classes and
 duplicate source IDs), invalid parent links or ordinary ancestor cycles,
