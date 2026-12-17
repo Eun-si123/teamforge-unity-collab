@@ -59,6 +59,11 @@ const tagManager = "ProjectSettings/TagManager.asset";
 const ordinaryRoom = (label = "Cube", layer = "0", tag = "Untagged") =>
   unityText("0","0",label).replace("  m_IsActive: 1",
     "  m_IsActive: 1\n  m_Layer: "+layer+"\n  m_TagString: "+tag);
+const addedRoom = (name, added = false) => sceneGraphText([
+  objectText("10","11",name),
+  ...(added ? [objectText("20","21","Guest prop").replace("  m_IsActive: 1",
+    "  m_IsActive: 1\n  m_Layer: 8\n  m_TagString: SharedTag")] : []),
+],added ? ["11","21"] : ["11"]);
 const ordinaryTagManager = (name, tag) => "TagManager:\n  tags: ["+tag+"]\n  layers:\n"+
   "  - Default\n  - TransparentFX\n  - Ignore Raycast\n  -\n  - Water\n  - UI\n  -\n  -\n  - "+name+"\n";
 const invalidPrefabBinding = (x="0",y="0") => prefabRoom(x,y).replace(
@@ -119,6 +124,7 @@ RectTransform:
 
 async function fixture(t, extra = false, guidCases = false, semantic = false) {
   const inspectorCase = typeof semantic === "string" && semantic.startsWith("prefab-inspector-");
+  const addedInspector = typeof semantic === "string" && semantic.startsWith("ordinary-insert-");
   const ordinaryInspector = typeof semantic === "string" && semantic.startsWith("ordinary-inspector-");
   const panelCase = semantic === "opposing-panel";
   if (panelCase) semantic = "prefab-file-conflicts";
@@ -172,8 +178,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/VariantInstance.unity":prefabRoom("0","0","7".repeat(32)), "Assets/VariantInstance.unity.meta":meta("6"),
         "Assets/Stable.prefab":prefabSource(), "Assets/Stable.prefab.meta":meta("2"),
         "Assets/Independent.unity":prefabRoom("0","0","2".repeat(32)), "Assets/Independent.unity.meta":meta("3"),
-      } : ordinaryInspector ? {
-        "Assets/Ordinary.unity":ordinaryRoom(), "Assets/Ordinary.unity.meta":meta("4"),
+      } : ordinaryInspector || addedInspector ? {
+        "Assets/Ordinary.unity":addedInspector ? addedRoom("Cube") : ordinaryRoom(), "Assets/Ordinary.unity.meta":meta("4"),
         [tagManager]:ordinaryTagManager("Guest Team","SharedTag"),
       } : inspectorCase ? {
         "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
@@ -326,6 +332,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"GuestVariant.prefab",prefabRoom("5","0","9".repeat(32)));
     await edit(old.activePath,"VariantInstance.unity",prefabRoom("6","0","7".repeat(32)));
     await edit(old.activePath,"Independent.unity",prefabRoom("7","0","2".repeat(32)));
+  } else if (addedInspector) {
+    await edit(old.activePath,"Ordinary.unity",addedRoom("Cube",true));
+    await edit(source,"Ordinary.unity",addedRoom("Host renamed"));
+    if (semantic === "ordinary-insert-changed")
+      await writeFile(path.join(source,tagManager),ordinaryTagManager("Host Team","DifferentTag"));
   } else if (ordinaryInspector) {
     const hostDonor=semantic === "ordinary-inspector-host-donor";
     await edit(old.activePath,"Ordinary.unity",hostDonor ? ordinaryRoom("Guest renamed") :
@@ -973,6 +984,29 @@ test("signed Guest recovery must not move ordinary Tag and Layer edits into a di
       assert.equal(report.requiresUnityReview,true);
     }
     assert.equal(await read(d.old.activePath),hostDonor ? ordinaryRoom("Guest renamed") : ordinaryRoom("Cube","8","SharedTag"));
+    assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  }
+});
+
+test("signed recovery keeps a new object on the side whose Tag and Layer mapping it needs",async t=>{
+  for (const changed of [false,true]) {
+    const d=await fixture(t,false,false,"ordinary-insert-"+(changed?"changed":"stable"));
+    const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+    assert.equal(frame.event,"complete",JSON.stringify(frame));
+    const {output,semanticMerged}=frame.result;
+    const read=root=>readFile(path.join(root,"Assets/Ordinary.unity"),"utf8");
+    assert.equal(await readFile(path.join(output,"candidate",tagManager),"utf8"),
+      changed ? ordinaryTagManager("Host Team","DifferentTag") : ordinaryTagManager("Guest Team","SharedTag"));
+    assert.equal(await read(path.join(output,"candidate")),addedRoom("Host renamed",!changed));
+    assert.equal(await readFile(path.join(output,"candidate/Assets/Added.txt"),"utf8"),"local new asset");
+    assert.equal(semanticMerged,changed?0:1);
+    if (changed) {
+      assert.equal(await read(path.join(output,"unmerged-local")),addedRoom("Cube",true));
+      const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+      assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Ordinary.unity",reason:"property_conflict"}]);
+    }
+    assert.equal(await read(d.old.activePath),addedRoom("Cube",true));
+    assert.equal(await read(d.active.activePath),addedRoom("Host renamed"));
     assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   }
 });
