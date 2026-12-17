@@ -18,6 +18,20 @@ test("same property conflict, rotation components, hierarchy edits and incomplet
   assert.equal(merge(base, base.replace("m_Father: {fileID: 0}", "m_Father: {fileID: 9}"), unityText("0","0","Host")).state, "structural_conflict");
   assert.equal(merge(base, base.slice(0,base.indexOf("--- !u!4")), unityText("1")).state, "structural_conflict");
 });
+test("Transform quaternion and Euler hint may not be spliced across sides; position remains independent", () => {
+  const pose = (turn, hint, x = "0", y = "0") => unityText(x,y)
+    .replace("y: 0, z: 0, w: 1", turn ? "y: 1, z: 0, w: 0" : "y: 0, z: 0, w: 1") +
+    "  m_LocalEulerAnglesHint: {x: 0, y: " + hint + ", z: 0}\n";
+  const base = pose(false,0);
+  for (const reverse of [false,true]) {
+    const combine = (a,b) => reverse ? merge(base,b,a) : merge(base,a,b);
+    assert.equal(combine(pose(true,0),pose(false,360)).state, "property_conflict");
+    const rotated = pose(true,180,"3");
+    for (const other of [pose(false,0,"0","4"), pose(true,180,"0","4"), pose(true,0,"0","4")])
+      assert.equal(combine(rotated,other).bytes.toString(), pose(true,180,"3","4"));
+  }
+});
+
 test("nested property blocks are preserved as whole values, and ambiguous serialization is not guessed", () => {
   const base = unityText().replace("  m_IsActive: 1", "  m_IsActive: 1\n  custom:\n    values:\n    - 1\n    - 2");
   const local = base.replace("    - 2","    - 3");
