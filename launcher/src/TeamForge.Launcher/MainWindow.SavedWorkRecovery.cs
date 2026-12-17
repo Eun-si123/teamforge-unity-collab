@@ -2,6 +2,7 @@ using Microsoft.Win32;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using TeamForge.Launcher.Core;
 
@@ -181,28 +182,42 @@ public partial class MainWindow
         }
     }
 
-    private async void CancelSavedWorkRecovery_Click(object sender, RoutedEventArgs e)
+    private async void CancelSavedWorkRecovery_Click(object sender, RoutedEventArgs e) =>
+        await RequestSavedWorkCancellationAsync();
+
+    private async Task RequestSavedWorkCancellationAsync()
     {
         var bridge = _bridge;
         var operation = _unityOperation;
         if (_closing || !_savedWorkRecoveryRunning || _savedWorkCancelPending || bridge is null || operation is null) return;
         _savedWorkCancelPending = true;
         UpdateSavedWorkRecoveryActions();
+        bool? accepted;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var result = await bridge.SendRequestAsync("cancel_saved_work_recovery", cancellationToken: timeout.Token);
-            if (_savedWorkRecoveryRunning && ReferenceEquals(_unityOperation, operation) && IsCurrentUnityOperation(operation) && ReadBoolean(result, "accepted"))
-                StatusText.Text = "Cancelling recovery…";
+            accepted = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("accepted", out var value) &&
+                value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
         }
         catch (Exception exception) when (exception is BridgeException or IOException or InvalidOperationException or OperationCanceledException)
         {
-            if (_savedWorkRecoveryRunning && ReferenceEquals(_unityOperation, operation) && IsCurrentUnityOperation(operation))
-            {
-                StatusText.Text = "Cancellation could not be confirmed. Recovery is still being checked.";
-                _savedWorkCancelPending = false;
-                UpdateSavedWorkRecoveryActions();
-            }
+            accepted = null;
+        }
+
+        if (!_savedWorkRecoveryRunning || !ReferenceEquals(_unityOperation, operation) || !IsCurrentUnityOperation(operation)) return;
+        // Neither acknowledgement settles the original request. In particular,
+        // a refused cancellation doesn't mean the recovery draft was saved.
+        StatusText.Text = accepted switch
+        {
+            true => "Cancelling recovery…",
+            false => "Cancellation was not accepted. Waiting for the recovery result…",
+            null => "Cancellation could not be confirmed. Recovery is still being checked.",
+        };
+        if (accepted is null)
+        {
+            _savedWorkCancelPending = false;
+            UpdateSavedWorkRecoveryActions();
         }
     }
 }
