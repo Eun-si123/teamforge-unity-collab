@@ -611,6 +611,38 @@ test("Unconfirmed commit surfaces its expected hashes for exact readback", { ski
   assert.deepEqual(await treeSnapshot(d.root), before);
 });
 
+test("private CLI reports bounded counts against the candidate, not the approved baseline", { skip: process.platform !== "linux" }, async t => {
+  const d = await fixture(t);
+  const home = path.join(d.root, "IsolatedHome");
+  await mkdir(home, { mode: 0o700 });
+  const args = cliOptions(d.input);
+  const run = options => runCli(options, { HOME: home });
+  const asset = name => path.join(d.source, "Assets", name);
+  await writeFile(asset("edited-sentinel.txt"), "same-size FIRST");
+  await writeFile(asset("removed-sentinel.txt"), "candidate only");
+  const candidate = await run(["prepare-private", ...args, "--max-chunk-bytes", "262144"]);
+  assert.equal(candidate.state, "prepared_locally");
+
+  await writeFile(asset("edited-sentinel.txt"), "same-size LATER");
+  await fs.unlink(asset("removed-sentinel.txt"));
+  await writeFile(asset("added-sentinel.txt"), "current only");
+  await writeFile(asset("another-sentinel.txt"), "current only again");
+  const beforeCheck = await treeSnapshot(d.root);
+  const pins = [...args, "--candidate-manifest-hash", candidate.manifestHash,
+    "--candidate-descriptor-hash", candidate.descriptorHash];
+  const result = await run(["check-private-current", ...pins]);
+  assert.equal(result.state, "needs_action");
+  assert.equal(result.failure.rawCode, "checkpoint_source_differs");
+  assert.deepEqual(result.failure.fileDelta, { added: 2, changed: 1, deleted: 1 });
+  assert.doesNotMatch(JSON.stringify(result), /-sentinel\.txt|same-size|current only|candidate only/u);
+  assert.deepEqual(await run(["read-private", ...pins]), candidate);
+  assert.deepEqual(await treeSnapshot(d.root), beforeCheck);
+  const wrongPin = [...pins.slice(0, -1), "f".repeat(64)];
+  const unverified = await run(["check-private-current", ...wrongPin]);
+  assert.equal(unverified.failure.rawCode, "invalid_checkpoint_record");
+  assert.equal(Object.hasOwn(unverified.failure, "fileDelta"), false);
+});
+
 test("explicit private CLI verifies exact candidate in a separate process without changing Host files", { skip: process.platform !== "linux" }, async t => {
   const d = await fixture(t);
   const home = path.join(d.root, "IsolatedHome");

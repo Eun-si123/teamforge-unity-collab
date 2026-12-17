@@ -102,6 +102,11 @@ try {
   const failure = packageFile && error.details?.reason === "utf8_bom"
     ? { rawCode, message: packageMetadataBomMessage(packageFile), reason: "utf8_bom" }
     : { rawCode, message: failureMessages.get(rawCode) ?? "TeamForge could not verify the approved revision and saved source files." };
+  // Only the verified saved-source comparison may expose aggregate counts.
+  // Path names and the underlying filesystem/parse error stay private.
+  const delta = rawCode === "checkpoint_source_differs" ? error.details?.fileDelta : null;
+  if (delta && [delta.added, delta.changed, delta.deleted].every(count => Number.isSafeInteger(count) && count >= 0))
+    failure.fileDelta = { added: delta.added, changed: delta.changed, deleted: delta.deleted };
   const recovery = rawCode === "checkpoint_commit_unconfirmed" && error.recovery &&
       /^[a-f0-9]{64}$/u.test(error.recovery.expectedManifestHash) && /^[a-f0-9]{64}$/u.test(error.recovery.expectedDescriptorHash)
     ? { manifestHash: error.recovery.expectedManifestHash, descriptorHash: error.recovery.expectedDescriptorHash } : undefined;
