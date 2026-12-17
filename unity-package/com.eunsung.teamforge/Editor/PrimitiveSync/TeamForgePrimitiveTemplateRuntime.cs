@@ -170,7 +170,8 @@ namespace EunSung.TeamForge
             if (!renderer.enabled || renderer.forceRenderingOff ||
                 renderer.sharedMaterials.Length != 1 || !IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
                 renderer.HasPropertyBlock() || renderer.shadowCastingMode != ShadowCastingMode.On ||
-                !renderer.receiveShadows || renderer.probeAnchor != null || renderer.additionalVertexStreams != null ||
+                !renderer.receiveShadows || !renderer.allowOcclusionWhenDynamic ||
+                renderer.probeAnchor != null || renderer.additionalVertexStreams != null ||
                 renderer.sortingLayerID != 0 || renderer.sortingOrder != 0 || renderer.renderingLayerMask != 1u)
                 return false;
 
@@ -185,8 +186,16 @@ namespace EunSung.TeamForge
             string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
             TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings, forNewShare: true);
 
+        // Only the already-submitted pose path may retain a later local
+        // Dynamic Occlusion override. The other strict share checks still apply.
+        internal static bool TryIdentifyPendingNativeForPose(GameObject target, out string template,
+            string capturedActiveState, TeamForgeHierarchyState capturedSettings) =>
+            TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings,
+                forNewShare: true, allowLocalOcclusionOverride: true);
+
         private static bool TryIdentifyNativePrimitive(GameObject target, out string template,
-            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare)
+            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare,
+            bool allowLocalOcclusionOverride = false)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
@@ -252,6 +261,10 @@ namespace EunSung.TeamForge
             // Renderer sorting order rides with native Duplicate but is not
             // part of the shared template or Collider receipt.
             if (forNewShare && renderer.sortingOrder != 0)
+                return false;
+            // A fixed template cannot carry the Inspector's Dynamic Occlusion
+            // override. A later local override must not strand a pending receipt.
+            if (forNewShare && !allowLocalOcclusionOverride && !renderer.allowOcclusionWhenDynamic)
                 return false;
             template = candidate;
             return true;

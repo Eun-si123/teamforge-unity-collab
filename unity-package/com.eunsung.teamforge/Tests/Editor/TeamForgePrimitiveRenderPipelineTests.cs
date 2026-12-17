@@ -128,6 +128,9 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
                         "Instance-specific render values cannot be recreated from the stock mesh.");
                     renderer.SetPropertyBlock(null);
+                    renderer.allowOcclusionWhenDynamic = false;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False);
+                    renderer.allowOcclusionWhenDynamic = true;
                     var parent = new GameObject("Stock surface parent") { layer = 2 };
                     try
                     {
@@ -584,6 +587,40 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
                 Assert.That(restored, Is.EqualTo(template));
                 Assert.That(renderer.sortingOrder, Is.EqualTo(order));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeDuplicateKeepsDynamicOcclusionOverrideLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var renderer = source.GetComponent<MeshRenderer>();
+                Assert.That(renderer.allowOcclusionWhenDynamic, Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                renderer.allowOcclusionWhenDynamic = false;
+                copy = Object.Instantiate(source);
+                var copyRenderer = copy.GetComponent<MeshRenderer>();
+                Assert.That(copyRenderer.allowOcclusionWhenDynamic, Is.False, "Unity Duplicate is expected to keep this setting.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, source.GetComponent<Collider>()), Is.True,
+                    "An override after submission must not block adoption on receipt.");
+                copyRenderer.allowOcclusionWhenDynamic = true;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(renderer.allowOcclusionWhenDynamic, Is.False);
             }
             finally
             {
