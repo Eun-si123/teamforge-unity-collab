@@ -69,6 +69,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(method.Invoke(null, arguments), Is.EqualTo(true));
             Assert.That((string)arguments[2], Is.EqualTo(new string('A', 48) + "…"));
 
+            lockState.ownerDisplayName = new string('가', 47) + "\U0001F600";
+            arguments = new object[] { lockState, "our-connection", string.Empty };
+            Assert.That(method.Invoke(null, arguments), Is.EqualTo(true));
+            Assert.That((string)arguments[2], Is.EqualTo(new string('가', 47) + "…"));
+
             lockState.ownerDisplayName = null;
             arguments = new object[] { lockState, "our-connection", string.Empty };
             Assert.That(method.Invoke(null, arguments), Is.EqualTo(true));
