@@ -1044,10 +1044,12 @@ for (const [disconnected, testName] of [
   }
 });
 
-test("real Coordinator changes and disconnects block a reviewed Guest update", { timeout: 15_000 }, async (t) => {
+test("real Coordinator changes and disconnects block a reviewed Guest update", { timeout: 95_000 }, async (t) => {
+  // Each phase starts and cleans up its own real Coordinator and Guest; don't
+  // spend the final phase's timeout on the five earlier setups.
   for (const phase of ["review", "staging", "trust decision", "final saved-work scan",
     "disconnect after download", "disconnect at activation"]) {
-    await t.test(phase, async (context) => {
+    await t.test(phase, { timeout: 15_000 }, async (context) => {
       const root = await temporaryRoot();
       const server = createTeamForgeServer({
         host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} },
