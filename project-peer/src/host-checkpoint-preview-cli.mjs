@@ -16,7 +16,7 @@ const failureMessages = new Map([
   ["checkpoint_slot_occupied", "A private checkpoint already exists or is being prepared."],
   ["checkpoint_no_saved_changes", "There are no saved changes to prepare."],
   ["checkpoint_storage_budget", "The private checkpoint would exceed the supplied space limit."],
-  ["checkpoint_commit_unconfirmed", "The disk result is uncertain. Use exact readback before trying again."],
+  ["checkpoint_commit_unconfirmed", "The disk result is uncertain. Verify the committed slot before trying again."],
   ["invalid_stored_chunk", "Private checkpoint bytes failed verification; no shared files were changed."],
   ["checkpoint_content_changed", "The saved private checkpoint content failed verification."],
   ["invalid_checkpoint_record", "The saved private checkpoint does not match the requested hashes."],
@@ -65,23 +65,25 @@ try {
   const argv = process.argv.slice(2);
   const mode = argv[0];
   let result;
-  if (mode === "prepare-private" || mode === "read-private") {
+  if (mode === "prepare-private" || mode === "read-private" || mode === "recover-private") {
     const { SHA256_PATTERN } = await import("./constants.mjs");
     const { resolvePrivateCheckpointSlot } = await import("./private-checkpoint-slot.mjs");
-    const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint } = await import("./host-private-checkpoint.mjs");
+    const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint, recoverPrivateHostCheckpoint } = await import("./host-private-checkpoint.mjs");
     const prepare = mode === "prepare-private";
+    const recover = mode === "recover-private";
     const input = request(argv.slice(1), prepare ? ["--max-chunk-bytes"]
-      : ["--candidate-manifest-hash", "--candidate-descriptor-hash"]);
+      : recover ? [] : ["--candidate-manifest-hash", "--candidate-descriptor-hash"]);
     if (![input.launchSettingsDigest, input.manifestHash, input.descriptorHash].every(value => SHA256_PATTERN.test(value)) ||
         !Number.isSafeInteger(input.revision) || input.revision >= Number.MAX_SAFE_INTEGER) invalidRequest();
     const maxChunkBytes = Number(input["--max-chunk-bytes"]);
     const expectedManifestHash = input["--candidate-manifest-hash"];
     const expectedDescriptorHash = input["--candidate-descriptor-hash"];
     if (prepare ? (!/^[1-9][0-9]*$/u.test(input["--max-chunk-bytes"]) || maxChunkBytes > 1024 ** 3)
-      : (!SHA256_PATTERN.test(expectedManifestHash) || !SHA256_PATTERN.test(expectedDescriptorHash))) invalidRequest();
+      : !recover && (!SHA256_PATTERN.test(expectedManifestHash) || !SHA256_PATTERN.test(expectedDescriptorHash))) invalidRequest();
     const directory = await resolvePrivateCheckpointSlot(input, { create: prepare });
     result = prepare ? await preparePrivateHostCheckpoint(input, { directory, maxChunkBytes })
-      : await readPrivateHostCheckpoint(input, { directory, expectedManifestHash, expectedDescriptorHash });
+      : recover ? await recoverPrivateHostCheckpoint(input, { directory })
+        : await readPrivateHostCheckpoint(input, { directory, expectedManifestHash, expectedDescriptorHash });
   } else {
     result = await previewHostCheckpoint(request(argv));
   }

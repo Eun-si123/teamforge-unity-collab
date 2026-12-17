@@ -28,7 +28,10 @@ change what a Guest receives, or perform a running Session handover.
 A successful preparation prints both candidate hashes. Use `read-private` with
 the same baseline pins and both `--candidate-manifest-hash` and
 `--candidate-descriptor-hash` to verify persisted bytes without writing or
-repairing them. A committed slot is never replaced by another prepare. A
+repairing them. If preparation was interrupted after commit and its output
+was lost, `recover-private` with the same exact baseline pins authenticates
+the one committed slot and its bytes before returning both hashes. This does
+not identify a particular attempt or change what is shared. A committed slot is never replaced by another prepare. A
 retry only reclaims recognized incomplete chunk staging tied to the same pin
 after the process-bound lock is available. Unknown staging is preserved, as is
 staging that exceeds the bounded inspection. No deletion or promotion command

@@ -545,7 +545,7 @@ test("Host private checkpoint cannot sign without the existing owner key or exac
 });
 
 test("Private checkpoint exact readback is read-only and rejects stale authority and chunk damage", { skip: process.platform !== "linux" }, async t => {
-  const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint } = await import("../src/host-private-checkpoint.mjs");
+  const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint, recoverPrivateHostCheckpoint } = await import("../src/host-private-checkpoint.mjs");
   const { ChunkStore } = await import("../src/content-store.mjs");
   const d = await fixture(t);
   const directory = path.join(d.root, "Private");
@@ -567,6 +567,7 @@ test("Private checkpoint exact readback is read-only and rejects stale authority
   await writeFile(d.approvedPath, JSON.stringify({ ...d.approved, baselineRevision: 2 }));
   const stale = await treeSnapshot(d.root);
   await assert.rejects(readPrivateHostCheckpoint(d.input, opts), { code: "host_checkpoint_stale" });
+  await assert.rejects(recoverPrivateHostCheckpoint(d.input, { directory }), { code: "host_checkpoint_stale" });
   assert.deepEqual(await treeSnapshot(d.root), stale);
   await writeFile(d.approvedPath, JSON.stringify(d.approved));
   const chunk = record.manifest.files.find(file => file.path === "Assets/Change.txt").chunks[0];
@@ -574,6 +575,7 @@ test("Private checkpoint exact readback is read-only and rejects stale authority
   await writeFile(store.pathForHash(chunk.hash), Buffer.alloc(chunk.size, 0x41));
   const damaged = await treeSnapshot(d.root);
   await assert.rejects(readPrivateHostCheckpoint(d.input, opts), { code: "invalid_stored_chunk" });
+  await assert.rejects(recoverPrivateHostCheckpoint(d.input, { directory }), { code: "invalid_stored_chunk" });
   assert.deepEqual(await treeSnapshot(d.root), damaged);
   assert.deepEqual(damaged.filter(([name]) => !name.startsWith("Private/")), good.filter(([name]) => !name.startsWith("Private/")));
 });
@@ -641,6 +643,8 @@ test("explicit private CLI verifies exact candidate in a separate process withou
     "--candidate-descriptor-hash", candidate.descriptorHash];
   const complete = await treeSnapshot(d.root);
   assert.deepEqual(await run(read), candidate);
+  assert.deepEqual(await run(["recover-private", ...args]), { ...candidate, state: "recovered_locally" });
+  assert.equal((await run(["recover-private", ...read.slice(1)])).state, "needs_action");
   assert.deepEqual(await treeSnapshot(d.root), complete);
   assert.equal((await run(prepare)).failure.rawCode, "checkpoint_slot_occupied");
   assert.deepEqual(complete.filter(([name]) => !name.startsWith("IsolatedHome/")), original);
@@ -659,8 +663,10 @@ for (const afterCommit of [false, true]) test(
   const peerModule = new URL("../src/host-private-checkpoint.mjs", import.meta.url).href;
   const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint } = await import(peerModule);
   const d = await fixture(t);
-  const directory = path.join(d.root, "Private");
-  await mkdir(directory, { mode: 0o700 });
+  const home = path.join(d.root, "Private");
+  const directory = afterCommit ? path.join(home, ".local", "state",
+    "teamforge-private-checkpoints", d.baseline.projectUuid) : home;
+  await mkdir(directory, { mode: 0o700, recursive: true });
   await writeFile(path.join(d.source, "Assets", "Change.txt"), "saved version after initial baseline");
   const options = { directory, maxChunkBytes: 1_000_000 };
   const chunkPath = path.join(directory, "chunks");
@@ -717,17 +723,21 @@ for (const afterCommit of [false, true]) test(
   assert.equal(signalName, "SIGKILL");
   if (afterCommit) {
     const snapshot = await treeSnapshot(d.root);
-    const saved = JSON.parse(await readFile(candidatePath, "utf8"));
-    const expectedManifestHash = saved.descriptor.manifestHash;
-    const expectedDescriptorHash = saved.descriptor.descriptorHash;
+    const recovered = await runCli(["recover-private", ...cliOptions(d.input)], { HOME: home });
+    assert.equal(recovered.state, "recovered_locally");
+    assert.equal(recovered.shared, false);
+    assert.equal(recovered.revision, 2);
+    const { manifestHash: expectedManifestHash, descriptorHash: expectedDescriptorHash } = recovered;
     assert.deepEqual(await readPrivateHostCheckpoint(d.input, { directory, expectedManifestHash,
       expectedDescriptorHash }), { state: "prepared_locally", shared: false, revision: 2,
       manifestHash: expectedManifestHash, descriptorHash: expectedDescriptorHash });
     assert.deepEqual(await treeSnapshot(d.root), snapshot);
     await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
     // Retry may reclaim the stale outer lock, but not the candidate or chunks.
-    assert.deepEqual(await treeSnapshot(d.root), snapshot.filter(([name]) => name !== "Private/.prepare.lock"));
-    assert.deepEqual(snapshot.filter(([name]) => !name.startsWith("Private/")), before);
+    const lockRelative = path.relative(d.root, path.join(directory, ".prepare.lock")).split(path.sep).join("/");
+    assert.deepEqual(await treeSnapshot(d.root), snapshot.filter(([name]) => name !== lockRelative));
+    assert.deepEqual(snapshot.filter(([name]) => !name.startsWith("Private/")),
+      before.filter(([name]) => !name.startsWith("Private/")));
     return;
   }
   const unexpected = path.join(chunkPath, "unexpected.txt");

@@ -277,12 +277,24 @@ export async function preparePrivateHostCheckpoint(input, { directory, maxChunkB
 
 // Resolve an ambiguous commit without creating a lock, repairing any chunk,
 // or publishing the candidate. Both expected hashes come from the attempt.
-export async function readPrivateHostCheckpoint(input, { directory, expectedManifestHash, expectedDescriptorHash, signal }) {
+export function readPrivateHostCheckpoint(input, options) {
+  return readCandidate(input, options, false);
+}
+
+// After lost stdout, authenticate the one committed slot against the exact
+// approved baseline. This discovers a candidate, not a specific attempt ID.
+export function recoverPrivateHostCheckpoint(input, { directory, signal }) {
+  return readCandidate(input, { directory, signal }, true);
+}
+
+async function readCandidate(input, { directory, expectedManifestHash, expectedDescriptorHash, signal }, recover) {
   requireLinuxPrivateStorage();
   const { projectUuid, launchSettingsDigest, revision, manifestHash, descriptorHash } = input;
   const pin = { projectUuid, revision, manifestHash, descriptorHash };
-  if (!UUID_PATTERN.test(projectUuid ?? "") || ![launchSettingsDigest, manifestHash, descriptorHash,
-      expectedManifestHash, expectedDescriptorHash].every(value => typeof value === "string" && SHA256_PATTERN.test(value)) ||
+  const supplied = [launchSettingsDigest, manifestHash, descriptorHash];
+  if (!recover) supplied.push(expectedManifestHash, expectedDescriptorHash);
+  if (!UUID_PATTERN.test(projectUuid ?? "") ||
+      !supplied.every(value => typeof value === "string" && SHA256_PATTERN.test(value)) ||
       !Number.isSafeInteger(revision) || revision < 1 || revision === Number.MAX_SAFE_INTEGER) {
     fail("invalid_host_checkpoint_request", "Exact baseline and candidate digests are required.");
   }
@@ -326,15 +338,16 @@ export async function readPrivateHostCheckpoint(input, { directory, expectedMani
     try { staged = JSON.parse(bytes); } catch { bad(); }
     if (staged?.schemaVersion !== 1 || !isDeepStrictEqual(staged.pin, pin) ||
         staged.launchSettingsDigest !== launchSettingsDigest ||
-        staged.descriptor?.descriptorHash !== expectedDescriptorHash ||
+        (!recover && staged.descriptor?.descriptorHash !== expectedDescriptorHash) ||
         staged.descriptor?.baselineRevision !== revision + 1 ||
         staged.manifest?.baselineRevision !== revision + 1 ||
         staged.descriptor?.unityVersion !== approved.descriptor.unityVersion ||
         staged.descriptor?.ownerPublicKey !== approved.descriptor.ownerPublicKey) bad();
+    const verifiedManifestHash = recover ? staged.descriptor.manifestHash : expectedManifestHash;
     validateDescriptor(staged.descriptor, { expectedProjectId: launch.settings.projectId,
       expectedProjectUuid: projectUuid, trustedOwnerKeyId: approved.descriptor.ownerKeyId,
-      expectedManifestHash: expectedManifestHash });
-    validateManifest(staged.manifest, { expectedProjectUuid: projectUuid, expectedManifestHash });
+      expectedManifestHash: verifiedManifestHash });
+    validateManifest(staged.manifest, { expectedProjectUuid: projectUuid, expectedManifestHash: verifiedManifestHash });
     const store = new ChunkStore(chunkPath);
     for (const file of staged.manifest.files) {
       signal?.throwIfAborted();
@@ -355,7 +368,7 @@ export async function readPrivateHostCheckpoint(input, { directory, expectedMani
     if (!sameDirectory(info, await lstat(root)) || !sameDirectory(chunks, await lstat(chunkPath)) ||
         !sameFile(initial, await lstat(filePath)) || !bytes.equals(await read())) bad();
     signal?.throwIfAborted();
-    return { state: "prepared_locally", shared: false, revision: revision + 1,
-      manifestHash: expectedManifestHash, descriptorHash: expectedDescriptorHash };
+    return { state: recover ? "recovered_locally" : "prepared_locally", shared: false, revision: revision + 1,
+      manifestHash: verifiedManifestHash, descriptorHash: staged.descriptor.descriptorHash };
   } finally { await handle.close(); }
 }
