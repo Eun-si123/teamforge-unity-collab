@@ -417,3 +417,29 @@ test("reparenting cannot silently combine with another side moving a destination
     assert.equal(merge(base,make(true,"20"),moved).bytes.toString(),make(true,"20"));
   }
 });
+
+test("new ordinary objects require their own Tag/Layer donor, including remapped IDs", () => {
+  const scene = (label, addition) => sceneGraphText([objectText("10","11",label),
+    ...(addition ? [objectText("20","21","Prop").replace("  m_IsActive: 1","  m_IsActive: 1\n"+addition)] : [])],
+    addition ? ["11","21"] : ["11"]);
+  const base=scene("Base"), edit=scene("Rename");
+  const defaults="  m_Layer: 0\n  m_TagString: Untagged";
+  for (const setting of [defaults,"  m_Layer: 0","  m_TagString: Untagged"])
+    assert.equal(merge(base,scene("Base",setting),edit).bytes.toString(),scene("Rename",setting));
+  for (const setting of ["  m_Layer: 8","  m_TagString: SharedTag"]) {
+    const insert=scene("Base",setting);
+    assert.equal(merge(base,insert,edit).state,"property_conflict");
+    for (const local of [true,false]) {
+      const inputs=[base,...(local?[insert,edit]:[edit,insert])].map(text=>Buffer.from(text));
+      const withDonor=matched=>mergeUnityText(...inputs,{tagLayerDonors:{local:matched,host:!matched}});
+      assert.equal(withDonor(!local).state,"property_conflict");
+      assert.equal(withDonor(local).bytes.toString(),scene("Rename",setting));
+    }
+    const collision=[base,insert,scene("Base",defaults)].map(text=>Buffer.from(text));
+    const options={sceneGuid:"6".repeat(32),tagLayerDonors:{local:false,host:true}};
+    assert.equal(mergeUnityText(...collision,options).state,"property_conflict");
+    const safe=mergeUnityText(...collision,{...options,tagLayerDonors:{local:true,host:false}});
+    assert.equal(safe.state,"merged");
+    assert.equal(safe.remappedFileIds.length,2);
+  }
+});
