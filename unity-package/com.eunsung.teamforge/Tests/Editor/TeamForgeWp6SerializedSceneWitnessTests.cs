@@ -120,7 +120,7 @@ SphereCollider:
         private static string LocalizedInspectorSource(string name, string tag)
         {
             const string flags = "  serializedVersion: 6\n  m_IsActive: 1\n  m_Layer: 0\n  m_StaticEditorFlags: 0\n";
-            return Yaml.Replace("  m_Component:", flags + "  m_Component:")
+            return Yaml.Replace("\r\n", "\n").Replace("  m_Component:", flags + "  m_Component:")
                 .Replace("--- !u!1 &100\nGameObject:", "--- !u!1 &100\nGameObject:\n  m_Name: " + name + "\n  m_TagString: " + tag)
                 .Replace("--- !u!1 &101\nGameObject:", "--- !u!1 &101\nGameObject:\n  m_Name: A\n  m_TagString: Untagged");
         }
