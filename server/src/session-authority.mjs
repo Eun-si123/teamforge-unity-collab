@@ -805,7 +805,15 @@ export class SessionAuthority {
         message.requestId,
       ))] };
     }
-    active.record.presence = presenceFromUpdate(connection, message, timestamp);
+    const presence = presenceFromUpdate(connection, message, timestamp);
+    // A teammate may have sampled the selection before a concurrent Hierarchy delete.
+    // Keep camera/heartbeat updates and untracked local selections; only a known deletion clears it.
+    if (presence.selectedObjectId && active.session.hierarchyTombstones.has(
+      objectKeyForHierarchy(presence.sceneId, presence.selectedObjectId))) {
+      presence.selectedObjectId = "";
+      presence.selectedObjectName = "";
+    }
+    active.record.presence = presence;
     return { effects: [broadcast(active.session, "presence", {
       type: "presence_updated",
       protocolVersion: PROTOCOL_VERSION,

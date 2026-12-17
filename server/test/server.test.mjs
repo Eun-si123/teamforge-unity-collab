@@ -2258,6 +2258,44 @@ test("Hierarchy parent/subtree locks fail closed and delete clears stale Presenc
     assert.equal(clearedA.presence.userId, "editor-a");
     assert.equal(clearedA.presence.selectedObjectId, "");
     assert.equal(clearedA.presence.selectedObjectName, "");
+
+    // B sampled a selected child before A's deletion, but that update arrived later.
+    const delayed = presenceUpdate({
+      userId: "editor-b", requestId: "delayed-child", selectedObjectId: childId, selectedObjectName: "Child",
+    });
+    editorB.send(JSON.stringify(delayed));
+    const observed = await inboxA.next();
+    assert.equal(observed.type, "presence_updated");
+    assert.equal(observed.requestId, delayed.requestId);
+    assert.equal(observed.presence.selectedObjectId, "");
+    assert.equal(observed.presence.selectedObjectName, "");
+    assert.deepEqual(observed.presence.cameraPosition, delayed.cameraPosition);
+    assert.deepEqual(await inboxB.next(), observed);
+
+    const late = await openWebSocket(url);
+    const lateInbox = createJsonInbox(late);
+    try {
+      late.send(JSON.stringify(presenceHello({ sessionId, userId: "editor-c" })));
+      assert.equal((await lateInbox.next()).type, "hello_ack");
+      const snapshot = await lateInbox.next();
+      assert.equal(snapshot.type, "presence_snapshot");
+      assert.deepEqual(snapshot.members.find(member => member.userId === "editor-b"), observed.presence);
+
+      assert.equal((await inboxA.next()).type, "user_joined");
+      editorB.send(JSON.stringify({ ...delayed, requestId: "other-scene", sceneId: "other-scene" }));
+      const other = await inboxA.next();
+      assert.equal(other.presence.selectedObjectId, childId);
+      assert.equal(other.presence.selectedObjectName, "Child");
+
+      const local = presenceUpdate({ userId: "editor-b", requestId: "local-only" });
+      editorB.send(JSON.stringify(local));
+      const sameScene = await inboxA.next();
+      assert.equal(sameScene.presence.selectedObjectId, local.selectedObjectId);
+      assert.equal(sameScene.presence.selectedObjectName, local.selectedObjectName);
+    } finally {
+      lateInbox.dispose();
+      await closeWebSocket(late);
+    }
   } finally {
     inboxA.dispose();
     inboxB.dispose();
