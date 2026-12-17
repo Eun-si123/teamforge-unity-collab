@@ -221,7 +221,13 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview, d
         ![local,host,candidate].every(map=>bytesEqual(file,map.get(name))&&bytesEqual(base.get(meta),map.get(meta)))) continue;
     stablePrefabSources.set(guid,file);
   }
+  // Tag and Layer overrides are project-relative. Only classify them as
+  // independent fields when all snapshots share the same settings file.
+  const settings = base.get("ProjectSettings/TagManager.asset");
+  const stableTagManager = settings?.size > 0 &&
+    [local,host,candidate].every(map => bytesEqual(settings,map.get(settings.path)));
   return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, stablePrefabSources,
+    stableTagManager,
     reviewRoot:rootOf,reviewAliases:root=>groups.get(root) };
 }
 
@@ -321,7 +327,7 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       }
     }
     const result = inputs.some(b => b === null) ? { state: "merge_budget" } :
-      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources });
+      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, stableTagManager: plan.stableTagManager });
     if (result.state !== "merged") {
       unresolved.push({ path: entry.name, reason: result.state });
       continue;
