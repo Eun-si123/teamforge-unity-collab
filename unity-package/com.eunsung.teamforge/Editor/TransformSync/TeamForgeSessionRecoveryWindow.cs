@@ -25,7 +25,8 @@ namespace EunSung.TeamForge
         internal sealed class RenderedReviews
         {
             private readonly Dictionary<int, ((string key, string path, bool review, string desired, string shared, long revision) values,
-                (string epoch, string operation, string parent, string before, long created) origin, object intent)> rows = new();
+                (string epoch, string operation, string parent, string before, long created) origin, object intent,
+                (long session, long hierarchy)? orderRevisions)> rows = new();
             private (bool connected, string connection, string epoch) lastAuthority;
             private bool recording;
 
@@ -40,31 +41,34 @@ namespace EunSung.TeamForge
                 long revision, (string epoch, string operation, string parent, string before, long created) origin, object intent)
             {
                 var current = (key, path, review, desired, shared, revision);
-                if (recording) rows[index] = (current, origin, intent);
+                if (recording) rows[index] = (current, origin, intent, null);
                 return rows.TryGetValue(index, out var painted) && painted.values.Equals(current) && painted.origin == origin;
             }
 
             // Unlike resubmission, discard is available even without a shared target.
-            internal void RecordDiscard(int index, object intent)
+            internal void RecordIntent(int index, object intent, (long session, long hierarchy)? orderRevisions = null)
             {
-                if (recording) rows[index] = (default, default, intent);
+                if (recording) rows[index] = (default, default, intent, orderRevisions);
             }
 
-            // Compare the complete detached record only on a destructive click,
+            // A sibling order is reviewable only when the shared group matches
+            // the archived before-order. Bind those revisions to the same paint.
+            internal bool CanResubmitOrder(int index, TeamForgeHierarchySiblingRecoveryRow row,
+                (long session, long hierarchy)? revisions) =>
+                revisions.HasValue && rows.TryGetValue(index, out var painted) && painted.orderRevisions == revisions &&
+                SameIntent(painted.intent, row);
+
+            // Compare the complete detached record only on a click,
             // not every layout pass. The same desired value can have a new origin.
             internal bool CanDiscard(int index, object intent) =>
-                rows.TryGetValue(index, out var painted) && JsonUtility.ToJson(painted.intent) == JsonUtility.ToJson(intent);
+                rows.TryGetValue(index, out var painted) && SameIntent(painted.intent, intent);
+
+            private static bool SameIntent(object painted, object current) =>
+                JsonUtility.ToJson(painted) == JsonUtility.ToJson(current);
         }
 
         private readonly Dictionary<string, RenderedReparent> renderedReparents = new Dictionary<string, RenderedReparent>();
-        private readonly Dictionary<string, RenderedSibling> renderedSiblings = new Dictionary<string, RenderedSibling>();
         private readonly Dictionary<string, long> renderedPrimitiveDeletes = new Dictionary<string, long>();
-
-        private sealed class RenderedSibling
-        {
-            internal long SessionRevision, HierarchyRevision;
-            internal TeamForgeSiblingRecoveryMember[] Desired;
-        }
 
         private sealed class RenderedReparent
         {
@@ -258,7 +262,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
-                paintedMoves.RecordDiscard(index, row);
+                paintedMoves.RecordIntent(index, row);
                 var key = row.Key;
                 var hasShared = TeamForgeHierarchySyncService.TryRecoveryReparentShared(key, out var shared,
                     out var sessionRevision, out var transformRevision);
@@ -302,8 +306,6 @@ namespace EunSung.TeamForge
         private void DrawHierarchySiblingRecovery()
         {
             paintedOrders.Begin(Event.current.type, GUIUtility.hotControl, LiveAuthority());
-            var isRepaint = Event.current.type == EventType.Repaint;
-            if (isRepaint) renderedSiblings.Clear();
             EditorGUILayout.LabelField("Hierarchy sibling order", EditorStyles.boldLabel);
             if (!string.IsNullOrEmpty(TeamForgeHierarchySyncService.SiblingRecoveryArchiveError))
                 EditorGUILayout.HelpBox(TeamForgeHierarchySyncService.SiblingRecoveryArchiveError, MessageType.Warning);
@@ -318,14 +320,13 @@ namespace EunSung.TeamForge
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
-                paintedOrders.RecordDiscard(index, row);
                 var key = row.Key;
                 var hasShared = TeamForgeHierarchySyncService.TryRecoverySiblingShared(key, out var shared, out var sessionRevision);
                 var sharedOrder = hasShared ? TeamForgeHierarchySyncService.RecoverySiblingSharedOrder(shared) : null;
                 var sameGroupOrder = TeamForgeSiblingOrder.SameOrder(row.beforeOrder, sharedOrder);
-                if (isRepaint && hasShared && sameGroupOrder)
-                    renderedSiblings[key] = new RenderedSibling { SessionRevision = sessionRevision,
-                        HierarchyRevision = shared.HierarchyRevision, Desired = row.desiredOrder };
+                (long session, long hierarchy)? revisions = hasShared && sameGroupOrder
+                    ? (sessionRevision, shared.HierarchyRevision) : null;
+                paintedOrders.RecordIntent(index, row, revisions);
 
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                 EditorGUILayout.LabelField(row.scenePath, EditorStyles.boldLabel);
@@ -349,8 +350,8 @@ namespace EunSung.TeamForge
                     using (new EditorGUI.DisabledScope(!sameGroupOrder))
                         if (GUILayout.Button("Resubmit reviewed order"))
                         {
-                            if (renderedSiblings.TryGetValue(key, out var reviewed) && TeamForgeSiblingOrder.SameOrder(row.desiredOrder, reviewed.Desired))
-                                TeamForgeHierarchySyncService.ResubmitRecoverySibling(key, reviewed.SessionRevision, reviewed.HierarchyRevision, out message);
+                            if (paintedOrders.CanResubmitOrder(index, row, revisions))
+                                TeamForgeHierarchySyncService.ResubmitRecoverySibling(key, sessionRevision, shared.HierarchyRevision, out message);
                             else message = "The preserved order changed. Review the updated group before submitting.";
                         }
                     EditorGUILayout.EndHorizontal();
@@ -377,7 +378,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
-                paintedDeletions.RecordDiscard(index, row);
+                paintedDeletions.RecordIntent(index, row);
                 var canReview = TeamForgeHierarchySyncService.TryRecoveryPrimitiveDeleteShared(row.Key, out var shared,
                     out var sessionRevision, out var reviewError);
                 if (repaint && canReview) renderedPrimitiveDeletes[row.Key] = sessionRevision;
