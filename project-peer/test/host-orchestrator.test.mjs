@@ -1917,6 +1917,71 @@ async function confirmUnsavedHostMove(editor) {
   return edit;
 }
 
+test("Host preserves the previous Session when the approved Baseline cannot be rearmed", { timeout: 120_000 }, async t => {
+  const root = await temporaryRoot("teamforge-host-previous-chunks-");
+  const host = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  let editor, guest;
+  try {
+    const fixture = await hostFixture(root);
+    const plan = () => host.planHost({ launchSettingsPath: fixture.launchPath });
+    const commit = review => host.commitHost({
+      planId: review.planId, reviewFingerprint: review.reviewFingerprint, confirmation: "PUBLISH",
+    });
+    const first = await commit(await plan());
+    assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
+    editor = await durableEditor(fixture);
+    const edit = await confirmUnsavedHostMove(editor);
+    assert.equal((await host.stop()).state, "idle");
+    const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
+    const before = await readFile(database);
+    const archiveRoot = path.join(path.dirname(path.dirname(database)), "archived-sessions");
+    const asset = path.join(fixture.projectRoot, "Assets", "Host.txt");
+    const original = await readFile(asset);
+    const hash = createHash("sha256").update(original).digest("hex");
+    await writeFile(asset, "candidate");
+    const start = t.mock.method(host.lifecycle, "ensureCoordinator");
+    for (const drift of ["missing", "same-size corruption"]) {
+      const review = await plan();
+      assert.equal(review.state, "awaiting_publish_confirmation", JSON.stringify(review.failure));
+      assert.equal(review.review.reuseExistingBaseline, false);
+      const { store } = host.plans.get(review.planId).previousPublication;
+      const chunk = store.pathForHash(hash);
+      assert.deepEqual(await readFile(chunk), original);
+      if (drift === "missing") await rm(chunk);
+      else await writeFile(chunk, Buffer.alloc(original.length, 1));
+      const result = await commit(review);
+      assert.equal(result.state, "needs_action", JSON.stringify(result.failure));
+      assert.equal(result.failure.rawCode, "baseline_unavailable", JSON.stringify(result.failure));
+      assert.equal(result.failure.stage, "restore_approved_baseline");
+      assert.equal(start.mock.callCount(), 0, drift);
+      assert.equal(result.failure.previousSessionArchived, undefined, JSON.stringify(result.failure));
+      assert.deepEqual(await readFile(database), before);
+      await assert.rejects(readdir(archiveRoot), { code: "ENOENT" });
+      await writeFile(chunk, original);
+    }
+    await writeFile(asset, original);
+    const retry = await commit(await plan());
+    assert.equal(retry.state, "host_ready", JSON.stringify(retry.failure));
+    assert.deepEqual(retry.baseline, first.baseline);
+    guest = await durableEditor(fixture, "guest-editor");
+    assert.equal(guest.ack.durableSessionId, editor.ack.durableSessionId);
+    assert.notEqual(guest.ack.authorityEpoch, editor.ack.authorityEpoch);
+    const restored = await guest.snapshot("hierarchy_snapshot");
+    assert.equal(restored.serverRevision, edit.serverRevision);
+    assert.deepEqual(restored.objects[0]?.localPosition, { x: 7, y: 8, z: 9 });
+    assert.equal(restored.objects[0]?.name, "Unsaved");
+  } finally {
+    editor?.socket.close();
+    guest?.socket.close();
+    await host.stop().catch(() => {});
+    if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    else process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
+    await cleanup(root);
+  }
+});
+
 test("Host keeps the confirmed Session active on disk if saved assets drift after Publish review", { timeout: 120_000 }, async () => {
   const root = await temporaryRoot("teamforge-host-reviewed-assets-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });

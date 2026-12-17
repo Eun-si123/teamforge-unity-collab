@@ -649,6 +649,14 @@ export class TeamForgeHostOrchestrator {
       if (plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase) {
         const { root, sessions } = await hostSessionLocation(plan.launch.managedRoot);
         const priorDirectory = await assertRealDirectory(root) && await assertRealDirectory(sessions);
+        // Republish must first rearm the signed Baseline. Detect an already
+        // incomplete cache before detaching the Session. Check the source and
+        // endpoint after this scan; revalidate chunks again at actual rearm.
+        if (priorDirectory && plan.previousPublication) {
+          stage = "restore_approved_baseline";
+          await assertCompleteApprovedPublication(plan.previousPublication);
+          stage = "prepare_session_store";
+        }
         // Reject a stale republish before moving the previous Session out of
         // reach. This metadata check is not a snapshot lock: the publishing
         // child must still rehash the Project and verify the full fingerprint.
