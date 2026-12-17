@@ -143,6 +143,54 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(PrimitiveType.Cube, "m_Center")]
+        [TestCase(PrimitiveType.Cube, "m_Size")]
+        [TestCase(PrimitiveType.Sphere, "m_Center")]
+        [TestCase(PrimitiveType.Sphere, "m_Radius")]
+        [TestCase(PrimitiveType.Capsule, "m_Center")]
+        [TestCase(PrimitiveType.Capsule, "m_Radius")]
+        [TestCase(PrimitiveType.Capsule, "m_Height")]
+        [TestCase(PrimitiveType.Cylinder, "m_Center")]
+        [TestCase(PrimitiveType.Cylinder, "m_Radius")]
+        [TestCase(PrimitiveType.Cylinder, "m_Height")]
+        public void NativeTemplatePreservesTinyColliderEditsBeforeSubmissionAndAdoption(PrimitiveType shape, string path)
+        {
+            var primitive = GameObject.CreatePrimitive(shape);
+            try
+            {
+                var collider = primitive.GetComponent<Collider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(primitive, out var template), Is.True);
+                bool CanAdopt() => TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    primitive, template, collider);
+                Assert.That(CanAdopt(), Is.True);
+
+                using var serialized = new SerializedObject(collider);
+                var field = serialized.FindProperty(path);
+                var vector = field.propertyType == SerializedPropertyType.Vector3;
+                var before = vector ? field.vector3Value.y : field.floatValue;
+                var edit = vector ? before + 0.000004f : before * 1.0000002f;
+                Assert.That(edit, Is.Not.EqualTo(before));
+                void Set(float value)
+                {
+                    if (vector) field.vector3Value = new Vector3(field.vector3Value.x, value, field.vector3Value.z);
+                    else field.floatValue = value;
+                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                    serialized.Update();
+                }
+
+                Set(edit);
+                Assert.That(vector ? field.vector3Value.y : field.floatValue, Is.EqualTo(edit));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(primitive, out _), Is.False);
+                Assert.That(CanAdopt(), Is.False, "A pending template must not reset this new edit to the server default.");
+                serialized.Update();
+                Assert.That(vector ? field.vector3Value.y : field.floatValue, Is.EqualTo(edit));
+                Set(before);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(primitive, out _), Is.True);
+                Assert.That(CanAdopt(), Is.True);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(primitive); }
+        }
+
         [Test]
         public void NativePrimitiveAutoDetectRejectsCustomVisualsAndExtraComponents()
         {

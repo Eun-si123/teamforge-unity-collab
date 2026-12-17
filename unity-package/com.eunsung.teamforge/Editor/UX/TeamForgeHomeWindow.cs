@@ -1058,6 +1058,8 @@ namespace EunSung.TeamForge
                         "Packages/manifest.json에 올바른 JSON 객체가 저장되어 있는지 확인한 뒤 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.InvalidPackageLock => T("Check that Packages/packages-lock.json contains a readable JSON object, then try again.",
                         "Packages/packages-lock.json에 올바른 JSON 객체가 저장되어 있는지 확인한 뒤 다시 시도하세요."),
+                    TeamForgeCheckpointPreviewState.InvalidLocalPackage => T("Check that each local package has a readable package.json with a valid name and version, then try again.",
+                        "각 로컬 패키지의 package.json을 읽을 수 있고 이름과 버전이 올바른지 확인한 뒤 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.PackageManifestBom => T("Save Packages/manifest.json as UTF-8 without BOM, then try again.",
                         "Packages/manifest.json을 BOM 없는 UTF-8로 저장한 뒤 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.PackageLockBom => T("Save Packages/packages-lock.json as UTF-8 without BOM, then try again.",
