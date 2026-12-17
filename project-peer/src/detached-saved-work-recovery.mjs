@@ -226,8 +226,12 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview, d
   const settings = base.get("ProjectSettings/TagManager.asset");
   const stableTagManager = settings?.size > 0 &&
     [local,host,candidate].every(map => bytesEqual(settings,map.get(settings.path)));
+  const candidateSettings = candidate.get("ProjectSettings/TagManager.asset");
+  const sameCandidateSettings = map => Boolean(candidateSettings?.size > 0 &&
+    bytesEqual(candidateSettings,map.get(candidateSettings.path)));
+  const tagLayerDonors = { local:sameCandidateSettings(local), host:sameCandidateSettings(host) };
   return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, stablePrefabSources,
-    stableTagManager,
+    stableTagManager, tagLayerDonors,
     reviewRoot:rootOf,reviewAliases:root=>groups.get(root) };
 }
 
@@ -327,7 +331,8 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       }
     }
     const result = inputs.some(b => b === null) ? { state: "merge_budget" } :
-      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, stableTagManager: plan.stableTagManager });
+      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, stableTagManager: plan.stableTagManager,
+        tagLayerDonors: plan.tagLayerDonors });
     if (result.state !== "merged") {
       unresolved.push({ path: entry.name, reason: result.state });
       continue;
