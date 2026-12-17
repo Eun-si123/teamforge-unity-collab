@@ -1168,6 +1168,52 @@ namespace EunSung.TeamForge
             }
         }
 
+        // IMGUI re-reads the inbox on every event. Keep the ordered, immutable
+        // property rows and the exact queued intents shown before the click.
+        // A modal dialog may even pump another repaint: never refresh this receipt in place.
+        internal sealed class RecoveryReview
+        {
+            private readonly (string, string, string) scope = (_stateProjectId, _stateSessionId, _sceneId);
+            private readonly (string, string, string, int) admission = (_durableSessionId, _joinedConnection, _epoch, _admissionEpoch);
+            private readonly (long, bool, bool, bool) availability = (_structureRevision, Ready, StructureReady, Pending);
+            private readonly long revision = _revision;
+            private readonly List<(TeamForgeColliderProperty Local, TeamForgeColliderProperty Shared)> rows = new(Recovery.Count);
+            private readonly List<SavedStructureIntent> intents = new(StructureRecovery);
+
+            private RecoveryReview()
+            {
+                foreach (var pair in Recovery)
+                {
+                    Authoritative.TryGetValue(pair.Key, out var shared);
+                    rows.Add((pair.Value, shared));
+                }
+            }
+
+            internal static RecoveryReview Paint(RecoveryReview previous, EventType type, int hotControl)
+            {
+                if (type != EventType.Repaint || hotControl != 0 || previous?.Current() == true) return previous;
+                return Recovery.Count == 0 && StructureRecovery.Count == 0 ? null : new RecoveryReview();
+            }
+
+            internal bool Current()
+            {
+                if (scope != (_stateProjectId, _stateSessionId, _sceneId) ||
+                    admission != (_durableSessionId, _joinedConnection, _epoch, _admissionEpoch) ||
+                    availability != (_structureRevision, Ready, StructureReady, Pending) ||
+                    rows.Count != Recovery.Count || intents.Count != StructureRecovery.Count ||
+                    (intents.Count != 0 && revision != _revision)) return false;
+                for (var i = 0; i < intents.Count; i++)
+                    if (intents[i] != StructureRecovery[i]) return false;
+                var index = 0;
+                foreach (var pair in Recovery)
+                {
+                    Authoritative.TryGetValue(pair.Key, out var shared);
+                    if (rows[index++] != (pair.Value, shared)) return false;
+                }
+                return true;
+            }
+        }
+
         internal static bool ResubmitRecovery(string selectedKey = null)
         {
             if (!_ready || Pending || Recovery.Count == 0) return false;
