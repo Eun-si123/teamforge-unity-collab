@@ -13,7 +13,7 @@ namespace EunSung.TeamForge
     internal enum TeamForgeCheckpointPreviewState
     {
         Idle, Scanning, Cancelling, Ready, Cancelled, Unavailable, Failed, TimedOut, SourceChanged, BaselineChanged, FileListTooLarge,
-        MissingPackageManifest, MissingPackageLock, InvalidPackageManifest, InvalidPackageLock, PackageManifestBom, PackageLockBom, CaseCollision,
+        MissingPackageManifest, MissingPackageLock, InvalidPackageManifest, InvalidPackageLock, PackageManifestBom, PackageLockBom, CaseCollision, InvalidLocalPackage,
     }
 
     public static partial class TeamForgeHostFlow
@@ -251,6 +251,7 @@ namespace EunSung.TeamForge
                     "required_packages_lock_missing" => TeamForgeCheckpointPreviewState.MissingPackageLock,
                     "invalid_packages_manifest" => hasBom ? TeamForgeCheckpointPreviewState.PackageManifestBom : TeamForgeCheckpointPreviewState.InvalidPackageManifest,
                     "invalid_packages_lock" => hasBom ? TeamForgeCheckpointPreviewState.PackageLockBom : TeamForgeCheckpointPreviewState.InvalidPackageLock,
+                    "invalid_embedded_package" => TeamForgeCheckpointPreviewState.InvalidLocalPackage,
                     _ => TeamForgeCheckpointPreviewState.Failed,
                 };
                 return null;
