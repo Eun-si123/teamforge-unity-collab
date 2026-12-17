@@ -1444,6 +1444,12 @@ namespace EunSung.TeamForge.Tests
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId);
+
+                // The previous pairs have restored sibling order. Pace independent scenarios
+                // across the server's one-second message window, never the two copies in a pair.
+                var inspectorPairsAt = EditorApplication.timeSinceStartup + 1;
+                while (EditorApplication.timeSinceStartup < inspectorPairsAt) yield return null;
+
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId, editInspector: true);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId, editInspector: true);
 
