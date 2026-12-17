@@ -28,6 +28,9 @@ const MAXIMUM_AUTHENTICATION_TOKEN_LENGTH = 8_192;
 const MAXIMUM_GUEST_HANDOFF_BYTES = 65_536;
 const MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS = 12;
 const MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH = 512;
+// These characters cause the Launcher's DisplayPath to show only "Path hidden".
+// Skip them when choosing examples, not when counting signed changes.
+const HIDDEN_PROJECT_UPDATE_PREVIEW_CHARACTERS = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f]/u;
 const GUEST_HANDOFF_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 
@@ -1127,7 +1130,8 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     ].flatMap(([kind, paths]) => {
       const eligible = [];
       for (const filePath of paths) {
-        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH) continue;
+        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH ||
+            HIDDEN_PROJECT_UPDATE_PREVIEW_CHARACTERS.test(filePath)) continue;
         eligible.push(filePath);
         if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) break;
       }
