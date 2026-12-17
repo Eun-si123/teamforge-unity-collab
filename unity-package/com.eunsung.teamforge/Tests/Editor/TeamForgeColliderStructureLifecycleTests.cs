@@ -159,6 +159,60 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void RecoveryClickCannotAdoptANewerInspectorDraftOrPeerRevisionBeforeAnIdleRepaint()
+        {
+            using (var scenario = new Scenario())
+            {
+                var local = Get<Dictionary<string, TeamForgeColliderProperty>>("Recovery");
+                var shared = Get<Dictionary<string, TeamForgeColliderProperty>>("Authoritative");
+                var row = scenario.Before;
+                var first = row.WithValue(Vector3.right);
+                local.Add(row.Key, first);
+                Assert.That(TeamForgeColliderSyncService.RecoveryReview.Paint(null, EventType.Layout, 0), Is.Null);
+                var painted = TeamForgeColliderSyncService.RecoveryReview.Paint(null, EventType.Repaint, 0);
+                Assert.That(painted.Current(), Is.True);
+                local[row.Key] = first.WithValue(Vector3.up);
+                Assert.That(TeamForgeColliderSyncService.RecoveryReview.Paint(painted, EventType.Repaint, 23).Current(), Is.False);
+                Assert.That(TeamForgeColliderSyncService.RecoveryReview.Paint(painted, EventType.MouseUp, 0).Current(), Is.False);
+
+                var refreshed = TeamForgeColliderSyncService.RecoveryReview.Paint(painted, EventType.Repaint, 0);
+                Assert.That(refreshed.Current(), Is.True);
+                Assert.That(painted.Current(), Is.False, "An open discard dialog still holds the earlier review.");
+                local[row.Key] = first.WithValue(Vector3.up);
+                Assert.That(refreshed.Current(), Is.False, "A separate draft can contain the same value.");
+                refreshed = TeamForgeColliderSyncService.RecoveryReview.Paint(refreshed, EventType.Repaint, 0);
+                shared[row.Key] = row.WithRevision(row.Revision + 1);
+                Assert.That(refreshed.Current(), Is.False, "The peer can return to the same value at a later revision.");
+                refreshed = TeamForgeColliderSyncService.RecoveryReview.Paint(refreshed, EventType.Repaint, 0);
+                Set("_joinedConnection", "another-editor-connection");
+                Assert.That(refreshed.Current(), Is.False);
+                Assert.That(scenario.Messages, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void OfflineColliderDiscardNeedsTheSameComponentIntentsAndPropertiesAfterConfirmation()
+        {
+            using (var scenario = new Scenario())
+            {
+                scenario.InstallPending();
+                Invoke("PreserveBeforeDisconnect");
+                Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.EqualTo(1));
+                var shown = TeamForgeColliderSyncService.RecoveryReview.Paint(null, EventType.Repaint, 0);
+                Assert.That(shown.Current(), Is.True, "An unchanged offline inbox can still be discarded.");
+                var local = Get<Dictionary<string, TeamForgeColliderProperty>>("Recovery");
+                local.Add(scenario.Before.Key, scenario.Before.WithValue(Vector3.right));
+                Assert.That(shown.Current(), Is.False, "An incoming draft cannot be cleared by an earlier confirmation.");
+                var both = TeamForgeColliderSyncService.RecoveryReview.Paint(shown, EventType.Repaint, 0);
+                Assert.That(both.Current(), Is.True);
+                Get<System.Collections.IList>("StructureRecovery").Clear();
+                Assert.That(both.Current(), Is.False);
+                Assert.That(local, Has.Count.EqualTo(1));
+                Assert.That(scenario.Messages, Is.Empty);
+            }
+        }
+
+        [Test]
         public void ActualColliderRemovalStillPreservesTheExactReviewIntent()
         {
             using (var scenario = new Scenario())

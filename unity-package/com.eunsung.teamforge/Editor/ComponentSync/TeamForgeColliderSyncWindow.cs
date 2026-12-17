@@ -8,6 +8,15 @@ namespace EunSung.TeamForge
     {
         private string _message = string.Empty;
         private Vector2 _scroll;
+        private TeamForgeColliderSyncService.RecoveryReview _review;
+
+        private bool Reviewed(TeamForgeColliderSyncService.RecoveryReview shown)
+        {
+            if (shown?.Current() == true) { _message = string.Empty; return true; }
+            _message = "The Collider recovery inbox changed. Review the updated entries and try again.";
+            Repaint();
+            return false;
+        }
 
         [MenuItem("Window/TeamForge/Collider Collaboration")]
         private static void Open() { GetWindow<TeamForgeColliderSyncWindow>("Collider Collaboration"); }
@@ -19,6 +28,7 @@ namespace EunSung.TeamForge
         }
         private void OnDisable()
         {
+            _review = null;
             TeamForgeColliderSyncService.Changed -= Repaint;
             TeamForgeConnectionService.Changed -= Repaint;
         }
@@ -89,12 +99,15 @@ namespace EunSung.TeamForge
                     if (GUILayout.Button("Remove shared Component")) TeamForgeColliderSyncService.RemoveCollider(component, out _message);
                 EditorGUILayout.EndHorizontal(); EditorGUILayout.EndVertical();
             }
+            _review = TeamForgeColliderSyncService.RecoveryReview.Paint(_review, Event.current.type, GUIUtility.hotControl);
+            var shown = _review;
             if (TeamForgeColliderSyncService.StructureRecoveryCount > 0)
             {
                 EditorGUILayout.HelpBox("Unconfirmed Component intents require review against the current shared Scene. Recovered inverses retain their original server preconditions. Reviewed ordinary additions receive a fresh logical ID.", MessageType.Warning);
                 EditorGUILayout.LabelField(TeamForgeColliderSyncService.StructureRecoverySummary(), EditorStyles.wordWrappedLabel);
                 using (new EditorGUI.DisabledScope(!TeamForgeColliderSyncService.StructureReady || TeamForgeColliderSyncService.Pending))
-                    if (GUILayout.Button("Resubmit next reviewed Component intent")) TeamForgeColliderSyncService.ResubmitStructureRecovery(out _message);
+                    if (GUILayout.Button("Resubmit next reviewed Component intent") && Reviewed(shown))
+                        TeamForgeColliderSyncService.ResubmitStructureRecovery(out _message);
             }
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Recovery inbox · " + TeamForgeColliderSyncService.RecoveryCount, EditorStyles.boldLabel);
@@ -105,26 +118,31 @@ namespace EunSung.TeamForge
                 {
                     EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                     EditorGUILayout.LabelField(row.TypeName + " · " + row.Path, EditorStyles.wordWrappedLabel);
+                    EditorGUILayout.LabelField(row.ComponentId, EditorStyles.wordWrappedMiniLabel);
                     EditorGUILayout.LabelField("Local: " + TeamForgeColliderSyncService.ValueText(row) +
                         "    Shared: " + TeamForgeColliderSyncService.SharedValueText(row), EditorStyles.wordWrappedLabel);
                     EditorGUILayout.BeginHorizontal();
                     if (GUILayout.Button("Select target")) TeamForgeColliderSyncService.SelectRecoveryTarget(row);
                     using (new EditorGUI.DisabledScope(!TeamForgeColliderSyncService.Ready || TeamForgeColliderSyncService.Pending))
-                        if (GUILayout.Button("Resubmit this value")) TeamForgeColliderSyncService.ResubmitRecovery(row.Key);
+                        if (GUILayout.Button("Resubmit this value") && Reviewed(shown))
+                            TeamForgeColliderSyncService.ResubmitRecovery(row.Key);
                     EditorGUILayout.EndHorizontal();
                     EditorGUILayout.EndVertical();
                 }
                 EditorGUILayout.BeginHorizontal();
                 using (new EditorGUI.DisabledScope(!TeamForgeColliderSyncService.Ready || TeamForgeColliderSyncService.Pending))
-                    if (GUILayout.Button("Resubmit next local value")) TeamForgeColliderSyncService.ResubmitRecovery();
+                    if (GUILayout.Button("Resubmit next local value") && Reviewed(shown))
+                        TeamForgeColliderSyncService.ResubmitRecovery();
                 if (GUILayout.Button("Export local values"))
                 {
                     var path = EditorUtility.SaveFilePanel("Export Collider recovery values", "", "teamforge-collider-recovery.json", "json");
                     if (!string.IsNullOrEmpty(path)) TeamForgeColliderSyncService.ExportRecovery(path, out _message);
                 }
                 EditorGUILayout.EndHorizontal();
-                if (GUILayout.Button("Discard recovery inbox…") && EditorUtility.DisplayDialog("Discard local Collider recovery?",
-                    "This removes preserved local Collider values from the inbox. Current Scene values and shared server values remain.", "Discard", "Keep"))
+                if (GUILayout.Button("Discard recovery inbox…") && Reviewed(shown) &&
+                    EditorUtility.DisplayDialog("Discard local Collider recovery?",
+                        "This removes preserved Collider values and Component intents. Current Scene values and shared server values remain.",
+                        "Discard", "Keep") && Reviewed(shown))
                     TeamForgeColliderSyncService.DiscardRecovery();
             }
             if (GUILayout.Button("Leave Collider Scene…"))
