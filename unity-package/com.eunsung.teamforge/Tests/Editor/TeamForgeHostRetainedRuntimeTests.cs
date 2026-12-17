@@ -333,7 +333,11 @@ namespace EunSung.TeamForge.Tests
                 Directory.CreateDirectory(target);
                 foreach (var file in Directory.GetFiles(peerSource, "*.mjs"))
                     File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
-                File.WriteAllText(Path.Combine(target, "host-orchestrator.mjs"), FixtureOrchestrator);
+                // Exercise a positive archive notice on ordinary reload and an absent flag after Private Play.
+                var orchestratorSource = privatePlay
+                    ? FixtureOrchestrator.Replace("previousSessionArchived: true,", string.Empty)
+                    : FixtureOrchestrator;
+                File.WriteAllText(Path.Combine(target, "host-orchestrator.mjs"), orchestratorSource);
                 var start = new ProcessStartInfo
                 {
                     FileName = runtime.NodeExecutable,
@@ -575,7 +579,7 @@ namespace EunSung.TeamForge.Tests
 
         private static void AssertResumedEditor(string previousKey)
         {
-            AssertReloadedBridge(expectedRevision: 3, connected: true);
+            AssertReloadedBridge(expectedRevision: 3, connected: true, previousSessionArchived: false);
             var previous = SessionState.GetString(ReloadKey + previousKey, string.Empty);
             Assert.That(previous, Is.Not.Null.And.Not.Empty);
             Assert.That(Connection.ConnectionId, Is.Not.EqualTo(previous));
@@ -621,11 +625,13 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static void AssertReloadedBridge(long expectedRevision, bool connected = false)
+        private static void AssertReloadedBridge(long expectedRevision, bool connected = false, bool previousSessionArchived = true)
         {
             Assert.That(TeamForgeHostFlow.State, Is.EqualTo(TeamForgeHostFlowState.Ready), TeamForgeHostFlow.Detail);
             Assert.That(TeamForgeHostFlow.HasRetainedRuntimeControl, Is.True);
             Assert.That(TeamForgeHostFlow.BaselineRevision, Is.EqualTo(expectedRevision));
+            Assert.That(TeamForgeHostFlow.Detail.Contains("previous Session archived"),
+                Is.EqualTo(previousSessionArchived), "Only the retained snapshot's own archive flag warrants this notice.");
             Assert.That(TeamForgeHostFlow.HasCollaborationInvite, Is.True);
             Assert.That(TeamForgeHostFlow.CanStopCollaboration, Is.True);
             Assert.That(Connection.ConnectionDesired, Is.EqualTo(connected),
@@ -977,6 +983,7 @@ export class TeamForgeHostOrchestrator {
       server: { ready: true, owned: true },
       seed: { ready: true, owned: true, port: 5091 },
       baseline: { revision: 3 },
+      previousSessionArchived: true,
       invite: '{}',
       bootstrapInvite: JSON.stringify({ format: 'teamforge-bootstrap-invite-v1', sessionJoinCode: 'TF1.fixture', revision: 3 }),
     };

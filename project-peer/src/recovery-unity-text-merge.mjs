@@ -137,6 +137,7 @@ function mergeDocument(base, local, host) {
       local.text !== base.text && host.text !== base.text)
     return null;
   const merged = [base.lines[0]];
+  let rotationSource;
   for (const key of keys) {
     const [b,l,h] = maps.map(m => m.get(key));
     // A different component binding, hierarchy or schema is not a
@@ -146,6 +147,13 @@ function mergeDocument(base, local, host) {
       base.lines[0] === "Transform:" && ["m_LocalPosition", "m_LocalScale"].includes(key);
     const value = choose(b,l,h) ?? (independentAxes ? mergeFlow(key,b,l,h) : null);
     if (value === null) return null;
+    // Keep the stored quaternion and Inspector Euler hint together. A shared
+    // value is neutral; divergent fields must come from the same input.
+    if (l !== h && (key === "m_LocalRotation" || key === "m_LocalEulerAnglesHint") && isTransform(base)) {
+      const side = value === l ? local : host;
+      if (rotationSource && rotationSource !== side) return null;
+      rotationSource = side;
+    }
     merged.push(value);
   }
   return merged.join("\n");

@@ -6,6 +6,8 @@ const endpoint = process.env.TEAMFORGE_CI_WS_URL ?? "ws://127.0.0.1:5080/ws";
 const outputDir = process.env.TEAMFORGE_CI_EVIDENCE_DIR
   ? path.resolve(process.env.TEAMFORGE_CI_EVIDENCE_DIR)
   : path.resolve(process.cwd(), "test-results", "e2e");
+// Field and portable runs still use the original move-only handoff.
+const requireFineRotation = process.env.TEAMFORGE_CI_FINE_ROTATION === "1";
 const readyPath = path.join(outputDir, "peer-ready.json");
 const sawUnityPath = path.join(outputDir, "peer-saw-unity.json");
 const targetPath = path.join(outputDir, "peer-target.json");
@@ -44,6 +46,7 @@ let shuttingDown = false;
 let target = null;
 let latestServerRevision = 0;
 let firstUnityTransformObserved = false;
+let unityTurn = null;
 let peerTakeoverRequested = false;
 let peerOwnsLock = false;
 let peerTransformApplied = false;
@@ -190,7 +193,27 @@ function inspectMessage(message) {
         serverRevision: message.serverRevision,
         localPosition: message.localPosition,
       };
-      if (!firstUnityTransformObserved) {
+      if (requireFineRotation && !unityTurn) {
+        // The Editor turns the target before moving it. Require the broadcast,
+        // not just Unity's local echo, and allow either quaternion sign.
+        const { localRotation: q, localPosition: p, localScale: s } = message;
+        const halfTurn = 0.05 * Math.PI / 360;
+        if (!(p.x === 0 && p.y === 0 && p.z === 0 && s.x === 1 && s.y === 1 && s.z === 1 &&
+              Math.abs(q.x) < 1e-6 && Math.abs(q.z) < 1e-6 &&
+              Math.abs(q.y * Math.sign(q.w) - Math.sin(halfTurn)) < 1e-6 &&
+              Math.abs(Math.abs(q.w) - Math.cos(halfTurn)) < 1e-6)) {
+          throw new Error("CI Peer B did not observe the rotation-only 0.05 degree Unity edit.");
+        }
+        unityTurn = { operationId: message.operationId, serverRevision: message.serverRevision, localRotation: q };
+      } else if (!firstUnityTransformObserved) {
+        if (unityTurn) {
+          const p = message.localPosition;
+          if (message.serverRevision <= unityTurn.serverRevision || message.operationId === unityTurn.operationId ||
+              p.x !== 9 || p.y !== 8 || p.z !== 7) {
+            throw new Error("CI Peer B did not observe a distinct move after the fine rotation.");
+          }
+          evidence.unityTurn = unityTurn;
+        }
         firstUnityTransformObserved = true;
         writeJson(sawUnityBeforePath, evidence);
       } else if (peerTransformApplied) {

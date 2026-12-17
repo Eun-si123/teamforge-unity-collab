@@ -440,3 +440,29 @@ test("Host preview keeps total exact move count when the move list is capped", a
   for (const { from, to } of result.assetReview.moves)
     assert.equal(to, from.replace("/Old-", "/New-"));
 });
+
+test("Host preview explains a malformed local Package without exposing its identity", async t => {
+  const name = "com.example.private-local-fixture";
+  const relative = `Packages/${name}/package.json`;
+  const good = JSON.stringify({ name, version: "1.0.0" });
+  const d = await fixture(t, { [relative]: good });
+  const target = path.join(d.source, relative);
+  for (const bytes of ['{"PRIVATE_LOCAL_FIXTURE":', JSON.stringify({ name })]) {
+    await writeFile(target, bytes);
+    const before = await treeSnapshot(d.root);
+    const result = await runCli(cliOptions(d.input));
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.rawCode, "invalid_embedded_package");
+    assert.match(result.failure.message, /package\.json/u);
+    assert.doesNotMatch(JSON.stringify(result), /private-local-fixture/iu);
+    assert.equal(result.failure.reason, undefined);
+    assert.equal(result.review, undefined);
+    assert.deepEqual(await treeSnapshot(d.root), before);
+  }
+
+  await writeFile(target, good);
+  const ready = await runCli(cliOptions(d.input));
+  assert.equal(ready.state, "preview_ready");
+  assert.deepEqual(ready.baseline, d.baseline);
+  assert.equal(ready.review.reuseExistingBaseline, true);
+});

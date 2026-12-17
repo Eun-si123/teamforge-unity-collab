@@ -261,7 +261,7 @@ async function previewHostChanges(root, host, approved) {
   return preview;
 }
 
-async function updateFixture(t, { publisher = null, onConnect, additionalFiles = 0, includeHostPreview = false } = {}) {
+async function updateFixture(t, { publisher = null, onConnect, additionalFiles = 0, includeHostPreview = false, localDisplayPaths = [] } = {}) {
   const root = await temporaryRoot();
   const seeds = [];
   t.after(async () => {
@@ -287,6 +287,7 @@ async function updateFixture(t, { publisher = null, onConnect, additionalFiles =
   for (let index = 0; index < additionalFiles; index += 1) {
     await writeFile(path.join(assets, `NewAsset-${index}.txt`), "new imported asset\n");
   }
+  for (const file of localDisplayPaths) await writeFile(path.join(assets, file), "asset fixture\n");
   let hostPreview;
   if (includeHostPreview) {
     await writeFile(path.join(assets, "Guest.txt"), "revision 2\n");
@@ -575,6 +576,27 @@ test("Guest update preview includes modified and removed paths even after many a
   try {
     assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [17, 1, 1]);
     assert.equal(review.changes.length, 12);
+    assert.deepEqual(review.changes.filter(({ kind }) => kind !== "added"), [
+      { kind: "modified", path: "Assets/Guest.txt" },
+      { kind: "removed", path: "Assets/Removed.txt" },
+    ]);
+    await assertNoUpdateWrites(fixture);
+  } finally {
+    orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: false });
+    await assert.rejects(completion, { code: "project_update_declined" });
+  }
+});
+
+test("Guest preview fills its slots with paths the Launcher can display", { timeout: 10_000 }, async (t) => {
+  const hidden = Array.from({ length: 13 }, (_, index) => `0-${index}-ملف\u200f.txt`);
+  const plain = Array.from({ length: 13 }, (_, index) => `Z-${String(index).padStart(2, "0")}.txt`);
+  const fixture = await updateFixture(t, { localDisplayPaths: [...hidden, ...plain] });
+  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  try {
+    assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [28, 1, 1]);
+    assert.equal(review.changes.length, 12);
+    assert.ok(review.changes.some(({ path }) => path === "Assets/Z-00.txt"));
+    assert.ok(review.changes.every(({ path }) => !path.includes("\u200f")));
     assert.deepEqual(review.changes.filter(({ kind }) => kind !== "added"), [
       { kind: "modified", path: "Assets/Guest.txt" },
       { kind: "removed", path: "Assets/Removed.txt" },

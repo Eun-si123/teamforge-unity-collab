@@ -134,6 +134,47 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HierarchyDiscardRechecksPaintedIntentAndDialogSnapshotWithoutASharedTarget()
+        {
+            void Check<T>(T painted, T same, T replacement)
+            {
+                var rendered = new TeamForgeSessionRecoveryWindow.RenderedReviews();
+                rendered.Begin(EventType.Layout, 0, default);
+                rendered.RecordDiscard(0, painted);
+                Assert.That(rendered.CanDiscard(0, same), Is.False);
+                rendered.Begin(EventType.Repaint, 0, default);
+                rendered.RecordDiscard(0, painted);
+                rendered.Begin(EventType.Repaint, 8, default);
+                rendered.RecordDiscard(0, replacement);
+                rendered.Begin(EventType.MouseUp, 8, default);
+                Assert.That(rendered.CanDiscard(0, same), Is.True);
+                Assert.That(rendered.CanDiscard(0, replacement), Is.False);
+                Assert.That(rendered.CanDiscard(1, same), Is.False);
+                Assert.That(TeamForgeSessionRecoveryWindow.StillPreserved(0, painted, new[] { same }), Is.True);
+                Assert.That(TeamForgeSessionRecoveryWindow.StillPreserved(0, painted, new[] { replacement }), Is.False);
+                rendered.Begin(EventType.MouseUp, 8, (true, "reconnected", "new epoch"));
+                Assert.That(rendered.CanDiscard(0, same), Is.False);
+            }
+
+            var move = new TeamForgeHierarchyReparentRecoveryRow { objectId = "a", operationId = "first" }.Copy();
+            var newerMove = move.Copy();
+            newerMove.operationId = "second";
+            Check(move, move.Copy(), newerMove);
+
+            var order = new TeamForgeHierarchySiblingRecoveryRow { objectId = "a",
+                desiredOrder = new[] { new TeamForgeSiblingRecoveryMember { objectId = "b", createdRevision = 1 } } }.Copy();
+            var newerOrder = order.Copy();
+            newerOrder.desiredOrder[0].createdRevision++;
+            Check(order, order.Copy(), newerOrder);
+
+            var deletion = new TeamForgePrimitiveDeleteRecoveryRow { objectId = "a",
+                submissionState = TeamForgePrimitiveDeleteRecoveryRow.Unsubmitted }.Copy();
+            var submitted = deletion.Copy();
+            submitted.submissionState = TeamForgePrimitiveDeleteRecoveryRow.MayBeSubmitted;
+            Check(deletion, deletion.Copy(), submitted);
+        }
+
+        [Test]
         public void RecoveryPoseComparisonDistinguishesTinyEditsButNotTheViewport()
         {
             var value = new TeamForgeTransformState { LocalPosition = Vector3.one };
