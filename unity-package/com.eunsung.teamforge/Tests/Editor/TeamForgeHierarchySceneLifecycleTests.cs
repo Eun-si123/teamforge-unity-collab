@@ -916,6 +916,38 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void UnsupportedLocalObjectDoesNotMoveAnInsertionPastItsSharedSibling()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var shared = scenario.SecondRoot;
+                var scene = shared.scene;
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                if (cube.scene != scene) SceneManager.MoveGameObjectToScene(cube, scene);
+                cube.transform.SetSiblingIndex(0);
+                var local = new GameObject("Insert before shared");
+                if (local.scene != scene) SceneManager.MoveGameObjectToScene(local, scene);
+                local.transform.SetSiblingIndex(1);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+
+                Assert.That(scenario.SentOperations, Is.Empty,
+                    "The local-only Cube cannot turn a before-shared insert into a remote append.");
+                Assert.That(local.transform.GetSiblingIndex(), Is.EqualTo(1));
+                Assert.That(shared.transform.GetSiblingIndex(), Is.EqualTo(2));
+                Assert.That(cube.GetComponent<BoxCollider>(), Is.Not.Null);
+                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("local-only object"));
+
+                Object.DestroyImmediate(cube);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                Assert.That(scenario.SentOperations[0].name, Is.EqualTo(local.name));
+                Assert.That(scenario.SentOperations[0].siblingIndex, Is.Zero);
+            }
+        }
+
         [TestCase("rename")]
         [TestCase("wrapped")]
         [TestCase("active")]

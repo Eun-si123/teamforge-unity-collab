@@ -1097,6 +1097,33 @@ namespace EunSung.TeamForge
                     deferDestinationCreate = moveBeforeSiblingCreate && destinationCreate;
                 }
 
+                HashSet<string> groupsWithUnsharedComponentSlots = null;
+                Dictionary<string, int> lastSharedLocalSlots = null;
+                HashSet<string> movingSharedSiblingGroups = null;
+                bool InsertionCountsEarlierLocalComponent(TeamForgeHierarchyState state)
+                {
+                    if (groupsWithUnsharedComponentSlots?.Contains(state.ParentObjectId) != true) return false;
+                    if (lastSharedLocalSlots == null)
+                    {
+                        lastSharedLocalSlots = new Dictionary<string, int>(StringComparer.Ordinal);
+                        // Current rows are sorted by parent and native sibling index.
+                        foreach (var row in current)
+                        {
+                            if (!previousById.TryGetValue(row.ObjectId, out var prior)) continue;
+                            lastSharedLocalSlots[row.ParentObjectId] = row.SiblingIndex;
+                            if (prior.ParentObjectId == row.ParentObjectId) continue;
+                            (movingSharedSiblingGroups ??= new HashSet<string>(StringComparer.Ordinal)).Add(prior.ParentObjectId);
+                            movingSharedSiblingGroups.Add(row.ParentObjectId);
+                        }
+                    }
+                    if (movingSharedSiblingGroups?.Contains(state.ParentObjectId) == true) return true;
+                    // The server clamps an append to the end of the shared list.
+                    // Any insertion before a shared sibling would use a different
+                    // slot if it counted the earlier local-only component tree.
+                    return lastSharedLocalSlots.TryGetValue(state.ParentObjectId, out var last) &&
+                        state.SiblingIndex < last;
+                }
+
                 // Create parents before children so every destination parent already exists authoritatively.
                 foreach (var state in current)
                 {
@@ -1134,6 +1161,11 @@ namespace EunSung.TeamForge
                     }
                     // These local indices do not yet describe the shared sibling list.
                     if (incompleteSiblingGroups?.Contains(state.ParentObjectId) == true) continue;
+                    if (InsertionCountsEarlierLocalComponent(state))
+                    {
+                        SetStatus("This insertion stays local because an earlier local-only object changes its shared sibling index.");
+                        continue;
+                    }
                     if (moveBeforeSiblingCreate && (state.ParentObjectId == departing.ParentObjectId ||
                         state.ParentObjectId == movingPlacement.ParentObjectId)) continue;
                     // Generic Hierarchy wire carries only Transform/name/parent. Sending a
@@ -1150,6 +1182,8 @@ namespace EunSung.TeamForge
                         // authority/catalog as the explicit shared menu.
                         // Unsupported graphs remain local; no type name guessing.
                         if (TryShareNativePrimitive(state, target, out var primitiveError)) return;
+                        (groupsWithUnsharedComponentSlots ??= new HashSet<string>(StringComparer.Ordinal))
+                            .Add(state.ParentObjectId);
                         // A recognized Cube/Sphere that could not be shared owes
                         // the user the exact reason; the generic notice below is
                         // for objects this build cannot represent at all.
