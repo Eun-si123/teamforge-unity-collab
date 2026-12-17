@@ -36,3 +36,10 @@ retry only reclaims recognized incomplete chunk staging tied to the same pin
 after the process-bound lock is available. Unknown staging is preserved, as is
 staging that exceeds the bounded inspection. No deletion or promotion command
 is exposed. This does not claim power-loss durability or Windows support.
+
+Use `check-private-current` with the same exact pins and two candidate hashes
+as `read-private` to compare its verified bytes with a fresh scan of the saved
+Project. A later save can leave the private candidate readable while producing
+`checkpoint_source_differs` for this check. A match is a point-in-time
+observation, not a reservation, active Session check, or permission to promote.
+Unsaved Editor changes are outside this comparison.

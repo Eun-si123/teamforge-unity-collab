@@ -278,17 +278,25 @@ export async function preparePrivateHostCheckpoint(input, { directory, maxChunkB
 // Resolve an ambiguous commit without creating a lock, repairing any chunk,
 // or publishing the candidate. Both expected hashes come from the attempt.
 export function readPrivateHostCheckpoint(input, options) {
-  return readCandidate(input, options, false);
+  return readCandidate(input, options, "read");
 }
 
 // After lost stdout, authenticate the one committed slot against the exact
 // approved baseline. This discovers a candidate, not a specific attempt ID.
 export function recoverPrivateHostCheckpoint(input, { directory, signal }) {
-  return readCandidate(input, { directory, signal }, true);
+  return readCandidate(input, { directory, signal }, "recover");
 }
 
-async function readCandidate(input, { directory, expectedManifestHash, expectedDescriptorHash, signal }, recover) {
+// Verify the exact private candidate against a fresh saved-source scan. This
+// is a point-in-time comparison, not a reservation or permission to publish.
+export function checkPrivateHostCheckpoint(input, options) {
+  return readCandidate(input, options, "check-current");
+}
+
+async function readCandidate(input, { directory, expectedManifestHash, expectedDescriptorHash, signal }, mode) {
   requireLinuxPrivateStorage();
+  const recover = mode === "recover";
+  const checkCurrent = mode === "check-current";
   const { projectUuid, launchSettingsDigest, revision, manifestHash, descriptorHash } = input;
   const pin = { projectUuid, revision, manifestHash, descriptorHash };
   const supplied = [launchSettingsDigest, manifestHash, descriptorHash];
@@ -362,13 +370,24 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
       if (size !== file.size || digest.digest("hex") !== file.fileHash)
         fail("checkpoint_content_changed", "Private checkpoint content failed verification.");
     }
+    const current = checkCurrent
+      ? await buildManifest({ projectRoot: launch.sourceProjectRoot, projectUuid,
+        baselineRevision: revision + 1, chunkSize: approved.manifest.chunkSize,
+        store: { put() {} }, checkPublicationBudget: true, signal, retainSourceCheck: true })
+      : null;
     const after = await readPinned(input, pin);
     if (!isDeepStrictEqual(after.published, before.published) || after.source.digest !== before.source.digest) stale();
     await assertNoRedirectedDirectorySegments(chunkPath);
     if (!sameDirectory(info, await lstat(root)) || !sameDirectory(chunks, await lstat(chunkPath)) ||
         !sameFile(initial, await lstat(filePath)) || !bytes.equals(await read())) bad();
+    if (current) {
+      await current.assertSourceUnchanged(signal);
+      if (current.manifestHash !== verifiedManifestHash)
+        fail("checkpoint_source_differs", "Saved Project files differ from the private checkpoint.");
+    }
     signal?.throwIfAborted();
-    return { state: recover ? "recovered_locally" : "prepared_locally", shared: false, revision: revision + 1,
+    return { state: checkCurrent ? "source_matches_candidate" : recover ? "recovered_locally" : "prepared_locally",
+      shared: false, revision: revision + 1,
       manifestHash: verifiedManifestHash, descriptorHash: staged.descriptor.descriptorHash };
   } finally { await handle.close(); }
 }
