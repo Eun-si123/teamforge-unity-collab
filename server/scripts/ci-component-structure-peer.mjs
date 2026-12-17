@@ -950,7 +950,7 @@ try {
     const after = await currentSnapshot();
     assert.equal(after.serverRevision, renamed.serverRevision);
     assert.deepEqual(after.components, before.components);
-    const name = inFlight ? "Renamed after refusal" : "Renamed while placement held";
+    const name = inFlight ? "큐브 (1)" : "Renamed while placement held";
     assert.deepEqual(latestHierarchy.objects, rows.map(row => row.objectId === other.objectId
       ? { ...row, name, hierarchyRevision: renamed.serverRevision } : row));
     const { sent, conflicts } = placementProbe;
@@ -990,7 +990,7 @@ try {
     const rows = latestHierarchy.objects;
     const child = rows.find(row => row.objectId === phase.objectId);
     assert.equal(child?.parentObjectId, request.objectId);
-    assert.equal(child.name, "Renamed after refusal");
+    assert.equal(child.name, "큐브 (1)");
     const lock = { userId, sceneId: request.sceneId, objectId: child.objectId };
     placementProbe = { objectId: child.objectId, sent: [], conflicts: [] };
     assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");

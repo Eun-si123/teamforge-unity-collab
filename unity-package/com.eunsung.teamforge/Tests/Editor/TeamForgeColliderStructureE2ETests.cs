@@ -2036,7 +2036,7 @@ namespace EunSung.TeamForge.Tests
             if (extra.scene != mover.scene) SceneManager.MoveGameObjectToScene(extra, mover.scene);
             extra.transform.SetSiblingIndex(1);
             var box = extra.GetComponent<BoxCollider>();
-            other.name = inFlight ? "Renamed after refusal" : "Renamed while placement held";
+            other.name = inFlight ? "큐브 (1)" : "Renamed while placement held";
             EditorSceneManager.MarkSceneDirty(mover.scene);
 
             var resultPath = Path.Combine(fixtureRoot, phase + "-result.json");
