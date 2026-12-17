@@ -151,6 +151,31 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(unityLock.ownerUserId, Is.EqualTo(UnityUserId));
                 Assert.That(TeamForgeTransformSyncService.SelectedObjectId, Is.Not.Empty);
 
+                if (Array.Exists(Environment.GetCommandLineArgs(), arg => arg == "-teamforgeFineRotationE2E"))
+                {
+                    // An ordinary Editor update must send just the small turn. A concurrent
+                    // position change would hide a rotation threshold regression.
+                    var beforeTurn = TeamForgeTransformSyncService.CurrentRevision;
+                    target.transform.localRotation = Quaternion.AngleAxis(0.05f, Vector3.up);
+                    deadline = EditorApplication.timeSinceStartup + 10.0;
+                    TransformAppliedMessage turn = null;
+                    while (!TryFindTransformMessage(
+                               transformMessages, "transform_applied",
+                               message => message.sceneId == unityLock.sceneId && message.objectId == unityLock.objectId &&
+                                          message.userId == UnityUserId && message.serverRevision > beforeTurn,
+                               out turn) &&
+                           EditorApplication.timeSinceStartup < deadline)
+                    {
+                        yield return null;
+                    }
+                    Assert.That(turn, Is.Not.Null, "The Coordinator did not acknowledge the rotation-only edit.");
+                    Assert.That(TeamForgeTransformState.TryFromMessage(turn, out var pose, out var turnError), Is.True, turnError);
+                    Assert.That(pose.LocalPosition, Is.EqualTo(Vector3.zero));
+                    Assert.That(pose.LocalScale, Is.EqualTo(Vector3.one));
+                    Assert.That((pose.LocalRotation * Vector3.forward).x,
+                        Is.EqualTo(Mathf.Sin(0.05f * Mathf.Deg2Rad)).Within(0.000001f));
+                }
+
                 var firstRevision = TeamForgeTransformSyncService.CurrentRevision;
                 target.transform.localPosition = new Vector3(9f, 8f, 7f);
                 deadline = EditorApplication.timeSinceStartup + 10.0;
