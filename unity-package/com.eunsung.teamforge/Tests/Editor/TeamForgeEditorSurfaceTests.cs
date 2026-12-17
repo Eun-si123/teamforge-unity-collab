@@ -140,12 +140,12 @@ namespace EunSung.TeamForge.Tests
             {
                 var rendered = new TeamForgeSessionRecoveryWindow.RenderedReviews();
                 rendered.Begin(EventType.Layout, 0, default);
-                rendered.RecordDiscard(0, painted);
+                rendered.RecordIntent(0, painted);
                 Assert.That(rendered.CanDiscard(0, same), Is.False);
                 rendered.Begin(EventType.Repaint, 0, default);
-                rendered.RecordDiscard(0, painted);
+                rendered.RecordIntent(0, painted);
                 rendered.Begin(EventType.Repaint, 8, default);
-                rendered.RecordDiscard(0, replacement);
+                rendered.RecordIntent(0, replacement);
                 rendered.Begin(EventType.MouseUp, 8, default);
                 Assert.That(rendered.CanDiscard(0, same), Is.True);
                 Assert.That(rendered.CanDiscard(0, replacement), Is.False);
@@ -172,6 +172,49 @@ namespace EunSung.TeamForge.Tests
             var submitted = deletion.Copy();
             submitted.submissionState = TeamForgePrimitiveDeleteRecoveryRow.MayBeSubmitted;
             Check(deletion, deletion.Copy(), submitted);
+        }
+
+        [Test]
+        public void SiblingResubmitRequiresTheSamePaintedOrderOriginAndSharedRevisions()
+        {
+            var rendered = new TeamForgeSessionRecoveryWindow.RenderedReviews();
+            var a = new TeamForgeSiblingRecoveryMember { objectId = "a", createdRevision = 1 };
+            var b = new TeamForgeSiblingRecoveryMember { objectId = "b", createdRevision = 2 };
+            var c = new TeamForgeSiblingRecoveryMember { objectId = "c", createdRevision = 3 };
+            var order = new TeamForgeHierarchySiblingRecoveryRow { objectId = "a", operationId = "first",
+                beforeOrder = new[] { a, b, c }, desiredOrder = new[] { b, c, a }, desiredIndex = 2 }.Copy();
+            var next = order.Copy();
+            next.desiredOrder = new[] { b, a, c };
+            next.desiredIndex = 1;
+            var replaced = order.Copy();
+            replaced.operationId = "second";
+            var live = (true, "first", "epoch");
+
+            rendered.Begin(EventType.Repaint, 0, live);
+            rendered.RecordIntent(0, order, (42, 7));
+            rendered.Begin(EventType.Repaint, 8, live);
+            rendered.RecordIntent(0, next, (43, 8));
+            rendered.Begin(EventType.MouseUp, 8, live);
+            Assert.That(rendered.CanResubmitOrder(0, order.Copy(), (42, 7)), Is.True);
+            Assert.That(rendered.CanResubmitOrder(1, order, (42, 7)), Is.False);
+            Assert.That(rendered.CanResubmitOrder(0, next, (43, 8)), Is.False);
+            Assert.That(rendered.CanResubmitOrder(0, next, (42, 7)), Is.False);
+            Assert.That(rendered.CanResubmitOrder(0, replaced, (42, 7)), Is.False);
+            Assert.That(rendered.CanResubmitOrder(0, order, (43, 7)), Is.False);
+            Assert.That(rendered.CanResubmitOrder(0, order, (42, 8)), Is.False);
+            Assert.That(rendered.CanResubmitOrder(0, order, null), Is.False);
+
+            rendered.Begin(EventType.Repaint, 0, live);
+            rendered.RecordIntent(0, next);
+            rendered.Begin(EventType.MouseUp, 8, live);
+            Assert.That(rendered.CanDiscard(0, next), Is.True);
+            Assert.That(rendered.CanResubmitOrder(0, next, (43, 8)), Is.False, "No shared group was available for review.");
+            rendered.Begin(EventType.Repaint, 0, live);
+            rendered.RecordIntent(0, next, (43, 8));
+            rendered.Begin(EventType.MouseUp, 8, live);
+            Assert.That(rendered.CanResubmitOrder(0, next, (43, 8)), Is.True, "A fresh review should work.");
+            rendered.Begin(EventType.MouseUp, 8, (true, "second", "epoch"));
+            Assert.That(rendered.CanResubmitOrder(0, next, (43, 8)), Is.False);
         }
 
         [Test]
