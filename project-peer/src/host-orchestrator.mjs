@@ -281,6 +281,7 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     projectDescriptorPath: launch.projectDescriptorPath,
     requireSourceDescriptor: true,
     expectedOwnerKeyId: previousPublication?.descriptor.ownerKeyId ?? "",
+    retainSourceCheck: previousPublication !== null,
   });
   const review = engine.summarizePublicationChanges(
     publication.manifest,
@@ -607,8 +608,10 @@ export class TeamForgeHostOrchestrator {
         primitiveTemplateSync,
       });
       if (plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase) {
-        // Check the bounded reviewed descriptor before moving the live store.
-        // The publishing child still checks the complete review, including assets.
+        // Reject a stale republish before moving the previous Session out of
+        // reach. This metadata check is not a snapshot lock: the publishing
+        // child must still rehash the Project and verify the full fingerprint.
+        if (plan.previousPublication) await plan.publication.assertSourceUnchanged();
         const { sourceProjectRoot, sourceDescriptorState } = plan.publication;
         await assertUnityProjectDescriptorUnchanged({
           projectRoot: sourceProjectRoot,
