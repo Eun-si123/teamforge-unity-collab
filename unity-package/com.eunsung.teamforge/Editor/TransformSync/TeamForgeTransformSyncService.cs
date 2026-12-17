@@ -552,7 +552,7 @@ namespace EunSung.TeamForge
                 Event.current == null || Event.current.type != EventType.Repaint ||
                 sceneView.position.width < 180f || sceneView.position.height < 110f ||
                 !_wasConnected ||
-                !TryGetSceneViewForeignLock(out var target, out var owner, out var isSecondary))
+                !TryGetSceneViewForeignLock(out var target, out var owner, out _))
             {
                 return;
             }
@@ -561,14 +561,7 @@ namespace EunSung.TeamForge
             // fixed banner and a label at the selected object's pivot. Neither
             // captures SceneView input, disables Unity tools or changes Undo.
             // The separate singleton-only native handle lease remains unchanged.
-            var name = isSecondary ? target.name.Replace('\r', ' ').Replace('\n', ' ') : string.Empty;
-            if (name.Length > 48) name = name.Substring(0, 48) + "…";
-            var content = new GUIContent(
-                isSecondary
-                    ? $"TeamForge · VIEW ONLY · {name} is locked by {owner}\n" +
-                      "Local edits to this Transform will be reverted."
-                    : $"TeamForge · VIEW ONLY · Locked by {owner}\n" +
-                      "This editor cannot move this Transform. Local edits will be reverted.");
+            var content = new GUIContent(SceneViewForeignLockBanner(target, owner));
             var style = new GUIStyle(EditorStyles.helpBox)
             {
                 wordWrap = true,
@@ -602,6 +595,32 @@ namespace EunSung.TeamForge
             {
                 Handles.EndGUI();
             }
+        }
+
+        internal static string SceneViewForeignLockBanner(GameObject target, string owner)
+        {
+            // The active target can be locked while another selected object
+            // is still movable. Name the affected object in either order.
+            if (Selection.count > 1)
+            {
+                var name = SceneViewLockLabel(target.name, "A selected object");
+                return $"TeamForge · VIEW ONLY · {name} is locked by {owner}\n" +
+                       "Local edits to this Transform will be reverted.";
+            }
+            return $"TeamForge · VIEW ONLY · Locked by {owner}\n" +
+                   "This editor cannot move this Transform. Local edits will be reverted.";
+        }
+
+        private static string SceneViewLockLabel(string value, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return fallback;
+            const int limit = 48;
+            if (value.Length > limit)
+            {
+                var end = char.IsHighSurrogate(value[limit - 1]) ? limit - 1 : limit;
+                value = value.Substring(0, end) + "…";
+            }
+            return value.Replace('\r', ' ').Replace('\n', ' ');
         }
 
         internal static bool TryGetSceneViewForeignLock(
@@ -658,13 +677,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            owner = string.IsNullOrWhiteSpace(lockState.ownerDisplayName)
-                ? "another editor"
-                : lockState.ownerDisplayName;
-            if (owner.Length > 48)
-            {
-                owner = owner.Substring(0, 48) + "…";
-            }
+            owner = SceneViewLockLabel(lockState.ownerDisplayName, "another editor");
             return true;
         }
 

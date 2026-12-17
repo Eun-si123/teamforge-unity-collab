@@ -248,6 +248,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(cueTarget, Is.SameAs(target));
                 Assert.That(cueOwner, Is.Not.Empty);
                 Assert.That(secondaryCue, Is.False);
+                var primaryBanner = TeamForgeTransformSyncService.SceneViewForeignLockBanner(cueTarget, cueOwner);
+                Assert.That(primaryBanner, Does.Contain(target.name + " is locked by " + cueOwner));
+                Assert.That(primaryBanner, Does.Not.Contain(decoy.name));
 
                 // Now the unlocked object is primary; the same live peer lock
                 // must still be visible on the secondary, without hiding tools.
@@ -271,6 +274,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(cueTarget, Is.SameAs(target));
                 Assert.That(secondaryOwner, Is.EqualTo(cueOwner));
                 Assert.That(secondaryCue, Is.True);
+                Assert.That(TeamForgeTransformSyncService.SceneViewForeignLockBanner(cueTarget, secondaryOwner),
+                    Is.EqualTo(primaryBanner), "The same lock must name the same target regardless of selection order.");
                 Assert.That(Tools.hidden, Is.False);
 
                 Selection.objects = new UnityEngine.Object[] { decoy };
@@ -283,6 +288,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { target }));
                 Assert.That(Tools.hidden, Is.True,
                     "A single foreign-locked target should hide the native tools again.");
+                Assert.That(TeamForgeTransformSyncService.SceneViewForeignLockBanner(target, cueOwner),
+                    Does.Contain("Locked by " + cueOwner));
                 AssertForeignLockCueMatchesLiveOwner(peerLock, expectedForeign: true);
 
                 var contentionRevision = TeamForgeTransformSyncService.CurrentRevision;
