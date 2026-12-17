@@ -33,6 +33,7 @@ namespace EunSung.TeamForge.Tests
         private bool _primitiveRemoteApply;
         private bool _primitiveColliderEdit;
         private bool _primitiveReconnectDelete;
+        private readonly List<TeamForgeColliderComponentCatalogRow> _nativeCapsuleRows = new List<TeamForgeColliderComponentCatalogRow>();
         private bool _durableEnabled;
         private bool _durableRestartVerified;
         private bool _durableTransformEnabled;
@@ -425,6 +426,7 @@ namespace EunSung.TeamForge.Tests
                     reconnectRecovery = true, pendingAckLossRecovery = true, diagnostics = _diagnostics,
                     primitiveCreate = _primitiveCreate, primitiveRemoteApply = _primitiveRemoteApply,
                     primitiveColliderEdit = _primitiveColliderEdit, primitiveReconnectDelete = _primitiveReconnectDelete,
+                    nativeCapsuleRows = _nativeCapsuleRows.ToArray(),
                     durableRestartVerified = _durableRestartVerified,
                     durableTransformVerified = _durableTransformVerified,
                     durableHierarchyVerified = _durableHierarchyVerified,
@@ -1147,6 +1149,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => CatalogReady(1) && FindRow(row.componentId) == null &&
                     !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20,
                     "Native " + shape + " explicit shared deletion");
+                _nativeCapsuleRows.Add(row);
             }
             Debug.Log("TeamForge verified Capsule and Cylinder axis edits through save, reopen and a fresh Authority snapshot.");
             Selection.activeObject = null;
@@ -1848,7 +1851,11 @@ namespace EunSung.TeamForge.Tests
                 AssertPendingPose(TeamForgeTransformState.Capture(source.transform), original, "Source changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "The copy changed.");
                 yield return DeleteSharedPrimitive(copy, row, 2, $"Selected native copy {edit} during creation");
-                if (fittedCylinder) Debug.Log("TeamForge verified the fitted native Cylinder, exact catalog replay and separate leased pose.");
+                if (fittedCylinder)
+                {
+                    _nativeCapsuleRows.Add(row);
+                    Debug.Log("TeamForge verified the fitted native Cylinder, exact catalog replay and separate leased pose.");
+                }
                 else if (rename) Debug.Log("TeamForge verified a selected native copy's pending rename before its separately leased pose.");
                 else Debug.Log($"TeamForge verified the selected native copy's first in-flight {edit.ToString().ToLowerInvariant()}, exact Collider adoption and separate leased Transform.");
             }
@@ -2835,6 +2842,7 @@ namespace EunSung.TeamForge.Tests
             public bool pendingAckLossRecovery; public string diagnostics;
             public bool primitiveCreate; public bool primitiveRemoteApply; public bool primitiveColliderEdit;
             public bool primitiveReconnectDelete;
+            public TeamForgeColliderComponentCatalogRow[] nativeCapsuleRows;
             public bool durableRestartVerified;
             public bool durableTransformVerified;
             public bool durableHierarchyVerified;
