@@ -127,7 +127,12 @@ export async function runGuestBridge({
   const operations = new Set();
   let activeStartId = "";
   let closing = false;
-  let recoveryController = null;
+  let activeRecovery = null;
+  const cancelRecovery = () => {
+    if (!activeRecovery || activeRecovery.committing) return false;
+    activeRecovery.controller.abort();
+    return true;
+  };
   let closeResolve;
   const closed = new Promise((resolve) => { closeResolve = resolve; });
   const write = (value) => output.write(`${JSON.stringify(value)}\n`);
@@ -157,31 +162,32 @@ export async function runGuestBridge({
   });
   const command = (frame) => {
     if (["list_saved_work", "recover_saved_work", "recover_listed_work"].includes(frame.type)) {
-      if (activeStartId || recoveryController) {
+      if (activeStartId || activeRecovery) {
         write({ id: frame.id, event: "error", error: recoveryActionError({ code: "guest_operation_busy" }) });
         return;
       }
-      const controller = new AbortController();
-      recoveryController = controller;
-      const action = frame.type === "list_saved_work" ? listGuestSavedWork : recoverGuestSavedWork;
-      track(action(frame, forbiddenRoots, controller.signal).then(result => {
+      const recovery = { controller: new AbortController(), committing: false };
+      activeRecovery = recovery;
+      const action = frame.type === "list_saved_work"
+        ? listGuestSavedWork(frame, forbiddenRoots, recovery.controller.signal)
+        : recoverGuestSavedWork(frame, forbiddenRoots, recovery.controller.signal, () => { recovery.committing = true; });
+      track(action.then(result => {
         write({ id: frame.id, event: "complete", result });
       }).catch(error => {
         write({ id: frame.id, event: "error", error: recoveryActionError(error) });
       }).finally(() => {
-        if (recoveryController === controller) recoveryController = null;
+        if (activeRecovery === recovery) activeRecovery = null;
       }));
       return;
     }
     if (frame.type === "cancel_saved_work_recovery") {
-      const accepted = recoveryController !== null;
-      recoveryController?.abort();
+      const accepted = cancelRecovery();
       write({ id: frame.id, event: "complete", result: { accepted } });
       return;
     }
     if (frame.type === "start") {
       const id = frame.id;
-      if (activeStartId || recoveryController) {
+      if (activeStartId || activeRecovery) {
         // The orchestrator rejects overlapping receives, but changing this ID
         // before that rejection would misattribute or drop the first run's events.
         terminalError(id, new TeamForgePeerError(
@@ -237,7 +243,7 @@ export async function runGuestBridge({
           case "resume": result = orchestrator.resume(); break;
           case "cancel": result = orchestrator.cancel(); break;
           case "shutdown":
-            recoveryController?.abort();
+            cancelRecovery();
             result = orchestrator.cancel();
             closing = true;
             break;
@@ -271,7 +277,7 @@ export async function runGuestBridge({
     }
   } finally {
     closing = true;
-    recoveryController?.abort();
+    cancelRecovery();
     orchestrator.cancel();
     finishIfIdle();
     await closed;

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { execFile } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
@@ -586,6 +588,60 @@ test("Launcher recovery can be cancelled, and an overlapping receive cannot take
   // The same verified bridge remains usable after cancellation.
   assert.equal((await bridge.send(recoveryFrame(d, "retry"))).event, "complete");
 });
+
+for (const diskFailure of [false, true]) {
+  test(`Launcher recovery refuses late cancel once the report commit starts (${diskFailure ? "rename fails" : "rename succeeds"})`,
+    { timeout: 10_000 }, async t => {
+      const d = await fixture(t);
+      const bridge = openRecoveryBridge(t);
+      let enter, release;
+      const started = new Promise(resolve => { enter = resolve; });
+      const held = new Promise(resolve => { release = resolve; });
+      const original = fs.rename;
+      fs.rename = async (from, to) => {
+        if (path.basename(from) === "recovery-review.pending.json" &&
+            path.basename(to) === "recovery-review.json" &&
+            path.dirname(path.dirname(to)) === d.outputParent) {
+          enter(to);
+          await held;
+          if (diskFailure) throw Object.assign(new Error("fixture rename error"), { code: "EIO" });
+        }
+        return original(from, to);
+      };
+      syncBuiltinESMExports();
+      let completion, target, late, overlapping;
+      try {
+        completion = bridge.send(recoveryFrame(d));
+        target = await Promise.race([started, completion.then(frame => {
+          assert.fail("Recovery settled before entering the report rename: " + frame.event);
+        })]);
+        await assert.rejects(access(target), { code: "ENOENT" });
+        late = await bridge.send({ id: "late-cancel", type: "cancel_saved_work_recovery" });
+        overlapping = await bridge.send({ ...recoveryFrame(d), id: "overlap" });
+      } finally {
+        release();
+        fs.rename = original;
+        syncBuiltinESMExports();
+      }
+      const result = await completion;
+      assert.equal(late.result.accepted, false);
+      assert.equal(overlapping.error.code, "guest_operation_busy");
+      if (diskFailure) {
+        assert.equal(result.event, "error");
+        assert.equal(result.error.code, "EIO");
+        assert.deepEqual(await readdir(d.outputParent), []);
+      } else {
+        assert.equal(result.event, "complete");
+        assert.equal(path.join(result.result.output, "recovery-review.json"), target);
+        assert.equal(JSON.parse(await readFile(target, "utf8")).state, "unvalidated_recovery_candidate");
+      }
+      assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+      assert.equal(await readFile(path.join(d.old.activePath, "Assets/Local.mat"), "utf8"), "local material");
+      const idle = await bridge.send({ id: "idle-cancel", type: "cancel_saved_work_recovery" });
+      assert.equal(idle.result.accepted, false);
+      assert.equal((await bridge.send(recoveryFrame(d, "retry"))).event, "complete");
+    });
+}
 
 test("revision discovery lists signed retained revisions by name, skips damaged siblings, and recovers the exact selection", { timeout: 10000 }, async t => {
   const d = await fixture(t);
