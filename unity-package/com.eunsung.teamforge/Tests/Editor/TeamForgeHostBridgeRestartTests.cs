@@ -166,7 +166,9 @@ namespace EunSung.TeamForge.Tests
                 const string startupReason = "The signed Collaboration Invite was missing.";
                 for (var index = 0; index < routeFields.Length; index++)
                     routeFields[index].SetValue(null, "fixture-route-" + index);
-                await CleanupRejectedStartAsync(startupReason);
+                await CleanupRejectedStartAsync(startupReason, previousSessionArchived: false);
+                Assert.That(TeamForgeHostFlow.Detail, Does.Not.Contain("archived"));
+                Assert.That(TeamForgeHostFlow.DiagnosticDetail, Does.Not.Contain("archived"));
                 Assert.That(ownsChildren.GetValue(null), Is.True,
                     "The late Commit reply and a non-idle Stop cannot prove the runtime stopped.");
                 Assert.That(TeamForgeHostFlow.State, Is.EqualTo(TeamForgeHostFlowState.NeedsAction));
@@ -184,7 +186,9 @@ namespace EunSung.TeamForge.Tests
                     "Home must not offer a retry through an unusable pipe.");
                 try
                 {
-                    await CleanupRejectedStartAsync(startupReason);
+                    await CleanupRejectedStartAsync(startupReason, previousSessionArchived: true);
+                    Assert.That(TeamForgeHostFlow.Detail, Does.Contain("archived, not deleted"));
+                    Assert.That(TeamForgeHostFlow.DiagnosticDetail, Does.Contain("will not automatically reopen"));
                     Assert.That(ownsChildren.GetValue(null), Is.True);
                     Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
                     Assert.That(File.Exists(firstEof), Is.False);
@@ -199,11 +203,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(bridgeField.GetValue(null), Is.SameAs(first));
                 Assert.That(File.Exists(firstEof), Is.False);
 
-                await CleanupRejectedStartAsync(startupReason);
+                await CleanupRejectedStartAsync(startupReason, previousSessionArchived: false);
+                Assert.That(TeamForgeHostFlow.Detail, Does.Not.Contain("archived"));
+                Assert.That(TeamForgeHostFlow.DiagnosticDetail, Does.Not.Contain("archived"));
                 Assert.That(ownsChildren.GetValue(null), Is.True, "An idle reply to another operation is not a Stop.");
                 Assert.That(TeamForgeHostFlow.Detail, Does.Contain(startupReason).And.Contain("Stop was not confirmed"));
                 Assert.That(TeamForgeHostFlow.DiagnosticDetail, Does.Contain("host_stop_unconfirmed"));
-                await CleanupRejectedStartAsync(startupReason);
+                await CleanupRejectedStartAsync(startupReason, previousSessionArchived: true);
+                Assert.That(TeamForgeHostFlow.Detail, Does.Contain("archived, not deleted").And.Contain("will not automatically reopen"));
+                Assert.That(TeamForgeHostFlow.DiagnosticDetail, Does.Contain("archived, not deleted"));
                 Assert.That(ownsChildren.GetValue(null), Is.False, "The original bridge confirmed Idle.");
                 Assert.That(TeamForgeHostFlow.Detail, Does.Contain(startupReason).And.Contain("confirmed Stop"));
                 Assert.That(TeamForgeHostFlow.DiagnosticDetail, Does.Not.Contain("host_stop_unconfirmed"));
@@ -490,8 +498,9 @@ namespace EunSung.TeamForge.Tests
             return (T)failure;
         }
 
-        private static Task CleanupRejectedStartAsync(string reason) =>
-            (Task)Host.GetMethod("StopAfterInvalidHostReadyAsync", HostMembers).Invoke(null, new object[] { reason });
+        private static Task CleanupRejectedStartAsync(string reason, bool previousSessionArchived) =>
+            (Task)Host.GetMethod("StopAfterInvalidHostReadyAsync", HostMembers)
+                .Invoke(null, new object[] { reason, previousSessionArchived });
 
         private static Task RequestFixtureAsync(string operation, int milliseconds)
         {

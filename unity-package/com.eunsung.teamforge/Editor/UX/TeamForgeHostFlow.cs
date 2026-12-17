@@ -130,6 +130,9 @@ namespace EunSung.TeamForge
         private const string HostProtocolError = "host_runtime_protocol_error";
         private const string HostStopUnconfirmed = "host_stop_unconfirmed";
         private const string HostCommitReplyTimeout = "host_commit_reply_timeout";
+        private const string PreviousSessionArchiveNotice =
+            "The previous collaboration Session was archived, not deleted. " +
+            "Starting again will not automatically reopen that archived Session.";
         private const string HostAuthenticationVariable = "TEAMFORGE_AUTH_TOKEN";
         // Editor shutdown asks once for a cooperative Stop, then releases the
         // owned handles only when that child is proven exited. The bound keeps
@@ -415,12 +418,14 @@ namespace EunSung.TeamForge
                 if (!LooksLikeCollaborationInvite(ready.bootstrapInvite))
                 {
                     await StopAfterInvalidHostReadyAsync(
-                        "The signed Collaboration Invite was missing. No transfer-only invite was exposed as Host Ready.");
+                        "The signed Collaboration Invite was missing. No transfer-only invite was exposed as Host Ready.",
+                        ready.previousSessionArchived);
                     return;
                 }
                 if (ready.seed.port < 1 || ready.seed.port > 65535)
                 {
-                    await StopAfterInvalidHostReadyAsync("The Direct Seed did not report a valid bound TCP port.");
+                    await StopAfterInvalidHostReadyAsync("The Direct Seed did not report a valid bound TCP port.",
+                        ready.previousSessionArchived);
                     return;
                 }
 
@@ -456,7 +461,7 @@ namespace EunSung.TeamForge
                         ready.seed.port,
                         out var firewallError))
                 {
-                    await StopAfterInvalidHostReadyAsync(firewallError);
+                    await StopAfterInvalidHostReadyAsync(firewallError, ready.previousSessionArchived);
                     return;
                 }
 
@@ -471,14 +476,15 @@ namespace EunSung.TeamForge
                         exportedSettings.coordinatorListenHost,
                         out var localControlError))
                 {
-                    await StopAfterInvalidHostReadyAsync("Unity did not join the Host: " + localControlError);
+                    await StopAfterInvalidHostReadyAsync("Unity did not join the Host: " + localControlError,
+                        ready.previousSessionArchived);
                     return;
                 }
 
                 if (!MatchesHostStartConfiguration(startBridge) || !launchRoute.Matches(currentSettings))
                 {
                     await StopAfterInvalidHostReadyAsync(
-                        "Host access or Project/Session configuration changed during startup.");
+                        "Host access or Project/Session configuration changed during startup.", ready.previousSessionArchived);
                     return;
                 }
 
@@ -1010,7 +1016,7 @@ namespace EunSung.TeamForge
             public string sessionJoinCode;
         }
 
-        private static async Task StopAfterInvalidHostReadyAsync(string reason)
+        private static async Task StopAfterInvalidHostReadyAsync(string reason, bool previousSessionArchived)
         {
             TeamForgeConnectionService.ClearOwnedHostControlAddress();
             var confirmed = false;
@@ -1033,8 +1039,10 @@ namespace EunSung.TeamForge
                 : "Host Stop was not confirmed. The Coordinator or Seed may still be running. " +
                   "Use Stop Collaboration if available. Otherwise copy diagnostics before closing this Editor; " +
                   "verify the previous Host stopped before starting again.";
-            SetState(TeamForgeHostFlowState.NeedsAction, $"{reason}\n\n{guidance}",
-                diagnosticDetail: confirmed ? reason : $"{reason}\n{HostStopUnconfirmed}: {cleanupDetail}");
+            // Stop only shuts down the new runtime. It does not undo the archive reported by commitHost.
+            var notice = previousSessionArchived ? "\n\n" + PreviousSessionArchiveNotice : string.Empty;
+            SetState(TeamForgeHostFlowState.NeedsAction, $"{reason}\n\n{guidance}{notice}",
+                diagnosticDetail: (confirmed ? reason : $"{reason}\n{HostStopUnconfirmed}: {cleanupDetail}") + notice);
         }
 
         private static async Task<bool> EnsureDependenciesAsync(Response inspection)
@@ -1668,8 +1676,7 @@ namespace EunSung.TeamForge
             }
             if (failure?.previousSessionArchived == true)
             {
-                message += "\n\nThe previous collaboration Session was archived, not deleted. " +
-                    "Starting again will not automatically reopen that archived Session.";
+                message += "\n\n" + PreviousSessionArchiveNotice;
             }
             var backendDetail = FormatHostFailureDetail(failure);
             SetState(
