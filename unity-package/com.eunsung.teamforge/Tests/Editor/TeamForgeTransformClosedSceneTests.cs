@@ -51,6 +51,11 @@ namespace EunSung.TeamForge.Tests
         public void UnrelatedDirtyObjectDoesNotBlockTeammateInspectorReplay(string field) =>
             CheckReopenedInspectorSource(field, false);
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReopenedLocalizedNameRequiresUnchangedBytesBeforePeerReplay(bool replaced) =>
+            CheckReopenedInspectorSource("Name", false, changedAfterClose: replaced, savedName: "큐브 (1)");
+
         [Test]
         public void ReopenedLayerEditedBackToStaleLiveValueIsNotOverwritten() =>
             CheckReopenedInspectorSource("Layer", true);
@@ -318,7 +323,7 @@ namespace EunSung.TeamForge.Tests
 
         private static void CheckReopenedInspectorSource(string field, bool externalEdit,
             bool localRename = false, bool peerRenamed = true, bool changedAfterClose = false,
-            string duringReopen = null)
+            string duringReopen = null, string savedName = "A")
         {
             using var shared = new TeamForgeSharedEditorStateScope();
             var hierarchy = typeof(TeamForgeHierarchySyncService);
@@ -339,7 +344,7 @@ namespace EunSung.TeamForge.Tests
             {
                 connected.SetValue(null, false);
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                var objects = new[] { new GameObject("A"), new GameObject("B") };
+                var objects = new[] { new GameObject(savedName), new GameObject("B") };
                 objects[1].AddComponent<BoxCollider>();
                 if (field == "Delete") objects[0].transform.SetAsLastSibling(); // No shifted rows.
                 if (field == "ChildDelete")
@@ -436,7 +441,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 var reopened = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
                 Assert.That(pending.Contains(sceneId), Is.True);
-                var original = localRename && externalEdit ? "X" : "A";
+                var original = localRename && externalEdit ? "X" : savedName;
                 var a = reopened.GetRootGameObjects().Single(item => item.name == original);
                 var b = reopened.GetRootGameObjects().Single(item => item.name == "B").GetComponent<BoxCollider>();
                 if (localRename)
@@ -479,7 +484,7 @@ namespace EunSung.TeamForge.Tests
                 if (externalEdit || changedAfterClose)
                 {
                     Assert.That(args[2] as string, Does.Contain("unsaved"));
-                    Assert.That(a.name, Is.EqualTo("A"));
+                    Assert.That(a.name, Is.EqualTo(savedName));
                     if (changedAfterClose) Assert.That(b.center, Is.EqualTo(new Vector3(3, 5, 7)));
                     Assert.That(a.layer, Is.Zero);
                     return;

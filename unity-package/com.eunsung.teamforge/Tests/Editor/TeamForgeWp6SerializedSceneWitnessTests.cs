@@ -85,6 +85,46 @@ SphereCollider:
             Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorFlags(Yaml, out _), Is.False);
         }
 
+        [TestCase("\"\\uD050\\uBE0C (1)\"", "Untagged", "큐브 (1)", "Untagged")]
+        [TestCase("Inspector", "Player Team", "Inspector", "Player Team")]
+        [TestCase("플레이어", "\"\\uD300 One\"", "플레이어", "팀 One")]
+        [TestCase("\"Player \\uD300\"", "플레이어", "Player 팀", "플레이어")]
+        public void ReopenEvidenceReadsLocalizedNameAndTagForTheExactOwner(string name,
+            string tag, string expectedName, string expectedTag)
+        {
+            var source = LocalizedInspectorSource(name, tag);
+            Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorRows(source, out var rows, out var names), Is.True);
+            Assert.That(names[100], Is.EqualTo(expectedName));
+            Assert.That(rows[100].Tag, Is.EqualTo(expectedTag));
+            Assert.That(names[101], Is.EqualTo("A"));
+            Assert.That(rows[101].Tag, Is.EqualTo("Untagged"));
+            Assert.That(TeamForgeWp6YamlColliderWitness.TryVerify(source, Observed(), out _), Is.True);
+        }
+
+        [Test]
+        public void ReopenEvidenceRejectsUnsupportedScalarsWithoutGuessingTheName()
+        {
+            foreach (var bad in new[] { "\"\\uD55\"", "\"\\uD55Z\"", "\"\\uD800\"", "\"\\u000A\"",
+                "\"\\u002Afoo\"", "\"\\\\uD55C\"", "\"\\uD55C\" # comment", "\"x\\ny\"", "*alias",
+                "tail ", "\"\\uD55C", "\"\\uD55C\\\"\"", new string('x', 129) })
+            {
+                Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorRows(
+                    LocalizedInspectorSource(bad, "Untagged"), out _, out var names), Is.True, bad);
+                Assert.That(names.ContainsKey(100), Is.False, bad);
+                Assert.That(names[101], Is.EqualTo("A"));
+                Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorRows(
+                    LocalizedInspectorSource("Cube", bad), out _, out _), Is.False, bad);
+            }
+        }
+
+        private static string LocalizedInspectorSource(string name, string tag)
+        {
+            const string flags = "  serializedVersion: 6\n  m_IsActive: 1\n  m_Layer: 0\n  m_StaticEditorFlags: 0\n";
+            return Yaml.Replace("  m_Component:", flags + "  m_Component:")
+                .Replace("--- !u!1 &100\nGameObject:", "--- !u!1 &100\nGameObject:\n  m_Name: " + name + "\n  m_TagString: " + tag)
+                .Replace("--- !u!1 &101\nGameObject:", "--- !u!1 &101\nGameObject:\n  m_Name: A\n  m_TagString: Untagged");
+        }
+
         private static List<TeamForgeWp6YamlColliderWitness.Collider> Observed()
         {
             return new List<TeamForgeWp6YamlColliderWitness.Collider> {
