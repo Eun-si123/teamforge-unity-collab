@@ -483,7 +483,7 @@ namespace EunSung.TeamForge
                 !TeamForgeObjectIdentity.TryResolveGameObject(origin.ObjectId, out var exact) || exact != origin.Owner ||
                 Authority.Locks.TryGet(origin.SceneId, origin.ObjectId, out _) ||
                 ParentLockedByOther(origin.SceneId, origin.Before.ParentObjectId) ||
-                !TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(origin.Owner, out var template,
+                !TeamForgePrimitiveTemplateRuntime.TryIdentifyPendingNativeForPose(origin.Owner, out var template,
                     origin.Before.ActiveState, origin.Before) || template != origin.Template ||
                 !TeamForgeTransformRecoveryRow.ValidPose(current) || origin.Before.Transform == null)
                 return false;

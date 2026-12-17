@@ -1529,7 +1529,8 @@ namespace EunSung.TeamForge.Tests
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Position);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Rotation);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Scale);
-                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined,
+                    localOcclusionOverride: true);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined, rename: true);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Position,
                     fittedCylinder: true);
@@ -1660,7 +1661,8 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExercisePendingNativePose(string sceneId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false, bool fittedCylinder = false)
+            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false,
+            bool fittedCylinder = false, bool localOcclusionOverride = false)
         {
             var prior = CatalogIds();
             var copy = fittedCylinder ? ObjectFactory.CreatePrimitive(PrimitiveType.Cylinder) :
@@ -1708,6 +1710,13 @@ namespace EunSung.TeamForge.Tests
                 {
                     Undo.RecordObject(copy, "Rename native copy");
                     copy.name = newName;
+                }
+                if (localOcclusionOverride)
+                {
+                    var renderer = copy.GetComponent<MeshRenderer>();
+                    Assert.That(renderer.allowOcclusionWhenDynamic, Is.True);
+                    Undo.RecordObject(renderer, "Disable dynamic occlusion locally");
+                    renderer.allowOcclusionWhenDynamic = false;
                 }
                 Undo.RecordObject(copy.transform, "Edit native copy");
                 if (edit == PendingPoseEdit.Combined) copy.transform.localScale = Vector3.one * 3f;
@@ -1856,6 +1865,13 @@ namespace EunSung.TeamForge.Tests
                 AssertPendingPose(TeamForgeTransformState.Capture(parent), parentPose, "Parent changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(source.transform), original, "Source changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "The copy changed.");
+                if (localOcclusionOverride)
+                {
+                    Assert.That(copy.GetComponent<MeshRenderer>().allowOcclusionWhenDynamic, Is.False,
+                        "The accepted create and subsequent leased pose must keep the local renderer override.");
+                    Assert.That(source.GetComponent<MeshRenderer>().allowOcclusionWhenDynamic, Is.True);
+                    Debug.Log("TeamForge verified a post-submission Dynamic Occlusion override and independently leased native pose.");
+                }
                 yield return DeleteSharedPrimitive(copy, row, 2, $"Selected native copy {edit} during creation");
                 if (fittedCylinder)
                 {
