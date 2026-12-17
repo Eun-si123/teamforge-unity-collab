@@ -19,6 +19,7 @@ const failureMessages = new Map([
   ["checkpoint_commit_unconfirmed", "The disk result is uncertain. Verify the committed slot before trying again."],
   ["invalid_stored_chunk", "Private checkpoint bytes failed verification; no shared files were changed."],
   ["checkpoint_content_changed", "The saved private checkpoint content failed verification."],
+  ["checkpoint_source_differs", "Saved Project files differ from the private checkpoint. Review the saved changes before proceeding."],
   ["invalid_checkpoint_record", "The saved private checkpoint does not match the requested hashes."],
   ["case_collision", CASE_COLLISION_GUIDANCE],
   ["invalid_host_preview_request", "An exact Host baseline is required before checking saved Project changes."],
@@ -65,10 +66,10 @@ try {
   const argv = process.argv.slice(2);
   const mode = argv[0];
   let result;
-  if (mode === "prepare-private" || mode === "read-private" || mode === "recover-private") {
+  if (mode === "prepare-private" || mode === "read-private" || mode === "recover-private" || mode === "check-private-current") {
     const { SHA256_PATTERN } = await import("./constants.mjs");
     const { resolvePrivateCheckpointSlot } = await import("./private-checkpoint-slot.mjs");
-    const { preparePrivateHostCheckpoint, readPrivateHostCheckpoint, recoverPrivateHostCheckpoint } = await import("./host-private-checkpoint.mjs");
+    const { checkPrivateHostCheckpoint, preparePrivateHostCheckpoint, readPrivateHostCheckpoint, recoverPrivateHostCheckpoint } = await import("./host-private-checkpoint.mjs");
     const prepare = mode === "prepare-private";
     const recover = mode === "recover-private";
     const input = request(argv.slice(1), prepare ? ["--max-chunk-bytes"]
@@ -83,7 +84,8 @@ try {
     const directory = await resolvePrivateCheckpointSlot(input, { create: prepare });
     result = prepare ? await preparePrivateHostCheckpoint(input, { directory, maxChunkBytes })
       : recover ? await recoverPrivateHostCheckpoint(input, { directory })
-        : await readPrivateHostCheckpoint(input, { directory, expectedManifestHash, expectedDescriptorHash });
+        : await (mode === "check-private-current" ? checkPrivateHostCheckpoint : readPrivateHostCheckpoint)(
+          input, { directory, expectedManifestHash, expectedDescriptorHash });
   } else {
     result = await previewHostCheckpoint(request(argv));
   }
