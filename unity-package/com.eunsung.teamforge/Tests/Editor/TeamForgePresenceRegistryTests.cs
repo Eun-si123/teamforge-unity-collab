@@ -1,10 +1,69 @@
 using System.Collections.Generic;
 using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgePresenceRegistryTests
     {
+        [Test]
+        public void AdvancedKeepsNavigationControlsDuringCameraUpdatesButNotAcrossReconnections()
+        {
+            var registry = TeamForgePresenceService.Registry;
+            var peer = ValidPresence(System.Guid.NewGuid().ToString("N"), "Streaming editor");
+            var window = ScriptableObject.CreateInstance<TeamForgeWindow>();
+            try
+            {
+                Assert.That(registry.Upsert(peer, out var error), Is.True, error);
+                window.CreateGUI();
+                Button Find(string caption) =>
+                    window.rootVisualElement.Query<Button>().Where(b => b.text == caption).First();
+                var camera = Find("Go to Camera");
+                var frame = Find("Frame Selection");
+                Assert.That(camera.enabledSelf, Is.True);
+                Assert.That(frame.enabledSelf, Is.False);
+
+                var next = ValidPresence(peer.userId, peer.displayName);
+                next.cameraPivot.x = 42;
+                next.selectedObjectId = "another-selection";
+                next.selectedObjectName = "Cube";
+                next.lastHeartbeatUnixMs = 0; // Host time is not a local receipt clock.
+                Assert.That(registry.Upsert(next, out error), Is.True, error);
+                Assert.That(registry.TryGetObservedAt(next, out var receivedAt), Is.True);
+                window.RefreshPresenceList(receivedAt);
+                Assert.That(Find("Go to Camera"), Is.SameAs(camera));
+                Assert.That(Find("Frame Selection"), Is.SameAs(frame));
+                Assert.That(frame.enabledSelf, Is.True);
+                var details = window.rootVisualElement.Query<Label>()
+                    .Where(label => label.text != null && label.text.Contains("Selection: Cube")).First();
+                Assert.That(details.text, Does.Contain("Last received: 0s ago"));
+                // Probe each side of the display boundary, not its exact edge:
+                // adding an integer to a real Editor tick can round down slightly.
+                window.RefreshPresenceList(receivedAt + 11.75);
+                Assert.That(details.text, Does.Contain("Last received: 11s ago"));
+                window.RefreshPresenceList(receivedAt + 12.25);
+                Assert.That(details.text, Does.Contain("Last received: 12s ago"));
+
+                var replacement = ValidPresence(peer.userId, peer.displayName);
+                replacement.connectionId = "new-connection";
+                replacement.hasSceneView = false;
+                Assert.That(registry.Upsert(replacement, out error), Is.True, error);
+                window.RefreshPresenceList(receivedAt + 13);
+                Assert.That(Find("Go to Camera"), Is.Not.SameAs(camera));
+                Assert.That(Find("Go to Camera").enabledSelf, Is.False);
+                Assert.That(Find("Frame Selection").enabledSelf, Is.False);
+
+                window.CreateGUI();
+                Assert.That(Find("Go to Camera"), Is.Not.Null, "Recreating the window must restore the roster.");
+            }
+            finally
+            {
+                registry.Remove(peer.userId);
+                Object.DestroyImmediate(window);
+            }
+        }
+
         [Test]
         public void SnapshotUpdateAndLeaveMaintainExpectedMemberSet()
         {
