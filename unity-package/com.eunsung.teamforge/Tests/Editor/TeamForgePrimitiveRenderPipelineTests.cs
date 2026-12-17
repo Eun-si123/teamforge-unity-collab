@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
@@ -83,6 +84,79 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 Selection.objects = previousSelection;
+            }
+        }
+
+        [TestCase(PrimitiveType.Plane)]
+        [TestCase(PrimitiveType.Quad)]
+        public void NativeSurfaceDefaultsSurviveSceneRoundTripWithoutTemplateAdmission(PrimitiveType shape)
+        {
+            var args = System.Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode ||
+                (System.Array.IndexOf(args, "-teamforgeConfiguredPipelineVerification") < 0 &&
+                 System.Array.IndexOf(args, "-teamforgeCiE2E") < 0 &&
+                 System.Array.IndexOf(args, "-teamforgeCiLockContentionE2E") < 0))
+                Assert.Ignore("Use a disposable batch-mode Project for native Scene serialization evidence.");
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve any active collaboration connection.");
+
+            var active = SceneManager.GetActiveScene();
+            var previousSelection = Selection.objects;
+            var scenePath = "Assets/TeamForgeNativeSurface-" + System.Guid.NewGuid().ToString("N") + ".unity";
+            var scene = default(Scene);
+            try
+            {
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(SceneManager.SetActiveScene(scene), Is.True);
+                var native = ObjectFactory.CreatePrimitive(shape);
+                Assert.That(native.scene, Is.EqualTo(scene));
+                var editorDefaults = Observe(native, "ObjectFactory");
+
+                var reconstructed = GameObject.CreatePrimitive(shape);
+                try { Observe(reconstructed, "CreatePrimitive"); }
+                finally { Object.DestroyImmediate(reconstructed); }
+
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                Assert.That(SceneManager.SetActiveScene(active), Is.True);
+                Assert.That(EditorSceneManager.CloseScene(scene, true), Is.True);
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                var roots = scene.GetRootGameObjects();
+                Assert.That(roots, Has.Length.EqualTo(1));
+                Assert.That(Observe(roots[0], "SavedAndReopened"), Is.EqualTo(editorDefaults),
+                    "Compare actual per-version defaults; do not assume Editor and runtime factories agree.");
+            }
+            finally
+            {
+                if (active.IsValid() && active.isLoaded) SceneManager.SetActiveScene(active);
+                if (scene.IsValid() && scene.isLoaded) EditorSceneManager.CloseScene(scene, true);
+                AssetDatabase.DeleteAsset(scenePath);
+                Selection.objects = previousSelection;
+            }
+
+            string Observe(GameObject target, string stage)
+            {
+                var mesh = target.GetComponent<MeshFilter>().sharedMesh;
+                var material = target.GetComponent<MeshRenderer>().sharedMaterial;
+                var colliders = target.GetComponents<Collider>();
+                Assert.That(mesh, Is.Not.Null);
+                Assert.That(material, Is.Not.Null);
+                Assert.That(mesh.vertexCount, Is.GreaterThan(0));
+                var geometry = string.Join(";", System.Array.ConvertAll(colliders, collider =>
+                {
+                    var result = $"{collider.GetType().FullName}:enabled={collider.enabled}:trigger={collider.isTrigger}";
+                    if (collider is MeshCollider surface)
+                        result += $":mesh={surface.sharedMesh?.name}:matchesRenderMesh={surface.sharedMesh == mesh}" +
+                                  $":convex={surface.convex}:cooking={surface.cookingOptions}";
+                    return result;
+                }));
+                var evidence = $"name={target.name};mesh={mesh.name};vertices={mesh.vertexCount};" +
+                               $"material={material.name};shader={material.shader?.name};" +
+                               $"colliders={colliders.Length}[{geometry}]";
+                Debug.Log($"TeamForge {shape} {stage} pipeline={GraphicsSettings.currentRenderPipeline?.GetType().FullName ?? "Built-in"} {evidence}");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.False,
+                    "Current TeamForge must not claim an unsupported native surface as a known shared template.");
+                Assert.That(template, Is.Empty);
+                return evidence;
             }
         }
 
