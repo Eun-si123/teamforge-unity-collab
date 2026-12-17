@@ -40,6 +40,9 @@ is exposed. This does not claim power-loss durability or Windows support.
 Use `check-private-current` with the same exact pins and two candidate hashes
 as `read-private` to compare its verified bytes with a fresh scan of the saved
 Project. A later save can leave the private candidate readable while producing
-`checkpoint_source_differs` for this check. A match is a point-in-time
+`checkpoint_source_differs` for this check. Its optional `failure.fileDelta`
+counts added, changed and deleted files relative to the candidate (not the
+approved baseline); it contains no paths. A mismatch remains a failure even
+if no file-level difference is reported. A match is a point-in-time
 observation, not a reservation, active Session check, or permission to promote.
 Unsaved Editor changes are outside this comparison.

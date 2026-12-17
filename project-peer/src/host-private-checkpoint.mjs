@@ -381,9 +381,16 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
     if (!sameDirectory(info, await lstat(root)) || !sameDirectory(chunks, await lstat(chunkPath)) ||
         !sameFile(initial, await lstat(filePath)) || !bytes.equals(await read())) bad();
     if (current) {
+      let fileDelta;
+      if (current.manifestHash !== verifiedManifestHash) {
+        const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
+        const { addedCount, changedCount, deletedCount } =
+          engine.summarizePublicationChanges(current.manifest, staged.manifest);
+        fileDelta = { added: addedCount, changed: changedCount, deleted: deletedCount };
+      }
       await current.assertSourceUnchanged(signal);
-      if (current.manifestHash !== verifiedManifestHash)
-        fail("checkpoint_source_differs", "Saved Project files differ from the private checkpoint.");
+      if (fileDelta)
+        fail("checkpoint_source_differs", "Saved Project files differ from the private checkpoint.", { fileDelta });
     }
     signal?.throwIfAborted();
     return { state: checkCurrent ? "source_matches_candidate" : recover ? "recovered_locally" : "prepared_locally",
