@@ -46,6 +46,55 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void SmallInspectorRotationReachesTheReceiverAndKeepsSubthresholdNoiseQuiet()
+        {
+            var target = new GameObject("Fine adjustment");
+            try
+            {
+                var initial = TeamForgeTransformState.Capture(target.transform);
+                var edited = initial.Clone();
+                edited.LocalRotation = Quaternion.AngleAxis(0.005f, Vector3.up);
+                Assert.That(initial.ApproximatelyEquals(edited), Is.True);
+                edited.LocalRotation = Quaternion.AngleAxis(0.05f, Vector3.up);
+                Assert.That(initial.ApproximatelyEquals(edited), Is.False);
+                Assert.That(TeamForgeTransformState.ApplyRemote(target, edited), Is.True);
+                // Quaternion.Angle itself rounds this adjustment to zero.
+                Assert.That((target.transform.localRotation * Vector3.forward).x,
+                    Is.EqualTo(Mathf.Sin(0.05f * Mathf.Deg2Rad)).Within(0.000001f));
+                var received = TeamForgeTransformState.Capture(target.transform);
+                Assert.That(received.ApproximatelyEquals(edited), Is.True);
+                var q = edited.LocalRotation;
+                edited.LocalRotation = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+                Assert.That(received.ApproximatelyEquals(edited), Is.True, "The opposite sign represents the same turn.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(target);
+            }
+        }
+
+        [Test]
+        public void RotationComparisonHandlesThresholdScaleAndInvalidQuaternions()
+        {
+            var initial = new TeamForgeTransformState();
+            var edit = initial.Clone();
+            edit.LocalRotation = Quaternion.AngleAxis(0.0099f, Vector3.up);
+            Assert.That(initial.ApproximatelyEquals(edit), Is.True);
+            edit.LocalRotation = Quaternion.AngleAxis(0.0101f, Vector3.up);
+            Assert.That(initial.ApproximatelyEquals(edit), Is.False);
+            edit.LocalRotation = new Quaternion(0f, 0f, 0f, -0.5f);
+            Assert.That(initial.ApproximatelyEquals(edit), Is.True);
+            var rotated = Quaternion.AngleAxis(0.05f, Vector3.up);
+            edit.LocalRotation = new Quaternion(0f, 1.5f * rotated.y, 0f, 1.5f * rotated.w);
+            Assert.That(initial.ApproximatelyEquals(edit), Is.False, "Magnitude must not hide a small turn.");
+            foreach (var invalid in new[] { 0f, 0.0001f, 2.1f, float.NaN, float.PositiveInfinity })
+            {
+                edit.LocalRotation = new Quaternion(0f, 0f, 0f, invalid);
+                Assert.That(edit.ApproximatelyEquals(edit), Is.False);
+            }
+        }
+
+        [Test]
         public void RemoteApplyMarksSceneDirtyWithoutAdvancingUndoGroup()
         {
             EnsureTemporaryFolder();
@@ -321,7 +370,15 @@ namespace EunSung.TeamForge.Tests
             RunSavedBaselineRecordingFixture(checkProtectedConflict: true);
         }
 
-        private static void RunSavedBaselineRecordingFixture(bool checkProtectedConflict)
+        [Test]
+        public void RotationAloneAboveTheTransformThresholdIsSentOnce()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("This fixture preserves an active collaboration connection.");
+            RunSavedBaselineRecordingFixture(checkProtectedConflict: false, rotateOnly: true);
+        }
+
+        private static void RunSavedBaselineRecordingFixture(bool checkProtectedConflict, bool rotateOnly = false)
         {
             EnsureTemporaryFolder();
             var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
@@ -427,7 +484,10 @@ namespace EunSung.TeamForge.Tests
                 pendingLockRequestField.SetValue(null, string.Empty);
                 selectedLockExpiresField.SetValue(null, 0d);
                 nextTransformSendField.SetValue(null, 0d);
-                child.transform.localPosition = new Vector3(7, 8, 9);
+                if (rotateOnly)
+                    child.transform.localRotation = Quaternion.AngleAxis(0.05f, Vector3.up);
+                else
+                    child.transform.localPosition = new Vector3(7, 8, 9);
 
                 Assert.That(trySendMethod.Invoke(null, new object[] { true }), Is.EqualTo(true));
                 var updateJson = FindMessage(recorder.SentTexts, "transform_update");
@@ -435,6 +495,11 @@ namespace EunSung.TeamForge.Tests
                 var update = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(updateJson);
                 Assert.That(update.type, Is.EqualTo("transform_update"));
                 Assert.That(update.objectId, Is.EqualTo(childGlobalId));
+                if (rotateOnly)
+                {
+                    Assert.That(update.localRotation.y, Is.EqualTo(Mathf.Sin(0.025f * Mathf.Deg2Rad)).Within(0.000001f));
+                    Assert.That(trySendMethod.Invoke(null, new object[] { true }), Is.False);
+                }
 
                 if (checkProtectedConflict)
                     AssertProtectedConflictDoesNotDispatch(sceneId, childGlobalId, parentGlobalId,
