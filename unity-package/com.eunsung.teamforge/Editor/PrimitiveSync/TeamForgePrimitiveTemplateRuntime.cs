@@ -242,7 +242,7 @@ namespace EunSung.TeamForge
                 return false;
             // A new template carries no geometry overrides. The first catalog
             // applies exact defaults with no previous row to recover an edit
-            // from. Match SameValue exactly on both submission and adoption.
+            // from. Match SameValue exactly for shapes with one native fit.
             if (template == Cube && component.GetType() == typeof(BoxCollider))
             {
                 var box = (BoxCollider)component;
@@ -253,11 +253,15 @@ namespace EunSung.TeamForge
                 var sphere = (SphereCollider)component;
                 return sphere.center.Equals(Vector3.zero) && sphere.radius == 0.5f;
             }
-            // Capsule and Cylinder meshes are both 2 units tall with radius 0.5
-            // along Y, so Unity fits the same capsule to each.
             if ((template == Capsule || template == Cylinder) && component.GetType() == typeof(CapsuleCollider))
             {
                 var capsule = (CapsuleCollider)component;
+                // Keep the existing Cylinder fit check: the Editor menu's
+                // ObjectFactory fit can differ from GameObject.CreatePrimitive.
+                // Do not extend that tolerance to Capsule.
+                if (template == Cylinder)
+                    return capsule.center == Vector3.zero && Mathf.Approximately(capsule.radius, 0.5f) &&
+                        Mathf.Approximately(capsule.height, 2f) && capsule.direction == 1;
                 return capsule.center.Equals(Vector3.zero) && capsule.radius == 0.5f &&
                     capsule.height == 2f && capsule.direction == 1;
             }

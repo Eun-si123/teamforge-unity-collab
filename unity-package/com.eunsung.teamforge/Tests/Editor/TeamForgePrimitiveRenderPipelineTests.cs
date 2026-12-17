@@ -46,6 +46,16 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(source.sharedMaterial, Is.Not.Null, shape.ToString());
                         if (pipeline != null)
                             Assert.That(source.sharedMaterial, Is.SameAs(pipeline.defaultMaterial), shape.ToString());
+                        if (shape == PrimitiveType.Cylinder)
+                        {
+                            // Preserve Unity's actual menu fit, not rounded Vector3.ToString() output.
+                            var fit = native.GetComponent<CapsuleCollider>();
+                            Assert.That(fit, Is.Not.Null);
+                            var center = fit.center;
+                            string Bits(float value) => System.BitConverter.ToUInt32(System.BitConverter.GetBytes(value), 0).ToString("X8");
+                            Debug.Log($"TeamForge Cylinder ObjectFactory centerBits={Bits(center.x)},{Bits(center.y)},{Bits(center.z)} " +
+                                $"radiusBits={Bits(fit.radius)} heightBits={Bits(fit.height)} direction={fit.direction}");
+                        }
                         Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out var template),
                             Is.True, shape.ToString());
                         Assert.That(TeamForgePrimitiveTemplateRuntime.DisplayName(template), Is.EqualTo(shape.ToString()));
