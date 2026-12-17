@@ -482,7 +482,8 @@ namespace EunSung.TeamForge
                     $"Checkpoint preview was not pinned after the reload ({exception.GetType().Name}).");
             }
             SetState(TeamForgeHostFlowState.Ready,
-                $"Host retained across Assembly Reload · Collaboration Invite available · Baseline revision {_baselineRevision}");
+                $"Host retained across Assembly Reload · Collaboration Invite available · Baseline revision {_baselineRevision}" +
+                (snapshot.previousSessionArchived ? " · previous Session archived" : string.Empty));
         }
 
         private static async Task<Response> SendViaControlAsync(
