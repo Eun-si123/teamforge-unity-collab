@@ -65,6 +65,54 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void AdvancedPreservesFollowOnMissingSelectionAndIgnoresAnObsoleteStop()
+        {
+            var registry = TeamForgePresenceService.Registry;
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeCameraFollowService.IsFollowing || registry.Count != 0)
+                Assert.Ignore("Preserve the active Editor session.");
+
+            // Exercise the actual callbacks without opening a Scene View or moving a camera.
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+            var service = typeof(TeamForgeCameraFollowService);
+            var user = service.GetField("_userId", hidden | System.Reflection.BindingFlags.Static);
+            var message = service.GetField("_message", hidden | System.Reflection.BindingFlags.Static);
+            var previousMessage = message.GetValue(null);
+            var invoke = typeof(Clickable).GetMethod("Invoke", hidden | System.Reflection.BindingFlags.Instance);
+            void Click(Button button) => invoke.Invoke(button.clickable, new object[] { null });
+            var peer = ValidPresence(System.Guid.NewGuid().ToString("N"), "Teammate");
+            peer.sceneId = System.Guid.NewGuid().ToString("N");
+            peer.selectedObjectId = $"GlobalObjectId_V1-2-{peer.sceneId}-123-0";
+            var window = ScriptableObject.CreateInstance<TeamForgeWindow>();
+            try
+            {
+                Assert.That(registry.Upsert(peer, out var error), Is.True, error);
+                user.SetValue(null, peer.userId);
+                window.CreateGUI();
+                Button Find(string text) => window.rootVisualElement.Query<Button>().Where(b => b.text == text).First();
+                var stop = Find("Stop Following");
+                Click(Find("Frame Selection"));
+                Assert.That(TeamForgeCameraFollowService.IsFollowingUser(peer.userId), Is.True,
+                    "A selection from an unloaded Scene is not a successful navigation.");
+
+                TeamForgeCameraFollowService.Stop();
+                user.SetValue(null, peer.userId); // New follow, same teammate and same connection.
+                Click(stop);
+                Assert.That(TeamForgeCameraFollowService.IsFollowingUser(peer.userId), Is.True);
+                window.RefreshPresenceList(UnityEditor.EditorApplication.timeSinceStartup);
+                Click(Find("Stop Following"));
+                Assert.That(TeamForgeCameraFollowService.IsFollowing, Is.False);
+            }
+            finally
+            {
+                user.SetValue(null, string.Empty);
+                message.SetValue(null, previousMessage);
+                registry.Remove(peer.userId);
+                Object.DestroyImmediate(window);
+            }
+        }
+
+        [Test]
         public void SnapshotUpdateAndLeaveMaintainExpectedMemberSet()
         {
             var registry = new TeamForgePresenceRegistry();
