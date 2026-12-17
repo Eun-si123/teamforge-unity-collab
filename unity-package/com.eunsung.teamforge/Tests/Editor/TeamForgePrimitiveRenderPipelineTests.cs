@@ -97,16 +97,27 @@ namespace EunSung.TeamForge.Tests
                  System.Array.IndexOf(args, "-teamforgeCiE2E") < 0 &&
                  System.Array.IndexOf(args, "-teamforgeCiLockContentionE2E") < 0))
                 Assert.Ignore("Use a disposable batch-mode Project for native Scene serialization evidence.");
-            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
-                Assert.Ignore("Preserve any active collaboration connection.");
+            if (TeamForgeConnectionService.ConnectionDesired ||
+                TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve any active or pending collaboration connection.");
 
             var active = SceneManager.GetActiveScene();
+            bool soleEmptyUntitled = SceneManager.sceneCount == 1 && active.IsValid() &&
+                active.isLoaded && string.IsNullOrEmpty(active.path) && !active.isDirty && active.rootCount == 0;
+            for (int index = 0; index < SceneManager.sceneCount; index++)
+            {
+                var existing = SceneManager.GetSceneAt(index);
+                if (existing.isLoaded && string.IsNullOrEmpty(existing.path) && !soleEmptyUntitled)
+                    Assert.Ignore("Do not replace or save untitled Scenes with existing work.");
+            }
             var previousSelection = Selection.objects;
             var scenePath = "Assets/TeamForgeNativeSurface-" + System.Guid.NewGuid().ToString("N") + ".unity";
             var scene = default(Scene);
             try
             {
-                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                // Unity prohibits additive creation while its empty startup Scene is untitled.
+                scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,
+                    soleEmptyUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
                 Assert.That(SceneManager.SetActiveScene(scene), Is.True);
                 var native = ObjectFactory.CreatePrimitive(shape);
                 Assert.That(native.scene, Is.EqualTo(scene));
@@ -117,9 +128,17 @@ namespace EunSung.TeamForge.Tests
                 finally { Object.DestroyImmediate(reconstructed); }
 
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
-                Assert.That(SceneManager.SetActiveScene(active), Is.True);
-                Assert.That(EditorSceneManager.CloseScene(scene, true), Is.True);
-                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                if (soleEmptyUntitled)
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                }
+                else
+                {
+                    Assert.That(SceneManager.SetActiveScene(active), Is.True);
+                    Assert.That(EditorSceneManager.CloseScene(scene, true), Is.True);
+                    scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+                }
                 var roots = scene.GetRootGameObjects();
                 Assert.That(roots, Has.Length.EqualTo(1));
                 Assert.That(Observe(roots[0], "SavedAndReopened"), Is.EqualTo(editorDefaults),
@@ -127,8 +146,16 @@ namespace EunSung.TeamForge.Tests
             }
             finally
             {
-                if (active.IsValid() && active.isLoaded) SceneManager.SetActiveScene(active);
-                if (scene.IsValid() && scene.isLoaded) EditorSceneManager.CloseScene(scene, true);
+                if (soleEmptyUntitled)
+                {
+                    if (scene.IsValid() && scene.isLoaded)
+                        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                }
+                else
+                {
+                    if (active.IsValid() && active.isLoaded) SceneManager.SetActiveScene(active);
+                    if (scene.IsValid() && scene.isLoaded) EditorSceneManager.CloseScene(scene, true);
+                }
                 AssetDatabase.DeleteAsset(scenePath);
                 Selection.objects = previousSelection;
             }
