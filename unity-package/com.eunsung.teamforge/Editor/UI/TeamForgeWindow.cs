@@ -48,6 +48,9 @@ namespace EunSung.TeamForge
         private Button _copyPublisherFingerprintButton;
         private Button _copySyncCommandButton;
         private double _nextRefreshAt;
+        private readonly List<Action<PresenceRecord, double>> _refreshPresenceCards =
+            new List<Action<PresenceRecord, double>>();
+        private List<PresenceRecord> _displayedMembers;
         private long _lastPresenceVersion = -1;
         private long _lastFollowVersion = -1;
         private Label _ownershipLockNotice;
@@ -235,6 +238,7 @@ namespace EunSung.TeamForge
             AddRowButton(conflictButtons, _keepLocalTransformButton);
 
             scrollView.Add(CreateTitle("Team Members", 14));
+            _displayedMembers = null;
             _presenceContainer = new VisualElement();
             _presenceContainer.style.marginBottom = 8;
             scrollView.Add(_presenceContainer);
@@ -513,26 +517,47 @@ namespace EunSung.TeamForge
             _copyPublisherFingerprintButton.SetEnabled(!string.IsNullOrWhiteSpace(publisherFingerprint));
             _copySyncCommandButton.SetEnabled(TeamForgeProjectService.Invitation != null);
 
-            if (_lastPresenceVersion != TeamForgePresenceService.Registry.Version ||
+            RefreshPresenceList(EditorApplication.timeSinceStartup);
+        }
+
+        internal void RefreshPresenceList(double now)
+        {
+            if (_presenceContainer == null) return;
+            var serviceState = TeamForgeConnectionService.State;
+            var rebuild = _displayedMembers == null ||
                 _lastFollowVersion != TeamForgeCameraFollowService.Version ||
                 _lastPresenceAvailable != TeamForgeConnectionService.PresenceAvailable ||
-                _lastPresenceConnectionState != serviceState)
+                _lastPresenceConnectionState != serviceState;
+            if (rebuild || _lastPresenceVersion != TeamForgePresenceService.Registry.Version)
             {
+                var members = TeamForgePresenceService.RemoteMembers();
+                // A camera stream can arrive between pointer-down and pointer-up.
+                // Keep the same controls unless the roster or connection changed.
+                if (!rebuild)
+                {
+                    rebuild = members.Count != _displayedMembers.Count;
+                    for (var i = 0; !rebuild && i < members.Count; i++)
+                    {
+                        rebuild = members[i].userId != _displayedMembers[i].userId ||
+                                  members[i].connectionId != _displayedMembers[i].connectionId;
+                    }
+                }
+                _displayedMembers = members;
                 _lastPresenceVersion = TeamForgePresenceService.Registry.Version;
                 _lastFollowVersion = TeamForgeCameraFollowService.Version;
                 _lastPresenceAvailable = TeamForgeConnectionService.PresenceAvailable;
                 _lastPresenceConnectionState = serviceState;
-                RebuildPresenceList();
+                if (rebuild) RebuildPresenceList();
             }
+
+            // The local Scene, Play state and freshness can change without a network update.
+            for (var i = 0; i < _refreshPresenceCards.Count; i++)
+                _refreshPresenceCards[i](_displayedMembers[i], now);
         }
 
         private void RebuildPresenceList()
         {
-            if (_presenceContainer == null)
-            {
-                return;
-            }
-
+            _refreshPresenceCards.Clear();
             _presenceContainer.Clear();
             var followStatus = new Label(
                 "Live Camera Follow (opt-in, local Scene View only)\n" +
@@ -542,8 +567,7 @@ namespace EunSung.TeamForge
             followStatus.style.marginBottom = 8;
             _presenceContainer.Add(followStatus);
 
-            var members = TeamForgePresenceService.RemoteMembers();
-            if (members.Count == 0)
+            if (_displayedMembers.Count == 0)
             {
                 var empty = new Label(
                     TeamForgeConnectionService.PresenceAvailable
@@ -555,9 +579,12 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            foreach (var member in members)
+            foreach (var member in _displayedMembers)
             {
                 var memberUserId = member.userId;
+                var connectionId = member.connectionId;
+                bool StillConnected() => TeamForgePresenceService.Registry.TryGet(memberUserId, out var current) &&
+                                         current.connectionId == connectionId;
                 var card = new VisualElement();
                 card.style.paddingTop = 5;
                 card.style.paddingBottom = 6;
@@ -574,22 +601,13 @@ namespace EunSung.TeamForge
                 swatch.style.width = 10;
                 swatch.style.height = 10;
                 swatch.style.marginRight = 6;
-                if (ColorUtility.TryParseHtmlString(member.color, out var color))
-                {
-                    swatch.style.backgroundColor = color;
-                }
                 heading.Add(swatch);
 
-                var name = new Label($"{member.displayName} · {member.activity}");
+                var name = new Label();
                 name.style.unityFontStyleAndWeight = FontStyle.Bold;
                 heading.Add(name);
 
-                var scene = string.IsNullOrWhiteSpace(member.sceneName) ? "Unsaved / no active Scene" : member.sceneName;
-                var selection = string.IsNullOrWhiteSpace(member.selectedObjectName) ? "Nothing selected" : member.selectedObjectName;
-                var ageSeconds = Math.Max(
-                    0,
-                    (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - member.lastHeartbeatUnixMs) / 1000.0);
-                var details = new Label($"Scene: {scene}\nSelection: {selection}\nLast update: {ageSeconds:F1}s ago");
+                var details = new Label();
                 details.style.whiteSpace = WhiteSpace.Normal;
                 details.style.marginTop = 2;
                 details.style.marginBottom = 3;
@@ -601,29 +619,30 @@ namespace EunSung.TeamForge
 
                 var frameButton = new Button(() =>
                 {
+                    if (!StillConnected()) return;
                     TeamForgeCameraFollowService.Stop();
                     if (!TeamForgePresenceService.TryFrameRemoteSelection(memberUserId))
                     {
                         TeamForgeDiagnostics.Warning("The remote selection is not available in the loaded local Scene.");
                     }
                 }) { text = "Frame Selection" };
-                frameButton.SetEnabled(!string.IsNullOrWhiteSpace(member.selectedObjectId));
                 AddRowButton(actions, frameButton);
 
                 var cameraButton = new Button(() =>
                 {
+                    if (!StillConnected()) return;
                     TeamForgeCameraFollowService.Stop();
                     if (!TeamForgePresenceService.TryMoveToRemoteCamera(memberUserId))
                     {
                         TeamForgeDiagnostics.Warning("The teammate has no usable Scene View camera state.");
                     }
                 }) { text = "Go to Camera" };
-                cameraButton.SetEnabled(member.hasSceneView);
                 AddRowButton(actions, cameraButton);
 
                 var isFollowed = TeamForgeCameraFollowService.IsFollowingUser(memberUserId);
                 var followButton = new Button(() =>
                 {
+                    if (!StillConnected()) return;
                     if (TeamForgeCameraFollowService.IsFollowingUser(memberUserId))
                     {
                         TeamForgeCameraFollowService.Stop();
@@ -633,7 +652,7 @@ namespace EunSung.TeamForge
                         TeamForgeDiagnostics.Warning("Camera follow not available: " + reason);
                         ShowNotification(new GUIContent(reason));
                     }
-                    RebuildPresenceList();
+                    RefreshPresenceList(EditorApplication.timeSinceStartup);
                 })
                 {
                     text = isFollowed ? "Stop Following" : "Follow Camera",
@@ -641,8 +660,35 @@ namespace EunSung.TeamForge
                         ? "Stop controlling the local Scene View camera from this teammate."
                         : "Temporarily mirror this teammate's Scene View camera, only in the same saved Scene. No Scene edits or locks.",
                 };
-                followButton.SetEnabled(isFollowed || TeamForgeCameraFollowService.CanFollow(member));
                 AddRowButton(actions, followButton);
+
+                PresenceRecord displayed = null;
+                double displayedAge = -1;
+                _refreshPresenceCards.Add((current, now) =>
+                {
+                    var changed = !ReferenceEquals(displayed, current);
+                    if (changed)
+                    {
+                        displayed = current;
+                        if (ColorUtility.TryParseHtmlString(current.color, out var color))
+                            swatch.style.backgroundColor = color;
+                        name.text = $"{current.displayName} · {current.activity}";
+                        frameButton.SetEnabled(!string.IsNullOrWhiteSpace(current.selectedObjectId));
+                        cameraButton.SetEnabled(current.hasSceneView);
+                    }
+                    if (TeamForgePresenceService.Registry.TryGetObservedAt(current, out var receivedAt))
+                    {
+                        var age = Math.Floor(Math.Max(0, now - receivedAt));
+                        if (changed || age != displayedAge)
+                        {
+                            displayedAge = age;
+                            var scene = string.IsNullOrWhiteSpace(current.sceneName) ? "Unsaved / no active Scene" : current.sceneName;
+                            var selection = string.IsNullOrWhiteSpace(current.selectedObjectName) ? "Nothing selected" : current.selectedObjectName;
+                            details.text = $"Scene: {scene}\nSelection: {selection}\nLast received: {age:0}s ago";
+                        }
+                    }
+                    followButton.SetEnabled(isFollowed || TeamForgeCameraFollowService.CanFollow(current));
+                });
             }
         }
 
