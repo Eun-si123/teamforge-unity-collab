@@ -85,11 +85,23 @@ SphereCollider:
             Assert.That(TeamForgeWp6YamlColliderWitness.TryReadInspectorFlags(Yaml, out _), Is.False);
         }
 
-        [TestCase("\"\\uD050\\uBE0C (1)\"", "Untagged", "큐브 (1)", "Untagged")]
-        [TestCase("Inspector", "Player Team", "Inspector", "Player Team")]
-        [TestCase("플레이어", "\"\\uD300 One\"", "플레이어", "팀 One")]
-        [TestCase("\"Player \\uD300\"", "플레이어", "Player 팀", "플레이어")]
-        public void ReopenEvidenceReadsLocalizedNameAndTagForTheExactOwner(string name,
+        [Test]
+        public void ReopenEvidenceReadsEscapedKoreanNameForTheExactOwner() =>
+            AssertLocalizedInspectorOwner("\"\\uD050\\uBE0C (1)\"", "Untagged", "큐브 (1)", "Untagged");
+
+        [Test]
+        public void ReopenEvidenceReadsSpaceInPlainTagForTheExactOwner() =>
+            AssertLocalizedInspectorOwner("Inspector", "Player Team", "Inspector", "Player Team");
+
+        [Test]
+        public void ReopenEvidenceReadsEscapedTagWithSpaceForTheExactOwner() =>
+            AssertLocalizedInspectorOwner("플레이어", "\"\\uD300 One\"", "플레이어", "팀 One");
+
+        [Test]
+        public void ReopenEvidenceReadsMixedPlainAndEscapedNameForTheExactOwner() =>
+            AssertLocalizedInspectorOwner("\"Player \\uD300\"", "플레이어", "Player 팀", "플레이어");
+
+        private static void AssertLocalizedInspectorOwner(string name,
             string tag, string expectedName, string expectedTag)
         {
             var source = LocalizedInspectorSource(name, tag);
