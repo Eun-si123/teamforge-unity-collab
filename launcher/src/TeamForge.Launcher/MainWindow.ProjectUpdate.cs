@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Windows;
 using TeamForge.Launcher.Core;
 
 namespace TeamForge.Launcher;
@@ -8,6 +9,10 @@ public partial class MainWindow
 {
     private (long ReceiveEpoch, string ChallengeId)? _projectUpdateReview;
     private ProjectUpdateReviewDialog? _projectUpdateDialog;
+    // The activation signal never reopens a retired challenge or submits it.
+    internal Window? VisibleProjectUpdateReview =>
+        _projectUpdateDialog is { IsVisible: true } dialog ? dialog : null;
+
     private Func<ProjectUpdateReviewPresentation, bool>? _confirmProjectUpdateForTests = null;
 
     private async Task HandleProjectUpdateReviewAsync(JsonElement message)

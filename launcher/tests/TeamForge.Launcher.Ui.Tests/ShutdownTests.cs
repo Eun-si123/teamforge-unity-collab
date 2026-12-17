@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using TeamForge.Launcher;
 using TeamForge.Launcher.Core;
 
@@ -821,6 +822,49 @@ internal static class ShutdownTests
                 "The dialog must distinguish saved local work from signed Host changes and not claim a merge.");
         }
         finally { dialog.Close(); }
+    }
+
+    public static void ActivationTargetsOnlyVisibleUpdateReview(Action pump)
+    {
+        using var fixture = new Fixture(pump, holdProjectUpdateReview: true);
+        _ = new System.Windows.Interop.WindowInteropHelper(fixture.Window).EnsureHandle();
+        var review = new ProjectUpdateReviewPresentation(ProjectReviewChallenge, 1, 2, 1, 0, 0,
+            Array.Empty<ProjectUpdateDisplayChange>());
+        var dialog = new ProjectUpdateReviewDialog(review) { Owner = fixture.Window };
+        SetField(fixture.Window, "_projectUpdateDialog", dialog);
+        Require(ReferenceEquals(App.ResolveActivationTarget(fixture.Window), fixture.Window),
+            "A review allocated but not shown must not be promoted.");
+        Exception? assertion = null;
+        var rendered = false;
+        var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        timeout.Tick += (_, _) =>
+        {
+            timeout.Stop();
+            assertion = new TimeoutException("The update review did not render.");
+            dialog.Close();
+        };
+        dialog.ContentRendered += (_, _) =>
+        {
+            try
+            {
+                rendered = true;
+                Require(ReferenceEquals(App.ResolveActivationTarget(fixture.Window), dialog),
+                    "An open signed update review must be activated instead of its disabled owner.");
+            }
+            catch (Exception exception) { assertion = exception; }
+            finally { dialog.Close(); }
+        };
+        timeout.Start();
+        try
+        {
+            Require(dialog.ShowDialog() != true, "Resolving the activation target must not approve a review.");
+        }
+        finally { timeout.Stop(); }
+        if (assertion is not null) throw assertion;
+        Require(rendered, "A review must actually render before observing its activation target.");
+        Require(ReferenceEquals(App.ResolveActivationTarget(fixture.Window), fixture.Window),
+            "A closed review must never be shown by an activation signal.");
+        SetField(fixture.Window, "_projectUpdateDialog", null);
     }
 
     public static void ProjectUpdateReviewDecision(Action pump)
