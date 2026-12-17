@@ -379,6 +379,41 @@ test("Host checkpoint fills rows after more than twenty earlier 641-byte Unicode
   assert.deepEqual(await treeSnapshot(d.root), before);
 });
 
+test("Host checkpoint keeps Scene and Prefab examples in bulk changes alongside visible moves", async t => {
+  const names = kind => [
+    ...Array.from({ length: 20 }, (_, index) => `Assets/A-${kind}-${index}.txt`),
+    `Assets/0-${kind}.unity.meta`, `Assets/0-${kind}.prefab.meta`, `Assets/0-${kind}-hidden\u200f.prefab`,
+    `Assets/Z-${kind}-Main.UNITY`, `Assets/Z-${kind}-Player.Prefab`,
+  ];
+  const changed = names("changed"), deleted = names("deleted");
+  const d = await fixture(t, {
+    ...Object.fromEntries([...changed, ...deleted].map(name => [name, "old"])),
+    "Assets/B-old.prefab": "moved",
+    "Assets/B-old.prefab.meta": "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n",
+  });
+  for (const name of [...names("added"), ...changed]) await writeFile(path.join(d.source, name), "new");
+  for (const name of deleted) await unlink(path.join(d.source, name));
+  for (const suffix of ["", ".meta"]) {
+    await rename(path.join(d.source, "Assets/B-old.prefab" + suffix), path.join(d.source, "Assets/B-new.prefab" + suffix));
+  }
+  const before = await treeSnapshot(d.root);
+  const { state, baseline, review, assetReview } = await runCli(cliOptions(d.input));
+  assert.equal(state, "preview_ready");
+  assert.deepEqual(baseline, d.baseline);
+  assert.deepEqual([review.added, review.changed, review.deleted], [27, 25, 27]);
+  assert.deepEqual(assetReview.moves, [{ from: "Assets/B-old.prefab", to: "Assets/B-new.prefab" }]);
+  assert.equal(review.previewTruncated, true);
+  for (const kind of ["added", "changed", "deleted"]) {
+    const examples = review[kind + "Preview"];
+    assert.equal(examples.length, 20);
+    assert.deepEqual(examples, [...new Set(examples)].sort());
+    assert.ok(examples.every(name => !name.includes("\u200f")));
+    assert.ok(examples.includes(`Assets/Z-${kind}-Main.UNITY`), kind + " Scene");
+    assert.ok(examples.includes(`Assets/Z-${kind}-Player.Prefab`), kind + " Prefab");
+  }
+  assert.deepEqual(await treeSnapshot(d.root), before);
+});
+
 test("Host preview identifies exact asset and metadata moves, and counts changes outside the displayed paths", async t => {
   const meta = guid => `fileFormatVersion: 2\nguid: ${guid.repeat(32)}\n`;
   const d = await fixture(t, {

@@ -133,9 +133,11 @@ export async function previewHostCheckpoint({
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
   const review = engine.summarizePublicationChanges(manifest, approved.manifest);
   review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
+  const assetReview = reviewAssetChanges(approved.manifest, manifest, review);
+  const displayedMovePaths = new Set(assetReview.moves.flatMap(({ from, to }) => [from, to]));
   const response = { state: "preview_ready", baseline,
-    review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath }),
-    assetReview: reviewAssetChanges(approved.manifest, manifest, review) };
+    review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath, displayedMovePaths }),
+    assetReview };
   // Saving ordinary Project files during the pin re-read must not return
   // the preceding scan as the current on-disk result.
   await assertSourceUnchanged();
