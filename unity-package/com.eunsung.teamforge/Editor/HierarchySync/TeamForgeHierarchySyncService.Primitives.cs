@@ -14,6 +14,7 @@ namespace EunSung.TeamForge
             internal string SceneId, ObjectId, Template, Epoch, OperationId;
             internal GameObject Owner;
             internal Collider NativeCollider;
+            internal bool FittedCylinder;
             internal Transform Parent;
             internal long ParentCreatedRevision, ParentHierarchyRevision;
             internal TeamForgeHierarchyState Before;
@@ -291,6 +292,8 @@ namespace EunSung.TeamForge
             {
                 SceneId = state.SceneId, ObjectId = state.ObjectId, Template = template,
                 Epoch = epoch, Owner = target, NativeCollider = collider,
+                FittedCylinder = template == TeamForgePrimitiveTemplateRuntime.Cylinder &&
+                    TeamForgePrimitiveTemplateRuntime.HasFittedCylinderProfile(collider),
                 Before = state.Clone(), OperationId = operation.operationId,
                 Parent = exactParent, ParentCreatedRevision = parentCreated, ParentHierarchyRevision = parentHierarchy,
             };
@@ -508,7 +511,8 @@ namespace EunSung.TeamForge
             _nativePrimitiveOrigin is { ProjectedPendingPose: true } origin && origin.Owner == target &&
             origin.SceneId == sceneId && origin.ObjectId == objectId;
 
-        private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null)
+        private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null,
+            bool catalogApplied = false)
         {
             if (origin?.Owner == null || origin.Before == null ||
                 (HasPendingNativeEdit(origin) && !CanKeepPendingNativeEdit(origin, receipt)) ||
@@ -534,8 +538,13 @@ namespace EunSung.TeamForge
             }
             var active = NativeCheckboxChanged(origin)
                 ? TeamForgeHierarchyState.ActiveStateOf(origin.Owner) : origin.Before.ActiveState;
-            return TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                origin.Owner, origin.Template, origin.NativeCollider, active, expected);
+            if (!TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                origin.Owner, origin.Template, origin.NativeCollider, active, expected)) return false;
+            // A switch between two valid Cylinder fits is still a local edit.
+            // Only the committed catalog can normalize the original fit.
+            return origin.Template != TeamForgePrimitiveTemplateRuntime.Cylinder ||
+                TeamForgePrimitiveTemplateRuntime.HasFittedCylinderProfile(origin.NativeCollider) ==
+                (origin.FittedCylinder && !catalogApplied);
         }
 
         private static bool ValidateNativePrimitiveBeforeApply(HierarchyAppliedMessage message,
@@ -782,7 +791,7 @@ namespace EunSung.TeamForge
                 row.sceneId == origin.SceneId && row.objectId == origin.ObjectId &&
                 adopted != null && adopted == origin.NativeCollider)
             {
-                if (origin.ProjectedPendingPose && !NativeOriginMatches(origin))
+                if (origin.ProjectedPendingPose && !NativeOriginMatches(origin, catalogApplied: true))
                     PauseHierarchyRecovery("The native pose changed context before Collider admission finished.");
                 _nativePrimitiveOrigin = null;
                 // The Hierarchy ACK and the topology frame can span Editor updates.
