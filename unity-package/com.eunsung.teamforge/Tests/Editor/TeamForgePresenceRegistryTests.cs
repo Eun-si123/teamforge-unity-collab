@@ -38,7 +38,11 @@ namespace EunSung.TeamForge.Tests
                 var details = window.rootVisualElement.Query<Label>()
                     .Where(label => label.text != null && label.text.Contains("Selection: Cube")).First();
                 Assert.That(details.text, Does.Contain("Last received: 0s ago"));
-                window.RefreshPresenceList(receivedAt + 12);
+                // Probe each side of the display boundary, not its exact edge:
+                // adding an integer to a real Editor tick can round down slightly.
+                window.RefreshPresenceList(receivedAt + 11.75);
+                Assert.That(details.text, Does.Contain("Last received: 11s ago"));
+                window.RefreshPresenceList(receivedAt + 12.25);
                 Assert.That(details.text, Does.Contain("Last received: 12s ago"));
 
                 var replacement = ValidPresence(peer.userId, peer.displayName);
