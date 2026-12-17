@@ -392,6 +392,40 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(PrimitiveType.Cube, -9)]
+        [TestCase(PrimitiveType.Sphere, 12)]
+        [TestCase(PrimitiveType.Capsule, 4)]
+        [TestCase(PrimitiveType.Cylinder, -3)]
+        public void NativeDuplicateDoesNotAdvertiseUnsharedSortingOrder(PrimitiveType shape, int order)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                var renderer = source.GetComponent<MeshRenderer>();
+                Assert.That(renderer.sortingOrder, Is.Zero);
+                renderer.sortingOrder = order;
+                copy = Object.Instantiate(source);
+                var local = copy.GetComponent<MeshRenderer>();
+                Assert.That(local.sortingOrder, Is.EqualTo(order));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(local.sortingOrder, Is.EqualTo(order));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, source.GetComponent<Collider>()), Is.True);
+                local.sortingOrder = 0;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(renderer.sortingOrder, Is.EqualTo(order));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
         [TestCase(PrimitiveType.Cube)]
         [TestCase(PrimitiveType.Sphere)]
         public void NativeDuplicateKeepsColliderLayerOverridesLocalUntilRestored(PrimitiveType shape)

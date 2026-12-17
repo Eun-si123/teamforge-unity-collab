@@ -203,6 +203,10 @@ namespace EunSung.TeamForge
             // changing the built-in MeshFilter. The template cannot carry them.
             if (forNewShare && renderer.additionalVertexStreams != null)
                 return false;
+            // Renderer sorting order rides with native Duplicate but is not
+            // part of the shared template or Collider receipt.
+            if (forNewShare && renderer.sortingOrder != 0)
+                return false;
             template = candidate;
             return true;
         }
