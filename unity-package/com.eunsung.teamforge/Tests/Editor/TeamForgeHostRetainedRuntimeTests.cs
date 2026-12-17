@@ -313,10 +313,14 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator OwnedHostDefersInPrivatePlayAndRejoinsAfterExitAndScriptCompilation() =>
             VerifyOwnedReload(privatePlay: true);
 
+        [UnityTest]
+        public IEnumerator OwnedHostKeepsUnsavedEditMovementDuringPrivatePlayReconnect() =>
+            VerifyOwnedReload(privatePlay: true, preserveUnsavedMove: true);
+
         private static readonly Vector3 UnsavedEditPosition = new Vector3(31, 37, 41);
         private static readonly Vector3 PrivatePlayPosition = new Vector3(13, 17, 19);
 
-        private static IEnumerator VerifyOwnedReload(bool privatePlay)
+        private static IEnumerator VerifyOwnedReload(bool privatePlay, bool preserveUnsavedMove = false)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), ReloadFlag) < 0 ||
                 (privatePlay && Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0))
@@ -423,12 +427,15 @@ namespace EunSung.TeamForge.Tests
                     // Same public Connect as Host start. No test calls Connect or
                     // injects connection intent after this original Edit domain.
                     Connection.Connect();
-                    yield return WaitForSavedEdit();
+                    yield return WaitForSavedEdit(requireSeededHierarchy: true);
                     SessionState.SetString(ReloadKey + "editConnection", Connection.ConnectionId);
-                    var editRoot = OwnedPlayRoot();
-                    Assert.That(editRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
-                    editRoot.transform.localPosition = UnsavedEditPosition;
-                    Assert.That(EditorSceneManager.MarkSceneDirty(editRoot.scene), Is.True);
+                    if (preserveUnsavedMove)
+                    {
+                        var editRoot = OwnedPlayRoot();
+                        Assert.That(editRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
+                        editRoot.transform.localPosition = UnsavedEditPosition;
+                        Assert.That(EditorSceneManager.MarkSceneDirty(editRoot.scene), Is.True);
+                    }
                 }
                 else WriteReloadScript(script, 1);
             }
@@ -446,10 +453,10 @@ namespace EunSung.TeamForge.Tests
                     var runtimeRoot = scene.IsValid() && scene.isLoaded && scene.rootCount == 1
                         ? scene.GetRootGameObjects()[0] : null;
                     if (runtimeRoot != null && runtimeRoot.name == "Saved Edit root" &&
-                        runtimeRoot.transform.localPosition == UnsavedEditPosition)
+                        (!preserveUnsavedMove || runtimeRoot.transform.localPosition == UnsavedEditPosition))
                     {
                         runtimeRoot.name = "Private runtime edit";
-                        runtimeRoot.transform.localPosition = PrivatePlayPosition;
+                        if (preserveUnsavedMove) runtimeRoot.transform.localPosition = PrivatePlayPosition;
                     }
                     else held = false;
                     for (var frame = 0; frame < 3; frame++)
@@ -457,7 +464,7 @@ namespace EunSung.TeamForge.Tests
                         yield return null;
                         held &= HeldWithoutSocket() && runtimeRoot != null &&
                             runtimeRoot.name == "Private runtime edit" &&
-                            runtimeRoot.transform.localPosition == PrivatePlayPosition;
+                            (!preserveUnsavedMove || runtimeRoot.transform.localPosition == PrivatePlayPosition);
                     }
                     SessionState.SetBool(ReloadKey + "held", held);
                 }
@@ -468,9 +475,16 @@ namespace EunSung.TeamForge.Tests
                     // Prove recovery by the actual new socket and snapshots instead.
                     Assert.That(SessionState.GetBool(ReloadKey + "held", false), Is.True,
                         "Private Play must keep its own pose and hold the automatic Editor connection.");
-                    yield return WaitForSavedEdit();
+                    // The standalone Coordinator can drop the empty room's
+                    // hierarchy seed. A dirty Scene deliberately cannot reseed it.
+                    yield return WaitForSavedEdit(requireSeededHierarchy: !preserveUnsavedMove,
+                        requireTransformSnapshot: preserveUnsavedMove);
                     AssertResumedEditor("editConnection");
-                    AssertOwnedPlayEditPosition();
+                    if (preserveUnsavedMove)
+                    {
+                        AssertOwnedPlayEditPosition();
+                        yield break;
+                    }
                     SessionState.SetString(ReloadKey + "exitConnection", Connection.ConnectionId);
                     SessionState.SetString(ReloadKey + "exitDomain", DomainMarker);
                     WriteReloadScript(SessionState.GetString(ReloadKey + "script", string.Empty), 1);
@@ -485,7 +499,7 @@ namespace EunSung.TeamForge.Tests
                 ReloadKey + (privatePlay ? "exitDomain" : "initialDomain"), DomainMarker)));
             if (privatePlay)
             {
-                yield return WaitForSavedEdit();
+                yield return WaitForSavedEdit(requireSeededHierarchy: true);
                 AssertResumedEditor("exitConnection");
                 Assert.That(Connection.ConnectionId, Is.Not.EqualTo(SessionState.GetString(ReloadKey + "editConnection", string.Empty)));
             }
@@ -569,20 +583,22 @@ namespace EunSung.TeamForge.Tests
             string.IsNullOrEmpty(Connection.ConnectionId) &&
             typeof(Connection).GetField("_transport", HostMembers).GetValue(null) == null;
 
-        private static IEnumerator WaitForSavedEdit()
+        private static IEnumerator WaitForSavedEdit(bool requireSeededHierarchy, bool requireTransformSnapshot = false)
         {
             var deadline = EditorApplication.timeSinceStartup + 30;
             while ((Connection.State != TeamForgeConnectionState.Connected ||
-                   !TeamForgeHierarchySyncService.SnapshotReady || TeamForgeHierarchySyncService.TrackedObjectCount != 1 ||
-                   WaitingForOwnedPlayTransformSnapshot()) &&
+                   !TeamForgeHierarchySyncService.SnapshotReady ||
+                   (requireSeededHierarchy && TeamForgeHierarchySyncService.TrackedObjectCount != 1) ||
+                   (requireTransformSnapshot && WaitingForOwnedPlayTransformSnapshot())) &&
                    EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(Application.isPlaying || EditorApplication.isPlaying, Is.False);
             Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Connected), Connection.LastError);
             Assert.That(Connection.OwnedHostConnectionDesired && Connection.HierarchySyncAvailable &&
                 TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
-            Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(1));
-            Assert.That(Connection.TransformSyncAvailable && !WaitingForOwnedPlayTransformSnapshot(), Is.True,
-                "The real reconnect must consume the initial Transform snapshot before checking local edits.");
+            if (requireSeededHierarchy) Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(1));
+            if (requireTransformSnapshot)
+                Assert.That(Connection.TransformSyncAvailable && !WaitingForOwnedPlayTransformSnapshot(), Is.True,
+                    "The real reconnect must consume the initial Transform snapshot before checking local edits.");
             Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.Zero);
             Assert.That(Connection.ConnectionId, Is.Not.Null.And.Not.Empty);
             Assert.That(Connection.Settings.ProjectId, Is.EqualTo("ci-owned-host-play"));
