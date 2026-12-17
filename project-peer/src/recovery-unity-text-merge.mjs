@@ -581,7 +581,34 @@ export function indexPlainPrefabSource(bytes) {
   }]));
 }
 
-export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map(), stableTagManager = false } = {}) {
+// A recovered ordinary GameObject's edited Tag or Layer keeps its meaning
+// only when the candidate preserves the settings of a side supplying it.
+// Leave unrelated unchanged fields and the normal add/delete rules alone.
+function hasUnmatchedTagLayer(docs, base, local, host, donors) {
+  if (donors.local && donors.host) return false;
+  const before = new Map(base.docs.map(doc=>[doc.id,doc]));
+  const left = new Map(local.docs.map(doc=>[doc.id,doc]));
+  const right = new Map(host.docs.map(doc=>[doc.id,doc]));
+  const keys = ["m_TagString","m_Layer"];
+  return docs.some(doc => {
+    const old = before.get(doc.id);
+    if (!old || !isGameObject(doc) || doc.text===old.text) return false;
+    const prior = fields(old), next = fields({...doc,lines:doc.text.split("\n")});
+    if (!prior || !next) return true;
+    const lv = donors.local ? fields(left.get(doc.id) ?? {lines:[]}) : null;
+    const hv = donors.host ? fields(right.get(doc.id) ?? {lines:[]}) : null;
+    return keys.some(key => {
+      const value = next.get(key);
+      return value !== prior.get(key) &&
+        (!lv || value !== lv.get(key)) && (!hv || value !== hv.get(key));
+    });
+  });
+}
+
+export function mergeUnityText(baseBytes, localBytes, hostBytes, {
+  sceneGuid, prefabSources = new Map(), stableTagManager = false,
+  tagLayerDonors = { local:stableTagManager, host:stableTagManager },
+} = {}) {
   const parsed = [];
   for (const bytes of [baseBytes,localBytes,hostBytes]) {
     const value = parse(bytes);
@@ -700,6 +727,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
       docs.push({...host.docs[i], text});
     }
   }
+  if (hasUnmatchedTagLayer(docs,base,local,host,tagLayerDonors)) return {state:"property_conflict"};
   const output = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"];
   for (const doc of docs) output.push(doc.header, doc.text);
   const normalized = output.join("\n")+"\n";

@@ -227,7 +227,10 @@ additions/reverts of compatible override rows can be combined. A plain Tag
 or canonical Layer (0–31) can join an independent edit on the same GameObject
 only when the base, Guest, Host and candidate share the same nonempty
 `ProjectSettings/TagManager.asset`. This checks file identity, not whether
-a tag is defined or resolves in the Editor. Coupled rotation/Euler groups, differing
+a tag is defined or resolves in the Editor. When a semantic merge combines a
+saved ordinary GameObject's Tag or Layer with other Scene edits, the candidate's
+TagManager must match a side that supplies the changed value. Otherwise the
+Scene remains a conflict with the Guest bytes preserved separately. Coupled rotation/Euler groups, differing
 unknown fields on the same object, duplicate rows, invalid target IDs,
 invalid or changed stripped bindings (including mismatched classes and
 duplicate source IDs), invalid parent links or ordinary ancestor cycles,
