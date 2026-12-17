@@ -1894,7 +1894,7 @@ for (const saveHostScene of [false, true]) {
     { timeout: 120_000 }, () => verifyDurableRepublish(saveHostScene));
 }
 
-async function confirmUnsavedHostMove(editor) {
+async function confirmUnsavedHostMove(editor, localPosition = { x: 7, y: 8, z: 9 }) {
   const seeded = await editor.request("hierarchy_seed", {
     userId: "host-editor", sceneId: FIXTURE_SCENE_GUID, baseRevision: 0, authorityEpoch: editor.ack.authorityEpoch,
     objects: [{
@@ -1909,7 +1909,7 @@ async function confirmUnsavedHostMove(editor) {
   };
   assert.equal((await editor.request("lock_request", target)).type, "lock_granted");
   const edit = await editor.request("transform_update", {
-    ...target, operationId: "kept-move", baseRevision: seeded.serverRevision, localPosition: { x: 7, y: 8, z: 9 },
+    ...target, operationId: "kept-move", baseRevision: seeded.serverRevision, localPosition,
     localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
   });
   assert.equal(edit.type, "transform_applied");
@@ -2339,3 +2339,100 @@ test("Host reports the preserved Session archive when Coordinator startup fails"
     assert.deepEqual(await readFile(path.join(parent,archives[0],path.basename(db))),before);
   }finally{editor?.socket.close();await orchestrator.stop().catch(()=>{});await cleanup(root);}
 });
+
+test("private M5 successor leaves two confirmed durable Sessions on the approved baseline",
+  { skip: process.platform !== "linux", timeout: 120_000 }, async t => {
+    const root = await temporaryRoot("teamforge-m5-two-durable-");
+    const host = new TeamForgeHostOrchestrator({ workspaceRoot });
+    const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    t.after(async () => {
+      try { await host.stop(); }
+      finally {
+        if (previousDatabase !== undefined) process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
+        await cleanup(root);
+      }
+    });
+    const fixture = await hostFixture(root);
+    const second = { ...fixture, sessionId: "second-durable-session" };
+    const launchSettingsPath = fixture.launchPath;
+    const commit = async () => {
+      const plan = await host.planHost({ launchSettingsPath });
+      assert.equal(plan.state, "awaiting_publish_confirmation", JSON.stringify(plan.failure));
+      const result = await host.commitHost({
+        planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH",
+      });
+      assert.equal(result.state, "host_ready", JSON.stringify(result.failure));
+      return result;
+    };
+    const first = await commit();
+    const sessions = [fixture, second];
+    const edits = [];
+    for (const [index, session] of sessions.entries()) {
+      const editor = await durableEditor(session);
+      t.after(() => editor.socket.close());
+      assert.equal(editor.ack.durableSessionRecoveryEnabled, true, JSON.stringify(editor.ack));
+      const position = index === 0 ? { x: 7, y: 8, z: 9 } : { x: -4, y: 5, z: 6 };
+      edits.push({ edit: await confirmUnsavedHostMove(editor, position), ack: editor.ack });
+    }
+    assert.notEqual(edits[0].ack.durableSessionId, edits[1].ack.durableSessionId);
+    const source = path.join(fixture.projectRoot, "Assets/Host.txt");
+    const previous = await readFile(source);
+    await writeFile(source, "unpublished next revision\n");
+    const directory = path.join(root, "private-m5");
+    await mkdir(directory, { mode: 0o700 });
+    const input = {
+      launchSettingsPath, launchSettingsDigest: createHash("sha256").update(await readFile(launchSettingsPath)).digest("hex"),
+      projectUuid: fixture.projectUuid, revision: first.baseline.revision, manifestHash: first.baseline.manifestHash,
+      descriptorHash: first.baseline.descriptorHash,
+    };
+    const { preparePrivateHostCheckpoint, recoverPrivateHostCheckpoint } = await import("../src/host-private-checkpoint.mjs");
+    const candidate = await preparePrivateHostCheckpoint(input, { directory, maxChunkBytes: 262_144 });
+    assert.equal(candidate.shared, false);
+    assert.equal(candidate.revision, input.revision + 1);
+    assert.deepEqual(await recoverPrivateHostCheckpoint(input, { directory }), { ...candidate, state: "recovered_locally" });
+    const blocked = await host.planHost({ launchSettingsPath });
+    assert.equal(blocked.failure?.rawCode, "host_stop_required", JSON.stringify(blocked));
+    for (const session of sessions) {
+      const guest = await durableEditor(session, "late-guest");
+      t.after(() => guest.socket.close());
+      assert.equal((await guest.snapshot("project_registry_snapshot")).baseline.descriptorHash, input.descriptorHash);
+    }
+    await writeFile(source, previous);
+    assert.equal((await host.stop()).state, "idle");
+    const { DatabaseSync } = await import("node:sqlite");
+    const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
+    const db = new DatabaseSync(database, { readOnly: true });
+    try {
+      for (const [index, session] of sessions.entries()) {
+        const { edit, ack } = edits[index];
+        const stored = db.prepare("SELECT checkpoint_json FROM session_checkpoints WHERE project_id = ? AND session_id = ?")
+          .get(session.projectId, session.sessionId);
+        const checkpoint = JSON.parse(stored.checkpoint_json);
+        assert.equal(checkpoint.project.descriptorHash, input.descriptorHash);
+        assert.equal(checkpoint.lineageId, ack.durableSessionId);
+        const receipt = db.prepare("SELECT result_json FROM operation_results WHERE project_id = ? AND session_id = ? AND epoch = ? AND operation_id = ?")
+          .get(session.projectId, session.sessionId, ack.authorityEpoch, "kept-move");
+        const result = JSON.parse(receipt.result_json);
+        assert.equal(result.serverRevision, edit.serverRevision);
+        assert.deepEqual(result.localPosition, edit.localPosition);
+      }
+    } finally { db.close(); }
+    const restarted = await commit();
+    assert.deepEqual(restarted.baseline, first.baseline);
+    for (const [index, session] of sessions.entries()) {
+      const { edit, ack } = edits[index];
+      const restored = await durableEditor(session, "restored-guest");
+      t.after(() => restored.socket.close());
+      assert.equal(restored.ack.durableSessionId, ack.durableSessionId);
+      assert.notEqual(restored.ack.authorityEpoch, ack.authorityEpoch);
+      const staleLock = await restored.request("lock_request", {
+        userId: "restored-guest", sceneId: FIXTURE_SCENE_GUID, objectId: edit.objectId, authorityEpoch: ack.authorityEpoch,
+      });
+      assert.equal(staleLock.type, "error");
+      assert.equal(staleLock.code, "authority_epoch_mismatch");
+      const snapshot = await restored.snapshot("hierarchy_snapshot");
+      assert.equal(snapshot.serverRevision, edit.serverRevision);
+      assert.deepEqual(snapshot.objects.find(row => row.objectId === edit.objectId).localPosition, edit.localPosition);
+    }
+  });
