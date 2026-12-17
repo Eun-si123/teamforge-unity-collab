@@ -1802,6 +1802,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Accept(), Is.False);
                 Assert.That(locks.Remove(sceneId, prior.ObjectId), Is.True);
 
+                // A tiny edit to the new Cube itself must veto the pending receipt,
+                // even though the other child's separate Inspector edit is safe.
+                const float tiny = 0.000004f;
+                Assert.That(Accept(), Is.True);
+                collider.center = new Vector3(0f, tiny, 0f);
+                Assert.That(Accept(), Is.False);
+                Assert.That(collider.center.y, Is.EqualTo(tiny));
+                collider.center = Vector3.zero;
+
                 var receive = service.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
                 receive.Invoke(null, new object[] { ack });
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
@@ -1824,6 +1833,12 @@ namespace EunSung.TeamForge.Tests
                     sceneId = sceneId, objectId = id, typeName = TeamForgeColliderContract.Box,
                     componentId = "tf:c:" + Guid.NewGuid().ToString("N"), serverRevision = ack.serverRevision,
                 };
+                // The Collider can also change between the create reply and the first catalog.
+                collider.center = new Vector3(0f, tiny, 0f);
+                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, cube, out var refused), Is.False);
+                Assert.That(refused, Is.Null);
+                Assert.That(collider.center.y, Is.EqualTo(tiny));
+                collider.center = Vector3.zero;
                 Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, cube, out var adopted), Is.True);
                 Assert.That(adopted, Is.SameAs(collider));
                 TeamForgeHierarchySyncService.CompleteNativePrimitiveOrigin(row, adopted);
