@@ -78,6 +78,19 @@ test("one-side root insertion and independent surviving-object edits retain the 
   }
 });
 
+test("a structural merge still requires the Tag/Layer donor's project context for a retained object", () => {
+  const settings=(obj, layer)=>obj.replace("  m_IsActive: 1", "  m_IsActive: 1\n  m_Layer: "+layer);
+  const a=settings(objectText("10","11","A"),"0"), b=objectText("20","21","B");
+  const c=objectText("30","31","C"), left=a.replace("m_Layer: 0","m_Layer: 8");
+  const base=sceneGraphText([a,b],["11","21"]);
+  const local=sceneGraphText([left,b],["11","21"]);
+  const host=sceneGraphText([a,c,b],["11","31","21"]);
+  assert.equal(merge(base,local,host).state,"property_conflict");
+  const compatible=mergeUnityText(...[base,local,host].map(x=>Buffer.from(x)),
+    {tagLayerDonors:{local:true,host:false}});
+  assert.equal(compatible.bytes.toString(),sceneGraphText([left,c,b],["11","31","21"]));
+});
+
 test("one-side child creation and component creation preserve reciprocal parent and owner links", () => {
   const a = objectText("10","11","A");
   const b = objectText("20","21","B");
