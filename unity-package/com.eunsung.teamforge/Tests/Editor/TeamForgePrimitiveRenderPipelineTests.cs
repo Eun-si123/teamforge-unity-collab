@@ -111,13 +111,48 @@ namespace EunSung.TeamForge.Tests
                 var editorDefaults = Observe(native, "ObjectFactory");
                 var expectedMesh = native.GetComponent<MeshFilter>().sharedMesh;
                 Assert.That(ReferencesSameMesh(native, expectedMesh), Is.True);
+                AssertStockPolicy(native);
                 CheckIdentityControls(native, expectedMesh);
+                if (GraphicsSettings.currentRenderPipeline == null)
+                {
+                    var collider = native.GetComponent<MeshCollider>();
+                    var renderer = native.GetComponent<MeshRenderer>();
+                    var cooking = collider.cookingOptions;
+                    collider.cookingOptions = MeshColliderCookingOptions.CookForFasterSimulation;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
+                        "Nondefault cooking is not part of the shared stock shape.");
+                    collider.cookingOptions = cooking;
+                    var block = new MaterialPropertyBlock();
+                    block.SetColor("_Color", Color.magenta);
+                    renderer.SetPropertyBlock(block);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
+                        "Instance-specific render values cannot be recreated from the stock mesh.");
+                    renderer.SetPropertyBlock(null);
+                    var parent = new GameObject("Stock surface parent") { layer = 2 };
+                    try
+                    {
+                        GameObjectUtility.SetParentAndAlign(native, parent);
+                        Assert.That(native.layer, Is.EqualTo(parent.layer));
+                        AssertStockPolicy(native);
+                        native.layer = 0;
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
+                            "A non-inherited layer override is not carried by this stock predicate.");
+                    }
+                    finally
+                    {
+                        native.transform.SetParent(null, false);
+                        native.layer = 0;
+                        Object.DestroyImmediate(parent);
+                    }
+                    AssertStockPolicy(native);
+                }
 
                 var reconstructed = GameObject.CreatePrimitive(shape);
                 try
                 {
                     Observe(reconstructed, "CreatePrimitive");
                     Assert.That(ReferencesSameMesh(reconstructed, expectedMesh), Is.True);
+                    AssertStockPolicy(reconstructed);
                 }
                 finally { Object.DestroyImmediate(reconstructed); }
 
@@ -130,12 +165,25 @@ namespace EunSung.TeamForge.Tests
                     "Saved built-in geometry must resolve to the same managed Unity asset.");
                 Assert.That(Observe(roots[0], "SavedAndReopened"), Is.EqualTo(editorDefaults),
                     "Compare actual per-version defaults; do not assume Editor and runtime factories agree.");
+                AssertStockPolicy(roots[0]);
             }
             finally
             {
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(scenePath);
                 Selection.objects = previousSelection;
+            }
+
+            void AssertStockPolicy(GameObject target)
+            {
+                var eligible = TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(target, out var recognized);
+                var collider = target.GetComponent<MeshCollider>();
+                var renderer = target.GetComponent<MeshRenderer>();
+                Assert.That(eligible, Is.EqualTo(GraphicsSettings.currentRenderPipeline == null),
+                    $"Stock candidate {shape}: contact offset={collider.contactOffset:R}, " +
+                    $"cooking={collider.cookingOptions}, mask={renderer.renderingLayerMask}, " +
+                    $"sortLayer={renderer.sortingLayerID}, shadows={renderer.shadowCastingMode}");
+                if (eligible) Assert.That(recognized, Is.EqualTo(shape));
             }
 
             bool ReferencesSameMesh(GameObject target, Mesh expected) =>
@@ -156,10 +204,12 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(clone.vertexCount, Is.EqualTo(expected.vertexCount));
                     Assert.That(ReferencesSameMesh(target, expected), Is.False,
                         "Matching display names, vertex counts and linked meshes must not prove identity.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(target, out _), Is.False);
                     filter.sharedMesh = expected;
                     collider.sharedMesh = different.GetComponent<MeshFilter>().sharedMesh;
                     Assert.That(ReferencesSameMesh(target, expected), Is.False,
                         "Using the opposite stock surface as a Collider must not prove identity.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(target, out _), Is.False);
                 }
                 finally
                 {

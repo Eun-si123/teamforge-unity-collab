@@ -132,6 +132,52 @@ namespace EunSung.TeamForge
             }
         }
 
+        // Local eligibility only. The wire/catalog must not advertise or admit
+        // either shape from this result; older Editors cannot reconstruct it.
+        internal static bool TryIdentifyStockSurface(GameObject target, out PrimitiveType shape)
+        {
+            shape = default;
+            if (target == null || !IsSupportedEditor(out _) ||
+                GraphicsSettings.currentRenderPipeline != null ||
+                PrefabUtility.IsPartOfAnyPrefab(target) || !target.activeSelf ||
+                !MatchesObjectSettings(target, null) ||
+                target.transform.GetType() != typeof(Transform) || target.transform.childCount != 0 ||
+                target.GetComponents<Component>().Length != 4)
+                return false;
+
+            var filter = target.GetComponent<MeshFilter>();
+            var renderer = target.GetComponent<MeshRenderer>();
+            var collider = target.GetComponent<MeshCollider>();
+            if (filter == null || renderer == null || collider == null)
+                return false;
+
+            var mesh = filter.sharedMesh;
+            if (mesh == null || collider.sharedMesh != mesh ||
+                AssetDatabase.GetAssetPath(mesh) != "Library/unity default resources" ||
+                !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh, out string guid, out long localId) ||
+                guid != "0000000000000000e000000000000000" ||
+                (localId != 10209 && localId != 10210))
+                return false;
+
+            const MeshColliderCookingOptions StockCooking = MeshColliderCookingOptions.CookForFasterSimulation |
+                MeshColliderCookingOptions.EnableMeshCleaning | MeshColliderCookingOptions.WeldColocatedVertices |
+                MeshColliderCookingOptions.UseFastMidphase;
+            if (!collider.enabled || collider.isTrigger || collider.convex || collider.cookingOptions != StockCooking ||
+                collider.sharedMaterial != null || collider.contactOffset != 0.01f || collider.providesContacts ||
+                collider.includeLayers.value != 0 || collider.excludeLayers.value != 0 || collider.layerOverridePriority != 0)
+                return false;
+
+            if (!renderer.enabled || renderer.forceRenderingOff ||
+                renderer.sharedMaterials.Length != 1 || !IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
+                renderer.HasPropertyBlock() || renderer.shadowCastingMode != ShadowCastingMode.On ||
+                !renderer.receiveShadows || renderer.probeAnchor != null || renderer.additionalVertexStreams != null ||
+                renderer.sortingLayerID != 0 || renderer.sortingOrder != 0 || renderer.renderingLayerMask != 1u)
+                return false;
+
+            shape = localId == 10209 ? PrimitiveType.Plane : PrimitiveType.Quad;
+            return true;
+        }
+
         // A native Unity GameObject menu creation may use the authenticated M3
         // template only when its exact engine-owned graph is the default one.
         // Never guess from a name, custom mesh, material, or component subtype.
