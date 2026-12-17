@@ -54,6 +54,19 @@ namespace EunSung.TeamForge
             Assert.That(result.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnavailableBaselineDoesNotClaimThePreviousSessionWasRestored(bool previousVerifiedActive)
+        {
+            var result = TeamForgeRecoveryUx.FromStableCode("baseline_unavailable", previousVerifiedActive);
+            Assert.That(result.Code, Is.EqualTo("baseline_unavailable"));
+            Assert.That(result.Title, Is.EqualTo("Previous shared version could not be verified"));
+            Assert.That(result.Message, Does.Contain("Keep your current Project and Session files"));
+            Assert.That(result.Message, Does.Contain("previously approved version"));
+            Assert.That(result.Message, Does.Not.Contain("was restored").And.Not.Contain("was archived"));
+            Assert.That(result.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
         [Test]
         public void ConfirmedPortConflictRetainsItsSpecificRecovery()
         {
