@@ -261,7 +261,10 @@ async function previewHostChanges(root, host, approved) {
   return preview;
 }
 
-async function updateFixture(t, { publisher = null, onConnect, additionalFiles = 0, includeHostPreview = false, localDisplayPaths = [] } = {}) {
+async function updateFixture(t, {
+  publisher = null, onConnect, additionalFiles = 0, includeHostPreview = false,
+  localDisplayPaths = [], modifiedPaths = [], removedPaths = [],
+} = {}) {
   const root = await temporaryRoot();
   const seeds = [];
   t.after(async () => {
@@ -271,6 +274,7 @@ async function updateFixture(t, { publisher = null, onConnect, additionalFiles =
   const host = await createHost(root);
   const assets = path.join(host.sourceRoot, "Assets");
   await writeFile(path.join(assets, "Removed.txt"), "retired asset\n");
+  for (const file of [...modifiedPaths, ...removedPaths]) await writeFile(path.join(assets, file), "before");
   const managedRoot = path.join(root, "TeamForge Projects");
   const stateRoot = path.join(root, "Launcher State");
   const revision1 = await publish(host, 1, "revision 1\n");
@@ -287,6 +291,8 @@ async function updateFixture(t, { publisher = null, onConnect, additionalFiles =
   for (let index = 0; index < additionalFiles; index += 1) {
     await writeFile(path.join(assets, `NewAsset-${index}.txt`), "new imported asset\n");
   }
+  for (const file of modifiedPaths) await writeFile(path.join(assets, file), "after");
+  for (const file of removedPaths) await rm(path.join(assets, file));
   for (const file of localDisplayPaths) await writeFile(path.join(assets, file), "asset fixture\n");
   let hostPreview;
   if (includeHostPreview) {
@@ -606,6 +612,34 @@ test("Guest preview fills its slots with paths the Launcher can display", { time
     orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: false });
     await assert.rejects(completion, { code: "project_update_declined" });
   }
+});
+
+test("Guest update preview keeps Scene and Prefab examples across bulk asset changes", { timeout: 15_000 }, async t => {
+  const paths = label => [
+    ...Array.from({ length: 13 }, (_, index) => `A-${label}-${index}.txt`),
+    `0-${label}-hidden\u200f.unity`, `0-${label}-hidden\u200f.prefab`, `0-${label}.unity.meta`,
+    `Z-${label}-Main.UNITY`, `Z-${label}-Player.Prefab`,
+  ];
+  const fixture = await updateFixture(t, {
+    localDisplayPaths: paths("added"), modifiedPaths: paths("modified"), removedPaths: paths("removed"),
+  });
+  const { orchestrator, review, completion } = await startUpdate(t, fixture);
+  try {
+    assert.deepEqual([review.addedCount, review.modifiedCount, review.removedCount], [20, 19, 19]);
+    assert.equal(review.changes.length, 12);
+    assert.equal(new Set(review.changes.map(change => change.path)).size, 12);
+    assert.ok(review.changes.every(change => !change.path.includes("\u200f")));
+    for (const kind of ["added", "modified", "removed"]) {
+      const examples = review.changes.filter(change => change.kind === kind).map(change => change.path);
+      assert.ok(examples.includes(`Assets/Z-${kind}-Main.UNITY`), kind + " Scene");
+      assert.ok(examples.includes(`Assets/Z-${kind}-Player.Prefab`), kind + " Prefab");
+    }
+    await assertNoUpdateWrites(fixture);
+  } finally {
+    orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: false });
+    await assert.rejects(completion, { code: "project_update_declined" });
+  }
+  await assertNoUpdateWrites(fixture);
 });
 
 test("Host checkpoint and signed Guest review agree; refresh reuses chunks and keeps local edits", { timeout: 15_000 }, async (t) => {
