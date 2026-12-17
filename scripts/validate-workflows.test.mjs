@@ -129,7 +129,7 @@ function assertUnityWorkflowMatrix(source) {
     assert.equal(scalar(10, "cliVersion", primary), "v0.1.69");
     assert.equal(scalar(10, "node-version"), `'${releaseContract.node.version}'`);
     assert.equal(scalar(10, "customParameters", primary), flow.parameter +
-      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
+      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
     assert.equal(scalar(10, "projectPath", primary), "unity-project");
     assert.equal(scalar(10, "UNITY_EMAIL", primary), "${{ secrets.UNITY_EMAIL }}");
     assert.equal(scalar(10, "UNITY_PASSWORD", primary), "${{ secrets.UNITY_PASSWORD }}");
@@ -137,6 +137,8 @@ function assertUnityWorkflowMatrix(source) {
       assert(body.includes(`- name: ${step}\n`), `${flow.id} must retain ${step}`);
     }
     if (flow.id === "editmode") {
+      assert(body.includes("TEAMFORGE_CI_FINE_ROTATION=1 node server/scripts/ci-presence-peer.mjs "),
+        "the authority peer must require the Editor rotation before takeover");
       const verifyReload = body.slice(body.indexOf("- name: Verify actual WP6 EditMode NUnit execution evidence\n")).split("\n      - name:", 1)[0];
       assert(verifyReload.includes("if [ '${{ matrix.editor }}' = '6000.3.28f1' ]; then\n" +
         "            args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable)"),
@@ -155,6 +157,12 @@ function assertUnityWorkflowMatrix(source) {
 
 test("Unity Authority and Lock matrices retain baseline identities and route all three isolated Editor versions", () => {
   assert.doesNotThrow(() => assertUnityWorkflowMatrix(unityWorkflow));
+});
+
+test("Unity fine-rotation proof requires both the Editor and the authority peer", () => {
+  assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace(" -teamforgeFineRotationE2E", "")));
+  assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace("TEAMFORGE_CI_FINE_ROTATION=1 ", "")),
+    /authority peer must require/u);
 });
 
 test("Unity retained Host reload cannot lose exact execution proof", () => {
