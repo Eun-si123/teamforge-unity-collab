@@ -105,6 +105,7 @@ internal static class Program
             ("real publisher trust modal retires with receive and preserves approval", () => ShutdownTests.TrustModalRetirement(Pump)),
             ("invalid publisher trust retains primary error across control and terminal outcomes", () => ShutdownTests.InvalidTrustRetainsPrimaryFailure(Pump)),
             ("Launcher activation targets the visible project review, never hidden or retired", () => ShutdownTests.ActivationTargetsOnlyVisibleUpdateReview(Pump)),
+            ("project update recovery offers fresh review, not automatic activation", () => ShutdownTests.UpdateRecoveryLabelsReviewWithoutStartingReceive(Pump)),
             ("project update review labels last-observed Coordinator revision accurately", ShutdownTests.ProjectUpdateReviewShowsHonestFreshnessBoundary),
             ("project update review sends one decision and ignores a retired receive", () => ShutdownTests.ProjectUpdateReviewDecision(Pump)),
             ("Coordinator start failure retries the same invite under both access-code policies", () => ShutdownTests.RetryAfterReceiveStartFailure(Pump)),

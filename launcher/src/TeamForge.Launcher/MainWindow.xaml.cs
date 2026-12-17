@@ -1385,7 +1385,10 @@ public partial class MainWindow : Window
         RetryButton.Visibility = selected.Contains(RecoveryActionKind.Retry) ? Visibility.Visible : Visibility.Collapsed;
         PasteNewInviteButton.Visibility = selected.Contains(RecoveryActionKind.PasteNewInvite) ? Visibility.Visible : Visibility.Collapsed;
         EnterAccessCodeButton.Visibility = selected.Contains(RecoveryActionKind.EnterAccessCodeAgain) ? Visibility.Visible : Visibility.Collapsed;
-        UseLatestProjectButton.Visibility = selected.Contains(RecoveryActionKind.UseLatestProject) ? Visibility.Visible : Visibility.Collapsed;
+        var reviewAgain = selected.Contains(RecoveryActionKind.ReviewProjectUpdateAgain);
+        UseLatestProjectButton.Content = reviewAgain ? "Review update again" : "Use latest project";
+        UseLatestProjectButton.Visibility = reviewAgain || selected.Contains(RecoveryActionKind.UseLatestProject)
+            ? Visibility.Visible : Visibility.Collapsed;
         _offerExistingRecovery = selected.Contains(RecoveryActionKind.OpenExistingVerifiedProject);
         UpdateExistingRecoveryAction();
         ChooseUnityRecoveryButton.Visibility = selected.Contains(RecoveryActionKind.ChooseUnityExecutable) ? Visibility.Visible : Visibility.Collapsed;
