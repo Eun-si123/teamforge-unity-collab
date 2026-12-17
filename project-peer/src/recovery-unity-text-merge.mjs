@@ -583,7 +583,7 @@ export function indexPlainPrefabSource(bytes) {
 
 // A recovered ordinary GameObject's edited Tag or Layer keeps its meaning
 // only when the candidate preserves the settings of a side supplying it.
-// Leave unrelated unchanged fields and the normal add/delete rules alone.
+// A new object has no previous values to compare, but still has one donor.
 function hasUnmatchedTagLayer(docs, base, local, host, donors) {
   if (donors.local && donors.host) return false;
   const before = new Map(base.docs.map(doc=>[doc.id,doc]));
@@ -592,7 +592,15 @@ function hasUnmatchedTagLayer(docs, base, local, host, donors) {
   const keys = ["m_TagString","m_Layer"];
   return docs.some(doc => {
     const old = before.get(doc.id);
-    if (!old || !isGameObject(doc) || doc.text===old.text) return false;
+    if (!isGameObject(doc) || doc.text===old?.text) return false;
+    if (!old) {
+      // mergeStructural copies new documents intact after any ID remap.
+      // Only the canonical defaults are independent of project settings.
+      if ((donors.local && left.has(doc.id)) || (donors.host && right.has(doc.id))) return false;
+      const added = fields(doc);
+      return !added || (added.has("m_TagString") && added.get("m_TagString") !== "  m_TagString: Untagged") ||
+        (added.has("m_Layer") && added.get("m_Layer") !== "  m_Layer: 0");
+    }
     const prior = fields(old), next = fields({...doc,lines:doc.text.split("\n")});
     if (!prior || !next) return true;
     const lv = donors.local ? fields(left.get(doc.id) ?? {lines:[]}) : null;
