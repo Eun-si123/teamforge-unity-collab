@@ -399,7 +399,7 @@ export async function validateRetainedRecoveryRevision({ managed, current, previ
 
 export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previousRevision,
   previousManifestHash, previousDescriptorHash, outputParent, signal, expectedTrust, expectedCurrentDescriptorHash,
-  takeGuestTokens = [] }) {
+  takeGuestTokens = [], onCommitStart }) {
   if (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid) || projectUuid !== projectUuid.toLowerCase() ||
       !Number.isSafeInteger(previousRevision) || previousRevision < 1 ||
       !SHA256_PATTERN.test(previousManifestHash ?? "") || !SHA256_PATTERN.test(previousDescriptorHash ?? "")) {
@@ -592,6 +592,9 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       fail("recovery_current_changed", "The current signed revision changed during recovery. Start again.");
     }
     throwIfDownloadCancelled(signal);
+    // The final rename commits a complete report; aborting after it starts
+    // cannot reliably prevent publication. The bridge now refuses late cancel.
+    onCommitStart?.();
     await rename(reportTemp, path.join(output, "recovery-review.json"));
     return { state: report.state, output, currentRevision: report.currentRevision,
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,

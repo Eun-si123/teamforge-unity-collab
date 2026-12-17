@@ -247,11 +247,20 @@ internal static class ShutdownTests
                 }));
                 continue;
             }
-            if (type is "pause" or "resume" or "cancel")
+            if (type is "pause" or "resume" or "cancel" or "cancel_saved_work_recovery")
             {
                 shutdown.Set(); // Notify the parent that the control request is held.
                 if (!release.WaitOne(TimeSpan.FromSeconds(15))) return 3;
-                if (args[4] == "reject-control-secret")
+                if (type == "cancel_saved_work_recovery")
+                {
+                    object result = args[4] == "reject-control"
+                        ? new { } : new { accepted = args[4] != "refuse-committing-cancel" };
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        id = document.RootElement.GetProperty("id").GetString(), @event = "complete", result,
+                    }));
+                }
+                else if (args[4] == "reject-control-secret")
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
                         id = document.RootElement.GetProperty("id").GetString(),
@@ -433,6 +442,84 @@ internal static class ShutdownTests
             WaitUntil(() => control.IsCompleted, pump, "Receive control did not settle.");
             control.GetAwaiter().GetResult();
             Require(PendingCount(fixture.Bridge) == 0, "Completed controls retained requests.");
+        }
+    }
+
+    public static void SavedWorkCancellationFeedback(Action pump)
+    {
+        foreach (var accepted in new bool?[] { false, true, null })
+        {
+            using var fixture = new Fixture(pump, refuseCommittingCancel: accepted is false, rejectControl: accepted is null);
+            var window = fixture.Window;
+            var operation = Invoke(window, "BeginUnityOperation")!;
+            try
+            {
+                SetField(window, "_savedWorkRecoveryRunning", true);
+                Invoke(window, "UpdateSavedWorkRecoveryActions");
+                var button = (Button)window.FindName("CancelSavedWorkRecoveryButton");
+                var status = (TextBlock)window.FindName("StatusText");
+                status.Text = "Comparing saved work…";
+                Require(button.IsEnabled, "Recovery must initially allow cancellation.");
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                fixture.WaitForHeldFrame();
+                Require(!button.IsEnabled && PendingCount(fixture.Bridge) == 1,
+                    "Only one cancellation request may be pending.");
+                fixture.Release();
+                WaitUntil(() => status.Text != "Comparing saved work…", pump, "No recovery cancellation feedback.");
+                var expected = accepted switch
+                {
+                    true => "Cancelling recovery",
+                    false => "Cancellation was not accepted. Waiting for the recovery result",
+                    null => "Cancellation could not be confirmed",
+                };
+                Require(status.Text.StartsWith(expected, StringComparison.Ordinal) && button.IsEnabled == (accepted is null)
+                    && ReferenceEquals(operation, GetField(window, "_unityOperation")) && PendingCount(fixture.Bridge) == 0,
+                    "The cancellation reply must distinguish refusal from an unknown result without settling recovery.");
+            }
+            finally
+            {
+                SetField(window, "_savedWorkRecoveryRunning", false);
+                SetField(window, "_savedWorkCancelPending", false);
+                Invoke(window, "FinishUnityOperation", operation);
+            }
+        }
+    }
+
+    public static void SavedWorkOldCancellationDoesNotChangeNewRecovery(Action pump)
+    {
+        using var fixture = new Fixture(pump, refuseCommittingCancel: true);
+        var window = fixture.Window;
+        object? active = Invoke(window, "BeginUnityOperation");
+        try
+        {
+            Require(active is not null, "The prior recovery failed to start.");
+            SetField(window, "_savedWorkRecoveryRunning", true);
+            var previousRequest = (Task)Invoke(window, "RequestSavedWorkCancellationAsync")!;
+            fixture.WaitForHeldFrame();
+
+            SetField(window, "_savedWorkRecoveryRunning", false);
+            SetField(window, "_savedWorkCancelPending", false);
+            Invoke(window, "FinishUnityOperation", active!);
+            active = Invoke(window, "BeginUnityOperation");
+            Require(active is not null, "The new recovery failed to start.");
+            SetField(window, "_savedWorkRecoveryRunning", true);
+            Invoke(window, "UpdateSavedWorkRecoveryActions");
+            var status = (TextBlock)window.FindName("StatusText");
+            var button = (Button)window.FindName("CancelSavedWorkRecoveryButton");
+            status.Text = "Comparing the next recovery draft…";
+
+            fixture.Release();
+            WaitUntil(() => previousRequest.IsCompleted, pump, "The old cancel acknowledgement did not settle.");
+            previousRequest.GetAwaiter().GetResult();
+            Require(status.Text == "Comparing the next recovery draft…" && button.IsEnabled &&
+                ReferenceEquals(active, GetField(window, "_unityOperation")) && PendingCount(fixture.Bridge) == 0,
+                "A stale refusal must not replace the new operation's status or change its cancellation state.");
+        }
+        finally
+        {
+            SetField(window, "_savedWorkRecoveryRunning", false);
+            SetField(window, "_savedWorkCancelPending", false);
+            if (active is not null) Invoke(window, "FinishUnityOperation", active);
         }
     }
 

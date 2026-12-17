@@ -101,7 +101,7 @@ export async function listGuestSavedWork(frame, forbiddenRoots, signal) {
   return result;
 }
 
-export async function recoverGuestSavedWork(frame, forbiddenRoots, signal) {
+export async function recoverGuestSavedWork(frame, forbiddenRoots, signal, onCommitStart) {
   validatePaths(frame, ["previousProjectPath", "outputParent"]);
   if (frame.type === "recover_listed_work" && (!SHA256_PATTERN.test(frame.expectedCurrentDescriptorHash ?? "") ||
       !SHA256_PATTERN.test(frame.expectedPreviousDescriptorHash ?? "")))
@@ -150,7 +150,7 @@ export async function recoverGuestSavedWork(frame, forbiddenRoots, signal) {
   return recoverDetachedSavedWork({
     managedRoot: destination.destination, projectUuid,
     previousRevision: descriptor.baselineRevision, previousManifestHash: descriptor.manifestHash,
-    previousDescriptorHash: descriptor.descriptorHash, outputParent: output, signal,
+    previousDescriptorHash: descriptor.descriptorHash, outputParent: output, signal, onCommitStart,
     expectedTrust: trust.pin,
     ...(frame.type === "recover_listed_work" ? { expectedCurrentDescriptorHash: frame.expectedCurrentDescriptorHash } : {}),
   });
