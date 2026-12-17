@@ -392,6 +392,46 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeDuplicateKeepsSmallContactOffsetOverrideLocal(PrimitiveType shape)
+        {
+            const float native = 0.01f;
+            const float custom = 0.010000004f;
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                var original = source.GetComponent<Collider>();
+                Assert.That(original.contactOffset, Is.EqualTo(native));
+                original.contactOffset = custom;
+                copy = Object.Instantiate(source);
+                var local = copy.GetComponent<Collider>();
+                Assert.That(local.contactOffset, Is.EqualTo(custom));
+                Assert.That(local.contactOffset, Is.Not.EqualTo(native));
+                Assert.That(Mathf.Approximately(local.contactOffset, native), Is.True,
+                    "The old approximate gate accepts this real native edit.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(local.contactOffset, Is.EqualTo(custom));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, original), Is.True, "Keep pre-existing receipt behavior compatible.");
+
+                local.contactOffset = native;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(original.contactOffset, Is.EqualTo(custom));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
         [TestCase(PrimitiveType.Cube, -9)]
         [TestCase(PrimitiveType.Sphere, 12)]
         [TestCase(PrimitiveType.Capsule, 4)]
