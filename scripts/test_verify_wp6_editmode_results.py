@@ -48,16 +48,17 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
             ET.SubElement(assembly, "test-case", {
                 "name": method, "classname": ROOT + NAME,
                 "fullname": ROOT + NAME + "." + method,
-                "methodname": method, "result": results[method],
+                "methodname": method.partition("(")[0], "result": results[method],
             })
         ET.ElementTree(root).write(self.xml, encoding="utf-8", xml_declaration=True)
 
-    def run_check(self, path=None, directory=None, allow_empty_legacy=False, required_method=None):
+    def run_check(self, path=None, directory=None, allow_empty_legacy=False, required_method=None, required_cases=()):
         return subprocess.run([
             sys.executable, str(SCRIPT), "--results", str(path or self.xml),
             "--tests-dir", str(directory or self.src),
             *(["--allow-empty-legacy"] if allow_empty_legacy else []),
             *(["--require-method", required_method] if required_method else []),
+            *(arg for case in required_cases for arg in ("--require-case", case)),
         ], text=True, capture_output=True, timeout=5)
 
     def test_real_nunit_names_all_passed(self):
@@ -80,6 +81,27 @@ class Wp6NUnitEvidenceTests(unittest.TestCase):
         result = self.run_check(required_method=required)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(required, result.stdout)
+
+    def test_each_required_enum_case_must_pass(self):
+        plane, quad = "NativeSurface(Plane)", "NativeSurface(Quad)"
+        prefix = ROOT + NAME + "."
+        required = (prefix + plane, prefix + quad)
+        cases = [*METHODS, plane, quad]
+        self.set_xml(cases[:-1])
+        self.assertIn("missing from Unity run", self.run_check(required_cases=required).stderr)
+        self.set_xml(cases, {**dict.fromkeys(cases, "Passed"), quad: "Skipped"})
+        self.assertIn("NativeSurface(Quad)=Skipped", self.run_check(required_cases=required).stderr)
+        self.set_xml(cases)
+        result = self.run_check(required_cases=required)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(prefix + quad, result.stdout)
+        for attribute in ("methodname", "classname", "name"):
+            with self.subTest(attribute=attribute):
+                self.set_xml(cases)
+                tree = ET.parse(self.xml)
+                tree.getroot().findall(".//test-case")[-1].set(attribute, "OtherProbe")
+                tree.write(self.xml)
+                self.assertIn("identity mismatched", self.run_check(required_cases=required).stderr)
 
     def test_no_wp6_test_classes_on_older_main_is_skipped(self):
         empty = self.root / "legacy"

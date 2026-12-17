@@ -109,9 +109,16 @@ namespace EunSung.TeamForge.Tests
                 var native = ObjectFactory.CreatePrimitive(shape);
                 Assert.That(native.scene, Is.EqualTo(scene));
                 var editorDefaults = Observe(native, "ObjectFactory");
+                var expectedMesh = native.GetComponent<MeshFilter>().sharedMesh;
+                Assert.That(ReferencesSameMesh(native, expectedMesh), Is.True);
+                CheckIdentityControls(native, expectedMesh);
 
                 var reconstructed = GameObject.CreatePrimitive(shape);
-                try { Observe(reconstructed, "CreatePrimitive"); }
+                try
+                {
+                    Observe(reconstructed, "CreatePrimitive");
+                    Assert.That(ReferencesSameMesh(reconstructed, expectedMesh), Is.True);
+                }
                 finally { Object.DestroyImmediate(reconstructed); }
 
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
@@ -119,6 +126,8 @@ namespace EunSung.TeamForge.Tests
                 scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
                 var roots = scene.GetRootGameObjects();
                 Assert.That(roots, Has.Length.EqualTo(1));
+                Assert.That(ReferencesSameMesh(roots[0], expectedMesh), Is.True,
+                    "Saved built-in geometry must resolve to the same managed Unity asset.");
                 Assert.That(Observe(roots[0], "SavedAndReopened"), Is.EqualTo(editorDefaults),
                     "Compare actual per-version defaults; do not assume Editor and runtime factories agree.");
             }
@@ -127,6 +136,39 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(scenePath);
                 Selection.objects = previousSelection;
+            }
+
+            bool ReferencesSameMesh(GameObject target, Mesh expected) =>
+                expected != null && target.GetComponent<MeshFilter>().sharedMesh == expected &&
+                target.GetComponent<MeshCollider>().sharedMesh == expected;
+
+            void CheckIdentityControls(GameObject target, Mesh expected)
+            {
+                var filter = target.GetComponent<MeshFilter>();
+                var collider = target.GetComponent<MeshCollider>();
+                var clone = Object.Instantiate(expected);
+                var different = GameObject.CreatePrimitive(shape == PrimitiveType.Plane ? PrimitiveType.Quad : PrimitiveType.Plane);
+                try
+                {
+                    clone.name = expected.name;
+                    filter.sharedMesh = clone;
+                    collider.sharedMesh = clone;
+                    Assert.That(clone.vertexCount, Is.EqualTo(expected.vertexCount));
+                    Assert.That(ReferencesSameMesh(target, expected), Is.False,
+                        "Matching display names, vertex counts and linked meshes must not prove identity.");
+                    filter.sharedMesh = expected;
+                    collider.sharedMesh = different.GetComponent<MeshFilter>().sharedMesh;
+                    Assert.That(ReferencesSameMesh(target, expected), Is.False,
+                        "Using the opposite stock surface as a Collider must not prove identity.");
+                }
+                finally
+                {
+                    filter.sharedMesh = expected;
+                    collider.sharedMesh = expected;
+                    Object.DestroyImmediate(different);
+                    Object.DestroyImmediate(clone);
+                }
+                Assert.That(ReferencesSameMesh(target, expected), Is.True);
             }
 
             string Observe(GameObject target, string stage)
@@ -149,6 +191,10 @@ namespace EunSung.TeamForge.Tests
                                $"material={material.name};shader={material.shader?.name};" +
                                $"colliders={colliders.Length}[{geometry}]";
                 Debug.Log($"TeamForge {shape} {stage} pipeline={GraphicsSettings.currentRenderPipeline?.GetType().FullName ?? "Built-in"} {evidence}");
+                bool hasAssetId = AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh,
+                    out string assetGuid, out long meshFileId);
+                Debug.Log($"TeamForge {shape} {stage} mesh asset path={AssetDatabase.GetAssetPath(mesh)};" +
+                          $"hasAssetId={hasAssetId};guid={assetGuid};localFileId={meshFileId}");
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.False,
                     "Current TeamForge must not claim an unsupported native surface as a known shared template.");
                 Assert.That(template, Is.Empty);
