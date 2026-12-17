@@ -250,12 +250,22 @@ export function resolveCoordinatorEndpoint(settings, authToken = "") {
       "LAN hosting requires a separately shared Coordinator access code before any non-loopback listener is started.",
     );
   }
+  // Unlike a standalone lifecycle child, the managed Host must already know
+  // its control and invitation routes before moving a previous Session.
+  const healthPath = "/health";
+  const wsPath = `/${settings.realtimePath.replace(/^\/+|\/+$/gu, "")}`;
+  if (url.port === "0" || wsPath === healthPath) {
+    throw new TeamForgePeerError(
+      "invalid_launch_settings",
+      "Use a fixed Coordinator port and a realtime path other than /health, then export updated launch settings.",
+    );
+  }
   return {
     host: listenHost,
     advertisedHost,
     port: url.port ? Number(url.port) : 80,
-    healthPath: "/health",
-    wsPath: `/${settings.realtimePath.replace(/^\/+|\/+$/gu, "")}`,
+    healthPath,
+    wsPath,
   };
 }
 

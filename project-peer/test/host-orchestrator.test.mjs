@@ -646,6 +646,24 @@ test("WP4 separates listen and advertised LAN endpoints, requires auth, and pres
   assert.equal(localOnly.advertisedHost, "127.0.0.1");
 });
 
+test("managed Host needs a fixed port and a realtime route distinct from the health endpoint", () => {
+  for (const url of ["http://127.0.0.1:0", "http://127.0.0.1:0000"]) {
+    assert.throws(() => resolveCoordinatorEndpoint({ serverAddress: url, realtimePath: "ws" }),
+      { code: "invalid_launch_settings" });
+  }
+  const serverAddress = "http://127.0.0.1";
+  for (const realtimePath of ["health", "/health", "/health/"]) {
+    assert.throws(() => resolveCoordinatorEndpoint({ serverAddress, realtimePath }),
+      { code: "invalid_launch_settings" });
+  }
+  for (const [realtimePath, expected] of [["ws", "/ws"], ["/health/realtime/", "/health/realtime"]]) {
+    const endpoint = resolveCoordinatorEndpoint({ serverAddress, realtimePath });
+    assert.equal(endpoint.port, 80);
+    assert.equal(endpoint.healthPath, "/health");
+    assert.equal(endpoint.wsPath, expected);
+  }
+});
+
 test("Host requests a fresh review when the saved source changes during capture (#659)", async (t) => {
   const root = await temporaryRoot("teamforge-host-capture-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
@@ -2002,6 +2020,57 @@ test("Host rejects a changed reviewed Project descriptor before archiving the pr
     assert.equal(next.baseline.revision, first.baseline.revision + 1);
   } finally {
     await orchestrator.stop().catch(() => {});
+    if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    else process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
+    await cleanup(root);
+  }
+});
+
+test("Host rejects unusable Coordinator settings before archiving, then accepts a valid alternate route", { timeout: 120_000 }, async () => {
+  const root = await temporaryRoot("teamforge-host-invalid-endpoint-");
+  const host = new TeamForgeHostOrchestrator({ workspaceRoot });
+  const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  try {
+    const fixture = await hostFixture(root);
+    const settings = JSON.parse(await readFile(fixture.launchPath, "utf8"));
+    const publish = async overrides => {
+      await writeFile(fixture.launchPath, JSON.stringify({ ...settings, ...overrides }));
+      const review = await host.planHost({ launchSettingsPath: fixture.launchPath });
+      assert.equal(review.state, "awaiting_publish_confirmation", JSON.stringify(review.failure));
+      assert.equal(review.review.reuseExistingBaseline, false);
+      return host.commitHost({
+        planId: review.planId, reviewFingerprint: review.reviewFingerprint, confirmation: "PUBLISH",
+      });
+    };
+    const first = await publish({});
+    assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
+    assert.equal((await host.stop()).state, "idle");
+    const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
+    const archive = path.join(path.dirname(path.dirname(database)), "archived-sessions");
+    const before = await readFile(database);
+    await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), "candidate");
+    for (const overrides of [{ serverAddress: "http://127.0.0.1:0" }, { realtimePath: "/health/" }]) {
+      const result = await publish(overrides);
+      assert.equal(result.state, "needs_action");
+      assert.equal(result.failure.previousSessionArchived, undefined, JSON.stringify(result.failure));
+      assert.equal(result.failure.rawCode, "invalid_launch_settings");
+      assert.equal(result.failure.kind, "launch_settings_invalid");
+      assert.equal(result.failure.stage, "prepare_host_endpoint");
+      assert.equal(result.failure.action, "regenerate_launch_settings");
+      assert.deepEqual(await readFile(database), before);
+      await assert.rejects(readdir(archive), { code: "ENOENT" });
+      assert.equal(host.lifecycle.records.size, 0);
+    }
+    const retry = await publish({ realtimePath: "health/realtime" });
+    assert.equal(retry.state, "host_ready", JSON.stringify(retry.failure));
+    assert.equal(retry.previousSessionArchived, true);
+    assert.equal(retry.baseline.revision, first.baseline.revision + 1);
+    const archives = await readdir(archive);
+    assert.equal(archives.length, 1);
+    assert.deepEqual(await readFile(path.join(archive, archives[0], path.basename(database))), before);
+  } finally {
+    await host.stop().catch(() => {});
     if (previousDatabase === undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
     else process.env.TEAMFORGE_DURABLE_SESSION_DB = previousDatabase;
     await cleanup(root);
