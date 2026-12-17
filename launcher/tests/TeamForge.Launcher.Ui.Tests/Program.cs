@@ -54,6 +54,8 @@ internal static class Program
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
             ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
             ("saved-work review offers only explicit folder actions", SavedWorkReviewFolderDialog),
+            ("saved-work cancellation reports refusal without assuming the outcome", () => ShutdownTests.SavedWorkCancellationFeedback(Pump)),
+            ("late saved-work cancellation cannot replace the next recovery status", () => ShutdownTests.SavedWorkOldCancellationDoesNotChangeNewRecovery(Pump)),
             ("code is masked by default with no hidden cleartext copy", DefaultMasked),
             ("explicit reveal and visible edit update the masked input", RevealAndEdit),
             ("hide retires cleartext without erasing retry input", HideRetainsPassword),

@@ -34,7 +34,7 @@ const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}-[a-f0-9]{4}-
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
-let placementProbe;
+let placementProbe, siblingProbe;
 const relaySockets = new Set();
 const envelope = (type, fields = {}) => ({
   type, protocolVersion: 1, requestId: "ci-structure-" + ++sequence, ...fields,
@@ -156,6 +156,19 @@ async function startOwnedRelay(upstreamUrl) {
     let withheldDelete;
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (siblingProbe) {
+        const command = JSON.parse(data.toString("utf8"));
+        if (command.type === "component_snapshot_request") siblingProbe.requests.push(command.requestId);
+        if (command.type === "component_property_set" && command.componentId === siblingProbe.id &&
+            command.propertyPath === "m_IsTrigger") {
+          siblingProbe.sent.push(command);
+          if (siblingProbe.capture) {
+            siblingProbe.capture(() => upstream.send(data.toString("utf8")));
+            siblingProbe.capture = undefined;
+            return;
+          }
+        }
+      }
       if (placementProbe) {
         const command = JSON.parse(data.toString("utf8"));
         if (command.type === "hierarchy_operation") {
@@ -176,6 +189,8 @@ async function startOwnedRelay(upstreamUrl) {
     });
     upstream.on("message", data => {
       const message = JSON.parse(data.toString("utf8"));
+      if (siblingProbe && message.type === "component_property_rejected") siblingProbe.refusal = message;
+      if (siblingProbe && message.type === "component_snapshot") siblingProbe.refresh = message;
       if (placementProbe && message.type === "hierarchy_conflict")
         placementProbe.conflicts.push({ ...message, sentBeforeConflict: placementProbe.sent.length });
       if (message.type === "hierarchy_applied" && message.kind === "delete_object" && message.componentTopologyChanged &&
@@ -212,6 +227,67 @@ async function startOwnedRelay(upstreamUrl) {
   await new Promise((resolve, reject) => {
     relay.once("listening", resolve); relay.once("error", reject);
   });
+}
+
+// One connection each, leased on different owners. Hold the already-sent
+// Cube Inspector change only until the Sphere edit wins the common revision.
+async function raceColliderEdits(before, centerOperationId, cubeId, sphereId, changedBack) {
+  const path = changedBack ? "m_Center" : "m_IsTrigger";
+  const field = before.properties.find(row => row.componentId === sphereId && row.propertyPath === path);
+  assert.deepEqual(field.value, changedBack ? { x: 0, y: 0, z: 0 } : false);
+  const lock = { userId, sceneId: before.sceneId, objectId: field.objectId };
+  assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+  siblingProbe = { id: cubeId, sent: [], requests: [] };
+  const held = new Promise(resolve => { siblingProbe.capture = resolve; });
+  await output(changedBack ? "sibling-armed.json" : "sibling-positive.json", { centerOperationId });
+  let timer, resume;
+  try {
+    resume = await Promise.race([held, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Expected an in-flight Collider edit.")), 15_000);
+    })]);
+  } finally { clearTimeout(timer); }
+  const accepted = await peer.request(envelope("component_property_set", {
+    operationId: "ci-m3-sibling-peer-" + path, sceneId: before.sceneId, epoch: before.epoch,
+    objectId: field.objectId, componentId: sphereId, typeName: field.typeName,
+    propertyPath: field.propertyPath, valueKind: field.valueKind, value: changedBack ? { x: 3, y: 0, z: 0 } : true,
+    baseRevision: before.serverRevision, expectedRevision: field.serverRevision,
+    expectedValue: field.value, compensatesOperationId: "",
+  }));
+  assert.equal(accepted.type, "component_property_applied");
+  resume();
+  let committed;
+  if (changedBack) {
+    const stopped = await waitJson("phase.json", row => row.phase === "sibling-held");
+    assert.equal(stopped.componentId, cubeId);
+    const state = await peer.request(envelope("component_snapshot_request", { sceneId: before.sceneId, epoch: before.epoch }));
+    assert.equal(state.snapshotHash, accepted.snapshotHash);
+    assert.equal(state.properties.find(row => row.componentId === cubeId && row.propertyPath === "m_IsTrigger").value, false);
+  } else {
+    committed = await peer.next(row => row.type === "component_property_applied" &&
+      row.componentId === cubeId && row.propertyPath === "m_IsTrigger");
+  }
+  const { sent, refusal, refresh, requests } = siblingProbe;
+  siblingProbe = undefined;
+  assert.equal(sent.length, changedBack ? 1 : 2);
+  assert.equal(sent[0].value, true);
+  assert.equal(sent[0].expectedValue, false);
+  assert.equal(sent[0].baseRevision, before.serverRevision);
+  assert.equal(refusal.error, "component_property_stale_revision");
+  assert.equal(refusal.operationId, sent[0].operationId);
+  assert.equal(refusal.requestId, sent[0].requestId);
+  assert.deepEqual(requests, [refresh.requestId]);
+  assert.equal(refresh.snapshotHash, accepted.snapshotHash);
+  assert.equal(refresh.serverRevision, accepted.serverRevision);
+  assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+  if (changedBack) return refresh;
+  assert.notEqual(sent[0].requestId, sent[1].requestId);
+  assert.notEqual(sent[0].operationId, sent[1].operationId);
+  assert.deepEqual(sent[1], { ...sent[0], baseRevision: accepted.serverRevision,
+    requestId: sent[1].requestId, operationId: committed.operationId });
+  assert.equal(committed.userId, "ci-m2-unity");
+  assert.equal(committed.value, true);
+  assert.equal(committed.serverRevision, accepted.serverRevision + 1);
+  return committed;
 }
 
 async function stop() {
@@ -522,6 +598,8 @@ try {
       kind: "remove_component", expectedComponentRevision: addBox.serverRevision }));
     assert.equal(removeBox.type, "component_structure_applied");
     assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+    const heldSnapshot = await raceColliderEdits(removeBox, centerUpdate.operationId, cubeColliderId, sphereColliderId, true);
+    const triggerCommit = await raceColliderEdits(heldSnapshot, centerUpdate.operationId, cubeColliderId, sphereColliderId, false);
     // Reconnect must recover the templates and catalog without another live
     // participant. Publish the marker only after this peer really closes.
     await new Promise(resolve => {
@@ -532,7 +610,8 @@ try {
     await output("primitive-peer-result.json", {
       primitiveVerified: true, cubeObjectId: cubeOwnerId, cubeComponentId: cubeColliderId,
       sphereObjectId: sphereOwnerId, sphereComponentId: sphereColliderId,
-      serverRevision: removeBox.serverRevision, centerOperationId: centerUpdate.operationId,
+      serverRevision: triggerCommit.serverRevision, centerOperationId: centerUpdate.operationId,
+      triggerOperationId: triggerCommit.operationId,
     });
     if (durableEnabled) {
       const restartPhase = await waitJson("phase.json", value => value.phase === "durable-restart");
@@ -576,11 +655,15 @@ try {
         assert.equal(components.length, 1, "Restart must not duplicate primitive Colliders.");
         assert.equal(components[0].componentId, componentId);
         assert.equal(components[0].typeName, typeName);
+        assert.equal(snapshot.properties.find(row => row.componentId === componentId &&
+          row.propertyPath === "m_IsTrigger").value, true);
       }
       assert.deepEqual(snapshot.properties.find(row => row.componentId === cubeColliderId &&
         row.propertyPath === "m_Size").value, { x: 2, y: 3, z: 4 });
       assert.equal(snapshot.properties.find(row => row.componentId === sphereColliderId &&
         row.propertyPath === "m_Radius").value, 1.25);
+      assert.deepEqual(snapshot.properties.find(row => row.componentId === sphereColliderId &&
+        row.propertyPath === "m_Center").value, { x: 3, y: 0, z: 0 });
       assert.deepEqual(snapshot.properties.find(row => row.componentId === cubeColliderId &&
         row.propertyPath === "m_Center").value, centerUpdate.value);
       const authorityEpoch = peer.authorityEpoch;
@@ -867,7 +950,7 @@ try {
     const after = await currentSnapshot();
     assert.equal(after.serverRevision, renamed.serverRevision);
     assert.deepEqual(after.components, before.components);
-    const name = inFlight ? "Renamed after refusal" : "Renamed while placement held";
+    const name = inFlight ? "큐브 (1)" : "Renamed while placement held";
     assert.deepEqual(latestHierarchy.objects, rows.map(row => row.objectId === other.objectId
       ? { ...row, name, hierarchyRevision: renamed.serverRevision } : row));
     const { sent, conflicts } = placementProbe;
@@ -907,7 +990,7 @@ try {
     const rows = latestHierarchy.objects;
     const child = rows.find(row => row.objectId === phase.objectId);
     assert.equal(child?.parentObjectId, request.objectId);
-    assert.equal(child.name, "Renamed after refusal");
+    assert.equal(child.name, "큐브 (1)");
     const lock = { userId, sceneId: request.sceneId, objectId: child.objectId };
     placementProbe = { objectId: child.objectId, sent: [], conflicts: [] };
     assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
@@ -969,13 +1052,21 @@ try {
   assert(snapshot.tombstones.length >= 4, "Removed Component identities must remain tombstoned.");
   assert(!snapshot.tombstones.some(row => row.componentId === snapshot.components[0].componentId));
   if (primitiveEnabled) {
-    // The two native shapes share a Collider type, not a logical owner.
+    // The axis-edit Cylinder and Capsule plus the fitted Editor Cylinder
+    // share a Collider type, not a logical owner or Component identity.
     // Verify the retained typed rows over this fresh connection, not just the
     // Editor's local disappearance or the peer's earlier operation stream.
     const typed = snapshot.tombstones.filter(row => row.typeName === "UnityEngine.CapsuleCollider");
-    assert.equal(typed.length, 2);
-    assert.equal(new Set(typed.map(row => row.objectId)).size, 2);
+    assert.equal(typed.length, 3);
+    assert.equal(new Set(typed.map(row => row.objectId)).size, 3);
+    assert.equal(new Set(typed.map(row => row.componentId)).size, 3);
+    assert.equal(result.nativeCapsuleRows.length, 3);
     for (const row of typed) {
+      assert(result.nativeCapsuleRows.some(created => created.sceneId === request.sceneId &&
+        created.sceneId === row.sceneId && created.typeName === row.typeName &&
+        created.objectId === row.objectId && created.componentId === row.componentId &&
+        Number.isSafeInteger(created.serverRevision) && created.serverRevision > 0 &&
+        created.serverRevision < row.serverRevision), "A late join must retain each exact native Collider deletion.");
       assert(latestHierarchy.tombstones.some(owner => owner.objectId === row.objectId &&
         owner.deletedRevision === row.serverRevision));
       assert(!latestHierarchy.objects.some(owner => owner.objectId === row.objectId));

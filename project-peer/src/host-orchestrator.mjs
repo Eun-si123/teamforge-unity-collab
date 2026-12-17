@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename } from "node:fs/promises";
-import { isIP } from "node:net";
+import { createServer, isIP } from "node:net";
 import path from "node:path";
 import { parseSessionJoinCode } from "./bootstrap-invite.mjs";
 import { enforceNoOpPublishPolicy } from "./cli-policy.mjs";
@@ -48,7 +48,7 @@ export async function hostDurableSessionDatabase(managedRoot) {
 }
 
 async function assertRealDirectory(directory) {
-  const entry = await lstat(directory).catch((error) => {
+  const entry = await lstat(directory, { bigint: true }).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
@@ -58,7 +58,28 @@ async function assertRealDirectory(directory) {
       "The Host Session store must be a real directory inside the managed Project store.",
     );
   }
-  return entry !== null;
+  return entry;
+}
+
+// A compatible Coordinator may still have this Session database open.
+// Check the actual bind address (including wildcard interfaces), not just
+// loopback health. This does not reserve the port or prove store ownership.
+async function checkArchiveEndpoint({ host, port }) {
+  const probe = createServer(socket => socket.destroy());
+  try {
+    await new Promise((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen({ host, port, exclusive: true }, () => {
+        probe.close(error => error ? reject(error) : resolve());
+      });
+    });
+  } catch (error) {
+    throw new TeamForgePeerError(
+      "lifecycle_identity_mismatch",
+      (error?.code === "EADDRINUSE" ? "The Coordinator endpoint is occupied. " : "Could not verify a free Coordinator endpoint. ") +
+        "The previous Session was not archived. Check that its Host has stopped before republishing.",
+    );
+  }
 }
 
 // A Coordinator refuses to publish a new signed Baseline over Session state it
@@ -67,9 +88,17 @@ async function assertRealDirectory(directory) {
 // for a new Baseline, move its whole Session directory aside: the database and
 // its WAL/SHM sidecars travel in one rename, and nothing is deleted. A store
 // that is still open (Windows) or aliased fails closed instead.
-export async function archiveHostDurableSessions(managedRoot, now = new Date()) {
+export async function archiveHostDurableSessions(managedRoot, now = new Date(), expectedDirectory = undefined) {
   const { root, sessions } = await hostSessionLocation(managedRoot);
-  if (!await assertRealDirectory(root) || !await assertRealDirectory(sessions)) return null;
+  const directory = await assertRealDirectory(root) && await assertRealDirectory(sessions);
+  if (expectedDirectory !== undefined &&
+      (expectedDirectory?.dev !== directory?.dev || expectedDirectory?.ino !== directory?.ino)) {
+    throw new TeamForgePeerError(
+      "lifecycle_identity_mismatch",
+      "The Session directory changed during review and was not archived. Verify the previous Host has stopped.",
+    );
+  }
+  if (!directory) return null;
   const archive = path.join(root, "archived-sessions");
   await mkdir(archive, { recursive: true });
   await assertRealDirectory(archive);
@@ -221,12 +250,22 @@ export function resolveCoordinatorEndpoint(settings, authToken = "") {
       "LAN hosting requires a separately shared Coordinator access code before any non-loopback listener is started.",
     );
   }
+  // Unlike a standalone lifecycle child, the managed Host must already know
+  // its control and invitation routes before moving a previous Session.
+  const healthPath = "/health";
+  const wsPath = `/${settings.realtimePath.replace(/^\/+|\/+$/gu, "")}`;
+  if (url.port === "0" || wsPath === healthPath) {
+    throw new TeamForgePeerError(
+      "invalid_launch_settings",
+      "Use a fixed Coordinator port and a realtime path other than /health, then export updated launch settings.",
+    );
+  }
   return {
     host: listenHost,
     advertisedHost,
     port: url.port ? Number(url.port) : 80,
-    healthPath: "/health",
-    wsPath: `/${settings.realtimePath.replace(/^\/+|\/+$/gu, "")}`,
+    healthPath,
+    wsPath,
   };
 }
 
@@ -281,6 +320,7 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     projectDescriptorPath: launch.projectDescriptorPath,
     requireSourceDescriptor: true,
     expectedOwnerKeyId: previousPublication?.descriptor.ownerKeyId ?? "",
+    retainSourceCheck: previousPublication !== null,
   });
   const review = engine.summarizePublicationChanges(
     publication.manifest,
@@ -607,15 +647,32 @@ export class TeamForgeHostOrchestrator {
         primitiveTemplateSync,
       });
       if (plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase) {
-        // Check the bounded reviewed descriptor before moving the live store.
-        // The publishing child still checks the complete review, including assets.
+        const { root, sessions } = await hostSessionLocation(plan.launch.managedRoot);
+        const priorDirectory = await assertRealDirectory(root) && await assertRealDirectory(sessions);
+        // Republish must first rearm the signed Baseline. Detect an already
+        // incomplete cache before detaching the Session. Check the source and
+        // endpoint after this scan; revalidate chunks again at actual rearm.
+        if (priorDirectory && plan.previousPublication) {
+          stage = "restore_approved_baseline";
+          await assertCompleteApprovedPublication(plan.previousPublication);
+          stage = "prepare_session_store";
+        }
+        // Reject a stale republish before moving the previous Session out of
+        // reach. This metadata check is not a snapshot lock: the publishing
+        // child must still rehash the Project and verify the full fingerprint.
+        if (plan.previousPublication) await plan.publication.assertSourceUnchanged();
         const { sourceProjectRoot, sourceDescriptorState } = plan.publication;
         await assertUnityProjectDescriptorUnchanged({
           projectRoot: sourceProjectRoot,
           explicitPath: sourceDescriptorState.destination,
           expectedDigest: sourceDescriptorState.digest,
         });
-        archivedSessions = await archiveHostDurableSessions(plan.launch.managedRoot);
+        if (priorDirectory) {
+          stage = "start_coordinator";
+          await checkArchiveEndpoint(endpoint);
+          stage = "prepare_session_store";
+        }
+        archivedSessions = await archiveHostDurableSessions(plan.launch.managedRoot, new Date(), priorDirectory);
       }
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({

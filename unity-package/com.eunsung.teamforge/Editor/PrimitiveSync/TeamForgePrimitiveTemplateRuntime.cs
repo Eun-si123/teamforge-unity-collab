@@ -240,26 +240,36 @@ namespace EunSung.TeamForge
                 collider.sharedMaterial != null ||
                 !Mathf.Approximately(collider.contactOffset, 0.01f))
                 return false;
+            // A new template carries no geometry overrides. The first catalog
+            // applies exact defaults with no previous row to recover an edit
+            // from. Match only exact native fits on submission and adoption.
             if (template == Cube && component.GetType() == typeof(BoxCollider))
             {
                 var box = (BoxCollider)component;
-                return box.center == Vector3.zero && box.size == Vector3.one;
+                return box.center.Equals(Vector3.zero) && box.size.Equals(Vector3.one);
             }
             if (template == Sphere && component.GetType() == typeof(SphereCollider))
             {
                 var sphere = (SphereCollider)component;
-                return sphere.center == Vector3.zero && Mathf.Approximately(sphere.radius, 0.5f);
+                return sphere.center.Equals(Vector3.zero) && sphere.radius == 0.5f;
             }
-            // Capsule and Cylinder meshes are both 2 units tall with radius 0.5
-            // along Y, so Unity fits the same capsule to each.
             if ((template == Capsule || template == Cylinder) && component.GetType() == typeof(CapsuleCollider))
             {
                 var capsule = (CapsuleCollider)component;
-                return capsule.center == Vector3.zero && Mathf.Approximately(capsule.radius, 0.5f) &&
-                    Mathf.Approximately(capsule.height, 2f) && capsule.direction == 1;
+                if (capsule.height != 2f || capsule.direction != 1) return false;
+                return (capsule.center.Equals(Vector3.zero) && capsule.radius == 0.5f) ||
+                    (template == Cylinder && HasFittedCylinderProfile(capsule));
             }
             return false;
         }
+
+        // The built-in Editor Cylinder fit measured on 6000.3.21f1 differs
+        // from the catalog's ideal geometry. No tolerance and no mixed fit.
+        // The caller also checks exact height, axis, mesh and Collider type.
+        internal static bool HasFittedCylinderProfile(Collider collider) =>
+            collider is CapsuleCollider capsule &&
+            capsule.center.Equals(new Vector3(5.9604645e-8f, 0f, -8.940697e-8f)) &&
+            capsule.radius == 0.5000001f;
 
         internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template,
             Component candidate, string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>

@@ -10,38 +10,65 @@ namespace EunSung.TeamForge
         private Vector2 scroll;
         private readonly RenderedReviews renderedPoses = new RenderedReviews();
         private readonly RenderedReviews renderedNames = new RenderedReviews();
+        private readonly RenderedReviews paintedMoves = new RenderedReviews();
+        private readonly RenderedReviews paintedOrders = new RenderedReviews();
+        private readonly RenderedReviews paintedDeletions = new RenderedReviews();
+
+        private static (bool connected, string connection, string epoch) LiveAuthority()
+        {
+            var authority = TeamForgeAuthorityView.Current;
+            return authority.IsConnected ? (true, authority.ConnectionId, TeamForgeConnectionService.AuthorityEpoch) : default;
+        }
 
         // IMGUI queries the latest recovery rows on every event. A click may only
         // approve the values painted before the press, not a refresh under it.
         internal sealed class RenderedReviews
         {
-            private readonly Dictionary<int, (string key, string path, bool review, string desired, string shared, long revision)> rows =
-                new Dictionary<int, (string, string, bool, string, string, long)>();
+            private readonly Dictionary<int, ((string key, string path, bool review, string desired, string shared, long revision) values,
+                (string epoch, string operation, string parent, string before, long created) origin, object intent,
+                (long session, long hierarchy)? orderRevisions)> rows = new();
+            private (bool connected, string connection, string epoch) lastAuthority;
             private bool recording;
 
-            internal void Begin(EventType type, int hotControl)
+            internal void Begin(EventType type, int hotControl, (bool connected, string connection, string epoch) authority)
             {
                 recording = type == EventType.Repaint && hotControl == 0;
-                if (recording) rows.Clear();
+                if (recording || lastAuthority != authority) rows.Clear();
+                lastAuthority = authority;
             }
 
-            internal bool Matches(int index, string key, string path, bool review, string desired, string shared, long revision)
+            internal bool Matches(int index, string key, string path, bool review, string desired, string shared,
+                long revision, (string epoch, string operation, string parent, string before, long created) origin, object intent)
             {
                 var current = (key, path, review, desired, shared, revision);
-                if (recording) rows[index] = current;
-                return rows.TryGetValue(index, out var painted) && painted.Equals(current);
+                if (recording) rows[index] = (current, origin, intent, null);
+                return rows.TryGetValue(index, out var painted) && painted.values.Equals(current) && painted.origin == origin;
             }
+
+            // Unlike resubmission, discard is available even without a shared target.
+            internal void RecordIntent(int index, object intent, (long session, long hierarchy)? orderRevisions = null)
+            {
+                if (recording) rows[index] = (default, default, intent, orderRevisions);
+            }
+
+            // A sibling order is reviewable only when the shared group matches
+            // the archived before-order. Bind those revisions to the same paint.
+            internal bool CanResubmitOrder(int index, TeamForgeHierarchySiblingRecoveryRow row,
+                (long session, long hierarchy)? revisions) =>
+                revisions.HasValue && rows.TryGetValue(index, out var painted) && painted.orderRevisions == revisions &&
+                SameIntent(painted.intent, row);
+
+            // Compare the complete detached record only on a click,
+            // not every layout pass. The same desired value can have a new origin.
+            internal bool CanDiscard(int index, object intent) =>
+                rows.TryGetValue(index, out var painted) && SameIntent(painted.intent, intent);
+
+            private static bool SameIntent(object painted, object current) =>
+                JsonUtility.ToJson(painted) == JsonUtility.ToJson(current);
         }
 
         private readonly Dictionary<string, RenderedReparent> renderedReparents = new Dictionary<string, RenderedReparent>();
-        private readonly Dictionary<string, RenderedSibling> renderedSiblings = new Dictionary<string, RenderedSibling>();
         private readonly Dictionary<string, long> renderedPrimitiveDeletes = new Dictionary<string, long>();
-
-        private sealed class RenderedSibling
-        {
-            internal long SessionRevision, HierarchyRevision;
-            internal TeamForgeSiblingRecoveryMember[] Desired;
-        }
 
         private sealed class RenderedReparent
         {
@@ -79,9 +106,27 @@ namespace EunSung.TeamForge
             EditorGUILayout.EndScrollView();
         }
 
+        // Recovery lists return detached snapshots. A confirmation dialog can yield
+        // to Editor callbacks; a newer intent can even have the same target key.
+        private bool ConfirmDiscard<T>(bool reviewed, int index, T row, System.Func<IReadOnlyList<T>> reload,
+            string title, string details)
+        {
+            if (reviewed)
+            {
+                var authority = LiveAuthority();
+                if (!EditorUtility.DisplayDialog(title, details, "Discard", "Keep")) return false;
+                if (authority == LiveAuthority() && StillPreserved(index, row, reload())) return true;
+            }
+            message = "The preserved edit changed. Review the updated entry before discarding.";
+            return false;
+        }
+
+        internal static bool StillPreserved<T>(int index, T row, IReadOnlyList<T> rows) =>
+            index >= 0 && index < rows.Count && JsonUtility.ToJson(row) == JsonUtility.ToJson(rows[index]);
+
         private void DrawTransformRecovery()
         {
-            renderedPoses.Begin(Event.current.type, GUIUtility.hotControl);
+            renderedPoses.Begin(Event.current.type, GUIUtility.hotControl, LiveAuthority());
             EditorGUILayout.LabelField("Transform", EditorStyles.boldLabel);
             var archiveError = TeamForgeTransformSyncService.TransformRecoveryArchiveError;
             if (!string.IsNullOrEmpty(archiveError))
@@ -104,27 +149,35 @@ namespace EunSung.TeamForge
                 EditorGUILayout.LabelField("Local desired: " + desiredPose, EditorStyles.wordWrappedLabel);
                 var hasShared = TeamForgeTransformSyncService.TryRecoveryShared(key, out var shared, out var revision);
                 var sharedPose = Pose(shared);
-                var reviewed = hasShared && renderedPoses.Matches(index, key, row.scenePath, row.needsReview, desiredPose, sharedPose, revision);
+                var reviewed = renderedPoses.Matches(index, key, row.scenePath, row.needsReview, desiredPose,
+                    hasShared ? sharedPose : null, revision,
+                    (row.authorityEpoch, row.operationId, row.parentObjectId, Pose(row.before), 0), row);
                 EditorGUILayout.LabelField(hasShared ? "Shared r" + revision + ": " + sharedPose :
                     "Shared: unavailable until the same durable Session and exact source are joined.", EditorStyles.wordWrappedLabel);
                 using (new EditorGUI.DisabledScope(!hasShared))
                 {
                     EditorGUILayout.BeginHorizontal();
                     if (GUILayout.Button("Select target")) TeamForgeTransformSyncService.SelectRecoveryTarget(row.Key, out message);
-                    if (GUILayout.Button("Restore shared pose")) TeamForgeTransformSyncService.RestoreSharedRecoveryTarget(row.Key, out message);
+                    if (GUILayout.Button("Restore shared pose"))
+                    {
+                        if (hasShared && reviewed) TeamForgeTransformSyncService.RestoreSharedRecoveryTarget(key, out message);
+                        else message = "The pose changed. Review the updated values before restoring.";
+                    }
                     EditorGUILayout.EndHorizontal();
                     EditorGUILayout.BeginHorizontal();
                     if (GUILayout.Button("Acquire selected lock")) TeamForgeTransformSyncService.RequestSelectedLock();
                     if (GUILayout.Button("Resubmit reviewed local pose"))
                     {
-                        if (reviewed) TeamForgeTransformSyncService.ResubmitRecovery(key, revision, out message);
+                        if (hasShared && reviewed) TeamForgeTransformSyncService.ResubmitRecovery(key, revision, out message);
                         else message = "The pose changed. Review the updated values before resubmitting.";
                     }
                     EditorGUILayout.EndHorizontal();
                 }
-                if (GUILayout.Button("Discard this preserved intent…") && EditorUtility.DisplayDialog("Discard preserved Transform?",
-                    "This removes only the local recovery intent. Current Scene and shared poses remain unchanged.", "Discard", "Keep"))
-                    TeamForgeTransformSyncService.DiscardRecovery(row.Key, out message);
+                if (GUILayout.Button("Discard this preserved intent…") &&
+                    ConfirmDiscard(reviewed && renderedPoses.CanDiscard(index, row), index, row,
+                        TeamForgeTransformSyncService.RecoveryRows, "Discard preserved Transform?",
+                        "This removes only the local recovery intent. Current Scene and shared poses remain unchanged."))
+                    TeamForgeTransformSyncService.DiscardRecovery(key, out message);
                 EditorGUILayout.EndVertical();
             }
             if (rows.Count > 0 && GUILayout.Button("Export preserved Transform intents"))
@@ -136,7 +189,7 @@ namespace EunSung.TeamForge
 
         private void DrawHierarchyRenameRecovery()
         {
-            renderedNames.Begin(Event.current.type, GUIUtility.hotControl);
+            renderedNames.Begin(Event.current.type, GUIUtility.hotControl, LiveAuthority());
             EditorGUILayout.LabelField("Hierarchy names", EditorStyles.boldLabel);
             if (!string.IsNullOrEmpty(TeamForgeHierarchySyncService.RenameRecoveryArchiveError))
                 EditorGUILayout.HelpBox(TeamForgeHierarchySyncService.RenameRecoveryArchiveError, MessageType.Warning);
@@ -157,33 +210,42 @@ namespace EunSung.TeamForge
                 EditorGUILayout.LabelField("Preserved: " + row.desiredName, EditorStyles.wordWrappedLabel);
                 var key = row.Key;
                 var hasShared = TeamForgeHierarchySyncService.TryRecoveryRenameShared(key, out var name, out var revision);
-                var reviewed = hasShared && renderedNames.Matches(index, key, row.scenePath, row.needsReview, row.desiredName, name, revision);
+                var reviewed = renderedNames.Matches(index, key, row.scenePath, row.needsReview, row.desiredName,
+                    hasShared ? name : null, revision,
+                    (row.authorityEpoch, row.operationId, null, row.beforeName, row.createdRevision), row);
                 EditorGUILayout.LabelField(hasShared ? "Shared at revision " + revision + ": " + name :
                     "Shared name unavailable in the current Session.", EditorStyles.wordWrappedLabel);
                 using (new EditorGUI.DisabledScope(!hasShared))
                 {
                     EditorGUILayout.BeginHorizontal();
-                    if (GUILayout.Button("Restore shared name")) TeamForgeHierarchySyncService.RestoreSharedRecoveryName(row.Key, out message);
+                    if (GUILayout.Button("Restore shared name"))
+                    {
+                        if (hasShared && reviewed) TeamForgeHierarchySyncService.RestoreSharedRecoveryName(key, out message);
+                        else message = "The name changed. Review the updated values before restoring.";
+                    }
                     if (GUILayout.Button("Select target")) TeamForgeHierarchySyncService.SelectRecoveryRenameTarget(row.Key, out message);
                     EditorGUILayout.EndHorizontal();
                     EditorGUILayout.BeginHorizontal();
                     if (GUILayout.Button("Acquire target lock")) TeamForgeHierarchySyncService.RequestRecoveryRenameLock(row.Key, out message);
                     if (GUILayout.Button("Resubmit reviewed name"))
                     {
-                        if (reviewed) TeamForgeHierarchySyncService.ResubmitRecoveryRename(key, revision, out message);
+                        if (hasShared && reviewed) TeamForgeHierarchySyncService.ResubmitRecoveryRename(key, revision, out message);
                         else message = "The name changed. Review the updated values before resubmitting.";
                     }
                     EditorGUILayout.EndHorizontal();
                 }
-                if (GUILayout.Button("Discard preserved name…") && EditorUtility.DisplayDialog("Discard preserved name?",
-                    "This removes the name from Session Recovery.", "Discard", "Keep"))
-                    TeamForgeHierarchySyncService.DiscardRecoveryRename(row.Key, out message);
+                if (GUILayout.Button("Discard preserved name…") &&
+                    ConfirmDiscard(reviewed && renderedNames.CanDiscard(index, row), index, row,
+                        TeamForgeHierarchySyncService.RecoveryRenameRows, "Discard preserved name?",
+                        "This removes the name from Session Recovery."))
+                    TeamForgeHierarchySyncService.DiscardRecoveryRename(key, out message);
                 EditorGUILayout.EndVertical();
             }
         }
 
         private void DrawHierarchyReparentRecovery()
         {
+            paintedMoves.Begin(Event.current.type, GUIUtility.hotControl, LiveAuthority());
             var isRepaint = Event.current.type == EventType.Repaint;
             if (isRepaint) renderedReparents.Clear();
             EditorGUILayout.LabelField("Hierarchy placement", EditorStyles.boldLabel);
@@ -197,8 +259,10 @@ namespace EunSung.TeamForge
             }
 
             EditorGUILayout.HelpBox("Compare the current shared and preserved placement. Restore the shared placement, select the object, acquire its lock and resubmit the reviewed move.", MessageType.Info);
-            foreach (var row in rows)
+            for (var index = 0; index < rows.Count; index++)
             {
+                var row = rows[index];
+                paintedMoves.RecordIntent(index, row);
                 var key = row.Key;
                 var hasShared = TeamForgeHierarchySyncService.TryRecoveryReparentShared(key, out var shared,
                     out var sessionRevision, out var transformRevision);
@@ -231,8 +295,9 @@ namespace EunSung.TeamForge
                     }
                     EditorGUILayout.EndHorizontal();
                 }
-                if (GUILayout.Button("Discard preserved move…") && EditorUtility.DisplayDialog("Discard preserved move?",
-                    "This removes the placement from Session Recovery.", "Discard", "Keep"))
+                if (GUILayout.Button("Discard preserved move…") &&
+                    ConfirmDiscard(paintedMoves.CanDiscard(index, row), index, row, TeamForgeHierarchySyncService.RecoveryReparentRows,
+                        "Discard preserved move?", "This removes the placement from Session Recovery."))
                     TeamForgeHierarchySyncService.DiscardRecoveryReparent(key, out message);
                 EditorGUILayout.EndVertical();
             }
@@ -240,8 +305,7 @@ namespace EunSung.TeamForge
 
         private void DrawHierarchySiblingRecovery()
         {
-            var isRepaint = Event.current.type == EventType.Repaint;
-            if (isRepaint) renderedSiblings.Clear();
+            paintedOrders.Begin(Event.current.type, GUIUtility.hotControl, LiveAuthority());
             EditorGUILayout.LabelField("Hierarchy sibling order", EditorStyles.boldLabel);
             if (!string.IsNullOrEmpty(TeamForgeHierarchySyncService.SiblingRecoveryArchiveError))
                 EditorGUILayout.HelpBox(TeamForgeHierarchySyncService.SiblingRecoveryArchiveError, MessageType.Warning);
@@ -253,15 +317,16 @@ namespace EunSung.TeamForge
             }
 
             EditorGUILayout.HelpBox("Compare the current and preserved order. Restore the shared order, select the exact child and acquire its lock before resubmitting.", MessageType.Info);
-            foreach (var row in rows)
+            for (var index = 0; index < rows.Count; index++)
             {
+                var row = rows[index];
                 var key = row.Key;
                 var hasShared = TeamForgeHierarchySyncService.TryRecoverySiblingShared(key, out var shared, out var sessionRevision);
                 var sharedOrder = hasShared ? TeamForgeHierarchySyncService.RecoverySiblingSharedOrder(shared) : null;
                 var sameGroupOrder = TeamForgeSiblingOrder.SameOrder(row.beforeOrder, sharedOrder);
-                if (isRepaint && hasShared && sameGroupOrder)
-                    renderedSiblings[key] = new RenderedSibling { SessionRevision = sessionRevision,
-                        HierarchyRevision = shared.HierarchyRevision, Desired = row.desiredOrder };
+                (long session, long hierarchy)? revisions = hasShared && sameGroupOrder
+                    ? (sessionRevision, shared.HierarchyRevision) : null;
+                paintedOrders.RecordIntent(index, row, revisions);
 
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                 EditorGUILayout.LabelField(row.scenePath, EditorStyles.boldLabel);
@@ -285,14 +350,15 @@ namespace EunSung.TeamForge
                     using (new EditorGUI.DisabledScope(!sameGroupOrder))
                         if (GUILayout.Button("Resubmit reviewed order"))
                         {
-                            if (renderedSiblings.TryGetValue(key, out var reviewed) && TeamForgeSiblingOrder.SameOrder(row.desiredOrder, reviewed.Desired))
-                                TeamForgeHierarchySyncService.ResubmitRecoverySibling(key, reviewed.SessionRevision, reviewed.HierarchyRevision, out message);
+                            if (paintedOrders.CanResubmitOrder(index, row, revisions))
+                                TeamForgeHierarchySyncService.ResubmitRecoverySibling(key, sessionRevision, shared.HierarchyRevision, out message);
                             else message = "The preserved order changed. Review the updated group before submitting.";
                         }
                     EditorGUILayout.EndHorizontal();
                 }
-                if (GUILayout.Button("Discard preserved order…") && EditorUtility.DisplayDialog("Discard preserved order?",
-                    "This removes the order from Session Recovery.", "Discard", "Keep"))
+                if (GUILayout.Button("Discard preserved order…") &&
+                    ConfirmDiscard(paintedOrders.CanDiscard(index, row), index, row, TeamForgeHierarchySyncService.RecoverySiblingRows,
+                        "Discard preserved order?", "This removes the order from Session Recovery."))
                     TeamForgeHierarchySyncService.DiscardRecoverySibling(key, out message);
                 EditorGUILayout.EndVertical();
             }
@@ -300,6 +366,7 @@ namespace EunSung.TeamForge
 
         private void DrawPrimitiveDeleteRecovery()
         {
+            paintedDeletions.Begin(Event.current.type, GUIUtility.hotControl, LiveAuthority());
             var rows = TeamForgeHierarchySyncService.RecoveryPrimitiveDeletes();
             var archiveError = TeamForgeHierarchySyncService.PrimitiveDeleteArchiveError;
             var repaint = Event.current.type == EventType.Repaint;
@@ -308,8 +375,10 @@ namespace EunSung.TeamForge
 
             EditorGUILayout.LabelField("Shared primitive deletions", EditorStyles.boldLabel);
             if (!string.IsNullOrEmpty(archiveError)) EditorGUILayout.HelpBox(archiveError, MessageType.Warning);
-            foreach (var row in rows)
+            for (var index = 0; index < rows.Count; index++)
             {
+                var row = rows[index];
+                paintedDeletions.RecordIntent(index, row);
                 var canReview = TeamForgeHierarchySyncService.TryRecoveryPrimitiveDeleteShared(row.Key, out var shared,
                     out var sessionRevision, out var reviewError);
                 if (repaint && canReview) renderedPrimitiveDeletes[row.Key] = sessionRevision;
@@ -336,8 +405,9 @@ namespace EunSung.TeamForge
                 }
                 if (row.CanDiscard)
                 {
-                    if (GUILayout.Button("Discard preserved deletion…") && EditorUtility.DisplayDialog(
-                        "Discard preserved deletion?", "Remove this deletion request from Session Recovery?", "Discard", "Keep"))
+                    if (GUILayout.Button("Discard preserved deletion…") &&
+                        ConfirmDiscard(paintedDeletions.CanDiscard(index, row), index, row, TeamForgeHierarchySyncService.RecoveryPrimitiveDeletes,
+                            "Discard preserved deletion?", "Remove this deletion request from Session Recovery?"))
                         TeamForgeHierarchySyncService.DiscardRecoveryPrimitiveDelete(row.Key, out message);
                 }
                 else

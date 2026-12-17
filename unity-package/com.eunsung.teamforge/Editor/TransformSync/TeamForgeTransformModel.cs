@@ -13,6 +13,7 @@ namespace EunSung.TeamForge
         private const float PositionThresholdSquared = 0.00000001f;
         private const float ScaleThresholdSquared = 0.00000001f;
         private const float RotationThresholdDegrees = 0.01f;
+        private static readonly double MinimumRotationDot = Math.Cos(RotationThresholdDegrees * Math.PI / 360d);
 
         public Vector3 LocalPosition;
         public Quaternion LocalRotation = Quaternion.identity;
@@ -74,12 +75,7 @@ namespace EunSung.TeamForge
                 message.localRotation.y,
                 message.localRotation.z,
                 message.localRotation.w);
-            var magnitudeSquared =
-                rotation.x * rotation.x +
-                rotation.y * rotation.y +
-                rotation.z * rotation.z +
-                rotation.w * rotation.w;
-            if (magnitudeSquared < 0.000001f || magnitudeSquared > 4f)
+            if (!UsableRotation(rotation))
             {
                 error = "Transform rotation is not a usable quaternion.";
                 return false;
@@ -126,7 +122,7 @@ namespace EunSung.TeamForge
         public bool ApproximatelyEquals(TeamForgeTransformState other)
         {
             if (other == null ||
-                Quaternion.Angle(LocalRotation, other.LocalRotation) > RotationThresholdDegrees ||
+                !SameRotation(LocalRotation, other.LocalRotation) ||
                 (LocalScale - other.LocalScale).sqrMagnitude > ScaleThresholdSquared)
             {
                 return false;
@@ -140,6 +136,25 @@ namespace EunSung.TeamForge
                    (AnchorMax - other.AnchorMax).sqrMagnitude <= PositionThresholdSquared &&
                    (Pivot - other.Pivot).sqrMagnitude <= PositionThresholdSquared &&
                    (SizeDelta - other.SizeDelta).sqrMagnitude <= PositionThresholdSquared;
+        }
+
+        private static bool UsableRotation(Quaternion rotation)
+        {
+            var squared = Quaternion.Dot(rotation, rotation);
+            return squared >= 0.000001f && squared <= 4f;
+        }
+
+        private static double RotationDot(Quaternion a, Quaternion b) =>
+            (double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z + (double)a.w * b.w;
+
+        private static bool SameRotation(Quaternion a, Quaternion b)
+        {
+            // Quaternion.Angle rounds fine Inspector edits (e.g. 0.05°) to zero.
+            // Compare the normalized half-angle cosine in double precision.
+            // Squaring also treats q and -q as the same rotation.
+            if (!UsableRotation(a) || !UsableRotation(b)) return false;
+            var dot = RotationDot(a, b);
+            return dot * dot >= RotationDot(a, a) * RotationDot(b, b) * (MinimumRotationDot * MinimumRotationDot);
         }
 
         internal bool IsValidPose() =>

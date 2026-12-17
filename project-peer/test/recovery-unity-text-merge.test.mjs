@@ -18,6 +18,20 @@ test("same property conflict, rotation components, hierarchy edits and incomplet
   assert.equal(merge(base, base.replace("m_Father: {fileID: 0}", "m_Father: {fileID: 9}"), unityText("0","0","Host")).state, "structural_conflict");
   assert.equal(merge(base, base.slice(0,base.indexOf("--- !u!4")), unityText("1")).state, "structural_conflict");
 });
+test("Transform quaternion and Euler hint may not be spliced across sides; position remains independent", () => {
+  const pose = (turn, hint, x = "0", y = "0") => unityText(x,y)
+    .replace("y: 0, z: 0, w: 1", turn ? "y: 1, z: 0, w: 0" : "y: 0, z: 0, w: 1") +
+    "  m_LocalEulerAnglesHint: {x: 0, y: " + hint + ", z: 0}\n";
+  const base = pose(false,0);
+  for (const reverse of [false,true]) {
+    const combine = (a,b) => reverse ? merge(base,b,a) : merge(base,a,b);
+    assert.equal(combine(pose(true,0),pose(false,360)).state, "property_conflict");
+    const rotated = pose(true,180,"3");
+    for (const other of [pose(false,0,"0","4"), pose(true,180,"0","4"), pose(true,0,"0","4")])
+      assert.equal(combine(rotated,other).bytes.toString(), pose(true,180,"3","4"));
+  }
+});
+
 test("nested property blocks are preserved as whole values, and ambiguous serialization is not guessed", () => {
   const base = unityText().replace("  m_IsActive: 1", "  m_IsActive: 1\n  custom:\n    values:\n    - 1\n    - 2");
   const local = base.replace("    - 2","    - 3");
@@ -62,6 +76,19 @@ test("one-side root insertion and independent surviving-object edits retain the 
     assert.equal(result.bytes.toString(),expected);
     assert.equal(result.kind,"object_membership");
   }
+});
+
+test("a structural merge still requires the Tag/Layer donor's project context for a retained object", () => {
+  const settings=(obj, layer)=>obj.replace("  m_IsActive: 1", "  m_IsActive: 1\n  m_Layer: "+layer);
+  const a=settings(objectText("10","11","A"),"0"), b=objectText("20","21","B");
+  const c=objectText("30","31","C"), left=a.replace("m_Layer: 0","m_Layer: 8");
+  const base=sceneGraphText([a,b],["11","21"]);
+  const local=sceneGraphText([left,b],["11","21"]);
+  const host=sceneGraphText([a,c,b],["11","31","21"]);
+  assert.equal(merge(base,local,host).state,"property_conflict");
+  const compatible=mergeUnityText(...[base,local,host].map(x=>Buffer.from(x)),
+    {tagLayerDonors:{local:true,host:false}});
+  assert.equal(compatible.bytes.toString(),sceneGraphText([left,c,b],["11","31","21"]));
 });
 
 test("one-side child creation and component creation preserve reciprocal parent and owner links", () => {
@@ -388,5 +415,31 @@ test("reparenting cannot silently combine with another side moving a destination
     }
     assert.equal(merge(base,attached,renamed).bytes.toString(), make(true,"0","Socket renamed"));
     assert.equal(merge(base,make(true,"20"),moved).bytes.toString(),make(true,"20"));
+  }
+});
+
+test("new ordinary objects require their own Tag/Layer donor, including remapped IDs", () => {
+  const scene = (label, addition) => sceneGraphText([objectText("10","11",label),
+    ...(addition ? [objectText("20","21","Prop").replace("  m_IsActive: 1","  m_IsActive: 1\n"+addition)] : [])],
+    addition ? ["11","21"] : ["11"]);
+  const base=scene("Base"), edit=scene("Rename");
+  const defaults="  m_Layer: 0\n  m_TagString: Untagged";
+  for (const setting of [defaults,"  m_Layer: 0","  m_TagString: Untagged"])
+    assert.equal(merge(base,scene("Base",setting),edit).bytes.toString(),scene("Rename",setting));
+  for (const setting of ["  m_Layer: 8","  m_TagString: SharedTag"]) {
+    const insert=scene("Base",setting);
+    assert.equal(merge(base,insert,edit).state,"property_conflict");
+    for (const local of [true,false]) {
+      const inputs=[base,...(local?[insert,edit]:[edit,insert])].map(text=>Buffer.from(text));
+      const withDonor=matched=>mergeUnityText(...inputs,{tagLayerDonors:{local:matched,host:!matched}});
+      assert.equal(withDonor(!local).state,"property_conflict");
+      assert.equal(withDonor(local).bytes.toString(),scene("Rename",setting));
+    }
+    const collision=[base,insert,scene("Base",defaults)].map(text=>Buffer.from(text));
+    const options={sceneGuid:"6".repeat(32),tagLayerDonors:{local:false,host:true}};
+    assert.equal(mergeUnityText(...collision,options).state,"property_conflict");
+    const safe=mergeUnityText(...collision,{...options,tagLayerDonors:{local:true,host:false}});
+    assert.equal(safe.state,"merged");
+    assert.equal(safe.remappedFileIds.length,2);
   }
 });

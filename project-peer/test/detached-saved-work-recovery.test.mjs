@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { execFile } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
@@ -30,6 +32,11 @@ const socketScene = (attached = false, rigX = "0") => sceneGraphText([
   objectText("30","31","Prop",{parent:attached ? "21" : "0",position:attached ? "3" : "5"}),
 ],attached ? ["11"] : ["11","31"]);
 const removedGraph = () => sceneGraphText([objectText("10","11","A")],["11"]);
+const rotationScene = (halfTurn, hint) => sceneGraphText([
+  objectText("10","11","A").replace("  m_LocalPosition:", "  m_LocalRotation: {x: 0, y: " +
+    (halfTurn ? "1, z: 0, w: 0" : "0, z: 0, w: 1") + "}\n  m_LocalPosition:") +
+    "  m_LocalEulerAnglesHint: {x: 0, y: " + hint + ", z: 0}\n",
+],["11"]);
 
 const referenceScene = (changed = false, enabled = "1") => unityText("0","0","Cube",enabled).replace("  m_Name: Cube",
   ["gone","present","missingId","package","imported"].map((key,i) => {
@@ -45,6 +52,20 @@ const prefabRoom = (x="0",y="0",guid=prefabGuid) => instanceScene([
   overrideRow("11","m_LocalPosition.x",x,"{fileID: 0}",guid),
   overrideRow("11","m_LocalPosition.y",y,"{fileID: 0}",guid),
 ],{guid});
+const guestSettings = [overrideRow("10","m_TagString","Player"),overrideRow("10","m_Layer","5"),
+  overrideRow("10","m_StaticEditorFlags","4")];
+const hostRename = overrideRow("10","m_Name","Renamed");
+const tagManager = "ProjectSettings/TagManager.asset";
+const ordinaryRoom = (label = "Cube", layer = "0", tag = "Untagged") =>
+  unityText("0","0",label).replace("  m_IsActive: 1",
+    "  m_IsActive: 1\n  m_Layer: "+layer+"\n  m_TagString: "+tag);
+const addedRoom = (name, added = false) => sceneGraphText([
+  objectText("10","11",name),
+  ...(added ? [objectText("20","21","Guest prop").replace("  m_IsActive: 1",
+    "  m_IsActive: 1\n  m_Layer: 8\n  m_TagString: SharedTag")] : []),
+],added ? ["11","21"] : ["11"]);
+const ordinaryTagManager = (name, tag) => "TagManager:\n  tags: ["+tag+"]\n  layers:\n"+
+  "  - Default\n  - TransparentFX\n  - Ignore Raycast\n  -\n  - Water\n  - UI\n  -\n  -\n  - "+name+"\n";
 const invalidPrefabBinding = (x="0",y="0") => prefabRoom(x,y).replace(
   "m_CorrespondingSourceObject: {fileID: 11","m_CorrespondingSourceObject: {fileID: 10");
 const prefabVariant = (x="0",y="0") => {
@@ -102,6 +123,9 @@ RectTransform:
   const span=b=>{const s=b.toString().split('--- !u!224 &202')[1]; return 100*(Number(s.match(/m_AnchorMax: \{x: ([^,]+)/)[1])-Number(s.match(/m_AnchorMin: \{x: ([^,]+)/)[1]));};
 
 async function fixture(t, extra = false, guidCases = false, semantic = false) {
+  const inspectorCase = typeof semantic === "string" && semantic.startsWith("prefab-inspector-");
+  const addedInspector = typeof semantic === "string" && semantic.startsWith("ordinary-insert-");
+  const ordinaryInspector = typeof semantic === "string" && semantic.startsWith("ordinary-inspector-");
   const panelCase = semantic === "opposing-panel";
   if (panelCase) semantic = "prefab-file-conflicts";
   const root = await temporaryRoot("teamforge-detached-recovery-");
@@ -154,6 +178,15 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/VariantInstance.unity":prefabRoom("0","0","7".repeat(32)), "Assets/VariantInstance.unity.meta":meta("6"),
         "Assets/Stable.prefab":prefabSource(), "Assets/Stable.prefab.meta":meta("2"),
         "Assets/Independent.unity":prefabRoom("0","0","2".repeat(32)), "Assets/Independent.unity.meta":meta("3"),
+      } : ordinaryInspector || addedInspector ? {
+        "Assets/Ordinary.unity":addedInspector ? addedRoom("Cube") : ordinaryRoom(), "Assets/Ordinary.unity.meta":meta("4"),
+        [tagManager]:ordinaryTagManager("Guest Team","SharedTag"),
+      } : inspectorCase ? {
+        "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
+        "Assets/Instance.unity":instanceScene([]), "Assets/Instance.unity.meta":meta("4"),
+        ...(semantic === "prefab-inspector-missing" ? {} : {
+          [tagManager]:"TagManager:\n  tags: []\n  layers:\n  - Default\n  - TransparentFX\n  - Ignore Raycast\n  -\n  - Water\n  - UI\n",
+        }),
       } : semantic === "prefab-overrides" ? {
         "Assets/Source.prefab":prefabSource(), "Assets/Source.prefab.meta":meta("8"),
         "Assets/Changing.prefab":prefabSource(), "Assets/Changing.prefab.meta":meta("9"),
@@ -170,6 +203,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Review.unity": referenceScene(), "Assets/Review.unity.meta": meta("4"),
         "Assets/Gone.asset": unityText(), "Assets/Gone.asset.meta": meta("1"),
         "Assets/Target.asset": unityText(), "Assets/Target.asset.meta": meta("2"),
+      } : semantic === "rotation" ? {
+        "Assets/Rig.unity": rotationScene(false,0), "Assets/Rig.unity.meta": meta("7"),
       } : semantic === "hierarchy" ? {
         "Assets/Rig.unity": socketScene(), "Assets/Rig.unity.meta": meta("7"),
         "Assets/Reparent.unity": originalGraph(), "Assets/Reparent.unity.meta": meta("4"),
@@ -297,6 +332,24 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"GuestVariant.prefab",prefabRoom("5","0","9".repeat(32)));
     await edit(old.activePath,"VariantInstance.unity",prefabRoom("6","0","7".repeat(32)));
     await edit(old.activePath,"Independent.unity",prefabRoom("7","0","2".repeat(32)));
+  } else if (addedInspector) {
+    await edit(old.activePath,"Ordinary.unity",addedRoom("Cube",true));
+    await edit(source,"Ordinary.unity",addedRoom("Host renamed"));
+    if (semantic === "ordinary-insert-changed")
+      await writeFile(path.join(source,tagManager),ordinaryTagManager("Host Team","DifferentTag"));
+  } else if (ordinaryInspector) {
+    const hostDonor=semantic === "ordinary-inspector-host-donor";
+    await edit(old.activePath,"Ordinary.unity",hostDonor ? ordinaryRoom("Guest renamed") :
+      ordinaryRoom("Cube","8","SharedTag"));
+    await edit(source,"Ordinary.unity",hostDonor ? ordinaryRoom("Cube","8","DifferentTag") :
+      ordinaryRoom("Host renamed"));
+    if (semantic !== "ordinary-inspector-stable")
+      await writeFile(path.join(source,tagManager),ordinaryTagManager("Host Team","DifferentTag"));
+  } else if (inspectorCase) {
+    await edit(old.activePath,"Instance.unity",instanceScene(guestSettings));
+    await edit(source,"Instance.unity",instanceScene([hostRename]));
+    if (semantic === "prefab-inspector-host" || semantic === "prefab-inspector-guest")
+      await writeFile(path.join(semantic.endsWith("-host") ? source : old.activePath,tagManager),"TagManager:\n  tags: [Other]\n");
   } else if (semantic === "prefab-overrides") {
     await edit(old.activePath,"Instance.unity",prefabRoom("3","0"));
     await edit(source,"Instance.unity",prefabRoom("0","4"));
@@ -320,6 +373,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(source,"Review.unity",referenceScene(false,"0"));
     await rm(path.join(source,"Assets/Gone.asset"));
     await rm(path.join(source,"Assets/Gone.asset.meta"));
+  } else if (semantic === "rotation") {
+    await edit(old.activePath,"Rig.unity",rotationScene(true,0));
+    await edit(source,"Rig.unity",rotationScene(false,360));
   } else if (semantic === "hierarchy") {
     const a = objectText("10","11","A"), b = objectText("20","21","B");
     const moved = sceneGraphText([objectText("10","11","A",{children:["21"]}),
@@ -587,6 +643,60 @@ test("Launcher recovery can be cancelled, and an overlapping receive cannot take
   assert.equal((await bridge.send(recoveryFrame(d, "retry"))).event, "complete");
 });
 
+for (const diskFailure of [false, true]) {
+  test(`Launcher recovery refuses late cancel once the report commit starts (${diskFailure ? "rename fails" : "rename succeeds"})`,
+    { timeout: 10_000 }, async t => {
+      const d = await fixture(t);
+      const bridge = openRecoveryBridge(t);
+      let enter, release;
+      const started = new Promise(resolve => { enter = resolve; });
+      const held = new Promise(resolve => { release = resolve; });
+      const original = fs.rename;
+      fs.rename = async (from, to) => {
+        if (path.basename(from) === "recovery-review.pending.json" &&
+            path.basename(to) === "recovery-review.json" &&
+            path.dirname(path.dirname(to)) === d.outputParent) {
+          enter(to);
+          await held;
+          if (diskFailure) throw Object.assign(new Error("fixture rename error"), { code: "EIO" });
+        }
+        return original(from, to);
+      };
+      syncBuiltinESMExports();
+      let completion, target, late, overlapping;
+      try {
+        completion = bridge.send(recoveryFrame(d));
+        target = await Promise.race([started, completion.then(frame => {
+          assert.fail("Recovery settled before entering the report rename: " + frame.event);
+        })]);
+        await assert.rejects(access(target), { code: "ENOENT" });
+        late = await bridge.send({ id: "late-cancel", type: "cancel_saved_work_recovery" });
+        overlapping = await bridge.send({ ...recoveryFrame(d), id: "overlap" });
+      } finally {
+        release();
+        fs.rename = original;
+        syncBuiltinESMExports();
+      }
+      const result = await completion;
+      assert.equal(late.result.accepted, false);
+      assert.equal(overlapping.error.code, "guest_operation_busy");
+      if (diskFailure) {
+        assert.equal(result.event, "error");
+        assert.equal(result.error.code, "EIO");
+        assert.deepEqual(await readdir(d.outputParent), []);
+      } else {
+        assert.equal(result.event, "complete");
+        assert.equal(path.join(result.result.output, "recovery-review.json"), target);
+        assert.equal(JSON.parse(await readFile(target, "utf8")).state, "unvalidated_recovery_candidate");
+      }
+      assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
+      assert.equal(await readFile(path.join(d.old.activePath, "Assets/Local.mat"), "utf8"), "local material");
+      const idle = await bridge.send({ id: "idle-cancel", type: "cancel_saved_work_recovery" });
+      assert.equal(idle.result.accepted, false);
+      assert.equal((await bridge.send(recoveryFrame(d, "retry"))).event, "complete");
+    });
+}
+
 test("revision discovery lists signed retained revisions by name, skips damaged siblings, and recovers the exact selection", { timeout: 10000 }, async t => {
   const d = await fixture(t);
   const bad = path.join(d.managed.activeRoot, "1-000000000000");
@@ -671,6 +781,22 @@ test("real Guest bridge recovery merges independent Scene and Prefab edits into 
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Room.unity"),"utf8"), unityText("3","0","Guest"));
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Room.unity"),"utf8"), unityText("0","4","Cube","0"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("Guest recovery keeps competing Transform rotation and Euler hint in separate Scene copies", async t => {
+  const d = await fixture(t,false,false,"rotation");
+  const frame = await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event, "complete", JSON.stringify(frame));
+  const { output, semanticMerged } = frame.result;
+  assert.equal(semanticMerged, 0);
+  const report = JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+  const scene = "Assets/Rig.unity";
+  assert.deepEqual(report.semanticReview.unresolved, [{ path: scene, reason: "property_conflict" }]);
+  for (const root of [d.old.activePath, path.join(output,"unmerged-local")])
+    assert.equal(await readFile(path.join(root,scene),"utf8"), rotationScene(true,0));
+  for (const root of [d.active.activePath, d.source, path.join(output,"candidate")])
+    assert.equal(await readFile(path.join(root,scene),"utf8"), rotationScene(false,360));
+  assert.deepEqual(await readFile(d.managed.currentPath), d.pointer);
 });
 
 test("missing signed base bytes keep Scene edits separate rather than making a two-way guess", async t => {
@@ -817,6 +943,72 @@ test("recovery checks references against final merged bytes, including assets de
   assert.equal(await readFile(path.join(d.old.activePath,"Assets/Review.unity"),"utf8"),referenceScene(true));
   assert.equal(await readFile(path.join(d.active.activePath,"Assets/Review.unity"),"utf8"),referenceScene(false,"0"));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed Guest recovery keeps independent Prefab Inspector overrides only with stable project settings",async t=>{
+  for (const settings of ["stable","host","guest","missing"]) {
+    const changed=settings!=="stable";
+    const d=await fixture(t,false,false,"prefab-inspector-"+settings);
+    const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+    assert.equal(frame.event,"complete",JSON.stringify(frame));
+    const {output,semanticMerged}=frame.result;
+    const read=root=>readFile(path.join(root,"Assets/Instance.unity"),"utf8");
+    assert.equal(semanticMerged,changed?0:1,settings);
+    assert.equal(await read(path.join(output,"candidate")),instanceScene(changed?[hostRename]:[hostRename,...guestSettings]));
+    if(changed) assert.equal(await read(path.join(output,"unmerged-local")),instanceScene(guestSettings));
+    assert.equal(await read(d.old.activePath),instanceScene(guestSettings));
+    assert.equal(await read(d.active.activePath),instanceScene([hostRename]));
+    assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  }
+});
+
+test("signed Guest recovery must not move ordinary Tag and Layer edits into a different project mapping",async t=>{
+  for (const settings of ["stable","changed","host-donor"]) {
+    const changed=settings!=="stable", hostDonor=settings==="host-donor";
+    const d=await fixture(t,false,false,"ordinary-inspector-"+settings);
+    const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+    assert.equal(frame.event,"complete",JSON.stringify(frame));
+    const data=frame.result;
+    assert.equal(await readFile(path.join(data.output,"candidate",tagManager),"utf8"),
+      changed ? ordinaryTagManager("Host Team","DifferentTag") : ordinaryTagManager("Guest Team","SharedTag"));
+    const read=root=>readFile(path.join(root,"Assets/Ordinary.unity"),"utf8");
+    assert.equal(await read(path.join(data.output,"candidate")),hostDonor ?
+      ordinaryRoom("Guest renamed","8","DifferentTag") : changed ?
+      ordinaryRoom("Host renamed") : ordinaryRoom("Host renamed","8","SharedTag"),settings);
+    const report=JSON.parse(await readFile(path.join(data.output,"recovery-review.json"),"utf8"));
+    assert.equal(data.semanticMerged, settings==="changed" ? 0 : 1);
+    if (settings==="changed") {
+      assert.equal(await read(path.join(data.output,"unmerged-local")),ordinaryRoom("Cube","8","SharedTag"));
+      assert.deepEqual(report.semanticReview.unresolved,
+        [{path:"Assets/Ordinary.unity",reason:"property_conflict"}]);
+      assert.equal(report.requiresUnityReview,true);
+    }
+    assert.equal(await read(d.old.activePath),hostDonor ? ordinaryRoom("Guest renamed") : ordinaryRoom("Cube","8","SharedTag"));
+    assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  }
+});
+
+test("signed recovery keeps a new object on the side whose Tag and Layer mapping it needs",async t=>{
+  for (const changed of [false,true]) {
+    const d=await fixture(t,false,false,"ordinary-insert-"+(changed?"changed":"stable"));
+    const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+    assert.equal(frame.event,"complete",JSON.stringify(frame));
+    const {output,semanticMerged}=frame.result;
+    const read=root=>readFile(path.join(root,"Assets/Ordinary.unity"),"utf8");
+    assert.equal(await readFile(path.join(output,"candidate",tagManager),"utf8"),
+      changed ? ordinaryTagManager("Host Team","DifferentTag") : ordinaryTagManager("Guest Team","SharedTag"));
+    assert.equal(await read(path.join(output,"candidate")),addedRoom("Host renamed",!changed));
+    assert.equal(await readFile(path.join(output,"candidate/Assets/Added.txt"),"utf8"),"local new asset");
+    assert.equal(semanticMerged,changed?0:1);
+    if (changed) {
+      assert.equal(await read(path.join(output,"unmerged-local")),addedRoom("Cube",true));
+      const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+      assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Ordinary.unity",reason:"property_conflict"}]);
+    }
+    assert.equal(await read(d.old.activePath),addedRoom("Cube",true));
+    assert.equal(await read(d.active.activePath),addedRoom("Host renamed"));
+    assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  }
 });
 
 test("actual recovery combines Scene and variant Prefab overrides only against an unchanged verified source",async t=>{

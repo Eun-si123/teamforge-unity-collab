@@ -221,7 +221,17 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview, d
         ![local,host,candidate].every(map=>bytesEqual(file,map.get(name))&&bytesEqual(base.get(meta),map.get(meta)))) continue;
     stablePrefabSources.set(guid,file);
   }
+  // Tag and Layer overrides are project-relative. Only classify them as
+  // independent fields when all snapshots share the same settings file.
+  const settings = base.get("ProjectSettings/TagManager.asset");
+  const stableTagManager = settings?.size > 0 &&
+    [local,host,candidate].every(map => bytesEqual(settings,map.get(settings.path)));
+  const candidateSettings = candidate.get("ProjectSettings/TagManager.asset");
+  const sameCandidateSettings = map => Boolean(candidateSettings?.size > 0 &&
+    bytesEqual(candidateSettings,map.get(candidateSettings.path)));
+  const tagLayerDonors = { local:sameCandidateSettings(local), host:sameCandidateSettings(host) };
   return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, stablePrefabSources,
+    stableTagManager, tagLayerDonors,
     reviewRoot:rootOf,reviewAliases:root=>groups.get(root) };
 }
 
@@ -321,7 +331,8 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       }
     }
     const result = inputs.some(b => b === null) ? { state: "merge_budget" } :
-      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources });
+      mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, stableTagManager: plan.stableTagManager,
+        tagLayerDonors: plan.tagLayerDonors });
     if (result.state !== "merged") {
       unresolved.push({ path: entry.name, reason: result.state });
       continue;
@@ -399,7 +410,7 @@ export async function validateRetainedRecoveryRevision({ managed, current, previ
 
 export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previousRevision,
   previousManifestHash, previousDescriptorHash, outputParent, signal, expectedTrust, expectedCurrentDescriptorHash,
-  takeGuestTokens = [] }) {
+  takeGuestTokens = [], onCommitStart }) {
   if (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid) || projectUuid !== projectUuid.toLowerCase() ||
       !Number.isSafeInteger(previousRevision) || previousRevision < 1 ||
       !SHA256_PATTERN.test(previousManifestHash ?? "") || !SHA256_PATTERN.test(previousDescriptorHash ?? "")) {
@@ -592,6 +603,9 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       fail("recovery_current_changed", "The current signed revision changed during recovery. Start again.");
     }
     throwIfDownloadCancelled(signal);
+    // The final rename commits a complete report; aborting after it starts
+    // cannot reliably prevent publication. The bridge now refuses late cancel.
+    onCommitStart?.();
     await rename(reportTemp, path.join(output, "recovery-review.json"));
     return { state: report.state, output, currentRevision: report.currentRevision,
       applied: report.applied.length, alreadyEqual: report.alreadyEqual.length, conflicts: report.conflicts.length,

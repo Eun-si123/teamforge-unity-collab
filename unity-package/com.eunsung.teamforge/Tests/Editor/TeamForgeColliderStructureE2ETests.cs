@@ -33,6 +33,7 @@ namespace EunSung.TeamForge.Tests
         private bool _primitiveRemoteApply;
         private bool _primitiveColliderEdit;
         private bool _primitiveReconnectDelete;
+        private readonly List<TeamForgeColliderComponentCatalogRow> _nativeCapsuleRows = new List<TeamForgeColliderComponentCatalogRow>();
         private bool _durableEnabled;
         private bool _durableRestartVerified;
         private bool _durableTransformEnabled;
@@ -425,6 +426,7 @@ namespace EunSung.TeamForge.Tests
                     reconnectRecovery = true, pendingAckLossRecovery = true, diagnostics = _diagnostics,
                     primitiveCreate = _primitiveCreate, primitiveRemoteApply = _primitiveRemoteApply,
                     primitiveColliderEdit = _primitiveColliderEdit, primitiveReconnectDelete = _primitiveReconnectDelete,
+                    nativeCapsuleRows = _nativeCapsuleRows.ToArray(),
                     durableRestartVerified = _durableRestartVerified,
                     durableTransformVerified = _durableTransformVerified,
                     durableHierarchyVerified = _durableHierarchyVerified,
@@ -544,7 +546,8 @@ namespace EunSung.TeamForge.Tests
             }
             finally { poll.SetValue(null, resume); }
 
-            yield return Wait(() => File.Exists(peerPath) && CatalogReady(3) && properties.Count > count,
+            var armed = Path.Combine(root, "sibling-armed.json");
+            yield return Wait(() => File.Exists(armed) && CatalogReady(3) && properties.Count > count,
                 30, "Ordinary Cube center ACK, peer receipt and removal of its temporary Box");
             Assert.That(properties.Count, Is.EqualTo(count + 1));
             Assert.That(FindRow(addition.componentId), Is.Null);
@@ -553,9 +556,94 @@ namespace EunSung.TeamForge.Tests
             Assert.That(ack.requestId, Is.Not.Null.And.Not.Empty);
             Assert.That(ack.replayed, Is.False);
             Assert.That(ack.baseRevision, Is.EqualTo(addition.serverRevision));
-            Assert.That(ack.operationId, Is.EqualTo(JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath)).centerOperationId));
+            Assert.That(ack.operationId, Is.EqualTo(JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(armed)).centerOperationId));
+
+            var history = (IList)typeof(TeamForgeColliderSyncService).GetField("Undoable",
+                BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            var receipts = history.Cast<object>().ToArray();
+            EditCubeTrigger(box, true);
+            yield return Wait(() => CatalogReady(3) && properties.Count > count + 1 &&
+                FindRecovery(cube.componentId, "m_IsTrigger") != null && !box.isTrigger,
+                15, "After a non-Undo round trip the stale Cube edit returns to recovery, not a second send");
+            for (var i = 0; i < 3; i++)
+            {
+                var last = (double)poll.GetValue(null);
+                yield return Wait(() => (double)poll.GetValue(null) > last, 5, "Ordinary Collider poll after refusal");
+                Assert.That(CatalogReady(3) && OwnsSelectedLock(), Is.True);
+                Assert.That(properties.Count, Is.EqualTo(count + 2));
+                Assert.That(history.Cast<object>(), Is.EqualTo(receipts), "No own ACK means no new shared Undo.");
+                Assert.That(box.isTrigger, Is.False);
+                Assert.That(FindRecovery(cube.componentId, "m_IsTrigger")?.Boolean, Is.True);
+            }
+            WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
+            { phase = "sibling-held", componentId = cube.componentId }));
+            yield return Wait(() => File.Exists(Path.Combine(root, "sibling-positive.json")), 15,
+                "Node confirms no second send and re-arms the same two owners");
+            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
+            Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
+            Assert.That(FindRecovery(cube.componentId, "m_IsTrigger")?.Boolean, Is.True);
+            TeamForgeColliderSyncService.DiscardRecovery(); // only our synthetic Cube draft
+            EditCubeTrigger(box, false);
+            yield return Wait(() => File.Exists(peerPath) && CatalogReady(3) && properties.Count >= count + 4,
+                30, "One Sphere peer change and one fresh leased Cube Inspector commit after stale refusal");
+            Assert.That(properties.Count, Is.EqualTo(count + 4));
+            var fresh = JsonUtility.FromJson<TeamForgeComponentMessage>(properties[count + 3]);
+            Assert.That(fresh.requestId, Is.Not.Null.And.Not.Empty);
+            Assert.That(fresh.replayed, Is.False);
+            Assert.That(fresh.operationId, Is.EqualTo(JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath)).triggerOperationId));
+            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+            Assert.That(box.isTrigger, Is.True);
+            Assert.That(history.Count, Is.EqualTo(receipts.Length + 1));
+
             Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
             Selection.activeObject = null;
+        }
+
+        private static void EditCubeTrigger(BoxCollider box, bool changedBack)
+        {
+            var callbacks = 0;
+            var initialDirty = EditorUtility.GetDirtyCount(box);
+            var observedDirty = -1;
+            UndoPropertyModification[] Observe(UndoPropertyModification[] edits)
+            {
+                callbacks++;
+                if (edits.Length == 1 && edits[0].currentValue?.target == box &&
+                    edits[0].currentValue.propertyPath == "m_IsTrigger")
+                    observedDirty = EditorUtility.GetDirtyCount(box);
+                return edits;
+            }
+            Undo.IncrementCurrentGroup();
+            Undo.postprocessModifications += Observe;
+            try
+            {
+                using (var inspector = new SerializedObject(box))
+                {
+                    inspector.Update();
+                    inspector.FindProperty("m_IsTrigger").boolValue = true;
+                    Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+                }
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Assert.That(observedDirty, Is.GreaterThan(initialDirty),
+                    "The callback must already see this serialized edit.");
+                Assert.That(EditorUtility.GetDirtyCount(box), Is.EqualTo(observedDirty));
+                if (changedBack)
+                {
+                    // Synchronous: no Update or ordinary send between the
+                    // original Inspector gesture and this non-Undo round trip.
+                    using var extra = new SerializedObject(box);
+                    foreach (var value in new[] { false, true })
+                    {
+                        extra.Update();
+                        extra.FindProperty("m_IsTrigger").boolValue = value;
+                        Assert.That(extra.ApplyModifiedPropertiesWithoutUndo(), Is.True);
+                        Assert.That(box.isTrigger, Is.EqualTo(value));
+                    }
+                    Assert.That(EditorUtility.GetDirtyCount(box), Is.GreaterThan(observedDirty));
+                }
+                Assert.That(callbacks, Is.EqualTo(1));
+            }
+            finally { Undo.postprocessModifications -= Observe; }
         }
 
         private IEnumerator ExerciseSharedPrimitives(string sceneId, Scene scene, GameObject originalOwner,
@@ -616,6 +704,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(remote.cubeComponentId, Is.EqualTo(cubeColliderId));
             Assert.That(remote.sphereComponentId, Is.EqualTo(sphereRow.componentId));
             Assert.That(remote.sphereObjectId, Is.EqualTo(sphereRow.objectId));
+            Assert.That(Resolve<SphereCollider>(sphereRow).isTrigger, Is.True);
+            Assert.That(Resolve<SphereCollider>(sphereRow).center, Is.EqualTo(Vector3.right * 3f));
             _primitiveColliderEdit = true;
 
             // The fixture's Node peer closes before publishing its result.
@@ -773,6 +863,9 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Resolve<BoxCollider>(cubeRow).size, Is.EqualTo(new Vector3(2f, 3f, 4f)));
             Assert.That(Resolve<BoxCollider>(cubeRow).center, Is.EqualTo(Vector3.right * 73f));
             Assert.That(Resolve<SphereCollider>(sphereRow).radius, Is.EqualTo(1.25f));
+            Assert.That(Resolve<BoxCollider>(cubeRow).isTrigger, Is.True);
+            Assert.That(Resolve<SphereCollider>(sphereRow).isTrigger, Is.True);
+            Assert.That(Resolve<SphereCollider>(sphereRow).center, Is.EqualTo(Vector3.right * 3f));
             if (_durableTransformEnabled)
             {
                 var unsent = FindTransformRecovery(sceneId, cubeId);
@@ -1056,6 +1149,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => CatalogReady(1) && FindRow(row.componentId) == null &&
                     !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _), 20,
                     "Native " + shape + " explicit shared deletion");
+                _nativeCapsuleRows.Add(row);
             }
             Debug.Log("TeamForge verified Capsule and Cylinder axis edits through save, reopen and a fresh Authority snapshot.");
             Selection.activeObject = null;
@@ -1350,6 +1444,12 @@ namespace EunSung.TeamForge.Tests
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId);
+
+                // The previous pairs have restored sibling order. Pace independent scenarios
+                // across the server's one-second message window, never the two copies in a pair.
+                var inspectorPairsAt = EditorApplication.timeSinceStartup + 1;
+                while (EditorApplication.timeSinceStartup < inspectorPairsAt) yield return null;
+
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, null, sceneId, editInspector: true);
                 yield return ExerciseNativePair(parent, parentId, nativeChild, accepted, existingId, sceneId, editInspector: true);
 
@@ -1431,6 +1531,8 @@ namespace EunSung.TeamForge.Tests
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Scale);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined, rename: true);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Position,
+                    fittedCylinder: true);
                 yield return DeleteSharedPrimitive(nativeChild, nativeRow, 1, "Parented native Cube");
 
                 var menuIds = CatalogIds();
@@ -1558,13 +1660,25 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExercisePendingNativePose(string sceneId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false)
+            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false, bool fittedCylinder = false)
         {
             var prior = CatalogIds();
-            var copy = UnityEngine.Object.Instantiate(source, source.transform.parent);
+            var copy = fittedCylinder ? ObjectFactory.CreatePrimitive(PrimitiveType.Cylinder) :
+                UnityEngine.Object.Instantiate(source, source.transform.parent);
+            var colliderType = fittedCylinder ? CapsuleType : BoxType;
+            var collider = copy.GetComponent<Collider>();
+            if (fittedCylinder)
+            {
+                Assert.That(collider, Is.TypeOf<CapsuleCollider>());
+                Assert.That(TeamForgePrimitiveTemplateRuntime.HasFittedCylinderProfile(collider), Is.True,
+                    "This case needs the non-ideal geometry generated by the actual Unity Editor factory.");
+                GameObjectUtility.SetParentAndAlign(copy, source.transform.parent.gameObject);
+                copy.transform.localPosition = source.transform.localPosition;
+                copy.transform.localRotation = source.transform.localRotation;
+                copy.transform.localScale = source.transform.localScale;
+            }
             var submittedName = copy.name;
             const string newName = "출입구 기둥";
-            var collider = copy.GetComponent<BoxCollider>();
             var original = TeamForgeTransformState.Capture(copy.transform);
             var parent = copy.transform.parent;
             var parentPose = TeamForgeTransformState.Capture(parent);
@@ -1624,7 +1738,74 @@ namespace EunSung.TeamForge.Tests
                     ordered.Add(type);
                 }
             }
+            var projected = false;
+            var replayedCatalog = false;
+            var hierarchy = typeof(TeamForgeHierarchySyncService);
+            var projectedPose = fittedCylinder ? hierarchy.GetMethod("IsPendingNativePose",
+                BindingFlags.Static | BindingFlags.NonPublic) : null;
+            var colliderListener = fittedCylinder ? typeof(TeamForgeColliderSyncService).GetMethod("OnMessage",
+                BindingFlags.Static | BindingFlags.NonPublic) : null;
+            void CaptureProjectedPose(string type, string json)
+            {
+                if (!fittedCylinder || type != "hierarchy_applied" || pendingId == null) return;
+                var receipt = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
+                if (receipt.kind != "create_object" || receipt.objectId != pendingId ||
+                    receipt.sceneId != sceneId || !receipt.componentTopologyChanged || receipt.replayed) return;
+                Assert.That(projectedPose, Is.Not.Null);
+                Assert.That(projectedPose.Invoke(null, new object[] { sceneId, pendingId, copy }), Is.EqualTo(true));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.HasFittedCylinderProfile(collider), Is.True,
+                    "Waiting for the first catalog must not change native geometry.");
+                AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "Projected pose before catalog.");
+                projected = true;
+            }
+            void ReplayExactCatalog(string type, string json)
+            {
+                if (!fittedCylinder || type != "component_topology_changed" || !projected || replayedCatalog) return;
+                var row = NewlyCreatedPrimitive(prior, CapsuleType);
+                var snapshot = JsonUtility.FromJson<TeamForgeComponentMessage>(json);
+                Assert.That(snapshot.sceneId, Is.EqualTo(sceneId));
+                Assert.That(snapshot.serverRevision, Is.EqualTo(row.serverRevision));
+                Assert.That(row.objectId, Is.EqualTo(pendingId));
+                var capsule = (CapsuleCollider)collider;
+                void AssertCommitted()
+                {
+                    Assert.That(CatalogReady(3) && TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                    Assert.That(Resolve<CapsuleCollider>(FindRow(row.componentId)), Is.SameAs(collider));
+                    Assert.That(copy.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                    Assert.That(capsule.center.Equals(Vector3.zero), Is.True);
+                    Assert.That(capsule.radius, Is.EqualTo(0.5f));
+                    Assert.That(capsule.height, Is.EqualTo(2f));
+                    Assert.That(capsule.direction, Is.EqualTo(1));
+                    AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "Local pose after catalog.");
+                }
+                AssertCommitted();
+                Assert.That(moved, Is.Empty, "The projected edit has not been published yet.");
+                var status = TeamForgeColliderSyncService.EditorApplyStatus;
+                Assert.That(colliderListener, Is.Not.Null);
+                // The first frame is real authenticated Node traffic. Replay
+                // its exact bytes at the local listener while still current,
+                // with a newer native Collider edit not yet seen by an Editor tick.
+                var intervening = new Vector3(0f, 0.000004f, 0f);
+                capsule.center = intervening;
+                try
+                {
+                    Assert.That(capsule.center.Equals(intervening), Is.True);
+                    colliderListener.Invoke(null, new object[] { type, json });
+                    Assert.That(TeamForgeColliderSyncService.EditorApplyStatus, Is.EqualTo(status));
+                    Assert.That(capsule.center.Equals(intervening), Is.True);
+                    Assert.That(TeamForgeColliderSyncService.RecoveryRows().Any(item => item.ComponentId == row.componentId),
+                        Is.False, "An exact repeat must not turn the newer edit into a recovery draft.");
+                }
+                finally { capsule.center = Vector3.zero; } // Restore before any later local scan.
+                AssertCommitted();
+                replayedCatalog = true;
+            }
             EditorSceneManager.MarkSceneDirty(copy.scene);
+            if (fittedCylinder)
+            {
+                TeamForgeConnectionService.HierarchyMessageReceived += CaptureProjectedPose;
+                TeamForgeConnectionService.ComponentMessageReceived += ReplayExactCatalog;
+            }
             TeamForgeHierarchySyncService.Changed += EditWhileCreating;
             TeamForgeConnectionService.TransformMessageReceived += RecordFrames;
             try
@@ -1643,7 +1824,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ordered, Is.EqualTo(new[] { "lock_granted", "transform_applied" }));
                 Assert.That(adoptedAtGrant, Is.True, "The exact native Collider is adopted by the time of the Transform lease.");
                 Assert.That(ownedAtGrant, Is.True);
-                var row = NewlyCreatedPrimitive(prior, BoxType);
+                if (fittedCylinder) Assert.That(replayedCatalog, Is.True, "The exact first catalog must have been replayed.");
+                var row = NewlyCreatedPrimitive(prior, colliderType);
                 Assert.That(pendingId, Is.EqualTo(row.objectId));
                 var creation = accepted.Single(item => item.kind == "create_object" && item.objectId == row.objectId);
                 var record = creation.changedObjects.Single(item => item.objectId == row.objectId);
@@ -1669,19 +1851,29 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(sent.operationId, Is.Not.EqualTo(creation.operationId));
                 Assert.That(sent.serverRevision, Is.GreaterThan(creation.serverRevision));
                 Assert.That(ResolvePrimitiveOwner(row), Is.SameAs(copy));
-                Assert.That(Resolve<BoxCollider>(row), Is.SameAs(collider));
+                Assert.That(Resolve<Collider>(row), Is.SameAs(collider));
                 Assert.That(copy.transform.parent, Is.SameAs(parent));
                 AssertPendingPose(TeamForgeTransformState.Capture(parent), parentPose, "Parent changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(source.transform), original, "Source changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "The copy changed.");
                 yield return DeleteSharedPrimitive(copy, row, 2, $"Selected native copy {edit} during creation");
-                if (rename) Debug.Log("TeamForge verified a selected native copy's pending rename before its separately leased pose.");
+                if (fittedCylinder)
+                {
+                    _nativeCapsuleRows.Add(row);
+                    Debug.Log("TeamForge verified the fitted native Cylinder, exact catalog replay and separate leased pose.");
+                }
+                else if (rename) Debug.Log("TeamForge verified a selected native copy's pending rename before its separately leased pose.");
                 else Debug.Log($"TeamForge verified the selected native copy's first in-flight {edit.ToString().ToLowerInvariant()}, exact Collider adoption and separate leased Transform.");
             }
             finally
             {
                 TeamForgeConnectionService.TransformMessageReceived -= RecordFrames;
                 TeamForgeHierarchySyncService.Changed -= EditWhileCreating;
+                if (fittedCylinder)
+                {
+                    TeamForgeConnectionService.HierarchyMessageReceived -= CaptureProjectedPose;
+                    TeamForgeConnectionService.ComponentMessageReceived -= ReplayExactCatalog;
+                }
             }
         }
 
@@ -1850,7 +2042,7 @@ namespace EunSung.TeamForge.Tests
             if (extra.scene != mover.scene) SceneManager.MoveGameObjectToScene(extra, mover.scene);
             extra.transform.SetSiblingIndex(1);
             var box = extra.GetComponent<BoxCollider>();
-            other.name = inFlight ? "Renamed after refusal" : "Renamed while placement held";
+            other.name = inFlight ? "큐브 (1)" : "Renamed while placement held";
             EditorSceneManager.MarkSceneDirty(mover.scene);
 
             var resultPath = Path.Combine(fixtureRoot, phase + "-result.json");
@@ -2585,7 +2777,7 @@ namespace EunSung.TeamForge.Tests
         {
             public bool primitiveVerified; public string cubeObjectId; public string cubeComponentId;
             public string sphereObjectId; public string sphereComponentId; public long serverRevision;
-            public string centerOperationId;
+            public string centerOperationId; public string triggerOperationId;
         }
         [Serializable] private sealed class PrimitiveTransformCommit
         {
@@ -2656,6 +2848,7 @@ namespace EunSung.TeamForge.Tests
             public bool pendingAckLossRecovery; public string diagnostics;
             public bool primitiveCreate; public bool primitiveRemoteApply; public bool primitiveColliderEdit;
             public bool primitiveReconnectDelete;
+            public TeamForgeColliderComponentCatalogRow[] nativeCapsuleRows;
             public bool durableRestartVerified;
             public bool durableTransformVerified;
             public bool durableHierarchyVerified;

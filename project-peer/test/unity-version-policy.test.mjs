@@ -77,3 +77,18 @@ test("Unity marker accepts horizontal line padding without changing version admi
   }
   assert.equal(parseUnityProjectVersionMarker(`m_EditorVersion: ${value} extra\n`), null);
 });
+
+test("matching-copy markers require one inline Editor version even with a BOM", () => {
+  const value = "6000.3.21f1";
+  const inline = source => parseUnityProjectVersionMarker(source, { requireInline: true });
+  for (const newline of ["\n", "\r\n"]) {
+    const field = "m_EditorVersion: " + value;
+    assert.equal(inline("\uFEFF" + field + newline + "m_EditorVersionWithRevision: example"), value);
+    assert.equal(inline("m_EditorVersion:" + newline + value), null);
+    assert.equal(inline("m_EditorVersion: " + newline), null);
+    for (const extra of [field, "m_EditorVersion:", "m_EditorVersion: 6000.6.8f1"]) {
+      assert.equal(inline("\uFEFF" + field + newline + extra), null);
+      assert.equal(inline("\uFEFF" + extra + newline + field), null);
+    }
+  }
+});

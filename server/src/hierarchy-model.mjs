@@ -484,7 +484,7 @@ export function hierarchyExceedsSnapshotAdmission(session, maximumBytes) {
 
 // Measuring the whole Hierarchy snapshot serializes every object, which made
 // each Transform update in a large Scene cost milliseconds (#1143). Hierarchy
-// edits and seeds replace session.hierarchyObjects and hierarchyTombstones,
+// edits and seeds replace the objects Map and any changed tombstone Map,
 // and Scene IDs are only ever added. The one edit made in place, a moved
 // object's Transform, goes through setHierarchyRecordTransform, which adjusts
 // the remembered length by the exact change in that record's JSON. Anything
@@ -987,7 +987,12 @@ export function prepareHierarchyOperation(
   // setHierarchyRecordTransform on the published Hierarchy; tombstones are
   // only ever replaced.
   const nextObjects = new Map(session.hierarchyObjects);
-  const nextTombstones = new Map(session.hierarchyTombstones);
+  // Only a delete or a lowered retention limit can change the tombstone
+  // Map. Copy it before either write; ordinary edits share it read-only.
+  const tombstoneLimit = config.maxHierarchyTombstones;
+  const nextTombstones = message.kind === "delete_object" || session.hierarchyTombstones.size > tombstoneLimit
+    ? new Map(session.hierarchyTombstones)
+    : session.hierarchyTombstones;
   const copiedKeys = new Set();
   const writable = (recordKey) => {
     if (!copiedKeys.has(recordKey)) {
@@ -1201,7 +1206,7 @@ export function prepareHierarchyOperation(
     return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
   }
   const evictedTombstoneKeys = [];
-  while (nextTombstones.size > config.maxHierarchyTombstones) {
+  while (nextTombstones.size > tombstoneLimit) {
     const evictedKey = nextTombstones.keys().next().value;
     nextTombstones.delete(evictedKey);
     evictedTombstoneKeys.push(evictedKey);

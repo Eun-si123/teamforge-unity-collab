@@ -733,6 +733,7 @@ export class ProjectPeerEngine {
     requireSourceDescriptor = false,
     expectedOwnerKeyId = "",
     chunkSize = undefined,
+    retainSourceCheck = false,
   }) {
     const source = await this.resolveSourceProject({
       projectRoot,
@@ -751,13 +752,14 @@ export class ProjectPeerEngine {
     const metadataRoot = this.metadataRoot(project.projectUuid);
     const store = new ChunkStore(path.join(metadataRoot, "chunks"));
     const unityVersion = source.unityVersion;
-    const { manifest, manifestHash, embeddedPackages } = await buildManifest({
+    const { manifest, manifestHash, embeddedPackages, assertSourceUnchanged } = await buildManifest({
       projectRoot,
       projectUuid: project.projectUuid,
       baselineRevision,
       ...(chunkSize === undefined ? {} : { chunkSize }),
       store,
       checkPublicationBudget: true,
+      retainSourceCheck,
     });
     const descriptor = createDescriptor({
       projectId: project.projectId,
@@ -795,6 +797,7 @@ export class ProjectPeerEngine {
       store,
       sourceProjectRoot: source.projectRoot,
       sourceDescriptorState: source.sourceDescriptorState,
+      ...(retainSourceCheck ? { assertSourceUnchanged } : {}),
     };
   }
 
@@ -1059,7 +1062,15 @@ export class ProjectPeerEngine {
       candidate.baselineRevision === baseline.baselineRevision && candidate.manifestHash === baseline.manifestHash &&
       candidate.descriptorHash === baseline.descriptorHash && candidate.ownerKeyId === baseline.ownerKeyId &&
       candidate.publisherKeyId === baseline.publisherKeyId;
+    const assertCoordinatorView = latest => {
+      // Losing the registry still blocks activation, but it does not prove a
+      // different revision was published. Offer a network retry, not a review.
+      if (coordinator && latest == null) {
+        fail("coordinator_closed", "Coordinator disconnected before the selected Baseline could be confirmed.");
+      }
+    };
     const assertSelectedBaseline = latest => {
+      assertCoordinatorView(latest);
       if (!matchesSelectedBaseline(latest?.baseline, latest?.projectUuid)) {
         fail("project_update_stale", "The Host Baseline changed after the Guest selected it.");
       }
@@ -1328,6 +1339,8 @@ export class ProjectPeerEngine {
       stopPartialUpdates();
       throwIfDownloadCancelled(signal);
       if (coordinator) {
+        // A successful HTTP transfer does not imply the live registry survived.
+        assertCoordinatorView(coordinator.snapshot);
         await coordinator.announce({
           descriptor,
           completeBaseline: true,

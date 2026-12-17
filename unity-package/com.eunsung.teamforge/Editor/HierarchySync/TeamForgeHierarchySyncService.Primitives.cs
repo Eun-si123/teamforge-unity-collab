@@ -14,6 +14,7 @@ namespace EunSung.TeamForge
             internal string SceneId, ObjectId, Template, Epoch, OperationId;
             internal GameObject Owner;
             internal Collider NativeCollider;
+            internal bool FittedCylinder;
             internal Transform Parent;
             internal long ParentCreatedRevision, ParentHierarchyRevision;
             internal TeamForgeHierarchyState Before;
@@ -291,6 +292,8 @@ namespace EunSung.TeamForge
             {
                 SceneId = state.SceneId, ObjectId = state.ObjectId, Template = template,
                 Epoch = epoch, Owner = target, NativeCollider = collider,
+                FittedCylinder = template == TeamForgePrimitiveTemplateRuntime.Cylinder &&
+                    TeamForgePrimitiveTemplateRuntime.HasFittedCylinderProfile(collider),
                 Before = state.Clone(), OperationId = operation.operationId,
                 Parent = exactParent, ParentCreatedRevision = parentCreated, ParentHierarchyRevision = parentHierarchy,
             };
@@ -508,7 +511,8 @@ namespace EunSung.TeamForge
             _nativePrimitiveOrigin is { ProjectedPendingPose: true } origin && origin.Owner == target &&
             origin.SceneId == sceneId && origin.ObjectId == objectId;
 
-        private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null)
+        private static bool NativeOriginMatches(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt = null,
+            bool catalogApplied = false)
         {
             if (origin?.Owner == null || origin.Before == null ||
                 (HasPendingNativeEdit(origin) && !CanKeepPendingNativeEdit(origin, receipt)) ||
@@ -534,8 +538,13 @@ namespace EunSung.TeamForge
             }
             var active = NativeCheckboxChanged(origin)
                 ? TeamForgeHierarchyState.ActiveStateOf(origin.Owner) : origin.Before.ActiveState;
-            return TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                origin.Owner, origin.Template, origin.NativeCollider, active, expected);
+            if (!TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                origin.Owner, origin.Template, origin.NativeCollider, active, expected)) return false;
+            // A switch between two valid Cylinder fits is still a local edit.
+            // Only the committed catalog can normalize the original fit.
+            return origin.Template != TeamForgePrimitiveTemplateRuntime.Cylinder ||
+                TeamForgePrimitiveTemplateRuntime.HasFittedCylinderProfile(origin.NativeCollider) ==
+                (origin.FittedCylinder && !catalogApplied);
         }
 
         private static bool ValidateNativePrimitiveBeforeApply(HierarchyAppliedMessage message,
@@ -562,6 +571,25 @@ namespace EunSung.TeamForge
             error = "The shared primitive receipt no longer matches the original native Unity creation.";
             return false;
         }
+
+        // The signed suffix still has to match the complete authoritative before-image.
+        // A local checkbox or built-in setting is a separate ordinary Inspector edit.
+        private static bool CanKeepNativeSiblingFlags(NativePrimitiveOrigin origin, HierarchyAppliedMessage receipt,
+            TeamForgeHierarchyState row, GameObject target) =>
+            origin.Following == null && CanKeepPendingNativeEdit(origin, receipt) &&
+            receipt.serverRevision > _appliedHierarchyRevision && !IsAwaitingReopenTransform(row.SceneId) &&
+            TeamForgeColliderSyncService.IsSceneEditReady(row.SceneId) &&
+            TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+            TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
+            row.CreatedRevision <= row.HierarchyRevision && row.HierarchyRevision <= receipt.baseRevision &&
+            !string.IsNullOrEmpty(row.ActiveState) && row.TracksObjectSettings &&
+            TeamForgeHierarchyState.IsObjectSettings(target.tag, target.layer, TeamForgeHierarchyState.StaticFlagsOf(target)) &&
+            TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(row.Tag, row.Layer) &&
+            TeamForgePrimitiveTemplateRuntime.IsBuiltInObjectSetting(target.tag, target.layer) &&
+            !IsUnsafePrefabContext(target) && !ParentLockedByOther(row.SceneId, row.ObjectId) &&
+            !ParentLockedByOther(row.SceneId, row.ParentObjectId) && !ParentLockedByOther(row.SceneId, origin.ObjectId) &&
+            LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var known) && known == target &&
+            row.Transform != null && row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform));
 
         // The user's native Cube/Sphere already occupies one Unity Hierarchy
         // slot (at the Scene root or under its shared parent) before its signed
@@ -608,6 +636,7 @@ namespace EunSung.TeamForge
                         template != next.Template) return false;
                 }
             }
+            HashSet<string> keepFlags = null;
             var shifted = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             for (var i = 0; i < siblings.Count; i++)
             {
@@ -628,12 +657,16 @@ namespace EunSung.TeamForge
                     // The receipt only shifts this sibling; it cannot also
                     // overwrite a local name, checkbox or settings edit made
                     // while the native creation was awaiting approval.
-                    if (existing.name != state.Name ||
-                        (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                    if (existing.name != state.Name) return false;
+                    if ((TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                          TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var desired) &&
                          existing.activeSelf != desired) ||
                         (TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
-                         state.ObjectSettingsDiffer(existing))) return false;
+                         state.ObjectSettingsDiffer(existing)))
+                    {
+                        if (extra != 0 || !CanKeepNativeSiblingFlags(origin, message, state, existing)) return false;
+                        (keepFlags ??= new HashSet<string>(StringComparer.Ordinal)).Add(state.ObjectId);
+                    }
                     var expected = state.Clone();
                     expected.SiblingIndex = nativeIndex;
                     shifted.Add(state.ObjectId, expected);
@@ -669,6 +702,9 @@ namespace EunSung.TeamForge
             // omits the verified suffix: moving it to its interim server index
             // here would move the next unsent copy past it.
             if (projected) nativeChanges = changed.FindAll(row => row.ObjectId == origin.ObjectId);
+            // Unity already shifted these objects. Reapplying their unchanged
+            // signed flags would also erase local edits and their Undo records.
+            else if (keepFlags != null) nativeChanges = changed.FindAll(row => !keepFlags.Contains(row.ObjectId));
             var pose = TeamForgeTransformState.Capture(origin.Owner.transform);
             if (pose == null) return false;
             var keepPose = !pose.ApproximatelyEquals(origin.Before.Transform);
@@ -678,7 +714,7 @@ namespace EunSung.TeamForge
                 // Project only the native apply. Keep the signed create untouched;
                 // after adoption the normal scan submits the latest local edit.
                 var index = nativeChanges.FindIndex(row => row.ObjectId == origin.ObjectId);
-                if (!projected) nativeChanges = new List<TeamForgeHierarchyState>(changed);
+                if (nativeChanges == changed) nativeChanges = new List<TeamForgeHierarchyState>(changed);
                 nativeChanges[index] = nativeChanges[index].Clone();
                 nativeChanges[index].Name = origin.Owner.name;
                 if (NativeCheckboxChanged(origin))
@@ -755,7 +791,7 @@ namespace EunSung.TeamForge
                 row.sceneId == origin.SceneId && row.objectId == origin.ObjectId &&
                 adopted != null && adopted == origin.NativeCollider)
             {
-                if (origin.ProjectedPendingPose && !NativeOriginMatches(origin))
+                if (origin.ProjectedPendingPose && !NativeOriginMatches(origin, catalogApplied: true))
                     PauseHierarchyRecovery("The native pose changed context before Collider admission finished.");
                 _nativePrimitiveOrigin = null;
                 // The Hierarchy ACK and the topology frame can span Editor updates.

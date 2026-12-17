@@ -137,6 +137,7 @@ function mergeDocument(base, local, host) {
       local.text !== base.text && host.text !== base.text)
     return null;
   const merged = [base.lines[0]];
+  let rotationSource;
   for (const key of keys) {
     const [b,l,h] = maps.map(m => m.get(key));
     // A different component binding, hierarchy or schema is not a
@@ -146,6 +147,13 @@ function mergeDocument(base, local, host) {
       base.lines[0] === "Transform:" && ["m_LocalPosition", "m_LocalScale"].includes(key);
     const value = choose(b,l,h) ?? (independentAxes ? mergeFlow(key,b,l,h) : null);
     if (value === null) return null;
+    // Keep the stored quaternion and Inspector Euler hint together. A shared
+    // value is neutral; divergent fields must come from the same input.
+    if (l !== h && (key === "m_LocalRotation" || key === "m_LocalEulerAnglesHint") && isTransform(base)) {
+      const side = value === l ? local : host;
+      if (rotationSource && rotationSource !== side) return null;
+      rotationSource = side;
+    }
     merged.push(value);
   }
   return merged.join("\n");
@@ -573,7 +581,42 @@ export function indexPlainPrefabSource(bytes) {
   }]));
 }
 
-export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, prefabSources = new Map() } = {}) {
+// A recovered ordinary GameObject's edited Tag or Layer keeps its meaning
+// only when the candidate preserves the settings of a side supplying it.
+// A new object has no previous values to compare, but still has one donor.
+function hasUnmatchedTagLayer(docs, base, local, host, donors) {
+  if (donors.local && donors.host) return false;
+  const before = new Map(base.docs.map(doc=>[doc.id,doc]));
+  const left = new Map(local.docs.map(doc=>[doc.id,doc]));
+  const right = new Map(host.docs.map(doc=>[doc.id,doc]));
+  const keys = ["m_TagString","m_Layer"];
+  return docs.some(doc => {
+    const old = before.get(doc.id);
+    if (!isGameObject(doc) || doc.text===old?.text) return false;
+    if (!old) {
+      // mergeStructural copies new documents intact after any ID remap.
+      // Only the canonical defaults are independent of project settings.
+      if ((donors.local && left.has(doc.id)) || (donors.host && right.has(doc.id))) return false;
+      const added = fields(doc);
+      return !added || (added.has("m_TagString") && added.get("m_TagString") !== "  m_TagString: Untagged") ||
+        (added.has("m_Layer") && added.get("m_Layer") !== "  m_Layer: 0");
+    }
+    const prior = fields(old), next = fields({...doc,lines:doc.text.split("\n")});
+    if (!prior || !next) return true;
+    const lv = donors.local ? fields(left.get(doc.id) ?? {lines:[]}) : null;
+    const hv = donors.host ? fields(right.get(doc.id) ?? {lines:[]}) : null;
+    return keys.some(key => {
+      const value = next.get(key);
+      return value !== prior.get(key) &&
+        (!lv || value !== lv.get(key)) && (!hv || value !== hv.get(key));
+    });
+  });
+}
+
+export function mergeUnityText(baseBytes, localBytes, hostBytes, {
+  sceneGuid, prefabSources = new Map(), stableTagManager = false,
+  tagLayerDonors = { local:stableTagManager, host:stableTagManager },
+} = {}) {
   const parsed = [];
   for (const bytes of [baseBytes,localBytes,hostBytes]) {
     const value = parse(bytes);
@@ -684,7 +727,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
             ancestor=next;
           }
         }
-        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds);
+        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
       } else text=mergeDocument(b,l,h);
@@ -692,6 +735,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, { sceneGuid, pr
       docs.push({...host.docs[i], text});
     }
   }
+  if (hasUnmatchedTagLayer(docs,base,local,host,tagLayerDonors)) return {state:"property_conflict"};
   const output = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"];
   for (const doc of docs) output.push(doc.header, doc.text);
   const normalized = output.join("\n")+"\n";

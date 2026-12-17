@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://cubic.dev/schema/cubic-repository-config.schema.json
+version: 1
+reviews:
+  enabled: true
+  sensitivity: medium
+  incremental_commits: true
+  check_drafts: false
+  architecture_diagrams: false
+  resolve_threads_when_addressed: false
+  merge_confidence_summary: false
+  auto_approve_behavior: disabled
+  auto_approve: disabled
+  ultrareview: disabled
+  auto_ultrareview: disabled
+  ignore:
+    # Preserve explicit PR-comment reviews; suppress automatic reviews on all source branches.
+    head_branches:
+      - "**"
+    files:
+      - package-lock.json
+      - project-peer/package-lock.json
+      - server/package-lock.json
+    max_changed_lines: 2500
+  custom_instructions: |
+    Report concrete correctness or regression findings with an affected path and
+    a realistic trigger. Skip style-only changes and avoid duplicate findings.
+    For Unity collaboration, prioritize lost local edits, stale acknowledgements,
+    incorrect Undo, and recoverability after reconnect, reload, or scene changes.
+    For Project transfer and Launcher activation, check that a failed, cancelled,
+    or interrupted update leaves the previous verified Active project and local
+    edits intact and that existing trust and version checks remain effective.
+    For tests, flag skipped or unexecuted required checks that are reported as
+    successful. Do not equate a mock or CI result with two physical Editors.
+pr_descriptions:
+  generate: false
+issues:
+  fix_with_cubic_buttons: false
+  pr_comment_fixes: false
+  auto_fix: "off"

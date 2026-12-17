@@ -57,19 +57,28 @@ function readInstance(text, sources, localIds) {
   return {head:lines.slice(0,6).join("\n"),tail:tail.join("\n"),rows};
 }
 
-function group(row) {
+function overrideGroup(row, stableTagManager) {
   if (row.kind === "Transform" && row.reference === "{fileID: 0}" && number.test(row.value)) {
     if (/^m_Local(?:Position|Scale)\.[xyz]$/u.test(row.property)) return row.property;
     if (/^(?:m_LocalRotation\.[xyzw]|m_LocalEulerAnglesHint\.[xyz])$/u.test(row.property)) return "rotation";
   }
   if (row.kind === "GameObject" && row.reference === "{fileID: 0}") {
+    // A whole Inspector field is atomic, including the Static bitmask.
+    // Keep references, unknown Components and noncanonical encodings opaque.
+    if (row.property === "m_StaticEditorFlags" && /^(?:0|[1-9][0-9]{0,9})$/u.test(row.value) &&
+        Number(row.value) <= 0x7fffffff) return row.property;
+    if (stableTagManager && row.property === "m_Layer" && /^(?:[0-9]|[12][0-9]|3[01])$/u.test(row.value))
+      return row.property;
+    if (stableTagManager && row.property === "m_TagString" && row.value.length <= 128 &&
+        /^[\p{L}_][\p{L}\p{N}_ -]*$/u.test(row.value) && !row.value.endsWith(" ")) return row.property;
     if (row.property === "m_Name" || (row.property === "m_IsActive" && /^[01]$/u.test(row.value)))
       return row.property;
   }
   return null;
 }
 
-export function mergePrefabOverrides(base,local,host,sources,localIds) {
+export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagManager = false) {
+  const group = row => overrideGroup(row, stableTagManager);
   const parsed = [base,local,host].map(text=>readInstance(text,sources,localIds));
   if (parsed.some(row=>!row)) return null;
   const [b,l,h] = parsed;

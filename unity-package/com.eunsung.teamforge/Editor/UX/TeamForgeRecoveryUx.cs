@@ -148,6 +148,13 @@ namespace EunSung.TeamForge
                         "The recorded runtime did not present the exact identity captured before the reload, so it was not " +
                         "adopted as this Project's owned Host. Verify the Host ports before starting collaboration again.",
                         "Copy Diagnostics");
+                case "baseline_unavailable":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Previous shared version could not be verified",
+                        "Keep your current Project and Session files. Check Technical Details, then make a verified copy " +
+                        "of the previously approved version available before retrying.",
+                        "Copy Diagnostics");
                 case "required_revision_download_failed":
                 case "direct_transfer_unavailable":
                     return new TeamForgeRecoveryPresentation(

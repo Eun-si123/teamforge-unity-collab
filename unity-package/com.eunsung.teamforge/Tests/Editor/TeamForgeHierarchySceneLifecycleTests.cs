@@ -1719,6 +1719,216 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(true, null)]
+        [TestCase(false, null)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void OwnNativeInsertKeepsShiftedChildInspectorEditForSeparateSend(bool checkbox, bool? fittedCylinder)
+        {
+            using var scenario = new SceneLifecycleScenario(activeSceneOnly: true);
+            using var project = new InspectorRenameReviewScope(false);
+            var service = typeof(TeamForgeHierarchySyncService);
+            var scene = scenario.FirstRoot.scene;
+            var sceneId = scenario.FirstSceneId;
+            var child = scenario.FirstRoot.transform.GetChild(0).gameObject;
+            Assert.That(scenario.Registry.TryGet(sceneId, scenario.FirstChildId, out var prior), Is.True);
+            prior.ActiveState = TeamForgeHierarchyState.ActiveStateOf(child);
+            prior.CaptureObjectSettings(child);
+            scenario.Registry.Upsert(prior);
+            project.PrepareNativeInsert(scene, sceneId, fittedCylinder.HasValue);
+            var shape = fittedCylinder.HasValue ? PrimitiveType.Cylinder : PrimitiveType.Cube;
+            var primitive = GameObject.CreatePrimitive(shape);
+            var collider = primitive.GetComponent<Collider>();
+            var cylinder = collider as CapsuleCollider;
+            var factoryCenter = new Vector3(5.9604645e-8f, 0f, -8.940697e-8f);
+            const float tiny = 0.000004f;
+            void SetGeometry(bool changed)
+            {
+                if (cylinder == null)
+                    ((BoxCollider)collider).center = new Vector3(0f, changed ? tiny : 0f, 0f);
+                else
+                {
+                    var fitted = changed != fittedCylinder.Value;
+                    cylinder.center = fitted ? factoryCenter : Vector3.zero;
+                    cylinder.radius = fitted ? 0.5000001f : 0.5f;
+                }
+            }
+            void AssertEditRemains()
+            {
+                if (cylinder == null) Assert.That(((BoxCollider)collider).center.y, Is.EqualTo(tiny));
+                else
+                {
+                    Assert.That(cylinder.center.Equals(fittedCylinder.Value ? Vector3.zero : factoryCenter), Is.True);
+                    Assert.That(cylinder.radius, Is.EqualTo(fittedCylinder.Value ? 0.5f : 0.5000001f));
+                }
+            }
+            SetGeometry(false);
+            primitive.transform.SetParent(scenario.FirstRoot.transform, false);
+            primitive.transform.SetSiblingIndex(0);
+            var undo = -1;
+            var id = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(primitive);
+            var locks = TeamForgeTransformSyncService.Locks;
+            try
+            {
+                Invoke(service, "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+                var sent = scenario.SentOperations[0];
+                Assert.That(sent.kind, Is.EqualTo("create_object"));
+                Assert.That(sent.objectId, Is.EqualTo(id));
+                Assert.That(sent.parentObjectId, Is.EqualTo(scenario.FirstRootId));
+                Assert.That(sent.primitiveTemplate, Is.EqualTo(fittedCylinder.HasValue
+                    ? TeamForgePrimitiveTemplateRuntime.Cylinder : TeamForgePrimitiveTemplateRuntime.Cube));
+                var created = new TeamForgeHierarchyState
+                {
+                    SceneId = sceneId, ObjectId = id, PrimitiveTemplate = sent.primitiveTemplate,
+                    ParentObjectId = sent.parentObjectId, Name = sent.name, SiblingIndex = sent.siblingIndex,
+                    ActiveState = sent.activeState, Tag = sent.tag, Layer = sent.layer, StaticFlags = sent.staticFlags,
+                    Transform = TeamForgeTransformState.Capture(primitive.transform),
+                    CreatedRevision = sent.baseRevision + 1, HierarchyRevision = sent.baseRevision + 1,
+                };
+                var shifted = prior.Clone();
+                shifted.SiblingIndex++;
+                shifted.HierarchyRevision = created.HierarchyRevision;
+                var ack = new HierarchyAppliedMessage
+                {
+                    type = "hierarchy_applied", requestId = sent.requestId, userId = sent.userId.Trim(),
+                    operationId = sent.operationId, kind = sent.kind, sceneId = sceneId, objectId = id,
+                    componentTopologyChanged = true, baseRevision = sent.baseRevision, serverRevision = created.HierarchyRevision,
+                    changedObjects = new[] { created.ToRecord(), shifted.ToRecord() }, deletedObjectIds = Array.Empty<string>(),
+                };
+                Undo.IncrementCurrentGroup();
+                undo = Undo.GetCurrentGroup();
+                Undo.RegisterCompleteObjectUndo(child, "Edit shifted sibling");
+                if (checkbox) child.SetActive(false);
+                else
+                {
+                    child.tag = "Player";
+                    child.layer = 2;
+                    GameObjectUtility.SetStaticEditorFlags(child, StaticEditorFlags.BatchingStatic);
+                }
+                Undo.FlushUndoRecordObjects();
+
+                // An Editor tick before the create reply must not send another operation.
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var check = service.GetMethod("ValidateNativeCreationSiblingReceipt", BindingFlags.Static | BindingFlags.NonPublic);
+                bool Accept() => (bool)check.Invoke(null, new object[]
+                    { ack, new List<TeamForgeHierarchyState> { created, shifted }, null, null });
+                ack.replayed = true;
+                Assert.That(Accept(), Is.False);
+                ack.replayed = false;
+                shifted.Layer = 4;
+                Assert.That(Accept(), Is.False, "A correction is not an index-only shift.");
+                shifted.Layer = prior.Layer;
+                Assert.That(locks.Upsert(new TeamForgeLockRecord
+                {
+                    sceneId = sceneId, objectId = prior.ObjectId, ownerUserId = "peer", ownerConnectionId = "other",
+                    ownerDisplayName = "Peer", ownerColor = "#3366FF",
+                    expiresAtUnixMs = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+                }, out var error), Is.True, error);
+                Assert.That(Accept(), Is.False);
+                Assert.That(locks.Remove(sceneId, prior.ObjectId), Is.True);
+
+                // A tiny Cube edit or a swap to the other valid Cylinder fit vetoes
+                // the pending receipt despite the independent sibling change.
+                Assert.That(Accept(), Is.True);
+                SetGeometry(true);
+                Assert.That(Accept(), Is.False);
+                AssertEditRemains();
+                SetGeometry(false);
+
+                var receive = service.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
+                receive.Invoke(null, new object[] { ack });
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.Registry.TryGet(sceneId, prior.ObjectId, out var after), Is.True);
+                Assert.That(after.SiblingIndex, Is.EqualTo(1));
+                Assert.That(after.ActiveState, Is.EqualTo(prior.ActiveState));
+                Assert.That(after.Tag, Is.EqualTo(prior.Tag));
+                Assert.That(after.Layer, Is.EqualTo(prior.Layer));
+                Assert.That(after.StaticFlags, Is.EqualTo(prior.StaticFlags));
+
+                // The sibling may take its own send slot between the Hierarchy and
+                // topology frames, or on the next ordinary tick after adoption.
+                if (checkbox)
+                {
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
+                }
+                var row = new TeamForgeColliderComponentCatalogRow
+                {
+                    sceneId = sceneId, objectId = id,
+                    typeName = TeamForgePrimitiveTemplateRuntime.ColliderTypeName(sent.primitiveTemplate),
+                    componentId = "tf:c:" + Guid.NewGuid().ToString("N"), serverRevision = ack.serverRevision,
+                };
+                // The Collider can also change between the create reply and the first catalog.
+                SetGeometry(true);
+                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, primitive, out var refused), Is.False);
+                Assert.That(refused, Is.Null);
+                AssertEditRemains();
+                SetGeometry(false);
+                Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, primitive, out var adopted), Is.True);
+                Assert.That(adopted, Is.SameAs(collider));
+                TeamForgeHierarchySyncService.CompleteNativePrimitiveOrigin(row, adopted);
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                var next = scenario.SentOperations[1];
+                Assert.That(next.kind, Is.EqualTo(checkbox ? "set_active_state" : "set_object_settings"));
+                Assert.That(next.objectId, Is.EqualTo(prior.ObjectId));
+                Assert.That(next.baseRevision, Is.EqualTo(ack.serverRevision));
+                Assert.That(child.transform.GetSiblingIndex(), Is.EqualTo(1));
+                if (checkbox)
+                {
+                    Assert.That(child.activeSelf, Is.False);
+                    Assert.That(next.activeState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
+                }
+                else
+                {
+                    Assert.That(next.tag, Is.EqualTo("Player"));
+                    Assert.That(next.layer, Is.EqualTo(2));
+                    Assert.That(next.staticFlags, Is.EqualTo((int)StaticEditorFlags.BatchingStatic));
+                }
+                var confirmed = shifted.Clone();
+                if (checkbox) confirmed.ActiveState = next.activeState;
+                else
+                {
+                    confirmed.Tag = next.tag;
+                    confirmed.Layer = next.layer;
+                    confirmed.StaticFlags = next.staticFlags;
+                }
+                confirmed.HierarchyRevision = next.baseRevision + 1;
+                receive.Invoke(null, new object[] { new HierarchyAppliedMessage
+                {
+                    type = "hierarchy_applied", requestId = next.requestId, userId = next.userId,
+                    operationId = next.operationId, kind = next.kind, sceneId = sceneId, objectId = next.objectId,
+                    baseRevision = next.baseRevision, serverRevision = confirmed.HierarchyRevision,
+                    changedObjects = new[] { confirmed.ToRecord() }, deletedObjectIds = Array.Empty<string>(),
+                } });
+                scenario.Update();
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), "No duplicate Inspector submit.");
+                Assert.That(scenario.Registry.TryGet(sceneId, prior.ObjectId, out var committed), Is.True);
+                Assert.That(committed.HierarchyRevision, Is.EqualTo(confirmed.HierarchyRevision));
+                Assert.That(committed.ActiveState, Is.EqualTo(TeamForgeHierarchyState.ActiveStateOf(child)));
+                Assert.That(committed.ObjectSettingsDiffer(child), Is.False);
+                using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(undo);
+                undo = -1;
+                Assert.That(child.activeSelf, Is.True);
+                Assert.That(child.tag, Is.EqualTo(prior.Tag));
+                Assert.That(child.layer, Is.EqualTo(prior.Layer));
+                Assert.That(TeamForgeHierarchyState.StaticFlagsOf(child), Is.EqualTo(prior.StaticFlags));
+                Assert.That(primitive.transform.GetSiblingIndex(), Is.Zero);
+            }
+            finally
+            {
+                locks.Remove(sceneId, prior.ObjectId);
+                if (undo >= 0)
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.RevertAllDownToGroup(undo);
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(id);
+            }
+        }
+
         [Test]
         public void NativeCreationReceiptCannotOverwriteShiftedSiblingObjectFlags()
         {
@@ -2006,10 +2216,18 @@ namespace EunSung.TeamForge.Tests
             string peer, bool durable, bool named, string pendingKind, bool additive)
             => CheckUnsentNameAndInspectorEdits(peer, durable, false, true, pendingKind, additive, named);
 
+        [TestCase("layer", false, false)]
+        [TestCase("active", false, false)]
+        [TestCase("tag", false, false)]
+        [TestCase("layer", true, false)]
+        [TestCase("layer", true, true)]
+        public void SavedUiInspectorEditsSurviveAnUnsentNameAndLayout(string peer, bool durable, bool unavailableArchive)
+            => CheckUnsentNameAndInspectorEdits(peer, durable, unavailableArchive, true, ui: true);
+
         private static void CheckUnsentNameAndInspectorEdits(string peer, bool durable, bool unavailableArchive, bool moved,
-            string pendingKind = null, bool additive = false, bool named = true)
+            string pendingKind = null, bool additive = false, bool named = true, bool ui = false)
         {
-            using var scenario = new SceneLifecycleScenario();
+            using var scenario = new SceneLifecycleScenario(ui);
             var connection = typeof(TeamForgeConnectionService);
             var hierarchy = typeof(TeamForgeHierarchySyncService);
             var fields = new[]
@@ -2019,6 +2237,8 @@ namespace EunSung.TeamForge.Tests
                 Field(connection, "<HierarchyRenameRecoveryAvailable>k__BackingField"),
                 Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
                 Field(hierarchy, "_appliedHierarchyRevision"),
+                Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                Field(connection, "<TransformSyncAvailable>k__BackingField"),
             };
             var saved = Array.ConvertAll(fields, field => field.GetValue(null));
             try
@@ -2029,7 +2249,12 @@ namespace EunSung.TeamForge.Tests
                 fields[3].SetValue(null, false);
                 fields[4].SetValue(null, 0L);
                 using var recovery = durable ? new InspectorRenameReviewScope(unavailableArchive) : null;
-                var child = moved && peer == "active";
+                if (ui)
+                {
+                    fields[5].SetValue(null, true);
+                    fields[6].SetValue(null, true);
+                }
+                var child = ui || (moved && peer == "active");
                 var target = child ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
                 var id = child ? scenario.FirstChildId : scenario.FirstRootId;
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var row), Is.True);
@@ -2062,7 +2287,13 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scenario.SentOperations[0].kind, Is.EqualTo(pendingKind));
                 }
 
-                if (moved)
+                if (ui)
+                {
+                    var rect = (RectTransform)target.transform;
+                    rect.anchoredPosition += new Vector2(17.5f, -2.25f);
+                    rect.sizeDelta = new Vector2(8f + 0.00007f, 119.625f);
+                }
+                else if (moved)
                 {
                     target.transform.localPosition += new Vector3(17, 2, 3);
                     target.transform.localRotation = Quaternion.Euler(0, 90, 0);
@@ -2169,6 +2400,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(count), "No echo after the last ACK.");
                 Assert.That(scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var confirmed), Is.True);
                 Assert.That(personalPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                if (ui) Assert.That(personalPose.SameAuthoredLayout(TeamForgeTransformState.Capture(target.transform)), Is.True);
                 Assert.That(confirmed.Transform.ApproximatelyEquals(before.Transform), Is.True);
                 Assert.That(confirmed.Name, Is.EqualTo(durable || !named ? before.Name : "새 이름"));
                 Assert.That(confirmed.ActiveState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
@@ -2276,6 +2508,49 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            // Scope the same live project pin and negotiated Editor state to this test only.
+            internal void PrepareNativeInsert(Scene scene, string sceneId, bool extendedCollider)
+            {
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(scene), "Native sharing requires the active saved Scene.");
+                Assert.That(scene.isDirty, Is.False, "The fixture Scene was saved before joining Collider sync.");
+                var settings = TeamForgeConnectionService.Settings;
+                var priorUser = settings.UserId;
+                _restore.Push(() => settings.UserId = priorUser);
+                settings.UserId = "scene-native-owner";
+                var connection = typeof(TeamForgeConnectionService);
+                foreach (var flag in new[] { "PrimitiveTemplateSyncAvailable", "HierarchyActiveStateAvailable",
+                    "HierarchyObjectSettingsAvailable", "ComponentStructureSyncAvailable", "ComponentPropertySyncAvailable" })
+                    Change(connection, "<" + flag + ">k__BackingField", true);
+                Change(connection, "<ExtendedColliderAvailable>k__BackingField", extendedCollider);
+                Change(connection, "<RequiredComponentSceneId>k__BackingField", sceneId);
+                Change(connection, "<RequiredComponentStructureSceneId>k__BackingField", sceneId);
+                Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
+                var collider = typeof(TeamForgeColliderSyncService);
+                Change(collider, "_pin", pin);
+                Change(collider, "_scenePath", scene.path);
+                Change(collider, "_sceneId", sceneId);
+                Change(collider, "_stateProjectId", pin.ProjectId);
+                Change(collider, "_stateSessionId", pin.SessionId);
+                Change(collider, "_joinedConnection", pin.ConnectionId);
+                Change(collider, "_structureVersion", 1);
+                var epoch = Guid.NewGuid().ToString("D");
+                Change(collider, "_epoch", epoch);
+                Change(collider, "_pending", null);
+                Change(collider, "_structurePending", null);
+                Change(collider, "_ready", true);
+                Assert.That(TeamForgeColliderSyncService.CurrentStructureEpoch, Is.EqualTo(epoch),
+                    "This connection must have Collider structure admission for the active saved Scene.");
+                var hierarchy = typeof(TeamForgeHierarchySyncService);
+                Change(hierarchy, "_nativePrimitiveOrigin", null);
+                Change(hierarchy, "_primitiveOperationJson", null);
+                Change(hierarchy, "_primitiveSentAt", 0d);
+                Change(hierarchy, "_primitiveSendAttempts", 0);
+                Change(hierarchy, "_appliedPrimitiveScene", null);
+                Change(hierarchy, "_appliedPrimitiveRevision", 0L);
+                Change(hierarchy, "_appliedPrimitiveReplay", false);
+                Change(hierarchy, "_appliedHierarchyRevision", 0L);
+            }
+
             private void Change(Type type, string name, object value, object target = null)
             {
                 var field = Field(type, name);
@@ -2329,9 +2604,22 @@ namespace EunSung.TeamForge.Tests
             CheckLiveSettings(local, peer, locked, submit, pose);
         }
 
+        [TestCase("ui-viewport", "tag", "layer", false, true)]
+        [TestCase("ui-drag", "layer", "tag", false, true)]
+        [TestCase("ui-drag", "static", "layer", false, true)]
+        [TestCase("ui-viewport", "tag+layer", "layer", false, false)]
+        [TestCase("ui-drag", "tag", "layer", true, false)]
+        [TestCase("ui-legacy", "tag", "layer", false, false)]
+        public void SavedUiInspectorSettingsRemainIndependentAcrossLayoutChanges(
+            string pose, string local, string peer, bool locked, bool submit)
+        {
+            CheckLiveSettings(local, peer, locked, submit, pose);
+        }
+
         private static void CheckLiveSettings(string local, string peer, bool locked, bool submit, string pose = null)
         {
-            using (var scenario = new SceneLifecycleScenario())
+            var ui = pose?.StartsWith("ui-", StringComparison.Ordinal) == true;
+            using (var scenario = new SceneLifecycleScenario(ui))
             {
                 var connection = typeof(TeamForgeConnectionService);
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
@@ -2341,6 +2629,8 @@ namespace EunSung.TeamForge.Tests
                     Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
                     Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
                     Field(hierarchy, "_appliedHierarchyRevision"),
+                    Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                    Field(connection, "<TransformSyncAvailable>k__BackingField"),
                 };
                 var saved = Array.ConvertAll(fields, field => field.GetValue(null));
                 try
@@ -2349,8 +2639,14 @@ namespace EunSung.TeamForge.Tests
                     fields[1].SetValue(null, true);
                     fields[2].SetValue(null, false);
                     fields[3].SetValue(null, 0L);
-                    var target = scenario.FirstRoot;
-                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                    if (ui)
+                    {
+                        fields[4].SetValue(null, pose != "ui-legacy");
+                        fields[5].SetValue(null, true);
+                    }
+                    var target = ui ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
+                    var id = ui ? scenario.FirstChildId : scenario.FirstRootId;
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var row), Is.True);
                     row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
                     row.CaptureObjectSettings(target);
                     scenario.Registry.Upsert(row);
@@ -2365,11 +2661,36 @@ namespace EunSung.TeamForge.Tests
                         }, out var error), Is.True, error);
 
                     var sharedPose = row.Transform.Clone();
+                    if (ui)
+                    {
+                        var rect = (RectTransform)target.transform;
+                        if (pose == "ui-viewport")
+                        {
+                            var viewport = (RectTransform)scenario.FirstRoot.transform;
+                            viewport.sizeDelta = new Vector2(1000, 600);
+                            viewport.ForceUpdateRectTransforms();
+                            rect.ForceUpdateRectTransforms();
+                        }
+                        else
+                        {
+                            rect.anchoredPosition += new Vector2(17.5f, -2.25f);
+                            // Distinct in Unity but below ordinary position coalescing.
+                            const float width = 8f + 0.00007f;
+                            rect.sizeDelta = new Vector2(width, 119.625f);
+                            Assert.That(sharedPose.SizeDelta.x.Equals(8f), Is.True);
+                            Assert.That(rect.sizeDelta.x.Equals(width), Is.True);
+                        }
+                    }
                     if (pose == "position") target.transform.localPosition = new Vector3(17, 2, 3);
                     if (pose == "rotation") target.transform.localRotation = Quaternion.Euler(0, 90, 0);
                     if (pose == "scale") target.transform.localScale = new Vector3(2, 3, 4);
                     var localPose = TeamForgeTransformState.Capture(target.transform);
-                    if (pose != null) Assert.That(localPose.ApproximatelyEquals(sharedPose), Is.False);
+                    if (ui)
+                    {
+                        Assert.That(localPose.LocalPosition.Equals(sharedPose.LocalPosition), Is.False);
+                        Assert.That(localPose.SameAuthoredLayout(sharedPose), Is.EqualTo(pose == "ui-viewport"));
+                    }
+                    else if (pose != null) Assert.That(localPose.ApproximatelyEquals(sharedPose), Is.False);
 
                     if (local.Contains("tag")) target.tag = "EditorOnly";
                     if (local.Contains("layer")) target.layer = 2;
@@ -2390,6 +2711,7 @@ namespace EunSung.TeamForge.Tests
                     scenario.Update();
                     Assert.That(shared.Transform.ApproximatelyEquals(sharedPose), Is.True);
                     Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                    if (ui) Assert.That(localPose.SameAuthoredLayout(TeamForgeTransformState.Capture(target.transform)), Is.True);
                     if (!submit)
                     {
                         Assert.That(shared.ObjectSettingsDiffer(target), Is.False, "No independent edit should remain.");
@@ -2435,6 +2757,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(confirmed.ObjectSettingsDiffer(target), Is.False);
                     Assert.That(confirmed.Transform.ApproximatelyEquals(sharedPose), Is.True);
                     Assert.That(localPose.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)), Is.True);
+                    if (ui) Assert.That(localPose.SameAuthoredLayout(TeamForgeTransformState.Capture(target.transform)), Is.True);
                 }
                 finally
                 {
@@ -3716,10 +4039,16 @@ namespace EunSung.TeamForge.Tests
             string pendingKind, bool child, bool correction)
             => CheckPersonalMoveUndo("rename_object", true, child, correction, pendingKind);
 
+        [TestCase(false, null)]
+        [TestCase(false, "set_object_settings")]
+        [TestCase(true, null)]
+        public void PeerRenameKeepsOnlyIndependentSavedUiLayoutUndo(bool correction, string pendingKind)
+            => CheckPersonalMoveUndo("rename_object", true, true, correction, pendingKind, ui: true);
+
         private static void CheckPersonalMoveUndo(string kind, bool unconfirmed, bool child, bool correction = false,
-            string pendingKind = null)
+            string pendingKind = null, bool ui = false)
         {
-            using (var scenario = new SceneLifecycleScenario())
+            using (var scenario = new SceneLifecycleScenario(ui))
             {
                 var active = kind == "set_active_state";
                 var rename = kind == "rename_object";
@@ -3735,6 +4064,8 @@ namespace EunSung.TeamForge.Tests
                     Field(connection, "<HierarchyActiveStateAvailable>k__BackingField"),
                     Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField"),
                     Field(connection, "<ComponentPropertySyncAvailable>k__BackingField"),
+                    Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                    Field(connection, "<TransformSyncAvailable>k__BackingField"),
                 };
                 var saved = Array.ConvertAll(capabilities, capability => capability.GetValue(null));
                 Undo.IncrementCurrentGroup();
@@ -3742,6 +4073,11 @@ namespace EunSung.TeamForge.Tests
                 try
                 {
                     field.SetValue(null, !rename); // Ordinary live rename, without the durable recovery path.
+                    if (ui)
+                    {
+                        capabilities[3].SetValue(null, true);
+                        capabilities[4].SetValue(null, true);
+                    }
                     var target = child ? scenario.FirstRoot.transform.GetChild(0).gameObject : scenario.FirstRoot;
                     var id = child ? scenario.FirstChildId : scenario.FirstRootId;
                     Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out var state), Is.True);
@@ -3786,6 +4122,7 @@ namespace EunSung.TeamForge.Tests
                     if (!correction) Undo.IncrementCurrentGroup();
                     Undo.RecordObject(target.transform, "My move");
                     target.transform.localPosition = moved;
+                    if (ui) ((RectTransform)target.transform).sizeDelta = new Vector2(86, 119.625f);
                     Undo.FlushUndoRecordObjects();
 
                     if (!unconfirmed) state.Transform = TeamForgeTransformState.Capture(target.transform);
@@ -3814,6 +4151,8 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(target.layer, Is.EqualTo(active || rename ? 0 : 2));
                         Assert.That(target.name, Is.EqualTo(state.Name));
                         Assert.That(target.transform.localPosition, Is.EqualTo(expected));
+                        if (ui) Assert.That(((RectTransform)target.transform).sizeDelta,
+                            Is.EqualTo(expected == before ? new Vector2(8, 120) : new Vector2(86, 119.625f)));
                         Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.right));
                     }
                     Check(moved);
@@ -3821,6 +4160,7 @@ namespace EunSung.TeamForge.Tests
                     if (correction)
                     {
                         Assert.That(target.transform.localPosition, Is.EqualTo(moved));
+                        if (ui) Assert.That(((RectTransform)target.transform).sizeDelta, Is.EqualTo(new Vector2(86, 119.625f)));
                         Assert.That(scenario.SecondRoot.transform.localPosition, Is.EqualTo(Vector3.zero));
                         Assert.That(target.name, Is.EqualTo(state.Name));
                         Undo.PerformRedo();
@@ -3892,7 +4232,7 @@ namespace EunSung.TeamForge.Tests
             private Scene _firstScene;
             private bool _disposed;
 
-            internal SceneLifecycleScenario()
+            internal SceneLifecycleScenario(bool ui = false, bool activeSceneOnly = false)
             {
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
                 _oldStatus = Field(hierarchy, "_status").GetValue(null);
@@ -3919,20 +4259,32 @@ namespace EunSung.TeamForge.Tests
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");
                     _firstScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                    FirstRoot = new GameObject("First Scene Root");
-                    var child = new GameObject("First Scene Child");
+                    FirstRoot = ui ? new GameObject("Viewport", typeof(RectTransform)) : new GameObject("First Scene Root");
+                    var child = ui ? new GameObject("Button", typeof(RectTransform)) : new GameObject("First Scene Child");
                     child.transform.SetParent(FirstRoot.transform, false);
+                    if (ui)
+                    {
+                        ((RectTransform)FirstRoot.transform).sizeDelta = new Vector2(800, 600);
+                        var rect = (RectTransform)child.transform;
+                        rect.anchorMin = rect.anchorMax = Vector2.one;
+                        rect.sizeDelta = new Vector2(8, 120);
+                        rect.anchoredPosition = new Vector2(-100, -100);
+                    }
                     Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
                     FirstSceneId = AssetDatabase.AssetPathToGUID(_firstPath);
 
-                    var secondScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                    SecondRoot = new GameObject("Second Scene Root");
-                    SceneManager.MoveGameObjectToScene(SecondRoot, secondScene);
-                    Assert.That(EditorSceneManager.SaveScene(secondScene, _secondPath), Is.True);
-                    SecondSceneId = AssetDatabase.AssetPathToGUID(_secondPath);
+                    if (!activeSceneOnly)
+                    {
+                        var secondScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                        SecondRoot = new GameObject("Second Scene Root");
+                        SceneManager.MoveGameObjectToScene(SecondRoot, secondScene);
+                        Assert.That(EditorSceneManager.SaveScene(secondScene, _secondPath), Is.True);
+                        SecondSceneId = AssetDatabase.AssetPathToGUID(_secondPath);
+                    }
                     FirstRootId = Register(FirstRoot, FirstSceneId, string.Empty);
                     FirstChildId = Register(child, FirstSceneId, FirstRootId);
-                    SecondRootId = Register(SecondRoot, SecondSceneId, string.Empty);
+                    if (!activeSceneOnly)
+                        SecondRootId = Register(SecondRoot, SecondSceneId, string.Empty);
 
                     var connection = typeof(TeamForgeConnectionService);
                     Field(connection, "_transport").SetValue(null, _transport);

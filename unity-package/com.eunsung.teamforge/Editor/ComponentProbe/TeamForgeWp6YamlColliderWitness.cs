@@ -175,13 +175,12 @@ namespace EunSung.TeamForge
             {
                 if (!doc.Fields.ContainsKey("serializedVersion") || !doc.ComponentList || doc.ComponentRefs.Count == 0 ||
                     !doc.Fields.TryGetValue("m_IsActive", out var active) || (active != "0" && active != "1") ||
-                    !doc.Fields.TryGetValue("m_TagString", out var tag) || !PlainTag.IsMatch(tag) ||
+                    !InspectorText(doc, "m_TagString", PlainTag, out var tag) ||
                     !CanonicalNumber(doc, "m_Layer", out var layer) || layer > 31 ||
                     !CanonicalNumber(doc, "m_StaticEditorFlags", out var flags)) return false;
                 result.Add(doc.FileId, (active == "1", tag, layer, flags));
-                // Evidence for names is optional. Never infer a value from
-                // a quoted/escaped scalar or change existing flag admission.
-                if (doc.Fields.TryGetValue("m_Name", out var name) && PlainName.IsMatch(name))
+                // A name without exact evidence cannot authorize rename replay.
+                if (InspectorText(doc, "m_Name", PlainName, out var name))
                     plainNames.Add(doc.FileId, name);
             }
             rows = result;
@@ -192,7 +191,22 @@ namespace EunSung.TeamForge
         // Only the canonical, ordinary Unity class-1 form. Quoted keys, YAML
         // aliases and unknown indentation cannot be treated as absent fields.
         private static readonly Regex PlainName = new Regex(@"^[\p{L}\p{N}_][\p{L}\p{N}_ ().-]{0,127}(?<! )\z", RegexOptions.CultureInvariant);
-        private static readonly Regex PlainTag = new Regex(@"^[A-Za-z_][A-Za-z0-9_-]{0,127}$", RegexOptions.CultureInvariant);
+        private static readonly Regex PlainTag = new Regex(@"^[\p{L}_][\p{L}\p{N}_ -]{0,127}(?<! )\z", RegexOptions.CultureInvariant);
+        private static readonly Regex UnicodeEscape = new Regex(@"\\u([0-9A-Fa-f]{4})", RegexOptions.CultureInvariant);
+
+        // A localized Unity scalar may use double quotes with four-hex Unicode
+        // escapes. Decode once, bounded by the same 128-character contract.
+        // Neither grammar accepts quotes, backslashes, controls or surrogates,
+        // so any unsupported escape or extra YAML syntax is still rejected.
+        private static bool InspectorText(Document doc, string key, Regex grammar, out string value)
+        {
+            if (!doc.Fields.TryGetValue(key, out value)) return false;
+            if (value.Length >= 8 && value.Length <= 2 + 6 * 128 && value[0] == '"' &&
+                value[value.Length - 1] == '"' && UnicodeEscape.IsMatch(value))
+                value = UnicodeEscape.Replace(value.Substring(1, value.Length - 2), match =>
+                    ((char)int.Parse(match.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
+            return grammar.IsMatch(value);
+        }
 
         private static bool PlainOwnerField(Document doc, string line)
         {
