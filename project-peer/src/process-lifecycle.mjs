@@ -440,11 +440,40 @@ export class TeamForgeProcessLifecycleManager {
     authToken = "",
     timeoutMilliseconds = DEFAULT_TIMEOUT_MILLISECONDS,
     environment = {},
+    requireOwnedStore = false,
+    ownedProjectId = "",
+    ownedLegacyStore = false,
+    resumeOwnedStore = false,
+    generationDescriptorHash = "",
   } = {}) {
     if (typeof host !== "string" || !host.trim() || !validPort(port, true)) {
       fail("invalid_lifecycle_config", "Coordinator host/port are invalid.");
     }
     const selectedHost = host.trim();
+    const ownedStore = requireOwnedStore ? environment.TEAMFORGE_DURABLE_SESSION_DB : null;
+    if (requireOwnedStore && (typeof ownedStore !== "string" || !path.isAbsolute(ownedStore))) {
+      fail("invalid_lifecycle_config", "An owned Coordinator requires an absolute Session generation path.");
+    }
+    if (typeof ownedProjectId !== "string" || ownedProjectId.length > 128 ||
+        (ownedProjectId && (!requireOwnedStore || !ownedProjectId.trim()))) {
+      fail("invalid_lifecycle_config", "A scoped Coordinator requires a valid owned Host project.");
+    }
+    if (typeof ownedLegacyStore !== "boolean" ||
+        (ownedLegacyStore && (!requireOwnedStore || ownedProjectId))) {
+      fail("invalid_lifecycle_config", "Legacy Session recovery must use an owned store.");
+    }
+    const selectedProjectId = ownedProjectId.trim();
+    if (typeof generationDescriptorHash !== "string" ||
+        (selectedProjectId ? !/^[a-f0-9]{64}$/u.test(generationDescriptorHash) : generationDescriptorHash !== "")) {
+      fail("invalid_lifecycle_config", "A scoped Coordinator requires the exact approved Session descriptor hash.");
+    }
+    if (typeof resumeOwnedStore !== "boolean" || (resumeOwnedStore && !selectedProjectId)) {
+      fail("invalid_lifecycle_config", "Existing-only Session startup requires a scoped Host project.");
+    }
+    const ownedStoreFingerprint = ownedStore
+      ? createHash("sha256").update(JSON.stringify([ownedStore, selectedProjectId, ownedLegacyStore, generationDescriptorHash])).digest("hex") : null;
+    const refuseForeignStore = () => fail("lifecycle_identity_mismatch",
+      "The Coordinator endpoint does not own this Session generation. The previous Session was not archived. Stop the other Host or select a different endpoint.");
     const selectedHealthPath = normalizePath(healthPath, "/health");
     const selectedWsPath = normalizePath(wsPath, "/ws");
     if (selectedHealthPath === selectedWsPath) {
@@ -478,6 +507,7 @@ export class TeamForgeProcessLifecycleManager {
           fetchImplementation: this.fetchImplementation,
         });
         if (health.compatible && health.identity.lifecycleInstanceId === existing.instanceId) {
+          if (existing.ownedStoreFingerprint !== ownedStoreFingerprint) refuseForeignStore();
           return publicHandle(this.managerId, existing, true);
         }
       }
@@ -509,6 +539,7 @@ export class TeamForgeProcessLifecycleManager {
         if (!health.compatible) {
           fail("port_conflict", "Port accepts connections but verified compatible TeamForge health identity is absent.");
         }
+        if (requireOwnedStore) refuseForeignStore();
         return externalHandle(this.managerId, "coordinator", Object.freeze({
           host: selectedHost,
           port,
@@ -535,6 +566,10 @@ export class TeamForgeProcessLifecycleManager {
       TEAMFORGE_AUTH_TOKEN: String(authToken),
       TEAMFORGE_LIFECYCLE_INSTANCE_ID: instanceId,
       TEAMFORGE_LIFECYCLE_TOKEN: token,
+      TEAMFORGE_LIFECYCLE_OWNED_PROJECT_ID: selectedProjectId,
+      TEAMFORGE_LIFECYCLE_GENERATION_DESCRIPTOR_HASH: generationDescriptorHash,
+      TEAMFORGE_LIFECYCLE_RESUME_OWNED_STORE: resumeOwnedStore ? "1" : "0",
+      TEAMFORGE_LIFECYCLE_OWNED_LEGACY: ownedLegacyStore ? "1" : "0",
     };
     const child = this.#spawn(childPath, [], env, runtime.runtimeStrategy.nodeExecutable);
     const record = {
@@ -543,6 +578,7 @@ export class TeamForgeProcessLifecycleManager {
       instanceId,
       token,
       authFingerprint,
+      ownedStoreFingerprint,
       child,
       owned: true,
       endpoint: null,

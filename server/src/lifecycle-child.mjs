@@ -23,7 +23,13 @@ if (!instanceId || token.length < 32 || typeof process.send !== "function") {
 }
 
 const config = configFromEnv(process.env);
-const server = createTeamForgeServer({ ...config, lifecycleInstanceId: instanceId, logger: console });
+const server = createTeamForgeServer({
+  ...config, lifecycleInstanceId: instanceId, logger: console,
+  ownedProjectId: process.env.TEAMFORGE_LIFECYCLE_OWNED_PROJECT_ID ?? "",
+  generationDescriptorHash: process.env.TEAMFORGE_LIFECYCLE_GENERATION_DESCRIPTOR_HASH ?? "",
+  resumeOwnedStore: process.env.TEAMFORGE_LIFECYCLE_RESUME_OWNED_STORE === "1",
+  ownedLegacyStore: process.env.TEAMFORGE_LIFECYCLE_OWNED_LEGACY === "1",
+});
 let endpoint = null;
 let stoppingPromise = null;
 

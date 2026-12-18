@@ -654,3 +654,60 @@ test("kill inside an uncommitted SQLite transaction restores the last complete c
   assert.deepEqual(restored.findOperation(lookup(1)).result, operation(1).result);
   assert.ok((await stat(f.filePath)).size > 0);
 });
+
+test("parked rows participate in atomic verification without rotating their epochs", async t=>{
+  const f=await fixture(t);
+  const store=f.open();
+  const parkedScope={...scope,sessionId:"parked"};
+  store.commit(intent(1));
+  store.commit(intent(1,{scope:parkedScope}));
+  const old=store.loadAll();
+  const row=old.find(x=>x.scope.sessionId===scope.sessionId);
+  const parked=old.find(x=>x.scope.sessionId===parkedScope.sessionId);
+  const prev=entry=>({scope:entry.scope,previousEpoch:entry.epoch,
+    previousChecksum:entry.checksum,revision:entry.revision});
+  const rotated={...prev(row),epoch:nextEpoch};
+  expectStoreError(()=>store.rotateRestoredEpochs([rotated],[{...prev(parked),previousChecksum:"f".repeat(64)}]),
+    "REVISION_CONFLICT");
+  assert.deepEqual(store.loadAll(),old);
+  expectStoreError(()=>store.rotateRestoredEpochs([rotated],[prev(row)]),"SCOPE_CONFLICT");
+  store.rotateRestoredEpochs([rotated],[prev(parked)]);
+  assert.equal(store.load(scope).epoch,nextEpoch);
+  assert.deepEqual(store.load(parkedScope),parked);
+  assert.equal(store.findOperation({...lookup(1),scope:parkedScope}).epoch,parked.epoch);
+});
+
+test("existing-only durable store does not create missing artifacts and reopens a literal special-character path", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-session-resume-"));
+  try {
+    const absentParent = path.join(root, "not-created");
+    const filePath = path.join(root, "Project # resume %.sqlite");
+    for (const absent of [path.join(absentParent, "session.sqlite"), filePath]) {
+      expectStoreError(() => openDurableSessionStore({ filePath:absent, existingOnly:true }), "STORAGE_ERROR");
+    }
+    await assert.rejects(stat(absentParent), {code:"ENOENT"});
+    await assert.rejects(stat(filePath), {code:"ENOENT"});
+    openDurableSessionStore({ filePath }).close();
+    const original = await readFile(filePath);
+    openDurableSessionStore({ filePath, existingOnly:true }).close();
+    assert.deepEqual(await readFile(filePath), original);
+  } finally { await rm(root, {recursive:true,force:true}); }
+});
+
+test("owned generation binds an empty durable store and refuses different or unscoped baselines", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-generation-binding-"));
+  const a = "a".repeat(64);
+  const b = "b".repeat(64);
+  const filePath = path.join(root, "generation.sqlite");
+  try {
+    const first = openDurableSessionStore({ filePath,generationDescriptorHash:a });
+    try { assert.deepEqual(first.loadAll(), []); } finally { first.close(); }
+    const original = await readFile(filePath);
+    for (const existingOnly of [false,true])
+      expectStoreError(() => openDurableSessionStore({ filePath,generationDescriptorHash:b,existingOnly }), "SCOPE_CONFLICT");
+    expectStoreError(() => openDurableSessionStore({ filePath }), "SCHEMA_MISMATCH");
+    assert.deepEqual(await readFile(filePath), original);
+    const resumed = openDurableSessionStore({ filePath,generationDescriptorHash:a,existingOnly:true });
+    try { assert.deepEqual(resumed.loadAll(), []); } finally { resumed.close(); }
+  } finally { await rm(root,{recursive:true,force:true}); }
+});

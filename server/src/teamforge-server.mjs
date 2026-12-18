@@ -283,6 +283,11 @@ export function createTeamForgeServer(options = {}) {
     throw new Error("Primitive template synchronization requires Component property/structure synchronization and its managed root.");
   if (enableComponentLedgerRetirement && !enableComponentPropertySync)
     throw new Error("Collider ledger retirement requires explicit Collider property synchronization and its managed root.");
+  const ownedProjectId = typeof options.ownedProjectId === "string" ? options.ownedProjectId.trim() : "";
+  delete config.ownedProjectId;
+  delete config.ownedLegacyStore;
+  delete config.resumeOwnedStore;
+  delete config.generationDescriptorHash;
   const componentProjectManagedRoot = config.componentProjectManagedRoot;
   const durableSessionDatabasePath = config.durableSessionDatabasePath;
   if (durableSessionDatabasePath && (typeof componentProjectManagedRoot !== "string" || !componentProjectManagedRoot.trim()))
@@ -1108,6 +1113,14 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    const requestedProject = message.projectId.trim();
+    if ((ownedProjectId && requestedProject !== ownedProjectId) ||
+        durable?.isParkedProject(requestedProject)) {
+      closeWithProtocolError(socket, "project_not_hosted",
+        "This Host serves a different Project. Check the invitation and reconnect.", message.requestId);
+      return;
+    }
+
     const session = wants.supportsHierarchySync
       ? authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim())) : null;
     const hasSurfaces = () => Array.from(session?.hierarchyObjects.values() ?? [])
@@ -1602,7 +1615,8 @@ export function createTeamForgeServer(options = {}) {
     if (durableSessionDatabasePath) {
       try {
         durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
-          authority,coordinator,components:componentCollaboration});
+          authority,coordinator,components:componentCollaboration,ownedLegacyStore:options.ownedLegacyStore === true,
+          existingOnly:options.resumeOwnedStore === true, generationDescriptorHash:options.generationDescriptorHash});
         const activate = await durable.prepareRestore();
         await bindTransport();
         if (stopping) throw stoppingError();

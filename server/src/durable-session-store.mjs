@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, openSync, closeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { types } from 'node:util';
+import { pathToFileURL } from 'node:url';
 
 const SCHEMA_VERSION = 1;
 const APPLICATION_ID = 0x54465247;
@@ -211,7 +212,7 @@ function operationChecksum(row) {
   }, row.result_json);
 }
 
-function checkPath(filePath) {
+function checkPath(filePath, existingOnly) {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || filePath.includes('\0') ||
       path.normalize(filePath) !== filePath || path.basename(filePath) === path.parse(filePath).root)
     refuse('INVALID_INPUT', 'The durable database requires an absolute normalized file path.');
@@ -224,7 +225,7 @@ function checkPath(filePath) {
       if (entry.isSymbolicLink() || !entry.isDirectory())
         refuse('STORAGE_ERROR', 'The durable database parent must be a real directory.');
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT' || existingOnly) throw error;
       mkdirSync(current, { mode: 0o700 });
     }
   }
@@ -234,7 +235,7 @@ function checkPath(filePath) {
       if (entry.isSymbolicLink() || !entry.isFile() || entry.nlink !== 1)
         refuse('STORAGE_ERROR', 'The durable database and sidecars must be regular files without aliases.');
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT' || (existingOnly && suffix === '')) throw error;
     }
   }
 }
@@ -267,9 +268,19 @@ CREATE TABLE operation_results (
 // reached it (#1143).
 export const DEFAULT_MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024;
 
+const CREATE_GENERATION_BINDING = `
+CREATE TABLE generation_binding (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  descriptor_hash TEXT NOT NULL
+) STRICT;`;
+
 /** Synchronous SQLite owner. Open only when durable mode is enabled by the caller. */
 export function openDurableSessionStore(options = {}) {
   const filePath = options.filePath;
+  const descriptorHash = options.generationDescriptorHash ?? '';
+  if (typeof descriptorHash !== 'string' || (descriptorHash && !/^[a-f0-9]{64}$/u.test(descriptorHash)))
+    refuse('INVALID_INPUT', 'A Session generation requires a canonical descriptor hash.');
+  const schema = CREATE_SCHEMA + (descriptorHash ? CREATE_GENERATION_BINDING : '');
   const maxCheckpointBytes = integer(options.maxCheckpointBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES,
     'checkpoint byte limit', 128, 64 * 1024 * 1024);
   const maxResultBytes = integer(options.maxResultBytes ?? 1024 * 1024,
@@ -282,16 +293,27 @@ export function openDurableSessionStore(options = {}) {
   let lastCheckpoint;
   let priorCheckpoint;
   try {
-    checkPath(filePath);
-    let fresh = false;
-    try { const fd = openSync(filePath, 'wx', 0o600); closeSync(fd); fresh = true; }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const existingOnly = options.existingOnly === true;
+    checkPath(filePath, existingOnly);
     const { DatabaseSync } = require('node:sqlite');
-    db = new DatabaseSync(filePath);
+    let fresh = false;
+    if (existingOnly) {
+      // The file may disappear after checkPath. SQLite must not recreate it.
+      const databaseUri = pathToFileURL(filePath);
+      databaseUri.searchParams.set('mode', 'rw');
+      db = new DatabaseSync(databaseUri.href);
+    } else {
+      try { const fd = openSync(filePath, 'wx', 0o600); closeSync(fd); fresh = true; }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      db = new DatabaseSync(filePath);
+    }
     db.exec('PRAGMA busy_timeout=100; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;');
     if (fresh) {
-      db.exec(`BEGIN IMMEDIATE; ${CREATE_SCHEMA}
-        PRAGMA application_id=${APPLICATION_ID}; PRAGMA user_version=${SCHEMA_VERSION}; COMMIT;`);
+      db.exec(`BEGIN IMMEDIATE; ${schema}
+        PRAGMA application_id=${APPLICATION_ID}; PRAGMA user_version=${SCHEMA_VERSION};`);
+      if (descriptorHash)
+        db.prepare('INSERT INTO generation_binding VALUES (1, ?)').run(descriptorHash);
+      db.exec('COMMIT;');
     } else {
       const version = db.prepare('PRAGMA user_version').get().user_version;
       const application = db.prepare('PRAGMA application_id').get().application_id;
@@ -301,11 +323,14 @@ export function openDurableSessionStore(options = {}) {
       const reference = new DatabaseSync(':memory:');
       let expected;
       try {
-        reference.exec(CREATE_SCHEMA);
+        reference.exec(schema);
         expected = reference.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
       } finally { reference.close(); }
       if (JSON.stringify(definitions) !== JSON.stringify(expected))
         refuse('SCHEMA_MISMATCH', 'Durable database definitions do not match this schema version.');
+      if (descriptorHash &&
+          db.prepare('SELECT descriptor_hash FROM generation_binding WHERE singleton = 1').get()?.descriptor_hash !== descriptorHash)
+        refuse('SCOPE_CONFLICT', 'The existing Session database belongs to a different Baseline.');
       if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok')
         refuse('INTEGRITY_ERROR', 'Durable database integrity validation failed.');
     }
@@ -434,20 +459,22 @@ export function openDurableSessionStore(options = {}) {
     },
     // Startup only: retire the exact previously loaded epochs as a group.
     // No caller-supplied checkpoint replaces the verified saved bytes.
-    rotateRestoredEpochs(entries) {
+    rotateRestoredEpochs(entries, retainedEntries = []) {
       return storageCall(() => {
-        if (!Array.isArray(entries) || entries.length > maxSessions)
+        if (!Array.isArray(entries) || !Array.isArray(retainedEntries) ||
+            entries.length + retainedEntries.length > maxSessions)
           refuse('INVALID_INPUT', 'Invalid restored epoch set.');
-        const replacements = entries.map(entry => {
+        const replacements = [...entries.map(entry => ({ entry, rotate: true })),
+          ...retainedEntries.map(entry => ({ entry, rotate: false }))].map(({ entry, rotate }) => {
           const scope = scopeOf(entry?.scope);
           const previousEpoch = identity(entry.previousEpoch, 'previous epoch');
-          const epoch = identity(entry.epoch, 'new epoch');
+          const epoch = rotate ? identity(entry.epoch, 'new epoch') : undefined;
           const revision = integer(entry.revision, 'restored revision');
           const previousChecksum = entry.previousChecksum;
           if (typeof previousChecksum !== 'string' || !/^[a-f0-9]{64}$/u.test(previousChecksum) ||
               epoch === previousEpoch)
             refuse('INVALID_INPUT', 'An exact previous receipt and a different epoch are required.');
-          return { scope, previousEpoch, previousChecksum, revision, epoch };
+          return { scope, previousEpoch, previousChecksum, revision, epoch, rotate };
         });
         const uniqueScopes = new Set(replacements.map(({scope}) => JSON.stringify(scopeArgs(scope))));
         if (uniqueScopes.size !== replacements.length)
@@ -458,7 +485,7 @@ export function openDurableSessionStore(options = {}) {
           if (db.prepare('SELECT count(*) AS count FROM session_checkpoints').get().count !== replacements.length)
             refuse('SCOPE_CONFLICT', 'The restored Session set changed before epoch rotation.');
           const update = db.prepare(`UPDATE session_checkpoints SET epoch = ?, checksum = ? WHERE ${SCOPE_COLUMNS}`);
-          for (const {scope, previousEpoch, previousChecksum, revision, epoch} of replacements) {
+          for (const {scope, previousEpoch, previousChecksum, revision, epoch, rotate} of replacements) {
             const row = checkpointRow(scope);
             const current = decodeCheckpoint(row);
             if (!current) refuse('SCOPE_CONFLICT', 'A restored Session is no longer retained.');
@@ -466,7 +493,7 @@ export function openDurableSessionStore(options = {}) {
               refuse('REVISION_CONFLICT', 'A restored checkpoint changed before epoch rotation.');
             if (current.epoch !== previousEpoch)
               refuse('EPOCH_CONFLICT', 'A restored Session epoch changed before rotation.');
-            update.run(epoch, checkpointChecksum(scope, epoch, revision, row.checkpoint_json), ...scopeArgs(scope));
+            if (rotate) update.run(epoch, checkpointChecksum(scope, epoch, revision, row.checkpoint_json), ...scopeArgs(scope));
           }
           db.exec('COMMIT;');
         } catch (error) {
