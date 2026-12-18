@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -18,7 +19,7 @@ import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
 
-test("Coordinator does not listen when durable epoch rotation rejects", async t => {
+test("Coordinator closes the startup listener when durable epoch rotation rejects", async t => {
   const root = await temporaryRoot("teamforge-epoch-rotation-listener-");
   const server = createTeamForgeServer({
     host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
@@ -26,15 +27,15 @@ test("Coordinator does not listen when durable epoch rotation rejects", async t 
     logger: { info() {}, warn() {}, error() {} },
   });
   t.after(async () => { await server.stop(); await cleanup(root); });
-  const restore = DurableSessionRuntime.prototype.restore;
+  const prepareRestore = DurableSessionRuntime.prototype.prepareRestore;
   const injected = new Error("test-only durable rotation failure");
   let reachedRotation = false;
-  t.mock.method(DurableSessionRuntime.prototype, "restore", function () {
+  t.mock.method(DurableSessionRuntime.prototype, "prepareRestore", function () {
     t.mock.method(this.store, "rotateRestoredEpochs", () => {
       reachedRotation = true;
       throw injected;
     });
-    return restore.call(this);
+    return prepareRestore.call(this);
   });
   await assert.rejects(server.start(), error => error === injected);
   assert.equal(reachedRotation, true);
@@ -42,6 +43,100 @@ test("Coordinator does not listen when durable epoch rotation rejects", async t 
   assert.equal(server.httpServer.address(), null);
   assert.equal(server.connectionCount, 0);
   assert.equal(server.projectRegistryCount, 0);
+});
+
+
+test("Coordinator releases the bound port even if activation and database close both fail", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-cleanup-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const prepareRestore = DurableSessionRuntime.prototype.prepareRestore;
+  const startupError = new Error("test-only activation failure");
+  const closeError = new Error("test-only close failure");
+  t.mock.method(DurableSessionRuntime.prototype, "prepareRestore", async function () {
+    await prepareRestore.call(this);
+    const close = this.store.close;
+    this.store.close = () => { close(); throw closeError; };
+    return () => { throw startupError; };
+  });
+  let boundPort;
+  server.httpServer.once("listening", () => { boundPort = server.httpServer.address().port; });
+  t.after(async () => { await server.stop(); await cleanup(root); });
+  await assert.rejects(server.start(), error => {
+    assert.strictEqual(error.cause, startupError);
+    assert.deepEqual(error.errors, [startupError, closeError]);
+    return true;
+  });
+  assert.ok(boundPort > 0);
+  assert.equal(server.httpServer.address(), null);
+  const proof = createHttpServer();
+  proof.listen(boundPort, "127.0.0.1");
+  await once(proof, "listening");
+  await new Promise((resolve, reject) => proof.close(error => error ? reject(error) : resolve()));
+});
+
+test("bound Coordinator rejects health and WebSocket clients until durable activation", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-ready-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const registered = server.httpServer.once;
+  let releaseBind;
+  let bound;
+  const didBind = new Promise(resolve => { bound = resolve; });
+  t.mock.method(server.httpServer, "once", function (event, listener) {
+    if (event !== "listening") return registered.call(this, event, listener);
+    return registered.call(this, event, () => { releaseBind = listener; bound(this.address().port); });
+  });
+  const starting = server.start();
+  t.after(async () => {
+    releaseBind?.();
+    await server.stop();
+    await cleanup(root);
+  });
+  const port = await Promise.race([didBind, starting]);
+  try {
+    const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(3000) });
+    assert.equal(health.status, 503);
+    assert.deepEqual(await health.json(), { error: "server_not_ready" });
+    await assert.rejects(openClient(`ws://127.0.0.1:${port}/ws`), /Unexpected server response: 503/);
+    assert.equal(server.connectionCount, 0);
+  } finally { releaseBind?.(); }
+  await starting;
+  const health = await fetch(`http://127.0.0.1:${port}/health`);
+  assert.equal(health.status, 200);
+  await health.json();
+  const client = await openClient(`ws://127.0.0.1:${port}/ws`);
+  await client.close();
+});
+
+
+test("stopping at bind leaves the durable restore uncommitted", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-stop-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const prepareRestore = DurableSessionRuntime.prototype.prepareRestore;
+  const activate = t.mock.fn();
+  t.mock.method(DurableSessionRuntime.prototype, "prepareRestore", async function () {
+    const apply = await prepareRestore.call(this);
+    return () => { activate(); apply(); };
+  });
+  let stopping;
+  server.httpServer.once("listening", () => { stopping = server.stop(); });
+  t.after(async () => { await server.stop(); await cleanup(root); });
+  await assert.rejects(server.start(), { code: "server_stopping" });
+  assert.ok(stopping, "the actual transport bound before shutdown");
+  await stopping;
+  assert.equal(activate.mock.callCount(), 0);
+  assert.equal(server.httpServer.address(), null);
 });
 
 
@@ -249,7 +344,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   });
   const f = {
     get server() { return server; },
-    publication, store, databasePath,
+    publication, store, databasePath, serverOptions,
     async restart() {
       await Promise.all(clients.map(client => client.close()));
       await server.stop();
@@ -741,6 +836,69 @@ test("M3 retired primitive owner IDs remain unavailable after bounded Hierarchy 
   const after=await f.snapshot(a,current);
   assert.equal(after.serverRevision,current.serverRevision);assert.deepEqual(after.components,current.components);
   assert.ok(!after.components.some(row=>row.objectId===cube.message.objectId));
+});
+
+test("occupied Coordinator port does not change an acknowledged durable session", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const editor = await f.connect();
+  assert.equal(await f.bootstrap(editor), 0);
+  const initial = await f.join(editor, 0);
+  const cube = await create(f, editor, initial);
+  await f.stop();
+
+  const scope = { projectId, projectUuid, sessionId: "m3-wire-session" };
+  function readSaved() {
+    const store = openDurableSessionStore({ filePath: f.databasePath });
+    try {
+      return {
+        session: store.load(scope),
+        receipt: store.findOperation({ scope, epoch: editor.ack.authorityEpoch,
+          operationId: cube.message.operationId, userId: editor.userId,
+          fingerprint: hierarchyOperationFingerprint(cube.message) }),
+      };
+    } finally { store.close(); }
+  }
+  const before = readSaved();
+  assert.equal(before.session.epoch, editor.ack.authorityEpoch);
+  assert.equal(before.receipt.revision, cube.applied.serverRevision);
+
+  const blocker = createHttpServer();
+  blocker.listen(0, "127.0.0.1");
+  await once(blocker, "listening");
+  async function releasePort() {
+    if (blocker.listening) await new Promise((resolve, reject) =>
+      blocker.close(error => error ? reject(error) : resolve()));
+  }
+  t.after(releasePort);
+  const config = f.serverOptions;
+  const candidate = createTeamForgeServer({
+    ...config, port: blocker.address().port,
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(() => candidate.stop());
+  await assert.rejects(candidate.start(), { code: "EADDRINUSE" });
+  assert.equal(candidate.httpServer.listening, false);
+  const afterFailure = openDurableSessionStore({ filePath: f.databasePath });
+  try { assert.equal(afterFailure.load(scope).epoch, before.session.epoch); }
+  finally { afterFailure.close(); }
+  assert.deepEqual(readSaved(), before);
+  await releasePort();
+  const address = await candidate.start();
+  const health = await fetch(`http://127.0.0.1:${address.port}${address.healthPath}`);
+  assert.equal(health.status, 200);
+  await health.json();
+  await candidate.stop();
+
+  const persisted = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const after = persisted.load(scope);
+    assert.notEqual(after.epoch, before.session.epoch);
+    assert.equal(after.revision, before.session.revision);
+    assert.deepEqual(after.checkpoint, before.session.checkpoint);
+    assert.deepEqual(persisted.findOperation({ scope, epoch: before.session.epoch,
+      operationId: cube.message.operationId, userId: editor.userId,
+      fingerprint: hierarchyOperationFingerprint(cube.message) }), before.receipt);
+  } finally { persisted.close(); }
 });
 
 test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage, a new epoch and no old leases", async t => {
