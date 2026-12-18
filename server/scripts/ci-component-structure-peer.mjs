@@ -32,6 +32,7 @@ const authorityEpochCommands = new Set([
 ]);
 const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+let inspectorProbe;
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
 let placementProbe, siblingProbe;
@@ -190,6 +191,11 @@ async function startOwnedRelay(upstreamUrl) {
     });
     upstream.on("message", data => {
       const message = JSON.parse(data.toString("utf8"));
+      if (inspectorProbe && message.type === "component_structure_applied" && message.requestId &&
+          message.kind === "add_component" && message.objectId === inspectorProbe.owner) {
+        inspectorProbe.deliver ??= () => downstream.send(data.toString("utf8"));
+        return;
+      }
       if (siblingProbe && message.type === "component_property_rejected") siblingProbe.refusal = message;
       if (siblingProbe && message.type === "component_snapshot") siblingProbe.refresh = message;
       if (placementProbe && message.type === "hierarchy_conflict")
@@ -937,6 +943,43 @@ try {
           operationId: removal.operationId, colliderTombstone: true, hierarchyTombstone: true });
       }
     }
+  }
+  if (primitiveEnabled) for (const action of ["edit", "undo", "disconnect"]) {
+    const name = "inspector-" + action;
+    const phase = await waitJson("phase.json", row => row.phase === name);
+    const before = await currentSnapshot();
+    const owner = phase.objectId;
+    const boxes = rows => rows.filter(row => row.objectId === owner && row.typeName === "UnityEngine.BoxCollider");
+    assert.deepEqual(boxes(before.components).map(row => row.componentId), [phase.componentId]);
+    const observed = [];
+    peer.socket.on("message", data => {
+      const row = JSON.parse(data.toString("utf8"));
+      if (row.type === "component_structure_applied" && row.objectId === owner) observed.push(row);
+    });
+    inspectorProbe = { owner };
+    await output(name + "-ready.json", { owner });
+    const add = await peer.next(row => row.type === "component_structure_applied" &&
+      row.objectId === owner && row.kind === "add_component");
+    assert.equal(add.userId, "ci-m2-unity");
+    assert.notEqual(add.componentId, phase.componentId);
+    assert.deepEqual(boxes(add.components).map(row => row.componentId).sort(), [phase.componentId, add.componentId].sort());
+    await output(name + "-held.json", { componentId: add.componentId });
+    await waitJson(name + "-release.json", row => row.componentId === add.componentId);
+    assert.equal(typeof inspectorProbe.deliver, "function");
+    if (action !== "disconnect") inspectorProbe.deliver();
+    inspectorProbe = undefined;
+    if (action === "edit") {
+      const edited = await peer.next(row => row.type === "component_property_applied" &&
+        row.componentId === add.componentId && row.propertyPath === "m_Center");
+      assert.deepEqual(edited.value, { x: 6, y: 0, z: 0 });
+      await output(name + "-edited.json", { componentId: add.componentId });
+    }
+    const removed = await peer.next(row => row.type === "component_structure_applied" &&
+      row.objectId === owner && row.kind === "remove_component");
+    assert.equal(removed.componentId, add.componentId);
+    assert.deepEqual(observed.map(row => row.kind), ["add_component", "remove_component"]);
+    assert.deepEqual(boxes(removed.components).map(row => row.componentId), [phase.componentId]);
+    await output(name + "-done.json", { componentId: add.componentId });
   }
   if (durableReparentEnabled) for (const inFlight of [false, true]) {
     const phaseName = inFlight ? "durable-inflight-insertion" : "durable-held-insertion";

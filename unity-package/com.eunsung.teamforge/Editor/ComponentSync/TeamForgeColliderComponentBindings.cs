@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace EunSung.TeamForge
 {
-    // Local aliases for already accepted runtime identities. No source baseline
+    // Local aliases for accepted runtime identities and exact Inspector proposals. No source baseline
     // is inferred from this cache, and it never grants a network operation.
     [InitializeOnLoad]
     internal static class TeamForgeColliderComponentBindings
@@ -43,6 +43,9 @@ namespace EunSung.TeamForge
             public string processNonce;
             public bool removed;
             public bool hadNative;
+            // A local hint, never a catalog row. Only a verified topology
+            // can promote it. Persist before sending so a lost ACK is safe.
+            public bool proposed;
         }
         [Serializable] private sealed class Snapshot
         {
@@ -170,6 +173,8 @@ namespace EunSung.TeamForge
             {
                 if (!SameTarget(binding.row, row))
                 { error = "The runtime Collider identity belongs to another exact owner/type."; return false; }
+                if (binding.proposed && binding.row.serverRevision == 0 && !forRemoval)
+                { error = "The Inspector addition has no verified catalog row yet."; return false; }
                 if (binding.removed && !forRemoval)
                 { error = "This canonical Collider identity is currently removed."; return false; }
                 EnsureProcessNonce();
@@ -221,6 +226,8 @@ namespace EunSung.TeamForge
             { error = "The accepted Collider identity context is not active."; return false; }
             if (Bindings.TryGetValue(row.componentId, out var binding) && !SameTarget(binding.row, row))
             { error = "A removed Collider identity cannot be retargeted to another owner/type."; return false; }
+            if (binding != null && binding.proposed)
+            { error = "The original Inspector Collider is missing. Restore it before reconnecting. No replacement was created."; return false; }
             if (binding != null && binding.hadNative &&
                 string.IsNullOrEmpty(binding.savedAlias) && binding.processNonce != processNonce)
             {
@@ -228,6 +235,29 @@ namespace EunSung.TeamForge
                 return false;
             }
             return true;
+        }
+
+        internal static bool IsProposed(string id) =>
+            Bindings.TryGetValue(id, out var entry) && entry.proposed;
+
+        internal static bool ReserveInspectorAddition(TeamForgeColliderComponentCatalogRow row,
+            Collider component, out string error)
+        {
+            error = "This Inspector addition already has an identity.";
+            if (row == null || !TeamForgeColliderComponentCatalogRow.IsLogicalComponentId(row.componentId) ||
+                row.serverRevision != 0 || Bindings.ContainsKey(row.componentId) || !TryBind(row, component, out error))
+                return false;
+            Bindings[row.componentId].proposed = true;
+            if (Persist(out error)) return true;
+            Bindings.Remove(row.componentId);
+            return false;
+        }
+
+        internal static void ReleaseProposal(string id)
+        {
+            if (!IsProposed(id)) return;
+            Bindings.Remove(id);
+            if (!Persist(out var error)) TeamForgeDiagnostics.Warning(error);
         }
 
         internal static bool TryBind(TeamForgeColliderComponentCatalogRow row, Component component, out string error)
@@ -268,7 +298,7 @@ namespace EunSung.TeamForge
             if (existing == null && Bindings.Count >= MaximumKnownIdentities)
             { error = "The bounded Collider identity/tombstone capacity is full."; return false; }
             Bindings[row.componentId] = new Binding { row = row.Copy(), savedAlias = native ?? SavedAlias(component, row.sceneId),
-                entityId = component.GetEntityId(), processNonce = processNonce, hadNative = true };
+                entityId = component.GetEntityId(), processNonce = processNonce, hadNative = true, proposed = prior?.proposed == true };
             return true;
         }
 
@@ -302,7 +332,21 @@ namespace EunSung.TeamForge
                         ? row.componentId : string.Empty };
                 Bindings.Add(row.componentId, entry);
             }
-            entry.removed = true; entry.row = row.Copy(); return true;
+            entry.proposed = false; entry.removed = true; entry.row = row.Copy(); return true;
+        }
+
+        internal static bool CommitBindings(IEnumerable<TeamForgeColliderComponentCatalogRow> active, out string error)
+        {
+            List<Binding> promoted = null;
+            foreach (var row in active)
+                if (Bindings.TryGetValue(row.componentId, out var entry) && entry.proposed)
+                {
+                    (promoted ??= new List<Binding>()).Add(entry);
+                    entry.proposed = false;
+                }
+            if (RefreshSavedBindings(out error)) return true;
+            if (promoted != null) foreach (var entry in promoted) entry.proposed = true;
+            return false;
         }
 
         internal static bool RefreshSavedBindings(out string error)
@@ -313,8 +357,7 @@ namespace EunSung.TeamForge
             foreach (var entry in Bindings.Values)
             {
                 if (entry.removed) continue;
-                if (!TryResolve(entry.row.sceneId, entry.row.objectId, entry.row.componentId,
-                    entry.row.typeName, out var component, out _)) continue;
+                if (!TryResolveForRemoval(entry.row, out var component, out _)) continue;
                 entry.savedAlias = SavedAlias(component, entry.row.sceneId);
             }
             return Persist(out error);
@@ -358,6 +401,8 @@ namespace EunSung.TeamForge
                 {
                     if (entry?.row == null || !entry.row.IsValid || entry.row.sceneId != context.sceneId ||
                         !CanonicalText(entry.processNonce, 64) || next.ContainsKey(entry.row.componentId) ||
+                        (entry.proposed && (entry.removed || !entry.hadNative ||
+                            !TeamForgeColliderComponentCatalogRow.IsLogicalComponentId(entry.row.componentId))) ||
                         (!string.IsNullOrEmpty(entry.savedAlias) &&
                          (!TeamForgeColliderComponentCatalogRow.IsSavedId(entry.savedAlias, context.sceneId) ||
                           (!entry.removed && !aliases.Add(entry.savedAlias)))) ||

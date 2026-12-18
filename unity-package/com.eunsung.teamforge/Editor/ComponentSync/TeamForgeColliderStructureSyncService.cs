@@ -100,6 +100,7 @@ namespace EunSung.TeamForge
             internal double SentAt;
             internal int Attempts;
             internal int HistoryDirection;
+            internal InspectorAddition Addition;
         }
 
         internal static bool StructureReady => _ready && _structureVersion == 1 &&
@@ -142,7 +143,7 @@ namespace EunSung.TeamForge
         }
 
         private static bool SendStructure(string kind, TeamForgeColliderComponentCatalogRow row,
-            long expectedRevision, string compensates, int direction, out string error)
+            long expectedRevision, string compensates, int direction, out string error, InspectorAddition addition = null)
         {
             error = string.Empty;
             if (!StructureReady || Pending || !CurrentContext() || row == null || !row.IsValid || row.sceneId != _sceneId)
@@ -162,10 +163,16 @@ namespace EunSung.TeamForge
             };
             var pending = new PendingStructure
             { Intent = intent, Json = JsonUtility.ToJson(intent), SentAt = EditorApplication.timeSinceStartup, Attempts = 1, HistoryDirection = direction };
+            if (addition != null)
+            {
+                if (!TeamForgeColliderComponentBindings.ReserveInspectorAddition(row, addition.Target, out error)) return false;
+                pending.Addition = addition;
+            }
             _structurePending = pending;
             if (!TeamForgeConnectionService.SendComponentJson(pending.Json, "Shared Collider " + kind))
             { PreservePendingStructure(); _structurePending = null; Save(); error = "The Component operation could not be sent; its intent was preserved."; SetStatus(error); return false; }
-            Save(); SetStatus("Sending shared Component " + kind + " — no local Component is changed before server acceptance.");
+            Save(); SetStatus(addition != null ? "Sharing the Collider added in the Inspector. Local changes are retained while waiting." :
+                "Sending shared Component " + kind + " — no local Component is changed before server acceptance.");
             return true;
         }
 
@@ -313,6 +320,11 @@ namespace EunSung.TeamForge
             var intent = StructureRecovery[0];
             var row = new TeamForgeColliderComponentCatalogRow
             { sceneId = intent.sceneId, objectId = intent.objectId, componentId = intent.componentId, typeName = intent.typeName };
+            if (TeamForgeColliderComponentBindings.IsProposed(intent.componentId))
+            {
+                error = "This Inspector addition is awaiting reconciliation. Reconnect to check its original identity before retrying.";
+                return false;
+            }
             if (!string.IsNullOrEmpty(intent.compensatesOperationId))
             {
                 // Recovering an Undo/Redo may never become an ordinary Add or
@@ -349,6 +361,14 @@ namespace EunSung.TeamForge
 
         private static void HandleStructureRejection(TeamForgeComponentMessage message)
         {
+            if (_structurePending?.Addition != null && message.epoch == _epoch)
+            {
+                TeamForgeColliderComponentBindings.ReleaseProposal(_structurePending.Intent.componentId);
+                StructureRecovery.RemoveAll(intent => intent.operationId == _structurePending.Intent.operationId);
+                _structurePending = null; _ready = false;
+                Save(); SetStatus("The server rejected the Inspector addition. Your Collider stays local. " + message.error);
+                RequestSnapshot(); return;
+            }
             PreservePendingStructure(); _structurePending = null; _ready = false;
             if (message.epoch != _epoch || message.error == "component_sync_not_negotiated")
             { PauseRequests("Shared Component operation rejected: " + message.error + "."); return; }
@@ -435,6 +455,8 @@ namespace EunSung.TeamForge
                 message.serverRevision, message.structureRevision, components, tombstones, rows) != message.snapshotHash)
             { PauseRequests("Component snapshot digest mismatch. No local topology or values changed."); return false; }
 
+            if (CompensateUndoneAddition(message, components, rows)) return false;
+
             // Capture local intent under the PREVIOUS verified context. Switching
             // epoch/bindings cannot be allowed to erase a pending before-image.
             var livePeer = broadcast && StructureReady && !Pending && !_awaitingJoinSnapshot &&
@@ -494,6 +516,19 @@ namespace EunSung.TeamForge
                 foreach (var incoming in rows)
                 {
                     if (!TeamForgeColliderProperty.TryRead(incoming, out var local, out error)) { applied = false; break; }
+                    // The server initializes new rows with contract defaults.
+                    // Retain Unity's fitted values and any edits made in flight.
+                    // A newer peer value is a conflict, never a fresh local edit.
+                    if (TeamForgeColliderComponentBindings.IsProposed(incoming.ComponentId) &&
+                        !Authoritative.ContainsKey(incoming.Key))
+                    {
+                        if (!local.SameValue(incoming) &&
+                            (incoming.Revision != components.Find(row => row.componentId == incoming.ComponentId).serverRevision ||
+                             !TeamForgeAuthorityView.Current.Locks.TryGet(incoming.SceneId, incoming.ObjectId, out var lease) ||
+                             lease.ownerConnectionId != _joinedConnection))
+                            Keep(local);
+                        continue;
+                    }
                     if (Authoritative.TryGetValue(incoming.Key, out var previous) &&
                         !local.SameValue(previous) && !local.SameValue(incoming))
                     {

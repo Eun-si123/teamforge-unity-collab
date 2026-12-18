@@ -509,6 +509,69 @@ namespace EunSung.TeamForge.Tests
             finally { _cleanup = null; }
         }
 
+        private IEnumerator ExerciseInspectorAdd(string root, TeamForgeColliderComponentCatalogRow original,
+            BoxCollider native, string action)
+        {
+            var owner = native.gameObject;
+            var name = "inspector-" + action;
+            string FileFor(string step) => Path.Combine(root, name + "-" + step + ".json");
+            WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
+                { phase = name, sceneId = original.sceneId, objectId = original.objectId, componentId = original.componentId }));
+            yield return Wait(() => File.Exists(FileFor("ready")) && OwnsSelectedLock(), 15, name + " peer ready");
+            Undo.IncrementCurrentGroup();
+            Assert.That(EditorApplication.ExecuteMenuItem("Component/Physics/Box Collider"), Is.True, name);
+            var added = owner.GetComponents<BoxCollider>().Single(box => box != native);
+            Undo.IncrementCurrentGroup();
+            yield return Wait(() => File.Exists(FileFor("held")) && TeamForgeColliderSyncService.Pending,
+                12, name + " peer received the new native Collider before the Editor ACK");
+            var held = JsonUtility.FromJson<HeldAcknowledgement>(File.ReadAllText(FileFor("held")));
+            Assert.That(FindRow(held.componentId), Is.Null);
+            if (action == "edit")
+            {
+                using var inspector = new SerializedObject(added);
+                inspector.FindProperty("m_Center").vector3Value = Vector3.right * 6;
+                Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+            }
+            else if (action == "undo")
+            {
+                Undo.PerformUndo();
+                Assert.That(added == null, Is.True, "Unity removed the in-flight addition");
+            }
+            else
+            {
+                TeamForgeConnectionService.Disconnect();
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
+                    10, "Disconnect before Inspector add acknowledgement");
+            }
+            WriteAtomic(FileFor("release"), JsonUtility.ToJson(held));
+            if (action == "disconnect")
+            {
+                TeamForgeConnectionService.Connect();
+                yield return Wait(ConnectionReady, 30, "Reconnect to the retained Inspector addition");
+                Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out var joinError), Is.True, joinError);
+                Selection.activeGameObject = owner;
+            }
+            if (action != "undo")
+            {
+                yield return Wait(() => CatalogReady(3) && FindRow(held.componentId) != null && OwnsSelectedLock(),
+                    20, name + " exact addition and lease");
+                Assert.That(Resolve<BoxCollider>(FindRow(held.componentId)), Is.SameAs(added));
+                Assert.That(owner.GetComponents<BoxCollider>(), Has.Length.EqualTo(2));
+                if (action == "edit")
+                {
+                    yield return Wait(() => File.Exists(FileFor("edited")) && !TeamForgeColliderSyncService.Pending,
+                        15, "Inspector edit delivered after approval");
+                    Assert.That(added.center, Is.EqualTo(Vector3.right * 6));
+                }
+                Assert.That(TeamForgeColliderSyncService.RemoveCollider(FindRow(held.componentId), out var error), Is.True, error);
+            }
+            yield return Wait(() => File.Exists(FileFor("done")) && CatalogReady(2) && FindRow(held.componentId) == null,
+                15, name + " one peer add and one exact removal");
+            Assert.That(owner.GetComponents<BoxCollider>().Single(), Is.SameAs(native));
+            Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            Assert.That(native.center, Is.EqualTo(Vector3.zero));
+        }
+
         private IEnumerator ExerciseAdditionalPrimitiveCollider(TeamForgeColliderComponentCatalogRow original,
             BoxCollider native, List<string> properties)
         {
@@ -1102,6 +1165,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(nativeCube.GetComponents<MeshRenderer>(), Has.Length.EqualTo(1));
             Selection.activeGameObject = nativeCube;
             yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube shared edits lease");
+            foreach (var action in new[] { "edit", "undo", "disconnect" })
+                yield return ExerciseInspectorAdd(fixtureRoot, nativeRow, nativeBox, action);
             yield return ExerciseAdditionalPrimitiveCollider(nativeRow, nativeBox, appliedProperties);
             Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
             yield return Wait(() => CatalogReady(1) && FindRow(nativeRow.componentId) == null &&
