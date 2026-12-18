@@ -211,7 +211,10 @@ namespace EunSung.TeamForge.Tests
             {
                 var filter = target.GetComponent<MeshFilter>();
                 var collider = target.GetComponent<MeshCollider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.BuiltInMeshTemplate(expected),
+                    Is.EqualTo(shape == PrimitiveType.Plane ? TeamForgeStockSurface.Plane : TeamForgeStockSurface.Quad));
                 var clone = Object.Instantiate(expected);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.BuiltInMeshTemplate(clone), Is.Null);
                 var different = GameObject.CreatePrimitive(shape == PrimitiveType.Plane ? PrimitiveType.Quad : PrimitiveType.Plane);
                 try
                 {

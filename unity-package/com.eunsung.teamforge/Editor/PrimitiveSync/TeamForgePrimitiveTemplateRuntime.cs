@@ -48,6 +48,7 @@ namespace EunSung.TeamForge
             {
                 foreach (var template in MeshTemplates)
                     if (Resources.GetBuiltinResource<Mesh>(MeshResource(template)) == mesh) return template;
+                return TeamForgeStockSurface.MeshTemplate(mesh);
             }
             catch (Exception) { /* A missing engine resource is not proof of identity. */ }
             return null;

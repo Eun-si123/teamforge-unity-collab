@@ -266,7 +266,7 @@ namespace EunSung.TeamForge
             root.Clear();
             var content = new ScrollView();
             root.Add(content);
-            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. Only built-in Cube, Sphere, Capsule and Cylinder mesh references are identified. A match compares this selection only, not geometry, materials, disk persistence, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
+            content.Add(new HelpBox("Use the same candidate label on both Editors. After an ordinary edit, select the same shared object and wait for the edit to settle. Compare one object or select the same set of 2–16 objects on both Editors. Copy a code from one Editor and compare it on the other. Nothing is changed or sent by this tool. Built-in Cube, Sphere, Capsule, Cylinder, Plane and Quad mesh references are identified. A match compares this selection only, not geometry, materials, disk persistence, the Launcher or physical machine identity.", HelpBoxMessageType.Info));
             _candidate = new TextField("Candidate label") { name = "candidate-label", maxLength = 80 };
             _candidate.RegisterValueChangedCallback(_ => InvalidateResult());
             content.Add(_candidate);
@@ -615,7 +615,16 @@ namespace EunSung.TeamForge
             if (TeamForgeColliderSyncService.Pending || TeamForgeColliderSyncService.SceneId != sceneId ||
                 string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) ||
                 !TeamForgeColliderComponentBindings.IsActiveFor(sceneId)) return "-";
-            return CatalogColliderFingerprint(colliders, TeamForgeColliderSyncService.ComparisonRows(sceneId, objectId));
+            var rows = TeamForgeColliderSyncService.ComparisonRows(sceneId, objectId);
+            var surface = TeamForgeHierarchySyncService.ComparisonSurface(sceneId, objectId);
+            if (surface == null) return CatalogColliderFingerprint(colliders, rows);
+
+            // The stock MeshCollider is bound by the Hierarchy template.
+            // Any additional editable Colliders still need exact catalog IDs.
+            if (!TeamForgeConnectionService.StockSurfacesAvailable ||
+                !TeamForgeStockSurface.TryIdentify(selected, out var actual) || actual != surface) return "-";
+            var editable = CatalogColliderFingerprint(colliders.Where(c => !(c is MeshCollider)).ToArray(), rows);
+            return editable == "-" ? "-" : TeamForgeEditComparison.Fingerprint("stock-surface", surface, editable);
         }
 
         internal static string CatalogColliderFingerprint(Collider[] colliders, TeamForgeColliderComponentCatalogRow[] rows)
@@ -691,6 +700,10 @@ namespace EunSung.TeamForge
 
     public static partial class TeamForgeHierarchySyncService
     {
+        internal static string ComparisonSurface(string sceneId, string objectId) =>
+            Authoritative.TryGet(sceneId, objectId, out var row) && TeamForgeStockSurface.IsTemplate(row.PrimitiveTemplate)
+                ? row.PrimitiveTemplate : null;
+
         internal static bool TryGetComparisonPlacement(string sceneId, string objectId, GameObject target, out string parentId)
         {
             parentId = string.Empty;

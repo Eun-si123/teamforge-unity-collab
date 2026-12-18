@@ -707,6 +707,10 @@ namespace EunSung.TeamForge.Tests
             Assert.That(remote.planeId, Is.EqualTo(planeId));
             Assert.That(AssertSurface(planeId, originalOwner, TeamForgeStockSurface.Plane, 0), Is.SameAs(plane));
             var quad = AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1);
+            var planePhysics = TeamForgeEditComparisonWindow.ColliderFingerprint(plane, sceneId, planeId);
+            var quadPhysics = TeamForgeEditComparisonWindow.ColliderFingerprint(quad, sceneId, remote.quadId);
+            Assert.That(planePhysics, Is.Not.EqualTo("-"));
+            Assert.That(quadPhysics, Is.Not.EqualTo("-").And.Not.EqualTo(planePhysics));
             Assert.That(quad.transform.localPosition, Is.EqualTo(new Vector3(0, 1, 2)));
             Assert.That(remote.cubeObjectId, Is.EqualTo(cubeId));
             Assert.That(remote.cubeComponentId, Is.EqualTo(cubeColliderId));
@@ -905,6 +909,10 @@ namespace EunSung.TeamForge.Tests
                     .GetComponent<MeshCollider>(), Is.SameAs(savedPlane));
                 Assert.That(AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1)
                     .GetComponent<MeshCollider>(), Is.SameAs(savedQuad));
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(savedPlane.gameObject, sceneId, planeId),
+                    Is.EqualTo(planePhysics));
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(savedQuad.gameObject, sceneId, remote.quadId),
+                    Is.EqualTo(quadPhysics));
                 Assert.That(CountSceneObjects(scene), Is.EqualTo(savedObjectCount),
                     "Durable recovery must reuse the saved native owners rather than duplicate primitives.");
                 var recovered = FindRecovery(remote.sphereComponentId, "m_Radius");

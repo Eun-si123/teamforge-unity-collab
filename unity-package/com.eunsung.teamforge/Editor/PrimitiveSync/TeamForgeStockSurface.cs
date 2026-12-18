@@ -15,6 +15,14 @@ namespace EunSung.TeamForge
         internal static PrimitiveType Shape(string template) => template == Plane ? PrimitiveType.Plane :
             template == Quad ? PrimitiveType.Quad : throw new System.ArgumentException(nameof(template));
 
+        internal static string MeshTemplate(Mesh mesh)
+        {
+            if (mesh == null || AssetDatabase.GetAssetPath(mesh) != "Library/unity default resources" ||
+                !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh, out string guid, out long localId) ||
+                guid != "0000000000000000e000000000000000") return null;
+            return localId == 10209 ? Plane : localId == 10210 ? Quad : null;
+        }
+
         // Creation also checks the exact four-component graph. On rejoin,
         // children and later M2 additions have independent authority.
         internal static bool TryIdentify(GameObject target, out string template)
@@ -30,12 +38,8 @@ namespace EunSung.TeamForge
                 target.GetComponents<MeshCollider>().Length != 1) return false;
 
             var mesh = filter.sharedMesh;
-            if (mesh == null || collider.sharedMesh != mesh ||
-                AssetDatabase.GetAssetPath(mesh) != "Library/unity default resources" ||
-                !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh, out string guid, out long localId) ||
-                guid != "0000000000000000e000000000000000" ||
-                (localId != 10209 && localId != 10210))
-                return false;
+            var stock = MeshTemplate(mesh);
+            if (stock == null || collider.sharedMesh != mesh) return false;
 
             const MeshColliderCookingOptions StockCooking = MeshColliderCookingOptions.CookForFasterSimulation |
                 MeshColliderCookingOptions.EnableMeshCleaning | MeshColliderCookingOptions.WeldColocatedVertices |
@@ -53,7 +57,7 @@ namespace EunSung.TeamForge
                 renderer.sortingLayerID != 0 || renderer.sortingOrder != 0 || renderer.renderingLayerMask != 1u)
                 return false;
 
-            template = localId == 10209 ? Plane : Quad;
+            template = stock;
             return true;
         }
     }
