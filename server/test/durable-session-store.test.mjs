@@ -172,7 +172,16 @@ test("restore rotates every retained scope together or leaves all epochs and rec
     assert.deepEqual(record.checkpoint, prior[index].checkpoint);
     assert.notEqual(record.checksum, prior[index].checksum);
   }
+  const rotated = reopened.loadAll();
+  assert.equal(reopened.commit(intent(1)).replayed, true,
+    "An already committed receipt may be replayed without reviving its retired epoch.");
+  for (const change of [{ userId: "editor-b" }, { fingerprint: fingerprint(99) }]) {
+    expectStoreError(() => reopened.commit(intent(1, {
+      operation: { ...operation(1), ...change },
+    })), "OPERATION_CONFLICT");
+  }
   expectStoreError(() => reopened.commit(intent(2)), "EPOCH_CONFLICT");
+  assert.deepEqual(reopened.loadAll(), rotated);
   assert.equal(reopened.findOperation(lookup(1)).epoch, epoch);
   assert.equal(reopened.findOperation({ ...lookup(2), scope: sibling }).revision, 2);
 });
