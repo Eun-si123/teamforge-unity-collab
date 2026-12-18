@@ -74,16 +74,18 @@ export function createDescriptor({
   const ownerKeyId = ownerIdentity?.keyId;
   const publisherKeyId = publisherIdentity?.keyId;
   const samePublisher = ownerKeyId === publisherKeyId;
+  // Sign the same canonical identity that is stored in the descriptor.
+  const canonicalProjectUuid = projectUuid?.toLowerCase();
   const authorization = samePublisher
     ? ""
     : (publisherAuthorization ?? signText(
         ownerIdentity,
-        publisherAuthorizationPayload(projectUuid, publisherKeyId),
+        publisherAuthorizationPayload(canonicalProjectUuid, publisherKeyId),
       ));
   const unsigned = {
     descriptorSchemaVersion: 1,
     projectId: projectId?.trim(),
-    projectUuid: projectUuid?.toLowerCase(),
+    projectUuid: canonicalProjectUuid,
     baselineRevision,
     manifestHash,
     unityVersion: unityVersion?.trim(),
