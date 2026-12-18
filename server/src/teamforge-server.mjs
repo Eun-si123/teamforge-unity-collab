@@ -1294,7 +1294,13 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
+  let transportReady = false;
   const httpServer = createServer((request, response) => {
+    if (!transportReady || stopping) {
+      response.setHeader("Connection", "close");
+      writeJson(response, 503, { error: "server_not_ready" });
+      return;
+    }
     if ((request.method === "GET" || request.method === "HEAD") && requestPath(request) === config.healthPath) {
       if (durableFaulted) { writeJson(response,503,{error:"durable_storage_unavailable"}); return; }
       writeJson(response, 200, {
@@ -1338,6 +1344,10 @@ export function createTeamForgeServer(options = {}) {
   });
 
   httpServer.on("upgrade", (request, socket, head) => {
+    if (!transportReady || stopping) {
+      rejectUpgrade(socket, 503, "Service Unavailable");
+      return;
+    }
     if (requestPath(request) !== config.wsPath) {
       rejectUpgrade(socket, 404, "Not Found");
       return;
@@ -1566,24 +1576,8 @@ export function createTeamForgeServer(options = {}) {
     return startPromise;
   }
 
-  async function startListening() {
-    if (durableSessionDatabasePath && !durable) {
-      durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
-        authority,coordinator,components:componentCollaboration});
-      try { await durable.restore(); }
-      catch (error) {
-        durable.close();
-        durable = null;
-        componentCollaboration?.clear();
-        sessions.clear();
-        coordinator.clear();
-        throw error;
-      }
-      if (componentCollaboration) componentCollaboration.persistAdmission = (connection,session) => {
-        if (!persistDurableResult(connection,session)) throw new Error("The Collider admission checkpoint failed.");
-      };
-      if (stopping) throw stoppingError();
-    }
+  async function bindTransport() {
+    if (stopping) throw stoppingError();
     await new Promise((resolve, reject) => {
       const onError = (error) => {
         httpServer.off("error", onError);
@@ -1602,6 +1596,32 @@ export function createTeamForgeServer(options = {}) {
         onError(error);
       }
     });
+  }
+
+  async function startListening() {
+    if (durableSessionDatabasePath) {
+      try {
+        durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
+          authority,coordinator,components:componentCollaboration});
+        const activate = await durable.prepareRestore();
+        await bindTransport();
+        if (stopping) throw stoppingError();
+        activate();
+      } catch (error) {
+        durable?.close();
+        durable = null;
+        componentCollaboration?.clear();
+        sessions.clear();
+        coordinator.clear();
+        await closeTransport({ closePending: true });
+        throw error;
+      }
+      if (componentCollaboration) componentCollaboration.persistAdmission = (connection,session) => {
+        if (!persistDurableResult(connection,session)) throw new Error("The Collider admission checkpoint failed.");
+      };
+    } else {
+      await bindTransport();
+    }
 
     // stop() owns a pending listen until it settles, then closes any late
     // listener. Do not recreate timers or advertise readiness after shutdown.
@@ -1627,6 +1647,7 @@ export function createTeamForgeServer(options = {}) {
     connectionSweepTimer = setInterval(sweepConnections, connectionSweepMilliseconds);
     connectionSweepTimer.unref?.();
 
+    transportReady = true;
     logger.info(`TeamForge server ${SERVER_VERSION} listening on ${config.host}:${address.port}.`);
     return {
       host: config.host,
@@ -1666,10 +1687,17 @@ export function createTeamForgeServer(options = {}) {
     coordinator.clear();
 
     await new Promise((resolve) => webSocketServer.close(() => resolve()));
+    await closeTransport();
+  }
+
+  async function closeTransport({ closePending = false } = {}) {
+    transportReady = false;
     if (httpServer.listening) {
-      await new Promise((resolve, reject) => {
+      const closed = new Promise((resolve, reject) => {
         httpServer.close((error) => (error ? reject(error) : resolve()));
       });
+      if (closePending) httpServer.closeAllConnections();
+      await closed;
     }
   }
 
