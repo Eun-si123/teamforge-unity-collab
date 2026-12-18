@@ -246,7 +246,8 @@ namespace EunSung.TeamForge
                 PauseRequests("Shared primitive topology arrived without the matching applied Hierarchy revision. Reconnect to recover the shared Scene.");
                 return;
             }
-            ApplyStructureSnapshot(message, json, false);
+            if (ApplyStructureSnapshot(message, json, false))
+                TeamForgeHierarchySyncService.CompleteNativeSurface(message.sceneId, message.serverRevision, message.epoch);
         }
 
         private static void ObserveMissingStructureTarget(TeamForgeColliderProperty target, string detail)

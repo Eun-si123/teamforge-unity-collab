@@ -122,7 +122,7 @@ async function connectPeer(url) {
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
     supportsComponentStructureSync: true,
-    ...(primitiveEnabled ? { supportsPrimitiveTemplateSync: true, supportsExtendedCollider: true } : {}),
+    ...(primitiveEnabled ? { supportsPrimitiveTemplateSync: true, supportsExtendedCollider: true, supportsStockSurfaces: true } : {}),
     ...(durableEnabled ? { supportsDurableSessionRecovery: true } : {}),
     ...(durableHierarchyEnabled ? { supportsHierarchyRenameRecovery: true } : {}),
     ...(durableReparentEnabled ? { supportsHierarchyReparentRecovery: true } : {}),
@@ -133,6 +133,7 @@ async function connectPeer(url) {
   if (primitiveEnabled) {
     assert.equal(acknowledgement.primitiveTemplateSyncEnabled, true);
     assert.equal(acknowledgement.extendedColliderEnabled, true);
+    assert.equal(acknowledgement.stockSurfacesEnabled, true);
   }
   if (durableEnabled) {
     assert.equal(acknowledgement.durableSessionRecoveryEnabled, true);
@@ -538,6 +539,30 @@ try {
     assert.equal(cubeRows[0].typeName, "UnityEngine.BoxCollider");
     assert.deepEqual(snapshot.properties.find(row => row.componentId === cubeColliderId &&
       row.propertyPath === "m_Size").value, { x: 2, y: 3, z: 4 });
+    // Observe the Editor menu result on a fresh connection, then send the
+    // complementary surface back through the production Hierarchy route.
+    const planeId = primitivePhase.otherObjectId;
+    const quadId = "tf:" + randomUUID().replaceAll("-", "");
+    const verifySurface = (id, template, index) => {
+      const row = latestHierarchy.objects.find(item => item.objectId === id);
+      assert.equal(row?.primitiveTemplate, template);
+      assert.equal(row.parentObjectId, request.objectId);
+      assert.equal(row.siblingIndex, index);
+      assert.equal(snapshot.components.some(item => item.objectId === id), false);
+    };
+    verifySurface(planeId, "plane-v1", 0);
+    const quad = await peer.request(envelope("hierarchy_operation", {
+      operationId:"ci-m3-peer-quad", userId, sceneId:request.sceneId, componentEpoch:snapshot.epoch,
+      baseRevision:snapshot.serverRevision, kind:"create_object", objectId:quadId, name:"CI peer Quad",
+      parentObjectId:request.objectId, siblingIndex:1, primitiveTemplate:"quad-v1",
+      localPosition:{x:0,y:1,z:2}, localRotation:{x:0,y:0,z:0,w:1}, localScale:{x:1,y:1,z:1},
+    }));
+    assert.equal(quad.type, "hierarchy_applied");
+    const surfaces = await peer.next(value => value.type === "component_topology_changed" &&
+      value.serverRevision === quad.serverRevision);
+    assert.deepEqual(surfaces.components, snapshot.components);
+    assert.deepEqual(surfaces.properties, snapshot.properties);
+    snapshot = surfaces;
     sphereOwnerId = "tf:" + randomUUID().replaceAll("-", "");
     const createdSphere = await peer.request(envelope("hierarchy_operation", {
       operationId: "ci-m3-peer-create-sphere", userId, sceneId: request.sceneId,
@@ -608,7 +633,7 @@ try {
       peer.socket.terminate();
     });
     await output("primitive-peer-result.json", {
-      primitiveVerified: true, cubeObjectId: cubeOwnerId, cubeComponentId: cubeColliderId,
+      primitiveVerified: true, planeId, quadId, cubeObjectId: cubeOwnerId, cubeComponentId: cubeColliderId,
       sphereObjectId: sphereOwnerId, sphereComponentId: sphereColliderId,
       serverRevision: triggerCommit.serverRevision, centerOperationId: centerUpdate.operationId,
       triggerOperationId: triggerCommit.operationId,
@@ -641,6 +666,8 @@ try {
       assert.equal(peer.durableSessionId, durableSessionId);
       assert.equal(snapshot.epoch, peer.authorityEpoch);
       assert(snapshot.serverRevision >= sphereEdit.serverRevision);
+      verifySurface(planeId, "plane-v1", 0);
+      verifySurface(quadId, "quad-v1", 1);
       assert.equal(snapshot.components.length, 3);
       assert(snapshot.components.some(row => row.objectId === request.objectId && row.typeName === "UnityEngine.SphereCollider"));
       for (const [ownerId, componentId, template, typeName, position] of [

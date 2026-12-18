@@ -466,8 +466,10 @@ unsupported configurations unverified. For the four-step batch, keep the same
 full Collider coverage to qualify as an observed change in the batch.
 
 The comparison distinguishes Hierarchy, Transform (rounded to five decimal places),
-renderer/mesh presence, built-in Cube/Sphere/Capsule/Cylinder mesh references,
-and basic Box/Sphere/Capsule Collider values. In particular, Capsule and Cylinder
+renderer/mesh presence, built-in Cube/Sphere/Capsule/Cylinder/Plane/Quad mesh references,
+and basic Box/Sphere/Capsule Collider values. For a shared Built-in Plane or Quad,
+the stock MeshCollider must match the render mesh and the accepted template.
+A local override leaves that comparison incomplete. In particular, Capsule and Cylinder
 can have identical Collider values but different built-in meshes. Other meshes
 are marked as uncovered; this is not a comparison of geometry, vertex overrides
 or materials. Use the same Test Lab version on both Editors: older presence-only

@@ -34,7 +34,7 @@ import {
 } from "./policy-profile.mjs";
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight } from "./realtime-batch.mjs";
-import { hasSessionObjectSettingsChange } from "./hierarchy-model.mjs";
+import { hasSessionObjectSettingsChange, isStockSurface } from "./hierarchy-model.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
   MESSAGE_PART_TYPE,
@@ -1110,6 +1110,13 @@ export function createTeamForgeServer(options = {}) {
 
     const session = wants.supportsHierarchySync
       ? authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim())) : null;
+    const hasSurfaces = () => Array.from(session?.hierarchyObjects.values() ?? [])
+      .some(row => isStockSurface(row.primitiveTemplate));
+    if (!wants.supportsStockSurfaces && hasSurfaces()) {
+      closeWithProtocolError(socket, "stock_surface_editor_required",
+        "This Session has shared Planes or Quads. Join with an updated Built-in Editor.", message.requestId);
+      return;
+    }
     const extendedColliderEnabled = enableComponentPropertySync && wants.supportsExtendedCollider;
     if (!extendedColliderEnabled && sessionRequiresExtendedCollider(session)) {
       closeWithProtocolError(socket, "extended_collider_editor_required",
@@ -1195,6 +1202,12 @@ export function createTeamForgeServer(options = {}) {
       }
       dropProjectCapabilities(state);
     }
+    state.supportsStockSurfaces = state.supportsPrimitiveTemplateSync && wants.supportsStockSurfaces;
+    if (wants.supportsStockSurfaces && !state.supportsStockSurfaces && hasSurfaces()) {
+      closeWithProtocolError(socket, "stock_surface_editor_required",
+        "Primitive synchronization must be available to join this Scene with shared Planes or Quads.", message.requestId);
+      return;
+    }
     state.supportsExtendedCollider = state.supportsComponentPropertySync && extendedColliderEnabled;
     if (extendedColliderEnabled && !state.supportsExtendedCollider && sessionRequiresExtendedCollider(session)) {
       closeWithProtocolError(socket, "extended_collider_editor_required",
@@ -1235,6 +1248,7 @@ export function createTeamForgeServer(options = {}) {
           authority.sessions.get(makeSessionKey(state.projectId,state.sessionId))?.componentPropertySceneId ?? ""} : {}),
       } : {}),
       ...(wants.supportsPrimitiveTemplateSync ? {primitiveTemplateSyncEnabled:state.supportsPrimitiveTemplateSync} : {}),
+      ...(wants.supportsStockSurfaces ? {stockSurfacesEnabled:state.supportsStockSurfaces} : {}),
       ...(wants.supportsExtendedCollider ? {extendedColliderEnabled:state.supportsExtendedCollider} : {}),
       ...(durableSessionId ? {durableSessionRecoveryEnabled:true,authorityEpoch:durableSession.durableEpoch,durableSessionId} : {}),
       ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
@@ -1364,6 +1378,7 @@ export function createTeamForgeServer(options = {}) {
       supportsExtendedCollider: false,
       supportsComponentStructureSync: false,
       supportsPrimitiveTemplateSync: false,
+      supportsStockSurfaces: false,
       supportsProjectTransfer: false,
       supportsMessageParts: false,
       messageParts: null,
