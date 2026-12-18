@@ -92,6 +92,7 @@ namespace EunSung.TeamForge
         private static void OnConnectionChanged()
         {
             ObserveConnection();
+            ConnectionChanged?.Invoke();
         }
 
         private static void ObserveConnection()
@@ -118,7 +119,6 @@ namespace EunSung.TeamForge
                 State.SessionRevision = 0;
                 State.Locks.Clear();
             }
-            ConnectionChanged?.Invoke();
             RaiseChanged();
         }
 
