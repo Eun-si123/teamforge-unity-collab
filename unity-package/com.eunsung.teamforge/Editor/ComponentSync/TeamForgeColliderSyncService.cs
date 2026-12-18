@@ -208,6 +208,7 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             AssemblyReloadEvents.beforeAssemblyReload += PreserveBeforeDisconnect;
             EditorApplication.quitting += PreserveBeforeDisconnect;
+            ObjectFactory.componentWasAdded += ObserveInspectorAddition;
             Undo.undoRedoEvent += OnUndoRedo;
             Undo.postprocessModifications += ObserveInspectorRetry;
             EditorSceneManager.sceneSaved += OnSceneSaved;
@@ -634,6 +635,7 @@ namespace EunSung.TeamForge
         private static void PreserveBeforeDisconnect()
         {
             CancelAutomaticRefresh();
+            InspectorAdditions.Clear();
             _retainedStructureSource = null;
             _extendedAdmissionWaitingKey = string.Empty;
             CaptureUnconfirmedChanges();
@@ -754,6 +756,7 @@ namespace EunSung.TeamForge
                 TickPendingRequest(now);
                 return;
             }
+            if (SubmitInspectorAddition()) return;
             if (now < _nextObservation) return;
             _nextObservation = now + 0.25;
             var gesture = _inspectorGesture;
@@ -978,6 +981,8 @@ namespace EunSung.TeamForge
             _continued = default;
             if (_pending != null) _pending.InspectorLease = null;
             if (EditorApplication.isPlaying) return;
+            if (!info.isRedo && _structurePending?.Addition is { } addition && addition.Target == null)
+                addition.Undone = true;
             if (!_ready) { CaptureUnconfirmedChanges(); Save(); return; }
             OwnOperation compensation = null;
             // Undo and Redo can both restore the same value (0 -> 1 -> 0).

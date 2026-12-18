@@ -160,7 +160,7 @@ namespace EunSung.TeamForge
             {
                 if (!_applied || _finished || !CurrentContext())
                 { error = "Only the applied current-context Collider topology can be committed."; return false; }
-                if (!TeamForgeColliderComponentBindings.RefreshSavedBindings(out error)) return false;
+                if (!TeamForgeColliderComponentBindings.CommitBindings(_active.ConvertAll(target => target.Row), out error)) return false;
                 foreach (var target in _active)
                     if (target.BoundNativeOrigin)
                         TeamForgeHierarchySyncService.CompleteNativePrimitiveOrigin(target.Row, target.Native);
@@ -261,6 +261,8 @@ namespace EunSung.TeamForge
                     if (target.BoundNativeOrigin &&
                         !TeamForgeColliderComponentBindings.TryUnbindProvisional(target.Row, target.Native))
                         failures++;
+                foreach (var target in _active)
+                    TeamForgeColliderComponentBindings.RollbackProposal(target.Row);
                 _applied = false;
                 if (failures == 0 && !TeamForgeColliderComponentBindings.RefreshSavedBindings(out var checkpointError))
                 {
@@ -353,6 +355,8 @@ namespace EunSung.TeamForge
             // The authenticated active catalog can restore an exact retained
             // tombstone alias. This never selects an unknown local sibling.
             TeamForgeColliderComponentBindings.TryResolveForRemoval(row, out var native, out _);
+            if (remove && native != null && TeamForgeColliderComponentBindings.IsProposed(row.componentId))
+            { error = "The proposed Inspector Collider was retired remotely. Keep the local copy for review."; return false; }
             var nativeOrigin = false;
             if (native == null && !remove &&
                 TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, owner, out var adopted))

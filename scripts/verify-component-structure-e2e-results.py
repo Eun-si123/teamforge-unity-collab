@@ -155,10 +155,24 @@ def verify_durable_delete(evidence, editor, peer, source_sha, restart, prior_rev
     print("PASS: offline primitive deletion required review, committed once and reconciled both tombstones after lost receipts")
 
 
+def verify_native_inspector_rejoin(evidence: Path, source_sha: str) -> None:
+    editor = read_object(evidence / "inspector-edit-rejoined.json")
+    peer = read_object(evidence / "inspector-edit-rejoin-verified.json")
+    def identity(value):
+        return isinstance(value, str) and 0 < len(value) <= 256 and bool(value.strip())
+    fields = ("componentId", "originalComponentId")
+    if (editor.get("sourceSha") != source_sha or peer.get("sourceSha") != source_sha or
+            any(not identity(editor.get(key)) or editor[key] != peer.get(key) for key in fields) or
+            editor["componentId"] == editor["originalComponentId"] or
+            not identity(peer.get("addOperationId")) or not identity(peer.get("removeOperationId")) or
+            peer["addOperationId"] == peer["removeOperationId"]):
+        raise ValueError("Native Inspector rejoin evidence is inconsistent")
+
+
 def verify(results: Path, evidence: Path, source_sha: str, expected_editor: str, require_primitive: bool = False,
            require_durable: bool = False, require_durable_transform: bool = False,
            require_durable_hierarchy: bool = False, require_durable_reparent: bool = False,
-           require_durable_sibling: bool = False) -> None:
+           require_durable_sibling: bool = False, *, require_inspector_rejoin: bool = False) -> None:
     require_durable_reparent = require_durable_reparent or require_durable_sibling
     require_durable_hierarchy = require_durable_hierarchy or require_durable_reparent
     require_durable_transform = require_durable_transform or require_durable_hierarchy
@@ -191,6 +205,8 @@ def verify(results: Path, evidence: Path, source_sha: str, expected_editor: str,
             peer.get("evidenceClass") != "one-unity-editor-plus-node-peer" or
             peer.get("remoteCommitted") is not True or remote.get("remoteCommitted") is not True):
         raise ValueError("Collider lifecycle Editor/peer evidence is incomplete or inconsistent")
+    if require_inspector_rejoin:
+        verify_native_inspector_rejoin(evidence, source_sha)
     if require_primitive or require_durable:
         if (any(editor.get(check) is not True for check in PRIMITIVE_CHECKS) or
                 peer.get("primitiveVerified") is not True):
@@ -267,11 +283,12 @@ def main() -> int:
     parser.add_argument("--require-durable-hierarchy", action="store_true")
     parser.add_argument("--require-durable-reparent", action="store_true")
     parser.add_argument("--require-durable-sibling", action="store_true")
+    parser.add_argument("--require-inspector-rejoin", action="store_true")
     args = parser.parse_args()
     try:
         verify(args.results, args.evidence, args.source_sha, args.editor, args.require_primitive, args.require_durable,
                args.require_durable_transform, args.require_durable_hierarchy, args.require_durable_reparent,
-               args.require_durable_sibling)
+               args.require_durable_sibling, require_inspector_rejoin=args.require_inspector_rejoin)
     except (OSError, ValueError, ET.ParseError) as error:
         print("Collider lifecycle E2E evidence refused: " + str(error), file=sys.stderr)
         return 1

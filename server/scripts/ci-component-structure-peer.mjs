@@ -32,6 +32,7 @@ const authorityEpochCommands = new Set([
 ]);
 const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+let inspectorProbe;
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
 let placementProbe, siblingProbe;
@@ -114,10 +115,10 @@ async function client(url) {
   return connected;
 }
 
-async function connectPeer(url) {
+async function connectPeer(url, peerUserId = userId) {
   const connected = await client(url);
   const acknowledgement = await connected.request(envelope("hello", {
-    projectId, sessionId, userId, userName: "CI M2 Node peer", userColor: "#AABBCC",
+    projectId, sessionId, userId: peerUserId, userName: "CI M2 Node peer", userColor: "#AABBCC",
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
@@ -157,6 +158,14 @@ async function startOwnedRelay(upstreamUrl) {
     let withheldDelete;
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (inspectorProbe?.drop) {
+        const command = JSON.parse(data.toString("utf8"));
+        if (command.type === "component_structure_set" && command.kind === "add_component" &&
+            command.objectId === inspectorProbe.owner) {
+          inspectorProbe.drop(command);
+          return;
+        }
+      }
       if (siblingProbe) {
         const command = JSON.parse(data.toString("utf8"));
         if (command.type === "component_snapshot_request") siblingProbe.requests.push(command.requestId);
@@ -190,6 +199,11 @@ async function startOwnedRelay(upstreamUrl) {
     });
     upstream.on("message", data => {
       const message = JSON.parse(data.toString("utf8"));
+      if (inspectorProbe && message.type === "component_structure_applied" && message.requestId &&
+          message.kind === "add_component" && message.objectId === inspectorProbe.owner) {
+        inspectorProbe.captured(() => downstream.send(data.toString("utf8")));
+        return;
+      }
       if (siblingProbe && message.type === "component_property_rejected") siblingProbe.refusal = message;
       if (siblingProbe && message.type === "component_snapshot") siblingProbe.refresh = message;
       if (placementProbe && message.type === "hierarchy_conflict")
@@ -439,12 +453,8 @@ try {
   });
 
   let latestHierarchy;
-  async function currentSnapshot() {
-    peer.socket.terminate();
-    peer = await connectPeer(url);
-    const hierarchy = await peer.next(value => value.type === "hierarchy_snapshot");
-    latestHierarchy = hierarchy;
-    const snapshot = await peer.request(envelope("component_scene_join", {
+  async function readSnapshot(connection, hierarchy) {
+    const snapshot = await connection.request(envelope("component_scene_join", {
       sceneId: request.sceneId, scenePath: request.scenePath,
       sceneFileSha256: sha(sceneBytes), sceneMetaSha256: sha(metaBytes),
       baseRevision: hierarchy.serverRevision, components: [], properties: [],
@@ -454,6 +464,13 @@ try {
     assert.equal(snapshot.source.sceneFileSha256, sha(sceneBytes));
     assert.equal(snapshot.source.sceneMetaSha256, sha(metaBytes));
     return snapshot;
+  }
+
+  async function currentSnapshot() {
+    peer.socket.terminate();
+    peer = await connectPeer(url);
+    latestHierarchy = await peer.next(value => value.type === "hierarchy_snapshot");
+    return readSnapshot(peer, latestHierarchy);
   }
 
   const phase = await waitJson("phase.json", value => value.phase === "remote");
@@ -936,6 +953,86 @@ try {
         await output("durable-delete-result.json", { ...review, serverRevision: removal.serverRevision,
           operationId: removal.operationId, colliderTombstone: true, hierarchyTombstone: true });
       }
+    }
+  }
+  if (primitiveEnabled) for (const action of ["edit", "undo", "disconnect", "unsent"]) {
+    const name = "inspector-" + action;
+    const phase = await waitJson("phase.json", row => row.phase === name);
+    const before = await currentSnapshot();
+    const owner = phase.objectId;
+    const boxes = rows => rows.filter(row => row.objectId === owner && row.typeName === "UnityEngine.BoxCollider");
+    assert.deepEqual(boxes(before.components).map(row => row.componentId), [phase.componentId]);
+    const observed = [];
+    peer.socket.on("message", data => {
+      const row = JSON.parse(data.toString("utf8"));
+      if (row.type === "component_structure_applied" && row.objectId === owner) observed.push(row);
+    });
+    const held = new Promise(resolve => { inspectorProbe = { owner, captured: resolve }; });
+    const dropped = action === "unsent" ? new Promise(resolve => { inspectorProbe.drop = resolve; }) : null;
+    await output(name + "-ready.json", { owner });
+    let lost;
+    if (dropped) {
+      lost = await dropped;
+      await output(name + "-dropped.json", { componentId: lost.componentId });
+      await waitJson(name + "-retry.json", row => row.componentId === lost.componentId);
+      inspectorProbe.drop = undefined;
+      await output(name + "-retry-ready.json", { owner });
+    }
+    const add = await peer.next(row => row.type === "component_structure_applied" &&
+      row.objectId === owner && row.kind === "add_component");
+    assert.equal(add.userId, "ci-m2-unity");
+    if (lost) {
+      assert.equal(add.componentId, lost.componentId);
+      assert.notEqual(add.operationId, lost.operationId);
+    }
+    assert.notEqual(add.componentId, phase.componentId);
+    assert.deepEqual(boxes(add.components).map(row => row.componentId).sort(), [phase.componentId, add.componentId].sort());
+    let timer;
+    const deliver = await Promise.race([held, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Missing Inspector acceptance in the Editor relay.")), 10_000);
+    })]).finally(() => clearTimeout(timer));
+    await output(name + "-held.json", { componentId: add.componentId });
+    await waitJson(name + "-release.json", row => row.componentId === add.componentId);
+    if (action !== "disconnect") deliver();
+    inspectorProbe = undefined;
+    if (action === "edit") {
+      const edited = await peer.next(row => row.type === "component_property_applied" &&
+        row.componentId === add.componentId && row.propertyPath === "m_Center");
+      assert.deepEqual(edited.value, { x: 6, y: 0, z: 0 });
+      await output(name + "-edited.json", { componentId: add.componentId });
+    }
+    const removed = await peer.next(row => row.type === "component_structure_applied" &&
+      row.objectId === owner && row.kind === "remove_component");
+    assert.equal(removed.componentId, add.componentId);
+    assert.deepEqual(observed.map(row => row.kind), ["add_component", "remove_component"]);
+    assert.deepEqual(boxes(removed.components).map(row => row.componentId), [phase.componentId]);
+    await output(name + "-done.json", { componentId: add.componentId });
+    if (action === "edit") {
+      await waitJson(name + "-rejoined.json", row => row.componentId === add.componentId);
+      // A second socket with the same user ID would supersede the observer.
+      const reader = await connectPeer(url, "ci-m2-rejoin-reader");
+      try {
+        const hierarchy = await reader.next(value => value.type === "hierarchy_snapshot");
+        const afterRejoin = await readSnapshot(reader, hierarchy);
+        assert.deepEqual(boxes(afterRejoin.components).map(row => row.componentId), [phase.componentId]);
+        const originalCenter = snapshot => snapshot.properties.find(row =>
+          row.objectId === owner && row.componentId === phase.componentId && row.propertyPath === "m_Center");
+        const centerValue = snapshot => {
+          const row = originalCenter(snapshot);
+          return row == null ? null : { kind: row.valueKind, value: row.value };
+        };
+        assert.deepEqual(centerValue(afterRejoin), centerValue(before),
+          "The original Collider center must not inherit the removed Collider's edit");
+        // Drain the original observer's ordered stream through a server reply.
+        assert.equal((await peer.request(envelope("ping", { clientTimestampUnixMs: Date.now() }))).type, "pong");
+        assert.deepEqual(observed.map(row => row.kind), ["add_component", "remove_component"]);
+      } finally {
+        reader.socket.terminate();
+      }
+      await output(name + "-rejoin-verified.json", {
+        sourceSha, componentId: add.componentId, originalComponentId: phase.componentId,
+        addOperationId: add.operationId, removeOperationId: removed.operationId,
+      });
     }
   }
   if (durableReparentEnabled) for (const inFlight of [false, true]) {
