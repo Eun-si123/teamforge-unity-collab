@@ -106,9 +106,20 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                var native = ObjectFactory.CreatePrimitive(shape);
+                var factoryPrimitive = ObjectFactory.CreatePrimitive(shape);
+                var factoryDefaults = Observe(factoryPrimitive, "ObjectFactory");
+                Object.DestroyImmediate(factoryPrimitive);
+
+                Selection.activeObject = null;
+                Assert.That(EditorApplication.ExecuteMenuItem("GameObject/3D Object/" + shape), Is.True,
+                    "Invoke the ordinary Unity Editor command, not a TeamForge menu.");
+                var native = Selection.activeGameObject;
+                Assert.That(native, Is.Not.Null, "The Unity menu must select the primitive it created.");
                 Assert.That(native.scene, Is.EqualTo(scene));
-                var editorDefaults = Observe(native, "ObjectFactory");
+                Assert.That(scene.GetRootGameObjects(), Is.EqualTo(new[] { native }));
+                var editorDefaults = Observe(native, "Unity menu");
+                Assert.That(editorDefaults, Is.EqualTo(factoryDefaults),
+                    "The menu path must preserve the same render and collision defaults as ObjectFactory.");
                 var expectedMesh = native.GetComponent<MeshFilter>().sharedMesh;
                 Assert.That(ReferencesSameMesh(native, expectedMesh), Is.True);
                 AssertStockPolicy(native);
