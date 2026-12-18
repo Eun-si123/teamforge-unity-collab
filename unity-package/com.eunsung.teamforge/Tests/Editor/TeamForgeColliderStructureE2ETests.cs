@@ -530,6 +530,24 @@ namespace EunSung.TeamForge.Tests
                 Is.EqualTo(true), name);
             var added = owner.GetComponents<BoxCollider>().Single(box => box != native);
             Undo.IncrementCurrentGroup();
+            if (action == "unsent")
+            {
+                yield return Wait(() => File.Exists(FileFor("dropped")), 12, "The original request never reached the server");
+                var dropped = JsonUtility.FromJson<HeldAcknowledgement>(File.ReadAllText(FileFor("dropped")));
+                TeamForgeConnectionService.Disconnect();
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
+                    10, "Disconnect after the dropped request");
+                TeamForgeConnectionService.Connect();
+                yield return Wait(ConnectionReady, 30, "Reconnect with the local-only proposal");
+                Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out var retryError), Is.True, retryError);
+                Selection.activeGameObject = owner;
+                yield return Wait(() => CatalogReady(2) && OwnsSelectedLock(), 20, "No automatic add replay");
+                Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.EqualTo(1));
+                Assert.That(FindRow(dropped.componentId), Is.Null);
+                WriteAtomic(FileFor("retry"), JsonUtility.ToJson(dropped));
+                yield return Wait(() => File.Exists(FileFor("retry-ready")), 10, "Allow the reviewed recovery operation");
+                Assert.That(TeamForgeColliderSyncService.ResubmitStructureRecovery(out retryError), Is.True, retryError);
+            }
             yield return Wait(() => File.Exists(FileFor("held")) && TeamForgeColliderSyncService.Pending,
                 12, name + " peer received the new native Collider before the Editor ACK");
             var held = JsonUtility.FromJson<HeldAcknowledgement>(File.ReadAllText(FileFor("held")));
@@ -545,7 +563,7 @@ namespace EunSung.TeamForge.Tests
                 Undo.PerformUndo();
                 Assert.That(added == null, Is.True, "Unity removed the in-flight addition");
             }
-            else
+            else if (action == "disconnect")
             {
                 TeamForgeConnectionService.Disconnect();
                 yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
@@ -1173,7 +1191,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(nativeCube.GetComponents<MeshRenderer>(), Has.Length.EqualTo(1));
             Selection.activeGameObject = nativeCube;
             yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube shared edits lease");
-            foreach (var action in new[] { "edit", "undo", "disconnect" })
+            foreach (var action in new[] { "edit", "undo", "disconnect", "unsent" })
                 yield return ExerciseInspectorAdd(fixtureRoot, nativeRow, nativeBox, action);
             yield return ExerciseAdditionalPrimitiveCollider(nativeRow, nativeBox, appliedProperties);
             Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);

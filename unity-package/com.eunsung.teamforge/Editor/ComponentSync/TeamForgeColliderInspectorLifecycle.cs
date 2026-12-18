@@ -16,7 +16,7 @@ namespace EunSung.TeamForge
             internal TeamForgeColliderComponentCatalogRow Row;
             internal string Connection, Context;
             internal TeamForgeLockRecord Lease;
-            internal bool Undone;
+            internal bool Undone, Reviewed;
         }
 
         private static readonly Queue<InspectorAddition> InspectorAdditions = new();
@@ -72,6 +72,27 @@ namespace EunSung.TeamForge
                 SetStatus("The Inspector Collider remains local. " + error);
             }
             return false;
+        }
+
+        // Only the Recovery inbox can request a new operation after the
+        // Coordinator did not receive the first one. Reuse the reserved ID,
+        // never allocate a second identity for a still-live native instance.
+        private static bool RetryInspectorAddition(SavedStructureIntent intent,
+            TeamForgeColliderComponentCatalogRow row, out string error)
+        {
+            error = "Restore the original Inspector Collider and rejoin its shared Scene before retrying.";
+            if (intent.kind != "add_component" || !string.IsNullOrEmpty(intent.compensatesOperationId) ||
+                intent.expectedComponentRevision != 0 || Catalog.ContainsKey(row.componentId) ||
+                Tombstones.ContainsKey(row.componentId) || !TeamForgeColliderComponentBindings.IsProposed(row.componentId) ||
+                !TeamForgeColliderComponentBindings.TryResolveForRemoval(row, out var target, out _) ||
+                !(target is Collider collider)) return false;
+            TeamForgeAuthorityView.Current.Locks.TryGet(row.sceneId, row.objectId, out var lease);
+            var addition = new InspectorAddition
+            {
+                Row = row, Target = collider, Connection = _joinedConnection, Reviewed = true, Lease = lease,
+                Context = TeamForgeColliderComponentBindings.ContextIdentity,
+            };
+            return SendStructure("add_component", row, 0, string.Empty, 0, out error, addition);
         }
 
         // Undo may have destroyed the original while its add was in flight.

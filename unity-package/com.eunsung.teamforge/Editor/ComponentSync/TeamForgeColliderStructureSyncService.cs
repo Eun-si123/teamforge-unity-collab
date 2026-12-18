@@ -92,6 +92,7 @@ namespace EunSung.TeamForge
             public string compensatesOperationId;
             public long expectedComponentRevision;
             public int historyDirection;
+            public bool inspectorAddition;
         }
         private sealed class PendingStructure
         {
@@ -165,7 +166,8 @@ namespace EunSung.TeamForge
             { Intent = intent, Json = JsonUtility.ToJson(intent), SentAt = EditorApplication.timeSinceStartup, Attempts = 1, HistoryDirection = direction };
             if (addition != null)
             {
-                if (!TeamForgeColliderComponentBindings.ReserveInspectorAddition(row, addition.Target, out error)) return false;
+                if (!addition.Reviewed &&
+                    !TeamForgeColliderComponentBindings.ReserveInspectorAddition(row, addition.Target, out error)) return false;
                 pending.Addition = addition;
             }
             _structurePending = pending;
@@ -280,15 +282,21 @@ namespace EunSung.TeamForge
             { PauseRequests("The Component operation retry could not be sent."); return; }
             _structurePending.Attempts++; _structurePending.SentAt = now;
         }
-        private static SavedStructureIntent RecoveryIntent(TeamForgeComponentStructureSet intent, int historyDirection) => new SavedStructureIntent
-        { operationId = intent.operationId, kind = intent.kind, sceneId = intent.sceneId, objectId = intent.objectId,
-            componentId = intent.componentId, typeName = intent.typeName, epoch = intent.epoch,
-            compensatesOperationId = intent.compensatesOperationId, expectedComponentRevision = intent.expectedComponentRevision,
-            historyDirection = historyDirection };
+        private static SavedStructureIntent RecoveryIntent(PendingStructure pending)
+        {
+            var intent = pending.Intent;
+            return new SavedStructureIntent
+            {
+                operationId = intent.operationId, kind = intent.kind, sceneId = intent.sceneId, objectId = intent.objectId,
+                componentId = intent.componentId, typeName = intent.typeName, epoch = intent.epoch,
+                compensatesOperationId = intent.compensatesOperationId, expectedComponentRevision = intent.expectedComponentRevision,
+                historyDirection = pending.HistoryDirection, inspectorAddition = pending.Addition != null,
+            };
+        }
         private static void PreservePendingStructure()
         {
             if (_structurePending == null) return;
-            var intent = RecoveryIntent(_structurePending.Intent, _structurePending.HistoryDirection);
+            var intent = RecoveryIntent(_structurePending);
             if (StructureRecovery.Exists(row => row.operationId == intent.operationId)) return;
             if (StructureRecovery.Count < 256) StructureRecovery.Add(intent);
         }
@@ -296,7 +304,7 @@ namespace EunSung.TeamForge
         {
             var result = new List<SavedStructureIntent>(StructureRecovery);
             if (_structurePending != null && !result.Exists(row => row.operationId == _structurePending.Intent.operationId))
-                result.Add(RecoveryIntent(_structurePending.Intent, _structurePending.HistoryDirection));
+                result.Add(RecoveryIntent(_structurePending));
             return result.ToArray();
         }
 
@@ -320,12 +328,11 @@ namespace EunSung.TeamForge
             var intent = StructureRecovery[0];
             var row = new TeamForgeColliderComponentCatalogRow
             { sceneId = intent.sceneId, objectId = intent.objectId, componentId = intent.componentId, typeName = intent.typeName };
-            if (TeamForgeColliderComponentBindings.IsProposed(intent.componentId))
+            if (intent.inspectorAddition || TeamForgeColliderComponentBindings.IsProposed(intent.componentId))
             {
-                error = "This Inspector addition is awaiting reconciliation. Reconnect to check its original identity before retrying.";
-                return false;
+                if (!RetryInspectorAddition(intent, row, out error)) return false;
             }
-            if (!string.IsNullOrEmpty(intent.compensatesOperationId))
+            else if (!string.IsNullOrEmpty(intent.compensatesOperationId))
             {
                 // Recovering an Undo/Redo may never become an ordinary Add or
                 // a current-version Delete. Preserve its exact server proof.
@@ -361,7 +368,7 @@ namespace EunSung.TeamForge
 
         private static void HandleStructureRejection(TeamForgeComponentMessage message)
         {
-            if (_structurePending?.Addition != null && message.epoch == _epoch)
+            if (_structurePending?.Addition is { Reviewed: false } && message.epoch == _epoch)
             {
                 TeamForgeColliderComponentBindings.ReleaseProposal(_structurePending.Intent.componentId);
                 StructureRecovery.RemoveAll(intent => intent.operationId == _structurePending.Intent.operationId);
@@ -504,6 +511,12 @@ namespace EunSung.TeamForge
                     _sceneId, message.epoch, TeamForgeConnectionService.DurableSessionId, out error)
                 : TeamForgeColliderComponentBindings.SetContext(_stateProjectId, _stateSessionId, message.source.projectUuid,
                     _sceneId, message.epoch, out error);
+            if (contextReady)
+                foreach (var intent in StructureRecovery)
+                    if (intent.inspectorAddition && components.Exists(row => row.componentId == intent.componentId) &&
+                        !TeamForgeColliderComponentBindings.TryResolve(intent.sceneId, intent.objectId, intent.componentId,
+                            intent.typeName, out _, out _) && !TeamForgeColliderComponentBindings.IsProposed(intent.componentId))
+                    { PauseRequests("The original Inspector addition lost its local identity. No duplicate was created."); return false; }
             if (!contextReady ||
                 !TeamForgeColliderTopologyTransaction.TryPrepare(components, tombstones, rows,
                     new List<TeamForgeColliderProperty>(Authoritative.Values), out var plan, out error))

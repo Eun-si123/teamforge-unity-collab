@@ -158,6 +158,14 @@ async function startOwnedRelay(upstreamUrl) {
     let withheldDelete;
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (inspectorProbe?.drop) {
+        const command = JSON.parse(data.toString("utf8"));
+        if (command.type === "component_structure_set" && command.kind === "add_component" &&
+            command.objectId === inspectorProbe.owner) {
+          inspectorProbe.drop(command);
+          return;
+        }
+      }
       if (siblingProbe) {
         const command = JSON.parse(data.toString("utf8"));
         if (command.type === "component_snapshot_request") siblingProbe.requests.push(command.requestId);
@@ -944,7 +952,7 @@ try {
       }
     }
   }
-  if (primitiveEnabled) for (const action of ["edit", "undo", "disconnect"]) {
+  if (primitiveEnabled) for (const action of ["edit", "undo", "disconnect", "unsent"]) {
     const name = "inspector-" + action;
     const phase = await waitJson("phase.json", row => row.phase === name);
     const before = await currentSnapshot();
@@ -957,10 +965,23 @@ try {
       if (row.type === "component_structure_applied" && row.objectId === owner) observed.push(row);
     });
     const held = new Promise(resolve => { inspectorProbe = { owner, captured: resolve }; });
+    const dropped = action === "unsent" ? new Promise(resolve => { inspectorProbe.drop = resolve; }) : null;
     await output(name + "-ready.json", { owner });
+    let lost;
+    if (dropped) {
+      lost = await dropped;
+      await output(name + "-dropped.json", { componentId: lost.componentId });
+      await waitJson(name + "-retry.json", row => row.componentId === lost.componentId);
+      inspectorProbe.drop = undefined;
+      await output(name + "-retry-ready.json", { owner });
+    }
     const add = await peer.next(row => row.type === "component_structure_applied" &&
       row.objectId === owner && row.kind === "add_component");
     assert.equal(add.userId, "ci-m2-unity");
+    if (lost) {
+      assert.equal(add.componentId, lost.componentId);
+      assert.notEqual(add.operationId, lost.operationId);
+    }
     assert.notEqual(add.componentId, phase.componentId);
     assert.deepEqual(boxes(add.components).map(row => row.componentId).sort(), [phase.componentId, add.componentId].sort());
     let timer;
