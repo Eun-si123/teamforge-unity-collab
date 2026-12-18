@@ -103,6 +103,13 @@ namespace EunSung.TeamForge.Tests
                 scene = EditorSceneManager.OpenScene(_scenePath, OpenSceneMode.Single);
                 group = scene.GetRootGameObjects().Single();
                 Assert.That(group.transform.childCount, Is.EqualTo(saved ? savedOrder.Length : 0));
+                if (saved)
+                {
+                    var reopened = Children(group);
+                    for (var i = 0; i < savedOrder.Length; i++)
+                        Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(savedOrder[i], reopened[i]),
+                            Is.True, "Missing saved identity for " + reopened[i].name + " before reconnect");
+                }
                 Connection.Connect();
                 yield return Settled(6, saved ? "Rejoin saved scene" : "Reconstruct from snapshot");
                 Assert.That(Id(group), Is.EqualTo(groupId));
