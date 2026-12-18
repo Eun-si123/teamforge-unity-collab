@@ -942,6 +942,17 @@ static Task TestReceiveProgressAsync()
         return ReceiveProgressPresentation.FromMessage(document.RootElement);
     }
 
+    var lowSpace = Read("""{"state":"Materializing","completedFiles":2,"totalFiles":4,"stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"4"}}""");
+    Equal<double?>(50, lowSpace.Percent);
+    True(lowSpace.StatusText.Contains("not be enough free space", StringComparison.Ordinal));
+    foreach (var json in new[]
+    {
+        """{"state":"Materializing","stagingSpace":{"comparison":"unknown","logicalFileBytes":10,"availableBytes":null}}""",
+        """{"state":"Materializing","stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"12"}}""",
+        """{"state":"Materializing","stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"-1"}}""",
+        """{"state":"Verifying","stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"4"}}""",
+    }) True(!Read(json).StatusText.Contains("not be enough free space", StringComparison.Ordinal));
+
     var downloading = Read("""{"state":"Downloading","completedBytes":25,"totalBytes":100}""");
     Equal("downloading", downloading.TransferState);
     Equal<double?>(25, downloading.Percent);

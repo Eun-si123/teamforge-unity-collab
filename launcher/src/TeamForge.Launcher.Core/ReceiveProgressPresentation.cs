@@ -18,15 +18,18 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
         if (phase == "materializing")
         {
             const string preparingFiles = "Writing and verifying Project files…";
+            var spaceWarning = HasLowStagingSpace(message)
+                ? " There may not be enough free space to finish writing this Project."
+                : string.Empty;
             if (ReadFileCount(message, "completedFiles", out var completedFiles) &&
                 ReadFileCount(message, "totalFiles", out var totalFiles) &&
                 totalFiles > 0 && completedFiles >= 0 && completedFiles <= totalFiles)
             {
                 return new ReceiveProgressPresentation(phase,
-                    $"{preparingFiles} {completedFiles:N0} of {totalFiles:N0} verified.",
+                    $"{preparingFiles} {completedFiles:N0} of {totalFiles:N0} verified.{spaceWarning}",
                     (double)completedFiles / totalFiles * 100);
             }
-            return new ReceiveProgressPresentation(phase, preparingFiles, null);
+            return new ReceiveProgressPresentation(phase, preparingFiles + spaceWarning, null);
         }
 
         var (state, explanation) = phase switch
@@ -76,6 +79,14 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
         var text = SafeStatusText(ReadString(message, "message")) ?? explanation ?? SafeStatusText(ReadString(message, "stage")) ?? "Receiving project data…";
         return new ReceiveProgressPresentation(state, text, percent);
     }
+
+    private static bool HasLowStagingSpace(JsonElement message) =>
+        message.ValueKind == JsonValueKind.Object && message.TryGetProperty("stagingSpace", out var space) &&
+        ReadString(space, "comparison") == "below_payload" &&
+        ReadChunkCount(space, "logicalFileBytes") is > 0 and var required &&
+        ReadString(space, "availableBytes") is { Length: > 0 and <= 16 } availableText &&
+        long.TryParse(availableText, NumberStyles.None, CultureInfo.InvariantCulture, out var available) &&
+        available >= 0 && available < required;
 
     // Bridge status is display-only and may contain remote-origin text. Prevent
     // control-character spoofing and unbounded WPF text allocation.
