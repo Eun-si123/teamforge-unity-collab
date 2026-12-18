@@ -931,9 +931,10 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
             resumedChunks: progress.resumedChunks,
           });
         },
-        onActivationProgress: ({ state, completedFiles, totalFiles }) => {
+        onActivationProgress: ({ state, completedFiles, totalFiles, stagingSpace }) => {
           if (transferSignal.aborted) return;
-          this.#event(active, { event: "progress", state, completedFiles, totalFiles });
+          this.#event(active, { event: "progress", state, completedFiles, totalFiles,
+            ...(stagingSpace ? { stagingSpace } : {}) });
         },
         onActivationCommitStart: () => {
           // Shared exactly with ManagedProjectStore's final pre-rename gate.
