@@ -95,12 +95,12 @@ namespace EunSung.TeamForge
         }
         private sealed class PendingStructure
         {
+            internal RemovalTarget NativeRemoval;
             internal TeamForgeComponentStructureSet Intent;
             internal string Json;
             internal double SentAt;
             internal int Attempts;
             internal int HistoryDirection;
-            internal RemovalTarget NativeRemoval;
         }
 
         internal static bool StructureReady => _ready && _structureVersion == 1 &&
