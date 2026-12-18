@@ -101,9 +101,11 @@ export class DurableSessionRuntime {
 
     // No socket observes any restored state until the exact previous epochs
     // have been retired and every recovered Session has passed validation.
+    this.store.rotateRestoredEpochs(recovered.map(({scope, session, record}) => ({
+      scope, epoch:session.durableEpoch, previousEpoch:record.epoch,
+      previousChecksum:record.checksum, revision:record.revision,
+    })));
     for (const {key, scope, session, record} of recovered) {
-      this.store.commit({scope, epoch:session.durableEpoch, previousEpoch:record.epoch,
-        baseRevision:record.revision, revision:record.revision, checkpoint:record.checkpoint});
       this.checkpoints.set(key, {scope, revision:record.revision});
       this.authority.sessions.set(key, session);
     }
