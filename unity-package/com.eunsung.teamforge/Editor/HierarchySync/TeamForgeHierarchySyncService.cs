@@ -173,6 +173,11 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            // Disconnect can run synchronously after SaveScene, before either
+            // delayCall or a subsequent OpenScene gets to run.
+            if (!connected && PendingSavedAliases.Count != 0)
+                foreach (var scene in new List<Scene>(PendingSavedAliases)) FinishSavedAliases(scene);
+
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
             _wasConnected = connected;

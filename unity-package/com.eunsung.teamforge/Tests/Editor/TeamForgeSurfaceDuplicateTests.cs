@@ -99,7 +99,9 @@ namespace EunSung.TeamForge.Tests
             foreach (var saved in new[] { false, true })
             {
                 if (saved) Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                var atSave = saved ? IdentityState(savedOrder[0], order[0]) : string.Empty;
                 yield return Disconnect();
+                var atDisconnect = saved ? IdentityState(savedOrder[0], order[0]) : string.Empty;
                 scene = EditorSceneManager.OpenScene(_scenePath, OpenSceneMode.Single);
                 group = scene.GetRootGameObjects().Single();
                 Assert.That(group.transform.childCount, Is.EqualTo(saved ? savedOrder.Length : 0));
@@ -108,7 +110,9 @@ namespace EunSung.TeamForge.Tests
                     var reopened = Children(group);
                     for (var i = 0; i < savedOrder.Length; i++)
                         Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(savedOrder[i], reopened[i]),
-                            Is.True, "Missing saved identity for " + reopened[i].name + " before reconnect");
+                            Is.True, "Missing saved identity for " + reopened[i].name + " before reconnect. " +
+                            "First child at save " + atSave + ", disconnected " + atDisconnect + ", reopened " +
+                            IdentityState(savedOrder[0], reopened[0]));
                 }
                 Connection.Connect();
                 yield return Settled(6, saved ? "Rejoin saved scene" : "Reconstruct from snapshot");
@@ -118,6 +122,15 @@ namespace EunSung.TeamForge.Tests
                 yield return ComparePeer("check", groupId, order, surfaces, copies);
             }
             yield return ComparePeer("fresh", groupId, order, surfaces, new List<string>());
+        }
+
+        private static string IdentityState(string id, GameObject target)
+        {
+            TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current);
+            var resolves = GlobalObjectId.TryParse(current, out var parsed) &&
+                GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) == target;
+            return $"dirty={target.scene.isDirty}, alias={TeamForgeHierarchyIdentityRegistry.SavedAliasFor(id)}, " +
+                $"current={current}, resolves={resolves}";
         }
 
         private static GameObject Duplicate(GameObject source)
