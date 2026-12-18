@@ -21,6 +21,13 @@ _게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 
 
 ### main 소스 진척과 미병합 작업
 
+**#1143 · Built-in Plane과 Quad (소스 기준, r11 미포함)**
+
+| Unity 작업 | 공유 동작 | 검증 범위와 한계 |
+| --- | --- | --- |
+| 루트나 공유 부모 아래에서 기본 Plane·Quad 생성 | 일반 3D Object 메뉴를 사용합니다. 별도 설정 없이 기존 도형 생성 절차로 렌더 메시와 동일한 메시를 쓰는 MeshCollider를 한 오브젝트로 공유합니다. | Node WebSocket에서 구버전 혼용, 재전송, Coordinator 강제 종료 후 식별자 복구, 잠금 확인 후 삭제를 검증했습니다. Editor 테스트는 메뉴로 만든 Plane과 수신한 Quad를 저장하고 다시 엽니다. 두 PC 검증은 남아 있습니다. |
+| 도형 수정 또는 구버전 Editor 참가 | 변경한 메시·재질·MeshCollider는 기본 도형 정보만으로 재현할 수 없습니다. 미지원 Editor가 연결돼 있으면 새 도형은 로컬에 남습니다. 공유 Plane·Quad가 없으면 구버전도 참가할 수 있습니다. | Built-in 전용입니다. MeshCollider 속성 편집, 일반 삭제 및 Undo, URP·HDRP는 미완료입니다. 삭제 전 잠금과 복구 기록이 필요해 현재는 기존 공유 삭제 기능을 사용합니다. |
+
 **2026-12-13 KST 소스 체크포인트(r11에는 미포함):**
 - **M3:** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151)에서 Unity 기본 방식으로 Capsule·Cylinder를 만들 수 있으며 해당 Collider 형식을 지원합니다. Unity Editor 세 버전에서 기본 생성, 원래 CapsuleCollider 연결, TeamForge 공유 삭제를 확인했습니다. 두 도형을 각각 편집한 뒤 저장하고 다시 여는 전체 흐름까지 검증한 것은 아닙니다. 해당 상태를 읽지 못하는 구버전 플러그인에는 호환되지 않는 스냅샷을 보내지 않습니다. 모든 기본 Delete 동작, 실제 URP/HDRP 프로젝트, 물리 PC 두 대는 검증하지 않았습니다.
 - [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218)·[#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219)는 기본 도형을 Collider와 함께 복제할 때 비활성 상태, 지원되는 내장 Tag/Layer, Static 설정을 유지합니다. Unity 세 버전에서 검사했고, 설정을 바꾼 Cube 복제본은 실제 서버 연결까지, 네 가지 도형 모두는 공유 허용 조건까지 확인했습니다. main 소스에만 반영됐고, r11이나 프로젝트별 사용자 정의 설정·물리 Editor 두 대의 검증은 아닙니다.

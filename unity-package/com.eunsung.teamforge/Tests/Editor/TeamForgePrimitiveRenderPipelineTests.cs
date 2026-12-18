@@ -121,6 +121,11 @@ namespace EunSung.TeamForge.Tests
                     collider.cookingOptions = MeshColliderCookingOptions.CookForFasterSimulation;
                     Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
                         "Nondefault cooking is not part of the shared stock shape.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out _), Is.False);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(
+                        shape == PrimitiveType.Plane ? TeamForgeStockSurface.Plane : TeamForgeStockSurface.Quad,
+                        native, out _), Is.False);
+                    Assert.That(collider.cookingOptions, Is.EqualTo(MeshColliderCookingOptions.CookForFasterSimulation));
                     collider.cookingOptions = cooking;
                     var block = new MaterialPropertyBlock();
                     block.SetColor("_Color", Color.magenta);
@@ -150,10 +155,19 @@ namespace EunSung.TeamForge.Tests
                     AssertStockPolicy(native);
                 }
 
-                var reconstructed = GameObject.CreatePrimitive(shape);
+                GameObject reconstructed;
+                if (GraphicsSettings.currentRenderPipeline == null)
+                {
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out var template), Is.True);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out reconstructed, out var error), Is.True, error);
+                    Assert.That(reconstructed.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                    Assert.That(reconstructed.GetComponent<MeshRenderer>().sharedMaterial,
+                        Is.SameAs(native.GetComponent<MeshRenderer>().sharedMaterial));
+                }
+                else reconstructed = GameObject.CreatePrimitive(shape);
                 try
                 {
-                    Observe(reconstructed, "CreatePrimitive");
+                    Assert.That(Observe(reconstructed, "CreatePrimitive"), Is.EqualTo(editorDefaults));
                     Assert.That(ReferencesSameMesh(reconstructed, expectedMesh), Is.True);
                     AssertStockPolicy(reconstructed);
                 }
@@ -248,9 +262,14 @@ namespace EunSung.TeamForge.Tests
                     out string assetGuid, out long meshFileId);
                 Debug.Log($"TeamForge {shape} {stage} mesh asset path={AssetDatabase.GetAssetPath(mesh)};" +
                           $"hasAssetId={hasAssetId};guid={assetGuid};localFileId={meshFileId}");
-                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.False,
-                    "Current TeamForge must not claim an unsupported native surface as a known shared template.");
-                Assert.That(template, Is.Empty);
+                var supported = GraphicsSettings.currentRenderPipeline == null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.EqualTo(supported));
+                if (supported)
+                {
+                    Assert.That(TeamForgeStockSurface.Shape(template), Is.EqualTo(shape));
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, target, out var error), Is.True, error);
+                }
+                else Assert.That(template, Is.Empty);
                 return evidence;
             }
         }

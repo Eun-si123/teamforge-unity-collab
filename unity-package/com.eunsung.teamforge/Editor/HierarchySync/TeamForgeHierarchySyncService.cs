@@ -1190,13 +1190,13 @@ namespace EunSung.TeamForge
                         // A plain earlier insert keeps its true index. A native
                         // M3 receipt still requires complete sibling membership.
                         if (prefabSlots?.ContainsKey(state.ParentObjectId) == true) continue;
-                        // Native built-in Cube/Sphere uses the same signed M3
+                        // A native primitive uses the same signed M3
                         // authority/catalog as the explicit shared menu.
                         // Unsupported graphs remain local; no type name guessing.
                         if (TryShareNativePrimitive(state, target, out var primitiveError)) return;
                         (groupsWithUnsharedComponentSlots ??= new HashSet<string>(StringComparer.Ordinal))
                             .Add(state.ParentObjectId);
-                        // A recognized Cube/Sphere that could not be shared owes
+                        // A recognized primitive that could not be shared owes
                         // the user the exact reason; the generic notice below is
                         // for objects this build cannot represent at all.
                         if (!string.IsNullOrEmpty(primitiveError))
@@ -1208,8 +1208,8 @@ namespace EunSung.TeamForge
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform only, not RectTransform, Mesh, Renderer, Collider or child Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
-                            "component-bearing objects, or use the explicitly enabled shared " +
-                            "Cube, Sphere, Capsule or Cylinder flow. Never treat the remote empty object as success.";
+                            "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
+                            "can share through Unity’s 3D Object menu with compatible Editors.";
                         if (!_componentOnlyCreationWarningIssued)
                         {
                             _componentOnlyCreationWarningIssued = true;

@@ -21,7 +21,7 @@ import { componentPropertyFingerprint } from "./component-operation-preflight.mj
 import { inspectCurrentSignedProjectForRecoveryPreview }
   from "./component-recovery-project-gate.mjs";
 import { validateText } from "./protocol.mjs";
-import { hierarchySnapshotMessage, isPrimitiveTemplate } from "./hierarchy-model.mjs";
+import { hierarchySnapshotMessage, isPrimitiveTemplate, isStockSurface } from "./hierarchy-model.mjs";
 import { MAX_COLLIDERS, MAX_COLLIDER_PROPERTIES, colliderProperty, colliderPropertyPolicy, colliderValueInRange } from "./component-collider-contract.mjs";
 import { hierarchySnapshotBudget } from "./policy-profile.mjs";
 
@@ -606,7 +606,7 @@ export class ComponentCollaboration {
     const incompatible = message.kind === "create_object" && primitiveRequiresExtendedCollider(message.primitiveTemplate) &&
       this.extendedColliderCompatibility(session,connection);
     if (incompatible) return incompatible;
-    const componentId = message.kind === "create_object" ? "tf:c:" + randomUUID().replaceAll("-","") : "";
+    const componentId = message.kind === "create_object" && !isStockSurface(message.primitiveTemplate) ? "tf:c:" + randomUUID().replaceAll("-","") : "";
     const plan = preparePrimitiveTopologyTransaction(session,message,prepared,connection,timestamp,componentId);
     if (plan.error) return plan;
     const snapshot = this.snapshot(context.state,"",plan.view,prepared.nextObjects);

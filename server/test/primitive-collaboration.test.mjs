@@ -239,7 +239,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
         presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
+        surfaces = false, recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -249,6 +249,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
         supportsProjectTransfer: true, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
         ...(extended ? {supportsExtendedCollider: true} : {}),
+        ...(surfaces ? {supportsStockSurfaces: true} : {}),
         ...(activeState ? {supportsHierarchyActiveState: true} : {}),
         ...(objectSettings ? {supportsHierarchyObjectSettings: true} : {}),
         ...(recovery ? { supportsDurableSessionRecovery: true } : {}),
@@ -2181,4 +2182,87 @@ test("native insertion shifts an existing sibling without changing its agreed bu
   }
   assert.equal(next.topology.components.length,2);
   assert.deepEqual(next.topology.components.find(row=>row.objectId===existing.message.objectId),existing.collider);
+});
+
+test("Built-in surfaces negotiate across the entire Hierarchy without changing legacy Cube sessions", async t => {
+  const f = await fixture(t, {empty:true});
+  const a = await f.connect("new", {surfaces:true});
+  assert.equal(a.ack.stockSurfacesEnabled, true);
+  await f.bootstrap(a);
+  const initial = await f.join(a);
+  const legacy = await f.connect("legacy");
+  assert.equal(Object.hasOwn(legacy.ack, "stockSurfacesEnabled"), false);
+  // Even an Editor waiting for Scene admission receives Hierarchy broadcasts.
+  const intent = hierarchy(a, initial, "create_object", {primitiveTemplate:"plane-v1"});
+  assertRefused(await a.request(intent), /stock_surface_editor_required/);
+  assert.equal((await f.snapshot(a, initial)).serverRevision, initial.serverRevision);
+  assert.equal(legacy.frames.some(frame => frame.operationId === intent.operationId), false);
+  await f.join(legacy);
+  assertRefused(await legacy.request(hierarchy(legacy, initial, "create_object", {primitiveTemplate:"quad-v1"})),
+    /stock_surface_editor_required/);
+  const cube = await create(f, legacy, initial);
+  assert.deepEqual((await topologyAfter(a, cube.applied)).components, cube.topology.components);
+  const invalid = await f.connect("missing-dependency", {surfaces:true, primitive:false, expected:"error"});
+  assert.equal(invalid.ack.code, "invalid_hello");
+});
+
+test("stock Plane and Quad survive a Coordinator crash, reconnect and lease-checked deletion without phantom geometry", async t => {
+  const f = await fixture(t, {empty:true, durable:true, subprocess:true});
+  const modern = {surfaces:true, activeState:true, objectSettings:true};
+  const a = await f.connect("creator", modern);
+  await f.bootstrap(a);
+  let snapshot = await f.join(a);
+  const b = await f.connect("observer", modern);
+  await f.join(b);
+  const templates = new Map();
+  let last;
+  for (const primitiveTemplate of ["plane-v1", "quad-v1"]) {
+    const intent = hierarchy(a, snapshot, "create_object", {primitiveTemplate,
+      name:"Renamed surface", parentObjectId:gid(10), siblingIndex:templates.size,
+      tag:"Player", layer:2, staticFlags:4, activeState:"inactive"});
+    const applied = await a.request(intent);
+    assert.equal(applied.type, "hierarchy_applied", JSON.stringify(applied));
+    const peer = await b.next(x => x.type === "hierarchy_applied" && x.operationId === intent.operationId);
+    assert.deepEqual(peer.changedObjects, applied.changedObjects);
+    const row = peer.changedObjects.find(x => x.objectId === intent.objectId);
+    for (const key of ["primitiveTemplate","parentObjectId","name","siblingIndex","activeState","tag","layer","staticFlags","localScale"])
+      assert.deepEqual(row[key], intent[key]);
+    templates.set(intent.objectId, row);
+    snapshot = await topologyAfter(a, applied);
+    assert.deepEqual(await topologyAfter(b, peer), snapshot);
+    assertOrdered(b, intent.operationId, peer.serverRevision);
+    assert.equal(snapshot.structureRevision, applied.serverRevision);
+    assert.deepEqual(snapshot.components, []);
+    assert.deepEqual(snapshot.properties, []);
+    const replay = await a.request({...intent, requestId:"replay-"+primitiveTemplate});
+    assert.equal(replay.replayed, true);
+    assert.deepEqual(await topologyAfter(a, replay), snapshot);
+    assertRefused(await a.request({...intent, requestId:"conflict-"+primitiveTemplate, name:"Other"}), /operation_id_conflict/);
+    last = intent;
+  }
+  await f.crash();
+  await f.restart();
+  const old = await f.connect("legacy-late", {activeState:true, objectSettings:true, expected:"error"});
+  assert.equal(old.ack.code, "stock_surface_editor_required");
+  assert.deepEqual(old.frames.map(x => x.type), ["error"]);
+  const resumed = await f.connect("creator", modern);
+  assert.notEqual(resumed.ack.authorityEpoch, a.ack.authorityEpoch);
+  const restored = await resumed.next(x => x.type === "hierarchy_snapshot");
+  for (const [id,row] of templates) assert.deepEqual(restored.objects.find(x => x.objectId === id), row);
+  snapshot = await f.join(resumed, snapshot.serverRevision);
+  assertSnapshot(snapshot, {count:0});
+  assertRefused(await resumed.request({...last,requestId:"old-epoch"}),/authority_epoch_mismatch/);
+  for (const objectId of templates.keys()) {
+    assertRefused(await resumed.request(deletion(resumed, snapshot, objectId)), /lock/);
+    await f.lock(resumed, objectId);
+    const removed = await resumed.request(deletion(resumed, snapshot, objectId));
+    assert.deepEqual(removed.deletedObjectIds, [objectId]);
+    snapshot = await topologyAfter(resumed, removed);
+    assert.deepEqual(snapshot.tombstones, []);
+    assertRefused(await resumed.request(hierarchy(resumed, snapshot, "create_object", {objectId})), /identity|reuse|retired|tombstone|deleted/);
+  }
+  const late = await f.connect("legacy-after-delete", {activeState:true, objectSettings:true});
+  const current = await late.next(x => x.type === "hierarchy_snapshot");
+  assert.equal(current.objects.some(row => templates.has(row.objectId)), false);
+  for (const id of templates.keys()) assert(current.tombstones.some(row => row.objectId === id));
 });

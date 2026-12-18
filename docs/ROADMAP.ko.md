@@ -104,7 +104,7 @@ TeamForge는 대체로 다음 원칙 순서로 개발합니다.
 | --- | --- | --- |
 | M1 | trigger·center·size/radius 연속 양방향 편집, 거절/적용 표시, 자신의 조건부 Undo/Redo, 로컬 복구 검토 | 검증 admission → 서버 commit/broadcast → Unity 관찰/적용 → 충돌·late join·재접속 |
 | M2 | Box/SphereCollider 추가·삭제, 동일 타입 복수 Component, 저장·재오픈 후 동일 대상 식별 | M1, 논리 ID·tombstone·수명주기·Undo |
-| M3 | Mesh·Renderer·Collider가 있는 실제 Cube/Sphere 공동 생성 | 기본 Primitive의 정확한 식별 및 안전한 생성/삭제; 구현·검증은 STATUS 참고 |
+| M3 | 동일한 Mesh·Renderer·Collider를 가진 Unity 기본 도형 생성·복제·삭제 및 실행 취소 | 렌더 파이프라인별 기본값과 참가자 호환성을 확인하고 로컬 변경을 보존합니다. 일반 삭제 전 잠금과 복구 기록 확보가 필요합니다. Plane·Quad 제약은 STATUS 참고 |
 | M4 | 종료 후 마지막 확정 작업 복구, 미확정 작업 검토·재제출 | M2, SQLite snapshot/operation/result journal → 새 epoch 재시작 → 복구 검토함 |
 | M5 | Host 승인 Project checkpoint 비교와 필요한 데이터만 받아 refresh | 기존 transfer 재사용, chunk 검증·staging·atomic activation·기존 Active 보존 |
 | M6 | Scene별 참가/퇴장/late join, 제한된 cross-Scene 이동 | M2·M5, 저장 GlobalObjectId 변경을 명시적 identity migration으로 처리 |

@@ -683,9 +683,13 @@ namespace EunSung.TeamForge.Tests
                 20, "Shared primitive Transform commit");
             Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
             Selection.activeObject = null;
+            Assert.That(TeamForgeConnectionService.StockSurfacesAvailable, Is.True);
+            yield return CreateMenuPlane(originalOwner);
+            var plane = originalOwner.transform.GetChild(0).gameObject;
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(plane, out var planeId), Is.True);
             var beforeSphere = CatalogIds();
             WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
-            { phase = "primitive", sceneId = sceneId, objectId = cubeId, componentId = cubeColliderId }));
+            { phase = "primitive", sceneId = sceneId, objectId = cubeId, componentId = cubeColliderId, otherObjectId = planeId }));
             yield return Wait(() => CatalogReady(3), 30, "Node creates a remote shared Sphere");
             var sphereRow = NewlyCreatedPrimitive(beforeSphere, SphereType);
             var sphere = ResolvePrimitiveOwner(sphereRow);
@@ -700,6 +704,10 @@ namespace EunSung.TeamForge.Tests
             yield return ExerciseUnpolledCenter(fixtureRoot, originalOwner, cubeRow, cubeBox, appliedProperties, peerPath);
             var remote = JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath));
             Assert.That(remote.primitiveVerified, Is.True);
+            Assert.That(remote.planeId, Is.EqualTo(planeId));
+            Assert.That(AssertSurface(planeId, originalOwner, TeamForgeStockSurface.Plane, 0), Is.SameAs(plane));
+            var quad = AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1);
+            Assert.That(quad.transform.localPosition, Is.EqualTo(new Vector3(0, 1, 2)));
             Assert.That(remote.cubeObjectId, Is.EqualTo(cubeId));
             Assert.That(remote.cubeComponentId, Is.EqualTo(cubeColliderId));
             Assert.That(remote.sphereComponentId, Is.EqualTo(sphereRow.componentId));
@@ -802,6 +810,8 @@ namespace EunSung.TeamForge.Tests
             var aliasAfterDisconnect = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(cubeId);
             TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(cubeId);
             TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(remote.sphereObjectId);
+            TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(planeId);
+            TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(remote.quadId);
             TeamForgeColliderComponentBindings.ClearContext();
             var aliasAfterClearingLiveHints = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(cubeId);
             scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
@@ -826,6 +836,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(reopenedCube.GetComponents<BoxCollider>(), Has.Length.EqualTo(1),
                 "The saved primitive must reopen with its single exact native Collider.");
             Assert.That(reopenedSphere.GetComponents<SphereCollider>(), Has.Length.EqualTo(1));
+            var savedPlane = AssertSurface(planeId, originalOwner, TeamForgeStockSurface.Plane, 0).GetComponent<MeshCollider>();
+            var savedQuad = AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1).GetComponent<MeshCollider>();
             if (_durableTransformEnabled)
                 Assert.That(reopenedCube.transform.localPosition, Is.EqualTo(unconfirmedPosition));
             if (_durableEnabled)
@@ -889,6 +901,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeConnectionService.DurableSessionId, Is.EqualTo(durableSessionId));
                 Assert.That(cube, Is.SameAs(reopenedCube));
                 Assert.That(sphere, Is.SameAs(reopenedSphere));
+                Assert.That(AssertSurface(planeId, originalOwner, TeamForgeStockSurface.Plane, 0)
+                    .GetComponent<MeshCollider>(), Is.SameAs(savedPlane));
+                Assert.That(AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1)
+                    .GetComponent<MeshCollider>(), Is.SameAs(savedQuad));
                 Assert.That(CountSceneObjects(scene), Is.EqualTo(savedObjectCount),
                     "Durable recovery must reuse the saved native owners rather than duplicate primitives.");
                 var recovered = FindRecovery(remote.sphereComponentId, "m_Radius");
@@ -1009,6 +1025,16 @@ namespace EunSung.TeamForge.Tests
             Assert.That(FindRow(originalColliderId), Is.Not.Null);
             Assert.That(Resolve<SphereCollider>(FindRow(originalColliderId)).gameObject, Is.SameAs(originalOwner));
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));
+
+            foreach (var id in new[] { remote.quadId, planeId })
+            {
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var surface), Is.True);
+                Selection.activeGameObject = surface;
+                yield return Wait(OwnsSelectedLock, 15, "Stock surface deletion lease");
+                Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
+                yield return Wait(() => CatalogReady(1) && !TeamForgeObjectIdentity.TryResolveGameObject(id, out _),
+                    20, "Shared surface and its exact MeshCollider removed");
+            }
 
             // Exercise the actual Unity GameObject > 3D Object > Cube creation
             // path, without invoking the TeamForge-specific M3 menu. The
@@ -1160,6 +1186,35 @@ namespace EunSung.TeamForge.Tests
                 yield return ExerciseDirtyReopen(fixtureRoot, sceneId, originalOwnerId, originalOwner, appliedRenames);
             _primitiveReconnectDelete = true;
             _durableRestartVerified = _durableEnabled;
+        }
+
+        private IEnumerator CreateMenuPlane(GameObject parent)
+        {
+            var revision = TeamForgeAuthorityView.Current.SessionRevision;
+            Assert.That(parent.transform.childCount, Is.Zero);
+            Assert.That(EditorApplication.ExecuteMenuItem("GameObject/3D Object/Plane"), Is.True);
+            var plane = Selection.activeGameObject;
+            Assert.That(plane, Is.Not.Null);
+            var collider = plane.GetComponent<MeshCollider>();
+            Assert.That(collider, Is.Not.Null);
+            GameObjectUtility.SetParentAndAlign(plane, parent);
+            Selection.activeObject = null;
+            yield return Wait(() => TeamForgeAuthorityView.Current.SessionRevision > revision &&
+                !TeamForgeHierarchySyncService.HasPendingOperation && CatalogReady(2), 20,
+                "Unity menu Plane accepted under the existing shared parent");
+            Assert.That(parent.transform.GetChild(0).gameObject, Is.SameAs(plane));
+            Assert.That(plane.GetComponent<MeshCollider>(), Is.SameAs(collider));
+        }
+
+        private static GameObject AssertSurface(string id, GameObject parent, string template, int sibling)
+        {
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var target), Is.True);
+            Assert.That(target.transform.parent, Is.SameAs(parent.transform));
+            Assert.That(target.transform.GetSiblingIndex(), Is.EqualTo(sibling));
+            Assert.That(target.GetComponents<Collider>(), Has.Length.EqualTo(1));
+            Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, target, out var error), Is.True, error);
+            Assert.That(target.GetComponent<MeshCollider>().sharedMesh, Is.SameAs(target.GetComponent<MeshFilter>().sharedMesh));
+            return target;
         }
 
         // Last stage of the disposable M3 Scene, after placement and layer
@@ -2792,6 +2847,7 @@ namespace EunSung.TeamForge.Tests
         [Serializable] private sealed class PrimitivePeerResult
         {
             public bool primitiveVerified; public string cubeObjectId; public string cubeComponentId;
+            public string planeId; public string quadId;
             public string sphereObjectId; public string sphereComponentId; public long serverRevision;
             public string centerOperationId; public string triggerOperationId;
         }

@@ -84,7 +84,9 @@ namespace EunSung.TeamForge
                 {
                     foreach (var collider in colliders)
                     {
-                        if (collider == null || !TeamForgeColliderComponentCatalogRow.IsTypeName(collider.GetType().FullName))
+                        if (collider == null || (collider is MeshCollider
+                            ? !TeamForgeStockSurface.TryIdentify(collider.gameObject, out _)
+                            : !TeamForgeColliderComponentCatalogRow.IsTypeName(collider.GetType().FullName)))
                             return false;
                         var id = GlobalObjectId.GetGlobalObjectIdSlow(collider).ToString();
                         if (!TeamForgeColliderComponentCatalogRow.IsSavedId(id, sceneId))
@@ -153,6 +155,14 @@ namespace EunSung.TeamForge
                         writer.Write(string.Empty);
                         return true;
                     }
+                    // A built-in Mesh need not have a saved Scene GlobalObjectId.
+                    // Bind its exact immutable resource identity in the digest.
+                    if (target is Mesh mesh && property.propertyPath == "m_Mesh" &&
+                        AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh, out string guid, out long localId))
+                    {
+                        writer.Write($"Mesh:{guid}:{localId}");
+                        return true;
+                    }
                     var reference = GlobalObjectId.GetGlobalObjectIdSlow(target);
                     if (reference.identifierType == 0 || reference.targetObjectId == 0) return false;
                     writer.Write(reference.ToString());
@@ -196,6 +206,9 @@ namespace EunSung.TeamForge
         {
             error = "The primitive has local Collider changes. Wait for the exact shared components before deleting it.";
             var native = new HashSet<Component>(target.GetComponents<Collider>());
+            if (TeamForgeStockSurface.IsTemplate(shared.PrimitiveTemplate) &&
+                (!TeamForgeStockSurface.TryIdentify(target, out var template) || template != shared.PrimitiveTemplate ||
+                 !native.Remove(target.GetComponent<MeshCollider>()))) return false;
             foreach (var row in TeamForgeColliderSyncService.CatalogRows())
             {
                 if (row.sceneId != shared.SceneId || row.objectId != shared.ObjectId) continue;

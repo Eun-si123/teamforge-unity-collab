@@ -20,6 +20,13 @@ For exact product/runtime/protocol selections, use [`../release-contract.json`](
 
 ### Mainline source progress and unmerged work
 
+**#1143 · Built-in Plane and Quad (source only, outside r11)**
+
+| Unity action | Shared behavior | Evidence and limits |
+| --- | --- | --- |
+| Create a stock Plane or Quad at the root or under a shared parent | The ordinary 3D Object menu uses the existing primitive transaction. The Hierarchy identity owns the stock render mesh and matching MeshCollider together. No extra setting is needed. | Node WebSocket tests cover mixed versions, replay, Coordinator process loss, restored identity and leased deletion. The Editor test exercises menu Plane, incoming Quad and reopen. Physical validation remains pending. |
+| Edit a surface or join with an older Editor | A custom mesh, material or MeshCollider cannot travel in the fixed template. An incompatible connected Editor keeps new surfaces local. Older Editors can join while no live surface needs reconstruction. | Built-in only. MeshCollider Inspector changes, general native deletion and Undo, URP and HDRP remain open. Use the existing shared deletion action while deletion still needs a pre-delete lease and recovery record. |
+
 **2026-12-12 UTC source checkpoint (not part of r11):**
 - **M3:** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) adds native Capsule and Cylinder creation and typed Collider support. Automatic tests on three Unity Editor versions checked native creation, adoption of the original CapsuleCollider, and explicit removal through TeamForge. The broader Collider editing and save/reopen tests do not establish that full workflow for the two shapes. A plug-in that cannot read this typed state is not allowed to receive an incompatible snapshot. This does not establish native Delete for all cases, actual URP/HDRP project compatibility, or two physical Editors.
 - [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) and [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219) preserve the inactive checkbox, and supported built-in Tag/Layer and Static flags, when copying native primitives with their Collider. Unity CI ran on three Editor versions. The configured copy was tested end to end with Cube; the admission checks cover all four shapes. This is main-source behavior, not an r11 update, custom project settings or two physical Editors.

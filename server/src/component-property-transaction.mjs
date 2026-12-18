@@ -12,7 +12,7 @@ import {
   prepareComponentPropertyCandidate,
   validateComponentPropertyCandidate,
 } from "./component-property-foundation.mjs";
-import { isLogicalHierarchyObjectId, isPreparedHierarchyOperation, isPrimitiveTemplate, PRIMITIVE_TEMPLATE_TYPES } from "./hierarchy-model.mjs";
+import { isLogicalHierarchyObjectId, isPreparedHierarchyOperation, isPrimitiveTemplate, isStockSurface, PRIMITIVE_TEMPLATE_TYPES } from "./hierarchy-model.mjs";
 import { COLLIDER_TYPE_NAMES, COLLIDER_TYPES, MAX_COLLIDERS, MAX_COLLIDER_PROPERTIES, colliderValueInRange } from "./component-collider-contract.mjs";
 import { validateText } from "./protocol.mjs";
 import { classifyComponentPropertyReplay } from "./component-operation-preflight.mjs";
@@ -624,19 +624,28 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
   const catalog = new Map(tx.catalog), tombstones = new Map(tx.tombstones), ledger = new Map(tx.ledger);
   const seenIds = new Set(tx.seenIds), primitiveOwners = new Map(tx.primitiveOwners);
   if (creating) {
+    const surface = isStockSurface(message.primitiveTemplate);
+    if (surface && !connection.supportsStockSurfaces)
+      return rejected("stock_surface_editor_required","Built-in surface support was not negotiated.",session);
     const nextOwner = prepared.nextObjects.get(JSON.stringify([sceneId,objectId]));
     if (!isLogicalHierarchyObjectId(objectId) || primitiveOwners.has(objectId) ||
         session.hierarchyObjects.has(JSON.stringify([sceneId,objectId])) || !nextOwner ||
         nextOwner.primitiveTemplate !== message.primitiveTemplate || nextOwner.createdRevision !== revision ||
-        !isLogicalComponentId(componentId) || seenIds.has(componentId))
+        (!surface && (!isLogicalComponentId(componentId) || seenIds.has(componentId))))
       return rejected("primitive_identity_reused","Primitive owner and Collider IDs must be new authoritative identities.",session);
-    if (catalog.size >= MAX_COLLIDERS || seenIds.size >= 4096 || primitiveOwners.size >= 4096)
+    if (primitiveOwners.size >= 4096 || (!surface && (catalog.size >= MAX_COLLIDERS || seenIds.size >= 4096)))
       return rejected("primitive_identity_limit","The bounded primitive/Collider identity budget is full.",session);
-    const typeName = PRIMITIVE_TEMPLATE_TYPES[message.primitiveTemplate];
-    const target = {sceneId,objectId,componentId,typeName};
-    catalog.set(componentId,Object.freeze({...target,serverRevision:revision}));
-    for (const row of initialRows(target,revision)) ledger.set(keyFor(row),row);
-    seenIds.add(componentId); primitiveOwners.set(objectId,message.primitiveTemplate);
+    // The signed hierarchy template is the entire stock surface. Reserve
+    // its logical owner and advance structureRevision in the same commit,
+    // without inventing editable geometry or an unbound Component ID.
+    primitiveOwners.set(objectId,message.primitiveTemplate);
+    if (!surface) {
+      const typeName = PRIMITIVE_TEMPLATE_TYPES[message.primitiveTemplate];
+      const target = {sceneId,objectId,componentId,typeName};
+      catalog.set(componentId,Object.freeze({...target,serverRevision:revision}));
+      for (const row of initialRows(target,revision)) ledger.set(keyFor(row),row);
+      seenIds.add(componentId);
+    }
   } else {
     const deleted = new Set(prepared.deletedObjectIds);
     if (!deleted.size || !deleted.has(objectId))

@@ -22,6 +22,7 @@ import {
   validateHierarchyOperation,
   validateHierarchySeed,
   isPrimitiveTemplate,
+  isStockSurface,
   carriesHierarchyActiveState,
   carriesHierarchyObjectSettings,
   hasNonDefaultObjectSettings,
@@ -673,6 +674,7 @@ export class SessionAuthority {
       supportsHierarchySync: connection.supportsHierarchySync,
       supportsComponentPropertySync: connection.supportsComponentPropertySync === true,
       supportsComponentStructureSync: connection.supportsComponentStructureSync === true,
+      supportsStockSurfaces: connection.supportsStockSurfaces === true,
       supportsPrimitiveTemplateSync: connection.supportsPrimitiveTemplateSync === true,
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
@@ -965,6 +967,11 @@ export class SessionAuthority {
     const operationId = message.operationId.trim();
     const fingerprint = hierarchyOperationFingerprint(message);
     const duplicate = session.operations.get(operationId);
+    if (isStockSurface(message.primitiveTemplate) &&
+        (!connection.supportsStockSurfaces || hasLegacyHierarchyPeer(session, connection, "supportsStockSurfaces"))) {
+      return { effects: [send(connection.connectionId, errorMessage("stock_surface_editor_required",
+        "Every connected Hierarchy Editor must support Built-in Plane and Quad. The object stays local.", message.requestId))] };
+    }
     const primitiveOperation = isPrimitiveTemplate(message.primitiveTemplate) || duplicate?.applied.componentTopologyChanged === true;
     if (primitiveOperation) {
       const context = this.primitiveLifecycle?.context(connection,message,session) ?? {

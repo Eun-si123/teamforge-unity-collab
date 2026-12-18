@@ -37,7 +37,7 @@ namespace EunSung.TeamForge
         // Volatile, single-operation provenance. This is never loaded from a
         // peer, disk or an object name and cannot establish server authority.
         private static NativePrimitiveOrigin _nativePrimitiveOrigin;
-        // Ordinary Unity Cube/Sphere creations that could not be shared. The
+        // Ordinary Unity primitive creations that could not be shared. The
         // user's object stays exactly where it is; only the retry and the repeat
         // notice are bounded by what the authority already answered.
         private static readonly TeamForgeNativePrimitiveShareLedger _nativePrimitiveShares =
@@ -80,7 +80,7 @@ namespace EunSung.TeamForge
                 EditorUtility.DisplayDialog(title, error, "OK");
         }
 
-        // Explicit recovery for a Cube/Sphere the user created through the normal
+        // Explicit recovery for a primitive the user created through the normal
         // Unity menu that TeamForge preserved locally instead of sharing. It sends
         // the same signed M3 request as a fresh native creation and never rebuilds,
         // replaces or duplicates the local object or its Collider.
@@ -108,7 +108,7 @@ namespace EunSung.TeamForge
         internal static bool CreateSharedPrimitive(string template, out string error, GameObject parent = null)
         {
             if (!TeamForgePrimitiveTemplateRuntime.IsTemplate(template))
-            { error = "Choose a supported Cube, Sphere, Capsule or Cylinder template."; return false; }
+            { error = "Choose a supported Cube, Sphere, Capsule, Cylinder, Plane or Quad template."; return false; }
             if (!TryPrimitiveContext(out var sceneId, out var epoch, out error)) return false;
             if (!TryResolveSharedPrimitiveParent(sceneId, parent, out var parentObjectId, out error)) return false;
             var siblingCount = 0;
@@ -126,7 +126,7 @@ namespace EunSung.TeamForge
             return SendPrimitiveOperation(operation, out error);
         }
 
-        // Recovery for a normal Unity Cube/Sphere that TeamForge preserved locally.
+        // Recovery for a normal Unity primitive that TeamForge preserved locally.
         // The object keeps its native identity, Mesh, material and Collider; only
         // a signed M3 create request is sent, exactly as for a fresh creation.
         internal static bool ShareSelectedLocalPrimitive(out string error)
@@ -134,7 +134,7 @@ namespace EunSung.TeamForge
             error = string.Empty;
             var target = Selection.activeGameObject;
             if (target == null || Selection.gameObjects.Length != 1)
-            { error = "Select one local Cube, Sphere, Capsule or Cylinder that TeamForge has not shared yet."; return false; }
+            { error = "Select one local Cube, Sphere, Capsule, Cylinder, Plane or Quad that TeamForge has not shared yet."; return false; }
             if (IsUnsafePrefabContext(target))
             { error = "Prefab instances and Prefab Mode are outside the shared primitive scope."; return false; }
             var activeState = TeamForgeConnectionService.HierarchyActiveStateAvailable
@@ -142,7 +142,7 @@ namespace EunSung.TeamForge
             var state = new TeamForgeHierarchyState { ActiveState = activeState };
             if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(target);
             if (!TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _, activeState, state))
-            { error = "Only an unmodified Unity Cube, Sphere, Capsule or Cylinder with its default Mesh, this render pipeline's default material and its Collider can be shared."; return false; }
+            { error = "Only an unmodified Unity Cube, Sphere, Capsule, Cylinder, Plane or Quad with its default Mesh, this render pipeline's default material and its Collider can be shared."; return false; }
             if (!TryGetSceneId(target.scene, out var sceneId))
             { error = "The selected object must be in a saved Scene."; return false; }
             if (!TryResolveSharedPrimitiveParent(sceneId, ParentObject(target), out var parentObjectId, out error))
@@ -410,12 +410,11 @@ namespace EunSung.TeamForge
                 !_nativePrimitiveShares.TryGetRefusal(before.SceneId, id, out _) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) && exact == item &&
                 TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(item, out template, activeState, expected) &&
-                (TeamForgeConnectionService.ExtendedColliderAvailable ||
-                    (template != TeamForgePrimitiveTemplateRuntime.Capsule && template != TeamForgePrimitiveTemplateRuntime.Cylinder));
+                CanExchangeTemplate(template, out _);
         }
 
         // One bounded report per object and reason: the user sees why a normal
-        // Unity Cube/Sphere is not shared, and that the local object survived.
+        // Unity primitive is not shared, and that the local object survived.
         private static void ReportNativePrimitiveShareFailure(TeamForgeHierarchyState state, GameObject target, string reason)
         {
             if (state == null || target == null || !_nativePrimitiveShares.MarkNoticeIssued(state.SceneId, state.ObjectId, reason))
@@ -591,7 +590,7 @@ namespace EunSung.TeamForge
             LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var known) && known == target &&
             row.Transform != null && row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform));
 
-        // The user's native Cube/Sphere already occupies one Unity Hierarchy
+        // The user's native primitive already occupies one Unity Hierarchy
         // slot (at the Scene root or under its shared parent) before its signed
         // M3 create acknowledgement. The ordinary sibling recovery guard expects
         // pre-create membership. Require exact order and membership, including
@@ -776,11 +775,29 @@ namespace EunSung.TeamForge
             if (row == null || owner == null ||
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
                 !TeamForgePrimitiveTemplateRuntime.IsTemplate(state.PrimitiveTemplate)) return false;
+            if (TeamForgeStockSurface.IsTemplate(state.PrimitiveTemplate)) return false;
             var expected = TeamForgeColliderContract.ComponentType(
                 TeamForgePrimitiveTemplateRuntime.ColliderTypeName(state.PrimitiveTemplate));
             foreach (var native in owner.GetComponents<Collider>())
                 if (native != null && native.GetType() == expected) return true;
             return false;
+        }
+
+        // A stock MeshCollider is already on the exact native owner. There is
+        // no editable catalog row to adopt, but the matching topology frame
+        // must still commit before the next local copy or pose can be sent.
+        internal static void CompleteNativeSurface(string sceneId, long revision, string epoch)
+        {
+            var origin = _nativePrimitiveOrigin;
+            if (origin == null || !origin.Accepted || !TeamForgeStockSurface.IsTemplate(origin.Template)) return;
+            if (!IsAuthoritativelyApplied(sceneId, revision) || origin.SceneId != sceneId ||
+                origin.Epoch != epoch || !Authoritative.TryGet(sceneId, origin.ObjectId, out var state) ||
+                state.PrimitiveTemplate != origin.Template || !NativeOriginMatches(origin, catalogApplied: true))
+            {
+                PauseHierarchyRecovery("The stock surface changed during approval. Preserve local work before reconciling.");
+                return;
+            }
+            FinishNativeOrigin(origin);
         }
 
         internal static void CompleteNativePrimitiveOrigin(TeamForgeColliderComponentCatalogRow row,
@@ -793,11 +810,16 @@ namespace EunSung.TeamForge
             {
                 if (origin.ProjectedPendingPose && !NativeOriginMatches(origin, catalogApplied: true))
                     PauseHierarchyRecovery("The native pose changed context before Collider admission finished.");
-                _nativePrimitiveOrigin = null;
-                // The Hierarchy ACK and the topology frame can span Editor updates.
-                if (origin.Following != null || (origin.Owner != null && HasPendingNativeEdit(origin)))
-                    _scanScheduled = true;
+                FinishNativeOrigin(origin);
             }
+        }
+
+        private static void FinishNativeOrigin(NativePrimitiveOrigin origin)
+        {
+            _nativePrimitiveOrigin = null;
+            // The Hierarchy ACK and the topology frame can span Editor updates.
+            if (origin.Following != null || (origin.Owner != null && HasPendingNativeEdit(origin)))
+                _scanScheduled = true;
         }
 
         internal static bool DeleteSelectedSharedPrimitive(out string error)
@@ -857,10 +879,7 @@ namespace EunSung.TeamForge
 
         private static bool SendPrimitiveOperation(HierarchyOperationMessage operation, out string error)
         {
-            if ((operation.primitiveTemplate == TeamForgePrimitiveTemplateRuntime.Capsule ||
-                 operation.primitiveTemplate == TeamForgePrimitiveTemplateRuntime.Cylinder) &&
-                !TeamForgeConnectionService.ExtendedColliderAvailable)
-            { error = "Update the Coordinator to share Capsule and Cylinder. Any existing Unity object stays local."; return false; }
+            if (!CanExchangeTemplate(operation.primitiveTemplate, out error)) return false;
             var unboundJson = TeamForgePrimitiveHierarchyWire.SerializeOperation(operation);
             if (!TeamForgeConnectionService.TryPrepareAuthorityCommand(unboundJson, out var json))
             { error = "The shared primitive command could not be bound to the current authority epoch."; return false; }
@@ -924,16 +943,25 @@ namespace EunSung.TeamForge
             IsAuthoritativelyApplied(sceneId, serverRevision) &&
             (structureRevision == serverRevision || _appliedPrimitiveReplay);
 
+        private static bool CanExchangeTemplate(string template, out string error)
+        {
+            error = string.Empty;
+            if (TeamForgeStockSurface.IsTemplate(template) &&
+                (!TeamForgeConnectionService.StockSurfacesAvailable || !TeamForgeStockSurface.SupportsPipeline))
+            { error = "Plane and Quad require Built-in rendering and an updated Coordinator. Local work is preserved."; return false; }
+            if ((template == TeamForgePrimitiveTemplateRuntime.Capsule || template == TeamForgePrimitiveTemplateRuntime.Cylinder) &&
+                !TeamForgeConnectionService.ExtendedColliderAvailable)
+            { error = "Update the Coordinator to share Capsule and Cylinder. Any existing Unity object stays local."; return false; }
+            return true;
+        }
+
         private static bool ValidatePrimitiveRecord(TeamForgeHierarchyState state, out string error)
         {
             error = string.Empty;
             if (string.IsNullOrEmpty(state.PrimitiveTemplate)) return true;
             if (!TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
             { error = "A shared primitive was received before capability negotiation."; return false; }
-            if ((state.PrimitiveTemplate == TeamForgePrimitiveTemplateRuntime.Capsule ||
-                 state.PrimitiveTemplate == TeamForgePrimitiveTemplateRuntime.Cylinder) &&
-                !TeamForgeConnectionService.ExtendedColliderAvailable)
-            { error = "The Coordinator did not negotiate Capsule or Cylinder support."; return false; }
+            if (!CanExchangeTemplate(state.PrimitiveTemplate, out error)) return false;
             if (!TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out error)) return false;
             return !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) ||
                 TeamForgePrimitiveTemplateRuntime.ValidateExisting(state.PrimitiveTemplate, target, out error);
@@ -1042,6 +1070,16 @@ namespace EunSung.TeamForge
             if (!TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target)) return true;
             if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId)
             { error = "Shared primitive deletion resolved to a different local Scene."; return false; }
+            // Never delete a modified local surface on a live receipt or
+            // a reconnect tombstone (which carries no visual payload).
+            if (Authoritative.TryGet(sceneId, objectId, out var prior) && TeamForgeStockSurface.IsTemplate(prior.PrimitiveTemplate))
+            {
+                if (!TeamForgePrimitiveTemplateRuntime.ValidateExisting(prior.PrimitiveTemplate, target, out error) ||
+                    !ValidatePrimitiveDeletionComponents(target, out error)) return false;
+            }
+            else if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) && target.GetComponent<MeshCollider>() != null &&
+                (!TeamForgeStockSurface.TryIdentify(target, out _) || !ValidatePrimitiveDeletionComponents(target, out error)))
+            { error = "A local MeshCollider or renderer differs. Preserve the local object before applying deletion."; return false; }
             // Check the reviewed state even when the live collaborative ID already resolves.
             return ValidatePreservedDeletion(sceneId, objectId, target, out error) &&
                 (!validateNativeSubtree || ValidateNativeDeletion(target, ids, out error));
