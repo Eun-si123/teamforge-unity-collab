@@ -2266,3 +2266,25 @@ test("stock Plane and Quad survive a Coordinator crash, reconnect and lease-chec
   assert.equal(current.objects.some(row => templates.has(row.objectId)), false);
   for (const id of templates.keys()) assert(current.tombstones.some(row => row.objectId === id));
 });
+
+test("a returning legacy Editor never receives retired stock surfaces through a saved rename receipt", async t => {
+  const f = await fixture(t, {empty:true});
+  const a = await f.connect("former-owner", {surfaces:true});
+  await f.bootstrap(a);
+  const initial = await f.join(a);
+  const createPlane = hierarchy(a, initial, "create_object", {primitiveTemplate:"plane-v1"});
+  const applied = await a.request(createPlane);
+  const plane = await topologyAfter(a, applied);
+  const objectId = createPlane.objectId;
+  await f.lock(a, objectId);
+  const rename = hierarchy(a, plane, "rename_object", {objectId, name:"Courtyard"});
+  const renamed = await a.request(rename);
+  assert.equal(renamed.changedObjects[0].primitiveTemplate, "plane-v1");
+  const removed = await a.request(deletion(a, renamed, objectId, {componentEpoch:plane.epoch}));
+  const after = await topologyAfter(a, removed);
+  await a.close();
+  const older = await f.connect("former-owner");
+  assertSnapshot(await f.join(older, after.serverRevision), {count:0});
+  assertRefused(await older.request({...rename, requestId:"old-rename-receipt"}), /stock_surface_editor_required/);
+  assert.equal(older.frames.some(frame => JSON.stringify(frame).includes("plane-v1")), false);
+});

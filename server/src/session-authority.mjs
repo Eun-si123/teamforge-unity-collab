@@ -982,6 +982,14 @@ export class SessionAuthority {
     if (duplicate) {
       if (duplicate.fingerprint !== fingerprint) return {effects:[send(connection.connectionId,errorMessage(
         "operation_id_conflict","Operation ID was already used for a different operation.",message.requestId))]};
+      // A rename or sibling receipt can outlive the last surface. A
+      // returning older Editor may now join but cannot decode that receipt.
+      // Topology retries below already rebuild rows from current state.
+      if (!connection.supportsStockSurfaces && !duplicate.applied.componentTopologyChanged &&
+          duplicate.applied.changedObjects?.some(row => isStockSurface(row.primitiveTemplate))) {
+        return { effects: [send(connection.connectionId, errorMessage("stock_surface_editor_required",
+          "That earlier edit includes a Plane or Quad. Reconnect with an updated Editor to review it.", message.requestId))] };
+      }
       if (duplicate.applied.componentTopologyChanged) {
         const replay = this.primitiveLifecycle.replay(connection,message,session,duplicate.applied,timestamp);
         return replay.error ? {effects:[send(connection.connectionId,errorMessage(replay.error,replay.reason,message.requestId))]} :
