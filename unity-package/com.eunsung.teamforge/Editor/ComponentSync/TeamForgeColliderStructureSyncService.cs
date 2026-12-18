@@ -100,6 +100,7 @@ namespace EunSung.TeamForge
             internal double SentAt;
             internal int Attempts;
             internal int HistoryDirection;
+            internal RemovalTarget NativeRemoval;
         }
 
         internal static bool StructureReady => _ready && _structureVersion == 1 &&
@@ -387,6 +388,9 @@ namespace EunSung.TeamForge
                 string.IsNullOrEmpty(message.requestId) && !message.replayed &&
                 message.operationRevision == message.serverRevision && message.structureRevision == message.serverRevision &&
                 message.currentServerRevision == message.serverRevision && message.baseRevision == message.serverRevision - 1;
+            if (pending?.NativeRemoval is { } removed && (removed.Native != null ||
+                TeamForgeColliderComponentBindings.TryResolveForRemoval(removed.Row, out _, out _)))
+            { PauseRequests("This Collider was restored locally while removal was awaiting confirmation. Review the local copy."); return; }
             if (!ReconcileStructureSnapshot(message, json, false, broadcast)) return;
             if (pending == null || ReceivedOperations.Contains(message.operationId)) return;
             _structurePending = null;
@@ -407,6 +411,7 @@ namespace EunSung.TeamForge
             if (ReceivedOperations.Count >= 4096) ReceivedOperations.Clear();
             ReceivedOperations.Add(message.operationId);
             StructureRecovery.RemoveAll(item => item.operationId == message.operationId);
+            ObserveRemovalTargets();
             Save(); RaiseChanged();
         }
 

@@ -520,6 +520,10 @@ namespace EunSung.TeamForge.Tests
             Assert.That(second.gameObject, Is.SameAs(native.gameObject));
             Assert.That(second, Is.Not.SameAs(native));
             Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            // Only the Inspector center edit is shared. Preserve these local
+            // physics settings through native removal and conditional restore.
+            second.contactOffset = 0.025f;
+            second.enabled = false;
             var before = properties.Count;
             using (var inspector = new SerializedObject(second))
             {
@@ -531,13 +535,16 @@ namespace EunSung.TeamForge.Tests
             Assert.That(JsonUtility.FromJson<TeamForgeComponentMessage>(properties[before]).componentId,
                 Is.EqualTo(added.componentId));
             Assert.That(native.center, Is.EqualTo(Vector3.zero));
-            Assert.That(TeamForgeColliderSyncService.RemoveCollider(added, out error), Is.True, error);
+            Undo.DestroyObjectImmediate(second);
             yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
-                "Remove only the second BoxCollider");
+                "Native Inspector removal on only the second BoxCollider");
             Assert.That(TeamForgeColliderSyncService.UndoOwnEdit(), Is.True);
             yield return Wait(() => CatalogReady(prior.Count + 1) && FindRow(added.componentId) != null, 15,
                 "Restore the edited sibling beside the original primitive Collider");
-            Assert.That(Resolve<BoxCollider>(FindRow(added.componentId)).center, Is.EqualTo(Vector3.right * 3));
+            var restored = Resolve<BoxCollider>(FindRow(added.componentId));
+            Assert.That(restored.center, Is.EqualTo(Vector3.right * 3));
+            Assert.That(restored.enabled, Is.False);
+            Assert.That(restored.contactOffset, Is.EqualTo(0.025f).Within(0.000001f));
             Assert.That(TeamForgeColliderSyncService.RedoOwnEdit(), Is.True);
             yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
                 "Redo the second BoxCollider removal");

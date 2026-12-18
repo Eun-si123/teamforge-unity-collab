@@ -14,9 +14,9 @@ namespace EunSung.TeamForge
     {
         private const int MaximumComponents = 512;
         private const int MaximumTombstones = 4096;
-        private const int MaximumLocalBeforeImage = 64 * 1024;
+        internal const int MaximumLocalBeforeImage = 64 * 1024;
         private const int MaximumArchivedComponents = 32;
-        private const int MaximumArchiveCharacters = 1024 * 1024;
+        internal const int MaximumArchiveCharacters = 1024 * 1024;
         private static readonly Dictionary<string, LocalArchive> DeletedLocal =
             new Dictionary<string, LocalArchive>(StringComparer.Ordinal);
         private static readonly Queue<string> DeletedLocalOrder = new Queue<string>();
@@ -552,7 +552,7 @@ namespace EunSung.TeamForge
 
         // Bounded in-memory undo convenience only. It is never accepted from
         // network/disk and never establishes Component identity or authority.
-        private static void RememberDeletedLocal(string context, TeamForgeColliderComponentCatalogRow row,
+        internal static void RememberDeletedLocal(string context, TeamForgeColliderComponentCatalogRow row,
             string json, float contactOffset, bool enabled)
         {
             var key = context + "|" + row.componentId;

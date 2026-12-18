@@ -204,6 +204,7 @@ namespace EunSung.TeamForge
             TeamForgeConnectionService.Changed += OnConnectionChanged;
             TeamForgeConnectionService.Disconnecting += PreserveBeforeDisconnect;
             EditorApplication.update += Update;
+            ObjectChangeEvents.changesPublished += OnInspectorStructureChange;
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             AssemblyReloadEvents.beforeAssemblyReload += PreserveBeforeDisconnect;
             EditorApplication.quitting += PreserveBeforeDisconnect;
@@ -758,6 +759,7 @@ namespace EunSung.TeamForge
             var gesture = _inspectorGesture;
             _inspectorGesture = default;
             if (TryFindColliderEdit(out var before, out var desired)) Send(before, desired, string.Empty, 0, gesture: gesture);
+            else ObserveRemovalTargets();
         }
 
         private static UndoPropertyModification[] ObserveInspectorRetry(UndoPropertyModification[] modifications)
@@ -845,7 +847,10 @@ namespace EunSung.TeamForge
                     }
                     if (_structureVersion == 1 && failure == TeamForgeColliderProperty.ObservationFailure.Unreadable)
                         PauseRequests("The Collider is still present. " + error);
-                    else if (_structureVersion == 1) ObserveMissingStructureTarget(pair.Value, error);
+                    else if (_structureVersion == 1)
+                    {
+                        if (!AwaitRemovalEvent(pair.Value)) ObserveMissingStructureTarget(pair.Value, error);
+                    }
                     else { _ready = false; SetStatus("Collider identity changed: " + error + " Use shared Component controls or repair the local target before rejoining."); }
                     return false;
                 }
@@ -1583,6 +1588,7 @@ namespace EunSung.TeamForge
             }
             if (checkpoint && continued && applied && !Pending && CurrentContext())
                 _continued = (ownPending, row, local);
+            if (applied && !localConflict && !Pending) ObserveRemovalTargets();
             SetStatus("Server accepted Collider operation at revision " + _revision +
                 (!applied ? ". Editor apply failed; local work remains preserved for review." :
                  displaced != null && displaced == _pending ? ". This Editor's Collider edit is still awaiting its own reply." :
