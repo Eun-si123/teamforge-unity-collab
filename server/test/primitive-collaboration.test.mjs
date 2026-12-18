@@ -46,6 +46,38 @@ test("Coordinator closes the startup listener when durable epoch rotation reject
 });
 
 
+test("Coordinator releases the bound port even if activation and database close both fail", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-cleanup-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const prepareRestore = DurableSessionRuntime.prototype.prepareRestore;
+  const startupError = new Error("test-only activation failure");
+  const closeError = new Error("test-only close failure");
+  t.mock.method(DurableSessionRuntime.prototype, "prepareRestore", async function () {
+    await prepareRestore.call(this);
+    const close = this.store.close;
+    this.store.close = () => { close(); throw closeError; };
+    return () => { throw startupError; };
+  });
+  let boundPort;
+  server.httpServer.once("listening", () => { boundPort = server.httpServer.address().port; });
+  t.after(async () => { await server.stop(); await cleanup(root); });
+  await assert.rejects(server.start(), error => {
+    assert.strictEqual(error.cause, startupError);
+    assert.deepEqual(error.errors, [startupError, closeError]);
+    return true;
+  });
+  assert.ok(boundPort > 0);
+  assert.equal(server.httpServer.address(), null);
+  const proof = createHttpServer();
+  proof.listen(boundPort, "127.0.0.1");
+  await once(proof, "listening");
+  await new Promise((resolve, reject) => proof.close(error => error ? reject(error) : resolve()));
+});
+
 test("bound Coordinator rejects health and WebSocket clients until durable activation", async t => {
   const root = await temporaryRoot("teamforge-epoch-rotation-ready-");
   const server = createTeamForgeServer({

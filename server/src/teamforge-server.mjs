@@ -1608,12 +1608,18 @@ export function createTeamForgeServer(options = {}) {
         if (stopping) throw stoppingError();
         activate();
       } catch (error) {
-        durable?.close();
+        const cleanupErrors = [];
+        try { durable?.close(); }
+        catch (cleanupError) { cleanupErrors.push(cleanupError); }
         durable = null;
         componentCollaboration?.clear();
         sessions.clear();
         coordinator.clear();
-        await closeTransport({ closePending: true });
+        try { await closeTransport({ closePending: true }); }
+        catch (cleanupError) { cleanupErrors.push(cleanupError); }
+        if (cleanupErrors.length) {
+          throw new AggregateError([error, ...cleanupErrors], error.message, { cause: error });
+        }
         throw error;
       }
       if (componentCollaboration) componentCollaboration.persistAdmission = (connection,session) => {
