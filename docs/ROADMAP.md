@@ -106,12 +106,20 @@ ledger while the Scene is dirty.
 | --- | --- | --- |
 | M1 · Collider collaboration | Repeated bidirectional trigger, center, size/radius edits; visible pending/refused/applied status; conditional own Undo/Redo; local recovery review | Verified admission → property commit/broadcast → Unity observation/apply → conflict, late join and reconnect |
 | M2 · Component lifecycle | Add/remove Box/SphereCollider, multiple Components of one type, correct identification after save/reload | Logical IDs and tombstones → lifecycle operations → Unity Undo/recovery |
-| M3 · Real primitives | Create, duplicate, delete and undo stock Unity shapes with matching Mesh, Renderer and Collider on peers | Verify pipeline defaults and peer compatibility. Preserve local overrides and capture leases and recovery before native deletion. See STATUS for Plane and Quad limits |
+| M3 · Real primitives | Create, duplicate, delete and undo stock Unity shapes with matching Mesh, Renderer and Collider on peers | Verify pipeline defaults and peer compatibility. Preserve local overrides and capture leases and recovery before native deletion. |
 | M4 · Work recovery | Restore confirmed work after Host/Coordinator shutdown and preserve unconfirmed edits for review | Transactional SQLite snapshot + operation/result journal → new-epoch restart → Unity recovery inbox |
 | M5 · Project checkpoint/refresh | Compare Host-approved Project revisions and activate verified required data while preserving existing Active and local work | Immutable checkpoint/diff → chunk reuse/staging/atomic activation → dirty Project/reopen handling |
 | M6 · Multiple Scenes | Per-Scene join/leave/late join, followed by bounded cross-Scene object moves | M2/M5 identity and lifecycle; explicit identity migration for changed saved GlobalObjectIds |
 | M7 · Useful Inspector/Asset scope | Allowlisted Light/Camera values, approved Asset references, bounded Material edits and Asset move/rename | Explicit type adapters and GUID/reference checks after M1/M5 |
 | M8 · Prefab/custom Components | Bounded Prefab instance overrides, Prefab Asset publish/refresh and simple serialized MonoBehaviour fields with matching scripts | M5/M7; separate override, Prefab Asset and script/domain reload behavior |
+
+**M3 acceptance criteria for Plane and Quad ([#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143))**
+
+| Ordinary action | Required behavior | Evidence needed |
+| --- | --- | --- |
+| Create at the root or under a shared parent | Use Unity’s 3D Object menu. Reproduce the exact render mesh, default material and matching MeshCollider without a second Collider. | Verify Built-in first, then URP and HDRP separately with their actual pipeline defaults. |
+| Rejoin or restart | Keep one saved object per logical identity. An older Editor cannot reconstruct these shapes, so keep new surfaces local in mixed sessions and reject incompatible joins while surfaces are live. | Check both directions, late join, lost receipts, Scene reopen and Coordinator restart. |
+| Change a mesh, material or Collider, delete or undo | Preserve local overrides until typed values or verified asset references can reproduce them. Replace the existing separate shared delete action when ordinary deletion captures the owner lease and recovery state before Unity removes the object. | Test local edits during approval, rejected operations, Undo and restoration without losing unsent work. |
 
 Prefer M1 → M2/M3 → M4/M5 → M6–M8. M5 can reuse transfer foundations early.
 Implementation, automated validation, Unity integration, and package/field

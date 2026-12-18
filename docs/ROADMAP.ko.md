@@ -104,12 +104,20 @@ TeamForge는 대체로 다음 원칙 순서로 개발합니다.
 | --- | --- | --- |
 | M1 | trigger·center·size/radius 연속 양방향 편집, 거절/적용 표시, 자신의 조건부 Undo/Redo, 로컬 복구 검토 | 검증 admission → 서버 commit/broadcast → Unity 관찰/적용 → 충돌·late join·재접속 |
 | M2 | Box/SphereCollider 추가·삭제, 동일 타입 복수 Component, 저장·재오픈 후 동일 대상 식별 | M1, 논리 ID·tombstone·수명주기·Undo |
-| M3 | 동일한 Mesh·Renderer·Collider를 가진 Unity 기본 도형 생성·복제·삭제 및 실행 취소 | 렌더 파이프라인별 기본값과 참가자 호환성을 확인하고 로컬 변경을 보존합니다. 일반 삭제 전 잠금과 복구 기록 확보가 필요합니다. Plane·Quad 제약은 STATUS 참고 |
+| M3 | 동일한 Mesh·Renderer·Collider를 가진 Unity 기본 도형 생성·복제·삭제 및 실행 취소 | 렌더 파이프라인별 기본값과 참가자 호환성을 확인하고 로컬 변경을 보존합니다. 일반 삭제 전 잠금과 복구 기록 확보가 필요합니다. |
 | M4 | 종료 후 마지막 확정 작업 복구, 미확정 작업 검토·재제출 | M2, SQLite snapshot/operation/result journal → 새 epoch 재시작 → 복구 검토함 |
 | M5 | Host 승인 Project checkpoint 비교와 필요한 데이터만 받아 refresh | 기존 transfer 재사용, chunk 검증·staging·atomic activation·기존 Active 보존 |
 | M6 | Scene별 참가/퇴장/late join, 제한된 cross-Scene 이동 | M2·M5, 저장 GlobalObjectId 변경을 명시적 identity migration으로 처리 |
 | M7 | Light/Camera 지원 속성, 승인 Asset reference, 제한된 Material·Asset 이동/이름 변경 | M1·M5, 명시적 adapter와 GUID/reference 검증 |
 | M8 | 제한된 Prefab override·Asset publish/refresh, 스크립트가 같은 MonoBehaviour 단순 필드 | M5·M7, compile/domain reload·override 구분 |
+
+**M3 Plane·Quad 완료 기준 ([#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143))**
+
+| 일반 작업 | 필요한 동작 | 필요한 검증 |
+| --- | --- | --- |
+| 루트 또는 공유 부모 아래 생성 | Unity의 3D Object 메뉴를 사용합니다. 렌더 메시와 기본 재질, 같은 메시를 쓰는 MeshCollider를 중복 없이 재현합니다. | Built-in부터 확인하고 URP와 HDRP는 각각 실제 파이프라인의 기본값으로 검증합니다. |
+| 재참가 또는 재시작 | 논리 ID마다 저장된 오브젝트 하나를 유지합니다. 구버전은 도형을 재현할 수 없으므로 혼용 중 새 도형은 로컬에 보존하고, 공유 도형이 남아 있으면 미지원 Editor 참가를 막습니다. | 양방향 생성, 늦은 참가, 응답 유실, Scene 재오픈과 Coordinator 재시작을 확인합니다. |
+| 메시·재질·Collider 수정, 삭제, 실행 취소 | 타입별 값 또는 검증된 에셋 참조로 재현할 수 있을 때까지 로컬 변경을 보존합니다. Unity가 오브젝트를 지우기 전에 일반 삭제 경로에서 소유권 잠금과 복구 상태를 확보하면 별도 공유 삭제 절차를 대체합니다. | 승인 대기 중 변경, 거절, Undo와 복원 시 미전송 작업이 유지되는지 확인합니다. |
 
 진행은 M1 → M2/M3 → M4/M5 → M6–M8이며 M5 기반은 조기 병행할 수 있습니다.
 상태는 **구현 / 자동 검증 / Unity 통합 검증 / 패키지·현장 검증**을 구분합니다.
