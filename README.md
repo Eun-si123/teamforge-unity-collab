@@ -14,7 +14,7 @@
 > [!WARNING]
 > **Early Public Preview — source is available, but general installation is not recommended yet.**
 >
-> TeamForge is still being stabilized and is not ready to be the only copy or recovery mechanism for an important Unity project. Keep backups and prefer disposable projects for early testing. See **[STATUS.md](docs/STATUS.md)** for the exact release-readiness state and remaining field blockers.
+> Do not rely on TeamForge as the only copy or recovery method for an important Unity project. Keep a backup and try it on a disposable project first. See **[Current status](docs/STATUS.md)** for the release candidate and remaining hands-on checks.
 
 ## Demo
 
@@ -39,7 +39,7 @@ Want to understand what happens behind the UI when a Host starts, a fresh Guest 
 | Windows path resilience / managed short execution path | 🟡 Implemented / stabilizing |
 | Collider property collaboration (M1) | 🟡 Bounded collaboration implemented, on by default in the Unity Host flow; see STATUS for package and field evidence |
 | Collider add/remove (M2) | 🟡 Bounded component lifecycle implemented, on by default in the Unity Host flow; see STATUS for evidence |
-| Shared Unity primitives (M3) | 🟡 Cube, Sphere, Capsule and Cylinder in Built-in, URP and HDRP Projects, at the Scene root or under a shared non-Prefab parent; Plane and Quad not yet; see STATUS for evidence |
+| Shared Unity primitives (M3) | 🟡 Create and share Cube, Sphere, Capsule and Cylinder at the Scene root or under a shared non-Prefab parent. Plane and Quad are not supported; dedicated URP and HDRP project verification is pending. |
 | Durable confirmed Session recovery (M4) | 🟡 SQLite-backed recovery implemented, on by default in the Unity Host flow; a changed Baseline archives the previous Session; see STATUS for evidence |
 | Project checkpoint / refresh (M5) | 🟡 Partial implementation; see STATUS for integration boundaries |
 | General Component / Inspector / Prefab / Asset collaboration | ⏳ Arbitrary Components, Inspector, Prefabs and Assets not supported outside M1–M3 |
