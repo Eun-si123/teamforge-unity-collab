@@ -13,8 +13,8 @@ permissions:
 
 # Guards duplicate jobs on the same ref, not external autonomous coders.
 concurrency:
-  group: agent-inspection-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: agent-inspection-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   inspect:
