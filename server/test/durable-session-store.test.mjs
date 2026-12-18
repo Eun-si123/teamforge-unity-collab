@@ -139,6 +139,53 @@ test("consecutive operations share one checkpoint and are written all or nothing
   assert.equal(f.open().load(scope).revision, 3);
 });
 
+test("restore rotates every retained scope together or leaves all epochs and receipts untouched", async t => {
+  const f = await fixture(t);
+  const store = f.open();
+  const sibling = { ...scope, sessionId: "sibling" };
+  store.commit(intent(1));
+  store.commit(intent(1, { scope: sibling }));
+  store.commit(intent(2, { scope: sibling }));
+  const prior = store.loadAll();
+  const rotate = prior.map((row, index) => ({ scope: row.scope, previousEpoch: row.epoch,
+    previousChecksum: row.checksum, revision: row.revision, epoch: index === 0 ? nextEpoch : "new-sibling-epoch" }));
+  expectStoreError(() => store.rotateRestoredEpochs(rotate.slice(0, 1)), "SCOPE_CONFLICT");
+  expectStoreError(() => store.rotateRestoredEpochs([rotate[0], rotate[0]]), "SCOPE_CONFLICT");
+  expectStoreError(() => store.rotateRestoredEpochs([rotate[0], {
+    ...rotate[1], previousChecksum: "f".repeat(64),
+  }]), "REVISION_CONFLICT");
+  assert.deepEqual(store.loadAll(), prior);
+  assert.equal(store.findOperation(lookup(1)).epoch, epoch);
+  assert.equal(store.findOperation({ ...lookup(2), scope: sibling }).revision, 2);
+
+  store.close();
+  const afterRejectedRotation = f.open();
+  assert.deepEqual(afterRejectedRotation.loadAll(), prior,
+    "Rollback must leave the database unchanged when an earlier update already ran.");
+  assert.equal(afterRejectedRotation.findOperation({ ...lookup(2), scope: sibling }).revision, 2);
+  afterRejectedRotation.rotateRestoredEpochs(rotate);
+  afterRejectedRotation.close();
+  const reopened = f.open();
+  for (const [index, record] of reopened.loadAll().entries()) {
+    assert.equal(record.epoch, rotate[index].epoch);
+    assert.equal(record.revision, prior[index].revision);
+    assert.deepEqual(record.checkpoint, prior[index].checkpoint);
+    assert.notEqual(record.checksum, prior[index].checksum);
+  }
+  const rotated = reopened.loadAll();
+  assert.equal(reopened.commit(intent(1)).replayed, true,
+    "An already committed receipt may be replayed without reviving its retired epoch.");
+  for (const change of [{ userId: "editor-b" }, { fingerprint: fingerprint(99) }]) {
+    expectStoreError(() => reopened.commit(intent(1, {
+      operation: { ...operation(1), ...change },
+    })), "OPERATION_CONFLICT");
+  }
+  expectStoreError(() => reopened.commit(intent(2)), "EPOCH_CONFLICT");
+  assert.deepEqual(reopened.loadAll(), rotated);
+  assert.equal(reopened.findOperation(lookup(1)).epoch, epoch);
+  assert.equal(reopened.findOperation({ ...lookup(2), scope: sibling }).revision, 2);
+});
+
 test("durable CAS, exact scope and explicit epoch rotation fence stale content", async t => {
   const f = await fixture(t);
   const store = f.open();

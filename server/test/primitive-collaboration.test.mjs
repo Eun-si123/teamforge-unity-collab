@@ -18,6 +18,33 @@ import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
 
+test("Coordinator does not listen when durable epoch rotation rejects", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-listener-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => { await server.stop(); await cleanup(root); });
+  const restore = DurableSessionRuntime.prototype.restore;
+  const injected = new Error("test-only durable rotation failure");
+  let reachedRotation = false;
+  t.mock.method(DurableSessionRuntime.prototype, "restore", function () {
+    t.mock.method(this.store, "rotateRestoredEpochs", () => {
+      reachedRotation = true;
+      throw injected;
+    });
+    return restore.call(this);
+  });
+  await assert.rejects(server.start(), error => error === injected);
+  assert.equal(reachedRotation, true);
+  assert.equal(server.httpServer.listening, false);
+  assert.equal(server.httpServer.address(), null);
+  assert.equal(server.connectionCount, 0);
+  assert.equal(server.projectRegistryCount, 0);
+});
+
+
 const sceneId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const scenePath = "Assets/Scenes/Shared.unity";
 const projectId = "m3-shared-primitives";

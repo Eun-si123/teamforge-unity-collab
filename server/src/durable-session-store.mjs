@@ -409,6 +409,17 @@ export function openDurableSessionStore(options = {}) {
     }
   }
 
+  function rollback() {
+    try { db.exec('ROLLBACK;'); }
+    catch (error) {
+      // SQLite may have already rolled back on space exhaustion. Otherwise,
+      // do not reuse an authoritative connection with an uncertain result.
+      if (!String(error.message).includes('no transaction is active')) {
+        try { db.close(); } finally { closed = true; }
+      }
+    }
+  }
+
   const store = {
     load(scope) {
       return storageCall(() => decodeCheckpoint(checkpointRow(scopeOf(scope))));
@@ -419,6 +430,50 @@ export function openDurableSessionStore(options = {}) {
         if (scopes.length > maxSessions) refuse('INTEGRITY_ERROR', 'Stored sessions exceed their configured limit.');
         return scopes.map(row => decodeCheckpoint(checkpointRow({ projectId: row.project_id,
           sessionId: row.session_id, projectUuid: row.project_uuid })));
+      });
+    },
+    // Startup only: retire the exact previously loaded epochs as a group.
+    // No caller-supplied checkpoint replaces the verified saved bytes.
+    rotateRestoredEpochs(entries) {
+      return storageCall(() => {
+        if (!Array.isArray(entries) || entries.length > maxSessions)
+          refuse('INVALID_INPUT', 'Invalid restored epoch set.');
+        const replacements = entries.map(entry => {
+          const scope = scopeOf(entry?.scope);
+          const previousEpoch = identity(entry.previousEpoch, 'previous epoch');
+          const epoch = identity(entry.epoch, 'new epoch');
+          const revision = integer(entry.revision, 'restored revision');
+          const previousChecksum = entry.previousChecksum;
+          if (typeof previousChecksum !== 'string' || !/^[a-f0-9]{64}$/u.test(previousChecksum) ||
+              epoch === previousEpoch)
+            refuse('INVALID_INPUT', 'An exact previous receipt and a different epoch are required.');
+          return { scope, previousEpoch, previousChecksum, revision, epoch };
+        });
+        const uniqueScopes = new Set(replacements.map(({scope}) => JSON.stringify(scopeArgs(scope))));
+        if (uniqueScopes.size !== replacements.length)
+          refuse('SCOPE_CONFLICT', 'A restored Session appears more than once.');
+
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          if (db.prepare('SELECT count(*) AS count FROM session_checkpoints').get().count !== replacements.length)
+            refuse('SCOPE_CONFLICT', 'The restored Session set changed before epoch rotation.');
+          const update = db.prepare(`UPDATE session_checkpoints SET epoch = ?, checksum = ? WHERE ${SCOPE_COLUMNS}`);
+          for (const {scope, previousEpoch, previousChecksum, revision, epoch} of replacements) {
+            const row = checkpointRow(scope);
+            const current = decodeCheckpoint(row);
+            if (!current) refuse('SCOPE_CONFLICT', 'A restored Session is no longer retained.');
+            if (current.revision !== revision || current.checksum !== previousChecksum)
+              refuse('REVISION_CONFLICT', 'A restored checkpoint changed before epoch rotation.');
+            if (current.epoch !== previousEpoch)
+              refuse('EPOCH_CONFLICT', 'A restored Session epoch changed before rotation.');
+            update.run(epoch, checkpointChecksum(scope, epoch, revision, row.checkpoint_json), ...scopeArgs(scope));
+          }
+          db.exec('COMMIT;');
+        } catch (error) {
+          rollback();
+          throw error;
+        }
+        lastCheckpoint = priorCheckpoint = undefined;
       });
     },
     // Read-only admission check for a scope's FIRST checkpoint, so callers can
@@ -538,16 +593,7 @@ export function openDurableSessionStore(options = {}) {
             ? { ...scope, epoch, revision, checksum, json: checkpointJson, bytes } : undefined;
           return withCheckpoint({ scope, epoch, revision, checksum, replayed: false }, checkpointJson);
         } catch (error) {
-          if (transaction) {
-            try { db.exec('ROLLBACK;'); }
-            catch (rollbackError) {
-              // SQLITE_FULL may already have rolled the transaction back. If it has
-              // not, do not let a caller publish or reuse a connection of uncertain state.
-              if (!String(rollbackError.message).includes('no transaction is active')) {
-                try { db.close(); } finally { closed = true; }
-              }
-            }
-          }
+          if (transaction) rollback();
           throw error;
         }
       });
