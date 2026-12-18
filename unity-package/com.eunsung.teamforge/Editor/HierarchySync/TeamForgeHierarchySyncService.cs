@@ -20,7 +20,6 @@ namespace EunSung.TeamForge
         private static readonly TeamForgeHierarchyRegistry Authoritative = new TeamForgeHierarchyRegistry();
         private static readonly Dictionary<string, TeamForgePendingHierarchyOperation> PendingByRequestId =
             new Dictionary<string, TeamForgePendingHierarchyOperation>(StringComparer.Ordinal);
-        private static readonly HashSet<Scene> PendingSavedAliases = new HashSet<Scene>();
         private static readonly Dictionary<string, SeedRequest> PendingSeeds =
             new Dictionary<string, SeedRequest>(StringComparer.Ordinal);
         private static readonly HashSet<string> RetriedSeedSceneIds = new HashSet<string>(StringComparer.Ordinal);
@@ -48,7 +47,10 @@ namespace EunSung.TeamForge
 
         static TeamForgeHierarchySyncService()
         {
-            TeamForgeConnectionService.Changed += OnConnectionChanged;
+            // Read the refreshed authority state even when Unity initialized this
+            // service first. Scanning after the identity epoch ends can assign
+            // fresh logical IDs to saved objects from the previous snapshot.
+            TeamForgeAuthorityView.ConnectionChanged += OnConnectionChanged;
             TeamForgeConnectionService.HierarchyMessageReceived += OnHierarchyMessageReceived;
             TeamForgeConnectionService.ProtocolErrorReceived += OnProtocolErrorReceived;
             TeamForgeColliderSyncService.Changed += OnColliderSceneChanged;
@@ -56,7 +58,7 @@ namespace EunSung.TeamForge
             EditorApplication.hierarchyChanged += OnHierarchyChanged;
             EditorApplication.playModeStateChanged += ResumeSeedScanInEditMode;
             EditorSceneManager.sceneOpened += OnSceneOpened;
-            EditorSceneManager.sceneClosing += OnSceneClosing;
+            EditorSceneManager.sceneClosing += RememberCleanInspectorFlags;
             EditorSceneManager.sceneClosed += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             Undo.undoRedoPerformed += OnUndoRedo;
@@ -172,11 +174,6 @@ namespace EunSung.TeamForge
             {
                 return;
             }
-
-            // Disconnect can run synchronously after SaveScene, before either
-            // delayCall or a subsequent OpenScene gets to run.
-            if (!connected && PendingSavedAliases.Count != 0)
-                foreach (var scene in new List<Scene>(PendingSavedAliases)) FinishSavedAliases(scene);
 
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
@@ -294,20 +291,6 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void OnSceneClosing(Scene scene, bool removingScene)
-        {
-            // A save followed immediately by OpenScene can unload the original
-            // entities before delayCall. Resolve final file IDs while they still exist.
-            FinishSavedAliases(scene);
-            RememberCleanInspectorFlags(scene, removingScene);
-        }
-
-        private static void FinishSavedAliases(Scene scene)
-        {
-            if (PendingSavedAliases.Remove(scene))
-                TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
-        }
-
         private static void OnSceneClosed(Scene scene)
         {
             _scanScheduled = _wasConnected;
@@ -318,7 +301,7 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
             // Unity can publish final saved file IDs after the save callback.
-            if (PendingSavedAliases.Add(scene)) EditorApplication.delayCall += () => FinishSavedAliases(scene);
+            EditorApplication.delayCall += () => TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             if (_wasConnected)
             {
                 _scanScheduled = true;

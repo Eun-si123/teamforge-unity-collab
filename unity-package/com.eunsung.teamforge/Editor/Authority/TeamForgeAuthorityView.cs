@@ -50,6 +50,7 @@ namespace EunSung.TeamForge
         }
 
         internal static event Action Changed;
+        internal static event Action ConnectionChanged;
 
         internal static IAuthorityView Current => State;
 
@@ -117,6 +118,7 @@ namespace EunSung.TeamForge
                 State.SessionRevision = 0;
                 State.Locks.Clear();
             }
+            ConnectionChanged?.Invoke();
             RaiseChanged();
         }
 
