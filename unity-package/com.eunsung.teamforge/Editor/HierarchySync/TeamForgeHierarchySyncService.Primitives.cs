@@ -770,7 +770,8 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        internal static bool HasUnboundNativePrimitiveCollider(TeamForgeColliderComponentCatalogRow row, GameObject owner)
+        internal static bool HasUnboundNativePrimitiveCollider(TeamForgeColliderComponentCatalogRow row, GameObject owner,
+            HashSet<EntityId> resolvedActive)
         {
             if (row == null || owner == null ||
                 !Authoritative.TryGet(row.sceneId, row.objectId, out var state) ||
@@ -779,7 +780,8 @@ namespace EunSung.TeamForge
             var expected = TeamForgeColliderContract.ComponentType(
                 TeamForgePrimitiveTemplateRuntime.ColliderTypeName(state.PrimitiveTemplate));
             foreach (var native in owner.GetComponents<Collider>())
-                if (native != null && native.GetType() == expected) return true;
+                if (native != null && native.GetType() == expected && !resolvedActive.Contains(native.GetEntityId()))
+                    return true;
             return false;
         }
 

@@ -14,7 +14,7 @@
 > [!WARNING]
 > **초기 공개 프리뷰 — 소스는 공개되어 있지만 일반 설치를 권장하는 단계는 아닙니다.**
 >
-> TeamForge는 아직 안정화 중이며 중요한 Unity 프로젝트의 유일한 사본이나 복구 수단으로 사용할 준비가 되지 않았습니다. Backup을 유지하고 초기 테스트에는 Disposable project를 권장합니다. 정확한 Release 준비 상태와 남은 Field blocker는 **[STATUS.ko.md](docs/STATUS.ko.md)** 를 확인해 주세요.
+> 중요한 Unity 프로젝트의 유일한 사본을 TeamForge에 맡기지 마세요. 원본은 백업해 두고, 처음에는 테스트용 프로젝트 사본으로 써 보세요. 배포 후보와 남은 실사용 검증은 **[현재 상태](docs/STATUS.ko.md)** 에서 확인할 수 있습니다.
 
 ## 데모
 
@@ -39,7 +39,7 @@ Host를 시작했을 때 내부에서 무엇이 일어나고, Fresh Guest가 Pro
 | Windows Path resilience / Managed short execution path | 🟡 구현 / 안정화 중 |
 | Collider 속성 공동 편집 (M1) | 🟡 제한된 속성 공동 편집 구현, Unity Host 흐름에서 기본 켜짐; 배포·검증 범위는 STATUS 참고 |
 | Collider 공동 추가·삭제 (M2) | 🟡 제한된 Component 추가·삭제 구현, Unity Host 흐름에서 기본 켜짐; 검증 범위는 STATUS 참고 |
-| Unity 공유 Primitive (M3) | 🟡 Built-in·URP·HDRP 프로젝트에서 Cube·Sphere·Capsule·Cylinder를 Scene 루트나 공유된 일반(Prefab이 아닌) 부모 아래에 생성 가능; Plane·Quad는 아직 미지원; 검증 범위는 STATUS 참고 |
+| Unity 공유 Primitive (M3) | 🟡 Scene 루트나 공유된 일반 오브젝트 아래에서 Cube·Sphere·Capsule·Cylinder를 만들고 공유할 수 있습니다. Plane·Quad는 미지원이며, 실제 URP·HDRP 프로젝트 검증은 남아 있습니다. |
 | 확정 Session 영속 복구 (M4) | 🟡 SQLite 복구 구현, Unity Host 흐름에서 기본 켜짐; 바뀐 Baseline을 게시하면 이전 Session은 보관됨; 검증 범위는 STATUS 참고 |
 | Project checkpoint / refresh (M5) | 🟡 부분 구현; 통합 범위는 STATUS 참고 |
 | 일반 Component / Inspector / Prefab / Asset 협업 | ⏳ M1–M3 명시 범위 밖의 임의 Component/Inspector/Prefab/Asset 동기화 미지원 |

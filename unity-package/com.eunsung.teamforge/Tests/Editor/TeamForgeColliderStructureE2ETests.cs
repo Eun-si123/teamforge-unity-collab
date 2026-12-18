@@ -509,6 +509,42 @@ namespace EunSung.TeamForge.Tests
             finally { _cleanup = null; }
         }
 
+        private IEnumerator ExerciseAdditionalPrimitiveCollider(TeamForgeColliderComponentCatalogRow original,
+            BoxCollider native, List<string> properties)
+        {
+            var prior = CatalogIds();
+            Assert.That(TeamForgeColliderSyncService.AddColliderToSelection(BoxType, out var error), Is.True, error);
+            yield return Wait(() => CatalogReady(prior.Count + 1), 15, "Second BoxCollider on the accepted Unity Cube");
+            var added = NewlyAdded(prior, BoxType, original.objectId);
+            var second = Resolve<BoxCollider>(added);
+            Assert.That(second.gameObject, Is.SameAs(native.gameObject));
+            Assert.That(second, Is.Not.SameAs(native));
+            Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            var before = properties.Count;
+            using (var inspector = new SerializedObject(second))
+            {
+                inspector.FindProperty("m_Center").vector3Value = Vector3.right * 3;
+                Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+            }
+            yield return Wait(() => properties.Count > before && CatalogReady(prior.Count + 1), 15,
+                "Inspector edit reaches the second logical Collider");
+            Assert.That(JsonUtility.FromJson<TeamForgeComponentMessage>(properties[before]).componentId,
+                Is.EqualTo(added.componentId));
+            Assert.That(native.center, Is.EqualTo(Vector3.zero));
+            Assert.That(TeamForgeColliderSyncService.RemoveCollider(added, out error), Is.True, error);
+            yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
+                "Remove only the second BoxCollider");
+            Assert.That(TeamForgeColliderSyncService.UndoOwnEdit(), Is.True);
+            yield return Wait(() => CatalogReady(prior.Count + 1) && FindRow(added.componentId) != null, 15,
+                "Restore the edited sibling beside the original primitive Collider");
+            Assert.That(Resolve<BoxCollider>(FindRow(added.componentId)).center, Is.EqualTo(Vector3.right * 3));
+            Assert.That(TeamForgeColliderSyncService.RedoOwnEdit(), Is.True);
+            yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
+                "Redo the second BoxCollider removal");
+            Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            Assert.That(native.gameObject.GetComponents<Collider>(), Has.Length.EqualTo(1));
+        }
+
         private IEnumerator ExerciseUnpolledCenter(string root, GameObject otherOwner,
             TeamForgeColliderComponentCatalogRow cube, BoxCollider box, List<string> properties, string peerPath)
         {
@@ -1065,7 +1101,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(nativeCube.GetComponents<BoxCollider>(), Has.Length.EqualTo(1));
             Assert.That(nativeCube.GetComponents<MeshRenderer>(), Has.Length.EqualTo(1));
             Selection.activeGameObject = nativeCube;
-            yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube exact shared deletion lease");
+            yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube shared edits lease");
+            yield return ExerciseAdditionalPrimitiveCollider(nativeRow, nativeBox, appliedProperties);
             Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
             yield return Wait(() => CatalogReady(1) && FindRow(nativeRow.componentId) == null &&
                 !TeamForgeObjectIdentity.TryResolveGameObject(nativeRow.objectId, out _), 20,
