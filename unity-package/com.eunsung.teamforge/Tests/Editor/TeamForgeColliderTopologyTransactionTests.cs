@@ -586,6 +586,11 @@ namespace EunSung.TeamForge.Tests
             TeamForgeColliderComponentBindings.ClearContext();
             SetContext(epoch);
             row.serverRevision = 2;
+            var interrupted = Prepare(new[] { row }, NoComponents);
+            Assert.That(interrupted.Apply(out error), Is.True, error);
+            Assert.That(interrupted.Rollback(out error), Is.True, error);
+            Assert.That(TeamForgeColliderComponentBindings.TryResolve(row.sceneId, row.objectId, row.componentId,
+                row.typeName, out _, out _), Is.False, "Rollback must restore the proposal, not authorize writes");
             var plan = Prepare(new[] { row }, NoComponents);
             Assert.That(plan.Apply(out error), Is.True, error);
             Assert.That(plan.Commit(out error), Is.True, error);

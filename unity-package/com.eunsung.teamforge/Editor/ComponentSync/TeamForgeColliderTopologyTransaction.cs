@@ -261,6 +261,8 @@ namespace EunSung.TeamForge
                     if (target.BoundNativeOrigin &&
                         !TeamForgeColliderComponentBindings.TryUnbindProvisional(target.Row, target.Native))
                         failures++;
+                foreach (var target in _active)
+                    TeamForgeColliderComponentBindings.RollbackProposal(target.Row);
                 _applied = false;
                 if (failures == 0 && !TeamForgeColliderComponentBindings.RefreshSavedBindings(out var checkpointError))
                 {

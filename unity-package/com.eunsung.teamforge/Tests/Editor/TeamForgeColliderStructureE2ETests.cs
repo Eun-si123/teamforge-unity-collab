@@ -519,7 +519,15 @@ namespace EunSung.TeamForge.Tests
                 { phase = name, sceneId = original.sceneId, objectId = original.objectId, componentId = original.componentId }));
             yield return Wait(() => File.Exists(FileFor("ready")) && OwnsSelectedLock(), 15, name + " peer ready");
             Undo.IncrementCurrentGroup();
-            Assert.That(EditorApplication.ExecuteMenuItem("Component/Physics/Box Collider"), Is.True, name);
+            // Unity 6 AddComponentWindow.OnItemSelected dispatches this exact
+            // menu command on the Inspector's targets (also for a locked
+            // Inspector). Keep the internal Editor entry point test-only.
+            var dispatch = typeof(EditorApplication).GetMethod("ExecuteMenuItemOnGameObjects",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
+                new[] { typeof(string), typeof(GameObject[]) }, null);
+            Assert.That(dispatch, Is.Not.Null, "Unity Inspector Add Component dispatch");
+            Assert.That(dispatch.Invoke(null, new object[] { "Component/Physics/Box Collider", new[] { owner } }),
+                Is.EqualTo(true), name);
             var added = owner.GetComponents<BoxCollider>().Single(box => box != native);
             Undo.IncrementCurrentGroup();
             yield return Wait(() => File.Exists(FileFor("held")) && TeamForgeColliderSyncService.Pending,

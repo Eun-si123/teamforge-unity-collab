@@ -193,7 +193,7 @@ async function startOwnedRelay(upstreamUrl) {
       const message = JSON.parse(data.toString("utf8"));
       if (inspectorProbe && message.type === "component_structure_applied" && message.requestId &&
           message.kind === "add_component" && message.objectId === inspectorProbe.owner) {
-        inspectorProbe.deliver ??= () => downstream.send(data.toString("utf8"));
+        inspectorProbe.captured(() => downstream.send(data.toString("utf8")));
         return;
       }
       if (siblingProbe && message.type === "component_property_rejected") siblingProbe.refusal = message;
@@ -956,17 +956,20 @@ try {
       const row = JSON.parse(data.toString("utf8"));
       if (row.type === "component_structure_applied" && row.objectId === owner) observed.push(row);
     });
-    inspectorProbe = { owner };
+    const held = new Promise(resolve => { inspectorProbe = { owner, captured: resolve }; });
     await output(name + "-ready.json", { owner });
     const add = await peer.next(row => row.type === "component_structure_applied" &&
       row.objectId === owner && row.kind === "add_component");
     assert.equal(add.userId, "ci-m2-unity");
     assert.notEqual(add.componentId, phase.componentId);
     assert.deepEqual(boxes(add.components).map(row => row.componentId).sort(), [phase.componentId, add.componentId].sort());
+    let timer;
+    const deliver = await Promise.race([held, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Missing Inspector acceptance in the Editor relay.")), 10_000);
+    })]).finally(() => clearTimeout(timer));
     await output(name + "-held.json", { componentId: add.componentId });
     await waitJson(name + "-release.json", row => row.componentId === add.componentId);
-    assert.equal(typeof inspectorProbe.deliver, "function");
-    if (action !== "disconnect") inspectorProbe.deliver();
+    if (action !== "disconnect") deliver();
     inspectorProbe = undefined;
     if (action === "edit") {
       const edited = await peer.next(row => row.type === "component_property_applied" &&

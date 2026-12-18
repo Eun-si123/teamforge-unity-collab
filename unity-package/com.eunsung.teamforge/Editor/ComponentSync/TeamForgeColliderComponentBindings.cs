@@ -335,6 +335,12 @@ namespace EunSung.TeamForge
             entry.proposed = false; entry.removed = true; entry.row = row.Copy(); return true;
         }
 
+        internal static void RollbackProposal(TeamForgeColliderComponentCatalogRow row)
+        {
+            if (Bindings.TryGetValue(row.componentId, out var entry) && entry.proposed && SameTarget(entry.row, row))
+                entry.row.serverRevision = 0;
+        }
+
         internal static bool CommitBindings(IEnumerable<TeamForgeColliderComponentCatalogRow> active, out string error)
         {
             List<Binding> promoted = null;
@@ -357,7 +363,10 @@ namespace EunSung.TeamForge
             foreach (var entry in Bindings.Values)
             {
                 if (entry.removed) continue;
-                if (!TryResolveForRemoval(entry.row, out var component, out _)) continue;
+                Component component;
+                if (entry.proposed ? !TryResolveForRemoval(entry.row, out component, out _) :
+                    !TryResolve(entry.row.sceneId, entry.row.objectId, entry.row.componentId,
+                        entry.row.typeName, out component, out _)) continue;
                 entry.savedAlias = SavedAlias(component, entry.row.sceneId);
             }
             return Persist(out error);
@@ -408,6 +417,7 @@ namespace EunSung.TeamForge
                           (!entry.removed && !aliases.Add(entry.savedAlias)))) ||
                         (!entry.removed && entry.processNonce == processNonce && entry.entityId.IsValid() && !entities.Add(entry.entityId))) throw new IOException();
                     if (!entry.removed && ++activeCount > MaximumBindings) throw new IOException();
+                    if (entry.proposed) entry.row.serverRevision = 0;
                     next.Add(entry.row.componentId, entry);
                 }
                 foreach (var pair in next) Bindings.Add(pair.Key, pair.Value);
