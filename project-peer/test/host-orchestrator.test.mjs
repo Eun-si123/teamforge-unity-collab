@@ -1837,7 +1837,7 @@ async function verifyDurableRepublish(saveHostScene) {
     assert.notEqual(beforePublish.descriptorHash, afterPublish.descriptorHash);
     assert.equal(afterPublish.baselineRevision, beforePublish.baselineRevision + 1);
     const generation = path.join(path.dirname(path.dirname(database)), "generations",
-      fixture.projectUuid, afterPublish.descriptorHash);
+      afterPublish.descriptorHash);
     const displaced = generation + "-test-displaced";
     await fs.rename(generation, displaced);
     const missingHost = new TeamForgeHostOrchestrator({ workspaceRoot });
@@ -1942,7 +1942,7 @@ async function verifyDurableRepublish(saveHostScene) {
       assert.equal(recovered.baseline.revision, afterPublish.baselineRevision);
       assert.equal(recovered.previousSessionArchived, undefined);
       const generation = path.join(path.dirname(path.dirname(database)), "generations",
-        fixture.projectUuid, recovered.baseline.descriptorHash, path.basename(database));
+        recovered.baseline.descriptorHash, path.basename(database));
       assert.ok((await readFile(generation)).length > 0);
       assert.deepEqual(await readFile(database), previousFile);
       fresh = await durableEditor(fixture, "rejoined-new-baseline");
@@ -2013,7 +2013,7 @@ test("Host preserves the previous Session when the approved Baseline cannot be r
     const edit = await confirmUnsavedHostMove(editor);
     assert.equal((await host.stop()).state, "idle");
     const storeRoot = path.join(fixture.projectRoot, "TeamForgeProjects", ".teamforge-coordinator");
-    const database = path.join(storeRoot,"generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const database = path.join(storeRoot,"generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const routes = path.join(storeRoot,"generation-routes",fixture.projectUuid);
     const originalRoutes = await readdir(routes);
     assert.deepEqual(originalRoutes,[first.baseline.descriptorHash]);
@@ -2083,7 +2083,7 @@ test("Host keeps the confirmed Session active on disk if saved assets drift afte
     const edit = await confirmUnsavedHostMove(editor);
     assert.equal((await orchestrator.stop()).state, "idle");
     const storeRoot = path.join(fixture.projectRoot, "TeamForgeProjects", ".teamforge-coordinator");
-    const database = path.join(storeRoot,"generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const database = path.join(storeRoot,"generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const routes = path.join(storeRoot,"generation-routes",fixture.projectUuid);
     const originalRoutes = await readdir(routes);
     assert.deepEqual(originalRoutes,[first.baseline.descriptorHash]);
@@ -2146,7 +2146,7 @@ test("Host rejects a changed reviewed Project descriptor without disturbing the 
     assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
     assert.equal((await orchestrator.stop()).state, "idle");
     const storeRoot = path.join(fixture.projectRoot, "TeamForgeProjects", ".teamforge-coordinator");
-    const database = path.join(storeRoot,"generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const database = path.join(storeRoot,"generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const routes = path.join(storeRoot,"generation-routes",fixture.projectUuid);
     const originalRoutes = await readdir(routes);
     assert.deepEqual(originalRoutes,[first.baseline.descriptorHash]);
@@ -2207,7 +2207,7 @@ test("Host rejects unusable Coordinator settings without touching the current ge
     assert.equal(first.state, "host_ready", JSON.stringify(first.failure));
     assert.equal((await host.stop()).state, "idle");
     const storeRoot=path.join(fixture.projectRoot,"TeamForgeProjects",".teamforge-coordinator");
-    const database=path.join(storeRoot,"generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const database=path.join(storeRoot,"generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const routes=path.join(storeRoot,"generation-routes",fixture.projectUuid);
     const archive=path.join(storeRoot,"archived-sessions");
     const before = await readFile(database);
@@ -2262,7 +2262,7 @@ test("Host keeps the prior Session when the Coordinator endpoint is occupied at 
     editor = await durableEditor(fixture);
     const edit = await confirmUnsavedHostMove(editor);
     const storeRoot = path.join(fixture.projectRoot,"TeamForgeProjects",".teamforge-coordinator");
-    const database = path.join(storeRoot,"generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const database = path.join(storeRoot,"generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const archiveRoot = path.join(storeRoot,"archived-sessions");
     const asset = path.join(fixture.projectRoot, "Assets", "Host.txt");
     const original = await readFile(asset);
@@ -2358,7 +2358,7 @@ test("new generation ignores a legacy Session directory that appeared or was rep
     const database = await hostDurableSessionDatabase(path.join(fixture.projectRoot, "TeamForgeProjects"));
     const sessions = path.dirname(database);
     const archiveRoot = path.join(path.dirname(sessions), "archived-sessions");
-    const originalDb=path.join(path.dirname(sessions),"generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const originalDb=path.join(path.dirname(sessions),"generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const originalBytes=await readFile(originalDb);
     for (const mode of ["appeared", "replaced"]) {
       await writeFile(path.join(fixture.projectRoot, "Assets", "Host.txt"), mode);
@@ -2426,7 +2426,7 @@ test("Host retains and reopens the prior generation after successor startup fail
     const asset=path.join(f.projectRoot,"Assets","Host.txt");
     const original=await readFile(asset);
     const managed=path.join(f.projectRoot,"TeamForgeProjects");
-    const db=path.join(managed,".teamforge-coordinator","generations",f.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const db=path.join(managed,".teamforge-coordinator","generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const published=()=>new ProjectPeerEngine({managedRoot:managed}).publishedBaseline(f.projectUuid);
     const before=await readFile(db);
     await writeFile(asset,"candidate not yet published\n");
@@ -2521,7 +2521,7 @@ test("private M5 successor leaves two confirmed durable Sessions on the approved
     assert.equal((await host.stop()).state, "idle");
     const { DatabaseSync } = await import("node:sqlite");
     const storeRoot = path.join(fixture.projectRoot,"TeamForgeProjects",".teamforge-coordinator");
-    const database = path.join(storeRoot,"generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const database = path.join(storeRoot,"generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const db = new DatabaseSync(database, { readOnly: true });
     try {
       for (const [index, session] of sessions.entries()) {
@@ -2666,7 +2666,7 @@ test("Host recovers a saved sibling independently of a republished Project in th
     }
     assert.deepEqual(readPublisher(),oldPublisher);
     const descriptorHash = republished.result.baseline.descriptorHash;
-    const generation = path.join(managed,".teamforge-coordinator","generations",publisher.projectUuid,descriptorHash);
+    const generation = path.join(managed,".teamforge-coordinator","generations",descriptorHash);
     const unavailable = generation + "-test-unavailable";
     await fs.rename(generation, unavailable);
     try {
@@ -2946,7 +2946,7 @@ test("owned generation handoff accepts alternate sessions for its project but no
     }
     delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
     const first=await start(fixture);
-    const firstDb=path.join(fixture.projectRoot,"TeamForgeProjects",".teamforge-coordinator","generations",fixture.projectUuid,first.baseline.descriptorHash,"durable-sessions.sqlite");
+    const firstDb=path.join(fixture.projectRoot,"TeamForgeProjects",".teamforge-coordinator","generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
     const launchOptions={port:fixture.serverPort,requireOwnedStore:true,generationDescriptorHash:first.baseline.descriptorHash,environment:{TEAMFORGE_DURABLE_SESSION_DB:firstDb}};
     assert.equal((await host.lifecycle.ensureCoordinator({...launchOptions,ownedProjectId:fixture.projectId})).reused,true);
     await assert.rejects(host.lifecycle.ensureCoordinator({...launchOptions,ownedProjectId:"other-project"}),

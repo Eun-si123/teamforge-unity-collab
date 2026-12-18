@@ -74,8 +74,9 @@ async function plannedGenerationPath(plan) {
   validateDescriptor(descriptor, { expectedProjectUuid: plan.publication.project.projectUuid });
   const { root } = await hostSessionLocation(plan.launch.managedRoot);
   const namespace = path.join(root, "generations");
-  const project = path.join(namespace, descriptor.projectUuid);
-  const directory = path.join(project, descriptor.descriptorHash);
+  // The signed descriptor hash includes the project UUID. Avoid a redundant
+  // path segment so Windows SQLite has room for journal and WAL sidecars.
+  const directory = path.join(namespace, descriptor.descriptorHash);
   const database = path.join(directory, "durable-sessions.sqlite");
   // Record the selection outside the database directory so removal of the
   // generation cannot, by itself, trigger a legacy database fallback.
@@ -84,7 +85,7 @@ async function plannedGenerationPath(plan) {
   const route = path.join(projectRoutes, descriptor.descriptorHash);
   if (plan.mode === "existing_baseline") {
     const hasRoute = await hasRealDirectoryChain([root, routes, projectRoutes, route]);
-    const hasGeneration = await hasRealDirectoryChain([root, namespace, project, directory]);
+    const hasGeneration = await hasRealDirectoryChain([root, namespace, directory]);
     if (!hasRoute) {
       if (hasGeneration) {
         throw new TeamForgePeerError("owner_metadata_mismatch", "Approved Session generation route is unavailable. Existing Session data was preserved.");
@@ -123,7 +124,7 @@ async function plannedGenerationPath(plan) {
       throw new TeamForgePeerError("owner_metadata_mismatch", "Source does not match the previously approved Baseline.");
     }
   }
-  for (const ancestor of [root, namespace, project, directory, routes, projectRoutes, route]) {
+  for (const ancestor of [root, namespace, directory, routes, projectRoutes, route]) {
     await mkdir(ancestor, { mode: 0o700 }).catch(error => { if (error.code !== "EEXIST") throw error; });
     await assertRealDirectory(ancestor);
   }
