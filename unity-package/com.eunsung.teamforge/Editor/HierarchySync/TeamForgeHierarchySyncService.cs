@@ -2880,19 +2880,16 @@ namespace EunSung.TeamForge
         private static TeamForgeHierarchyState ProjectIndependentInspectorEdits(
             TeamForgeHierarchyState before, TeamForgeHierarchyState shared, GameObject target)
         {
-            var tag = target.tag;
-            var layer = target.layer;
-            var flags = TeamForgeHierarchyState.StaticFlagsOf(target);
-            if ((tag == before.Tag && layer == before.Layer && flags == before.StaticFlags) ||
-                (tag != before.Tag && shared.Tag != before.Tag && tag != shared.Tag) ||
-                (layer != before.Layer && shared.Layer != before.Layer && layer != shared.Layer) ||
-                (flags != before.StaticFlags && shared.StaticFlags != before.StaticFlags && flags != shared.StaticFlags) ||
-                !TeamForgeHierarchyState.IsObjectSettings(tag, layer, flags)) return shared;
+            var local = (Tag: target.tag, Layer: target.layer, StaticFlags: TeamForgeHierarchyState.StaticFlagsOf(target));
+            if (!TeamForgeInspectorProjection.TryProject(
+                    (before.Tag, before.Layer, before.StaticFlags), local,
+                    (shared.Tag, shared.Layer, shared.StaticFlags), out var settings) ||
+                !TeamForgeHierarchyState.IsObjectSettings(local.Tag, local.Layer, local.StaticFlags)) return shared;
 
             var projected = shared.Clone();
-            if (tag != before.Tag) projected.Tag = tag;
-            if (layer != before.Layer) projected.Layer = layer;
-            if (flags != before.StaticFlags) projected.StaticFlags = flags;
+            projected.Tag = settings.Tag;
+            projected.Layer = settings.Layer;
+            projected.StaticFlags = settings.StaticFlags;
             return projected.CanApplyObjectSettings(out _) ? projected : shared;
         }
 
