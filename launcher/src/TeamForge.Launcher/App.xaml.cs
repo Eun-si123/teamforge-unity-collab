@@ -125,12 +125,22 @@ public partial class App : Application
     private void ActivateRunningWindow()
     {
         if (_startupCancelled || Dispatcher.HasShutdownStarted) return;
-        var target = MainWindow ?? _startupWindow;
-        if (target is null or MainWindow { IsClosing: true }) return;
+        var owner = MainWindow ?? _startupWindow;
+        if (owner is null or MainWindow { IsClosing: true }) return;
+        if (owner.WindowState == WindowState.Minimized) owner.WindowState = WindowState.Normal;
+        var target = ResolveActivationTarget(owner);
+        if (target is null) return;
         if (target.WindowState == WindowState.Minimized) target.WindowState = WindowState.Normal;
-        target.Show();
+        if (ReferenceEquals(target, owner)) target.Show();
         target.Activate();
     }
+
+    internal static Window? ResolveActivationTarget(Window owner) => owner switch
+    {
+        MainWindow { IsClosing: true } => null,
+        MainWindow { VisibleProjectUpdateReview: { } review } => review,
+        _ => owner,
+    };
 
     protected override void OnExit(ExitEventArgs e)
     {

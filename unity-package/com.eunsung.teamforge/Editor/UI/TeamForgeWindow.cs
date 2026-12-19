@@ -583,8 +583,22 @@ namespace EunSung.TeamForge
             {
                 var memberUserId = member.userId;
                 var connectionId = member.connectionId;
-                bool StillConnected() => TeamForgePresenceService.Registry.TryGet(memberUserId, out var current) &&
-                                         current.connectionId == connectionId;
+                // The Scene View can stop or replace a follow between window refreshes.
+                // An old Stop button must never start (or stop a later) follow.
+                var followVersion = TeamForgeCameraFollowService.Version;
+                bool StillCurrent() => followVersion == TeamForgeCameraFollowService.Version &&
+                    TeamForgePresenceService.Registry.TryGet(memberUserId, out var current) &&
+                    current.connectionId == connectionId;
+                void Navigate(Func<string, bool> navigate, string warning)
+                {
+                    if (!StillCurrent()) return;
+                    if (!navigate(memberUserId)) TeamForgeDiagnostics.Warning(warning);
+                    // An unloaded selection should leave the current follow intact.
+                    // A selection callback may also have started a different follow.
+                    else if (followVersion == TeamForgeCameraFollowService.Version)
+                        TeamForgeCameraFollowService.Stop();
+                }
+
                 var card = new VisualElement();
                 card.style.paddingTop = 5;
                 card.style.paddingBottom = 6;
@@ -617,33 +631,19 @@ namespace EunSung.TeamForge
                 actions.style.flexDirection = FlexDirection.Row;
                 card.Add(actions);
 
-                var frameButton = new Button(() =>
-                {
-                    if (!StillConnected()) return;
-                    TeamForgeCameraFollowService.Stop();
-                    if (!TeamForgePresenceService.TryFrameRemoteSelection(memberUserId))
-                    {
-                        TeamForgeDiagnostics.Warning("The remote selection is not available in the loaded local Scene.");
-                    }
-                }) { text = "Frame Selection" };
+                var frameButton = new Button(() => Navigate(TeamForgePresenceService.TryFrameRemoteSelection,
+                    "The remote selection is not available in the loaded local Scene.")) { text = "Frame Selection" };
                 AddRowButton(actions, frameButton);
 
-                var cameraButton = new Button(() =>
-                {
-                    if (!StillConnected()) return;
-                    TeamForgeCameraFollowService.Stop();
-                    if (!TeamForgePresenceService.TryMoveToRemoteCamera(memberUserId))
-                    {
-                        TeamForgeDiagnostics.Warning("The teammate has no usable Scene View camera state.");
-                    }
-                }) { text = "Go to Camera" };
+                var cameraButton = new Button(() => Navigate(TeamForgePresenceService.TryMoveToRemoteCamera,
+                    "The teammate has no usable Scene View camera state.")) { text = "Go to Camera" };
                 AddRowButton(actions, cameraButton);
 
                 var isFollowed = TeamForgeCameraFollowService.IsFollowingUser(memberUserId);
                 var followButton = new Button(() =>
                 {
-                    if (!StillConnected()) return;
-                    if (TeamForgeCameraFollowService.IsFollowingUser(memberUserId))
+                    if (!StillCurrent()) return;
+                    if (isFollowed)
                     {
                         TeamForgeCameraFollowService.Stop();
                     }

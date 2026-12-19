@@ -1128,21 +1128,30 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
     const groups = [
       ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
     ].flatMap(([kind, paths]) => {
+      // A bulk import can fill all rows before the first Scene or Prefab.
+      // Reserve one visible example of each per kind, not their .meta sidecars.
       const eligible = [];
+      const featured = new Map();
       for (const filePath of paths) {
-        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH ||
-            HIDDEN_PROJECT_UPDATE_PREVIEW_CHARACTERS.test(filePath)) continue;
-        eligible.push(filePath);
-        if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) break;
+        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH) continue;
+        const type = /\.(unity|prefab)$/i.exec(filePath)?.[1].toLowerCase();
+        const reserve = type && !featured.has(type);
+        if (eligible.length >= MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS && !reserve) continue;
+        if (HIDDEN_PROJECT_UPDATE_PREVIEW_CHARACTERS.test(filePath)) continue;
+        if (reserve) featured.set(type, filePath);
+        if (eligible.length < MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) eligible.push(filePath);
+        if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS && featured.size === 2) break;
       }
-      return eligible.length ? [[kind, eligible]] : [];
+      if (!eligible.length) return [];
+      const choices = [...new Set([...featured.values(), ...eligible])];
+      return [{ kind, choices, reserved: Math.max(1, featured.size) }];
     });
-    // Keep at least one example of each available kind so a large import
-    // cannot crowd modified or removed paths out of the bounded preview.
-    let remaining = MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS - groups.length;
-    const changes = groups.flatMap(([kind, paths]) => {
-      const examples = paths.slice(0, 1 + remaining);
-      remaining -= examples.length - 1;
+    // Three kinds reserve at most six rows. Keep the signed manifest order
+    // within each kind after choosing the examples.
+    let remaining = MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS - groups.reduce((sum, group) => sum + group.reserved, 0);
+    const changes = groups.flatMap(({ kind, choices, reserved }) => {
+      const examples = choices.slice(0, reserved + remaining).sort();
+      remaining -= examples.length - reserved;
       return examples.map((filePath) => ({ kind, path: filePath }));
     });
     const promise = new Promise((resolve, reject) => {

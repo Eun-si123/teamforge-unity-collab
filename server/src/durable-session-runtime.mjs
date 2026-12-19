@@ -65,8 +65,7 @@ export class DurableSessionRuntime {
     return prior && baseline && prior.descriptorHash === baseline.descriptorHash ? prior : null;
   }
 
-  async restore() {
-    if (this.ready) return;
+  async prepareRestore() {
     const recovered = [];
     const projects = new Map();
     for (const record of this.store.loadAll()) {
@@ -99,18 +98,24 @@ export class DurableSessionRuntime {
       recovered.push({key, scope, session, record});
     }
 
-    // No socket observes any restored state until the exact previous epochs
-    // have been retired and every recovered Session has passed validation.
-    for (const {key, scope, session, record} of recovered) {
-      this.store.commit({scope, epoch:session.durableEpoch, previousEpoch:record.epoch,
-        baseRevision:record.revision, revision:record.revision, checkpoint:record.checkpoint});
-      this.checkpoints.set(key, {scope, revision:record.revision});
-      this.authority.sessions.set(key, session);
-    }
-    // Original publication attribution is historical. Registration still
-    // starts empty, with no restored Publisher, peers or transfer endpoints.
-    for (const [projectId, project] of projects) this.coordinator.projects.set(projectId, project);
-    this.ready = true;
+    // The owner binds the real transport and checks for shutdown before
+    // calling this synchronous commit; nothing is advertised until it returns.
+    return () => {
+      // No socket observes any restored state until the exact previous epochs
+      // have been retired and every recovered Session has passed validation.
+      this.store.rotateRestoredEpochs(recovered.map(({scope, session, record}) => ({
+        scope, epoch:session.durableEpoch, previousEpoch:record.epoch,
+        previousChecksum:record.checksum, revision:record.revision,
+      })));
+      for (const {key, scope, session, record} of recovered) {
+        this.checkpoints.set(key, {scope, revision:record.revision});
+        this.authority.sessions.set(key, session);
+      }
+      // Original publication attribution is historical. Registration still
+      // starts empty, with no restored Publisher, peers or transfer endpoints.
+      for (const [projectId, project] of projects) this.coordinator.projects.set(projectId, project);
+      this.ready = true;
+    };
   }
 
   lineageFor(session) {

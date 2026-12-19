@@ -9,6 +9,18 @@ const optionNames = new Set([
   "--launch-settings", "--launch-digest", "--project-uuid", "--baseline-revision", "--manifest-hash", "--descriptor-hash",
 ]);
 const failureMessages = new Map([
+  ["invalid_host_checkpoint_request", "Use the canonical Project UUID, exact revision and hashes, and a valid private storage limit."],
+  ["checkpoint_platform_unverified", "Private checkpoint preparation is currently verified on Linux only."],
+  ["host_checkpoint_stale", "The approved Host version changed. Review the current version before trying again."],
+  ["invalid_checkpoint_directory", "TeamForge could not verify the private checkpoint directory."],
+  ["checkpoint_slot_occupied", "A private checkpoint already exists or is being prepared."],
+  ["checkpoint_no_saved_changes", "There are no saved changes to prepare."],
+  ["checkpoint_storage_budget", "The private checkpoint would exceed the supplied space limit."],
+  ["checkpoint_commit_unconfirmed", "The disk result is uncertain. Verify the committed slot before trying again."],
+  ["invalid_stored_chunk", "Private checkpoint bytes failed verification; no shared files were changed."],
+  ["checkpoint_content_changed", "The saved private checkpoint content failed verification."],
+  ["checkpoint_source_differs", "Saved Project files differ from the private checkpoint. Review the saved changes before proceeding."],
+  ["invalid_checkpoint_record", "The saved private checkpoint does not match the requested hashes."],
   ["case_collision", CASE_COLLISION_GUIDANCE],
   ["invalid_host_preview_request", "An exact Host baseline is required before checking saved Project changes."],
   ["host_preview_baseline_changed", "The current approved Project changed. Check Host status and review again."],
@@ -24,16 +36,17 @@ const failureMessages = new Map([
   ["source_project_not_authorized", "The Host launch settings must allow the current Project as a saved source."],
 ]);
 
-function request(args) {
+function request(args, additional = []) {
+  const allowed = new Set([...optionNames, ...additional]);
   const options = new Map();
   for (let index = 0; index < args.length; index += 2) {
     const name = args[index];
     const value = args[index + 1];
-    if (!optionNames.has(name) || options.has(name) || !value) invalidRequest();
+    if (!allowed.has(name) || options.has(name) || !value) invalidRequest();
     options.set(name, value);
   }
   const revision = options.get("--baseline-revision");
-  if (options.size !== optionNames.size || !/^[1-9][0-9]*$/u.test(revision)) invalidRequest();
+  if (options.size !== allowed.size || !/^[1-9][0-9]*$/u.test(revision)) invalidRequest();
   return {
     launchSettingsPath: options.get("--launch-settings"),
     launchSettingsDigest: options.get("--launch-digest"),
@@ -41,6 +54,7 @@ function request(args) {
     revision: Number(revision),
     manifestHash: options.get("--manifest-hash"),
     descriptorHash: options.get("--descriptor-hash"),
+    ...Object.fromEntries(additional.map(name => [name, options.get(name)])),
   };
 }
 
@@ -49,7 +63,32 @@ function invalidRequest() {
 }
 
 try {
-  const result = await previewHostCheckpoint(request(process.argv.slice(2)));
+  const argv = process.argv.slice(2);
+  const mode = argv[0];
+  let result;
+  if (mode === "prepare-private" || mode === "read-private" || mode === "recover-private" || mode === "check-private-current") {
+    const { SHA256_PATTERN } = await import("./constants.mjs");
+    const { resolvePrivateCheckpointSlot } = await import("./private-checkpoint-slot.mjs");
+    const { checkPrivateHostCheckpoint, preparePrivateHostCheckpoint, readPrivateHostCheckpoint, recoverPrivateHostCheckpoint } = await import("./host-private-checkpoint.mjs");
+    const prepare = mode === "prepare-private";
+    const recover = mode === "recover-private";
+    const input = request(argv.slice(1), prepare ? ["--max-chunk-bytes"]
+      : recover ? [] : ["--candidate-manifest-hash", "--candidate-descriptor-hash"]);
+    if (![input.launchSettingsDigest, input.manifestHash, input.descriptorHash].every(value => SHA256_PATTERN.test(value)) ||
+        !Number.isSafeInteger(input.revision) || input.revision >= Number.MAX_SAFE_INTEGER) invalidRequest();
+    const maxChunkBytes = Number(input["--max-chunk-bytes"]);
+    const expectedManifestHash = input["--candidate-manifest-hash"];
+    const expectedDescriptorHash = input["--candidate-descriptor-hash"];
+    if (prepare ? (!/^[1-9][0-9]*$/u.test(input["--max-chunk-bytes"]) || maxChunkBytes > 1024 ** 3)
+      : !recover && (!SHA256_PATTERN.test(expectedManifestHash) || !SHA256_PATTERN.test(expectedDescriptorHash))) invalidRequest();
+    const directory = await resolvePrivateCheckpointSlot(input, { create: prepare });
+    result = prepare ? await preparePrivateHostCheckpoint(input, { directory, maxChunkBytes })
+      : recover ? await recoverPrivateHostCheckpoint(input, { directory })
+        : await (mode === "check-private-current" ? checkPrivateHostCheckpoint : readPrivateHostCheckpoint)(
+          input, { directory, expectedManifestHash, expectedDescriptorHash });
+  } else {
+    result = await previewHostCheckpoint(request(argv));
+  }
   const response = `${JSON.stringify(result)}\n`;
   if (Buffer.byteLength(response, "utf8") > maximumResponseBytes) {
     fail("host_preview_response_limit", "The saved changes report exceeded its display limit.");
@@ -63,5 +102,13 @@ try {
   const failure = packageFile && error.details?.reason === "utf8_bom"
     ? { rawCode, message: packageMetadataBomMessage(packageFile), reason: "utf8_bom" }
     : { rawCode, message: failureMessages.get(rawCode) ?? "TeamForge could not verify the approved revision and saved source files." };
-  process.stdout.write(`${JSON.stringify({ state: "needs_action", failure })}\n`);
+  // Only the verified saved-source comparison may expose aggregate counts.
+  // Path names and the underlying filesystem/parse error stay private.
+  const delta = rawCode === "checkpoint_source_differs" ? error.details?.fileDelta : null;
+  if (delta && [delta.added, delta.changed, delta.deleted].every(count => Number.isSafeInteger(count) && count >= 0))
+    failure.fileDelta = { added: delta.added, changed: delta.changed, deleted: delta.deleted };
+  const recovery = rawCode === "checkpoint_commit_unconfirmed" && error.recovery &&
+      /^[a-f0-9]{64}$/u.test(error.recovery.expectedManifestHash) && /^[a-f0-9]{64}$/u.test(error.recovery.expectedDescriptorHash)
+    ? { manifestHash: error.recovery.expectedManifestHash, descriptorHash: error.recovery.expectedDescriptorHash } : undefined;
+  process.stdout.write(`${JSON.stringify({ state: "needs_action", failure, recovery })}\n`);
 }

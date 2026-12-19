@@ -67,6 +67,7 @@ namespace EunSung.TeamForge
         private static bool _componentPropertyOffered;
         private static bool _componentStructureOffered;
         private static bool _primitiveTemplateOffered;
+        private static bool _stockSurfacesOffered;
         private static bool _durableSessionRecoveryOffered;
         private static string _componentPreviewPendingRequestId = string.Empty;
         private static string _componentPreviewPendingSceneId = string.Empty;
@@ -126,6 +127,8 @@ namespace EunSung.TeamForge
 
             EditorApplication.update += Update;
             EditorApplication.quitting += OnEditorQuitting;
+            EditorApplication.playModeStateChanged += state =>
+                TeamForgeOwnedPlayReturn.OnPlayStateChanged(state, ConnectionId, _connectionEpoch);
             AssemblyReloadEvents.beforeAssemblyReload += BeforeAssemblyReload;
 
             if (Settings.ResumeAfterAssemblyReload && ResolvedProfile.Connection.AutoReconnect)
@@ -162,6 +165,7 @@ namespace EunSung.TeamForge
         public static bool ComponentPropertySyncAvailable { get; private set; }
         public static bool ComponentStructureSyncAvailable { get; private set; }
         public static bool PrimitiveTemplateSyncAvailable { get; private set; }
+        internal static bool StockSurfacesAvailable { get; private set; }
         internal static bool ExtendedColliderAvailable { get; private set; }
         public static bool DurableSessionRecoveryAvailable { get; private set; }
         public static bool HierarchyRenameRecoveryAvailable { get; private set; }
@@ -314,6 +318,7 @@ namespace EunSung.TeamForge
 
         public static void Disconnect()
         {
+            TeamForgeOwnedPlayReturn.Clear();
             if (DurableSessionRecoveryAvailable) TeamForgeHierarchyIdentityRegistry.PreserveIdentitiesUntilReconnect();
             if (State == TeamForgeConnectionState.Connected && _transport != null)
             {
@@ -416,6 +421,7 @@ namespace EunSung.TeamForge
             var attempt = attempts[0];
             var transport = TransportFactory.Create(attempt);
             var epoch = ++_connectionEpoch;
+            TeamForgeOwnedPlayReturn.StartSocket(epoch);
             _transport = transport;
             CurrentEndpoint = attempt.Endpoint.ToString();
             ConnectionId = string.Empty;
@@ -490,8 +496,10 @@ namespace EunSung.TeamForge
                 HandleConnectionLoss(epoch, transport, primitiveError, retryAfterPlay);
                 return;
             }
+            _stockSurfacesOffered = _primitiveTemplateOffered && TeamForgeStockSurface.SupportsPipeline;
             HelloMessage hello = _primitiveTemplateOffered
-                ? new PrimitiveTemplateHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered }
+                ? new PrimitiveTemplateHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered,
+                    supportsStockSurfaces = _stockSurfacesOffered }
                 : _componentPropertyOffered
                 ? new ComponentPropertyHelloMessage { supportsComponentRecoveryPreview = _componentPreviewOffered,
                     supportsComponentStructureSync = _componentStructureOffered }
@@ -720,6 +728,8 @@ namespace EunSung.TeamForge
                   !TeamForgeWp6ComponentIdentity.IsSceneGuid(acknowledgement.componentPropertySceneId))) ||
                 (acknowledgement.extendedColliderEnabled &&
                  (!_componentPropertyOffered || !acknowledgement.componentPropertySyncEnabled)) ||
+                (acknowledgement.stockSurfacesEnabled && (!_stockSurfacesOffered ||
+                    !acknowledgement.primitiveTemplateSyncEnabled || !TeamForgeStockSurface.SupportsPipeline)) ||
                 (acknowledgement.primitiveTemplateSyncEnabled &&
                  (!_primitiveTemplateOffered || !acknowledgement.componentStructureSyncEnabled || !acknowledgement.componentPropertySyncEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.componentStructureSyncEnabled &&
@@ -753,6 +763,7 @@ namespace EunSung.TeamForge
             DurableSessionId = DurableSessionRecoveryAvailable ? acknowledgement.durableSessionId : string.Empty;
             TeamForgeColliderSyncService.ObserveDurableAuthority(AuthorityEpoch, DurableSessionId);
             ConnectionId = acknowledgement.connectionId;
+            TeamForgeOwnedPlayReturn.ObserveHello(epoch, ConnectionId);
             ServerVersion = acknowledgement.serverVersion ?? string.Empty;
             PresenceAvailable = acknowledgement.presenceEnabled;
             TransformSyncAvailable = acknowledgement.transformSyncEnabled;
@@ -768,6 +779,7 @@ namespace EunSung.TeamForge
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
+            StockSurfacesAvailable = PrimitiveTemplateSyncAvailable && acknowledgement.stockSurfacesEnabled;
             ExtendedColliderAvailable = ComponentPropertySyncAvailable && acknowledgement.extendedColliderEnabled;
             RequiredComponentStructureSceneId = acknowledgement.componentStructureSceneId ?? string.Empty;
             // Pin the requirement before Connected observers can auto-acquire a lock.
@@ -1066,6 +1078,7 @@ namespace EunSung.TeamForge
             ComponentPropertySyncAvailable = false;
             ComponentStructureSyncAvailable = false;
             PrimitiveTemplateSyncAvailable = false;
+            StockSurfacesAvailable = _stockSurfacesOffered = false;
             ExtendedColliderAvailable = false;
             _primitiveTemplateOffered = false;
             RequiredComponentStructureSceneId = string.Empty;
@@ -1971,11 +1984,12 @@ namespace EunSung.TeamForge
 
         // Called only after a retained owned Host runtime proved its recorded
         // control identity and its local route was registered again.
-        internal static void ResumeAfterRetainedHostReattach()
+        internal static void ResumeAfterRetainedHostReattach(string runtime = null, string route = null)
         {
             if (_editorIsShuttingDown || _connectionDesired || !Settings.AutoReconnect ||
                 string.IsNullOrEmpty(_ownedHostControlAddress)) return;
             Settings.ResumeAfterAssemblyReload = false;
+            TeamForgeOwnedPlayReturn.VerifiedReattach(runtime, route);
             StartConnection(retainedHost: true);
         }
 
@@ -1983,6 +1997,7 @@ namespace EunSung.TeamForge
         // Editor connect to a stale address or a different listener.
         internal static void CancelResumeAfterRetainedHostReattach()
         {
+            TeamForgeOwnedPlayReturn.Clear();
             ClearPendingReloadResume();
             if (!Settings.ResumeAfterAssemblyReload) return;
             Settings.ResumeAfterAssemblyReload = false;

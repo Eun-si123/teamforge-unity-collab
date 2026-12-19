@@ -415,6 +415,7 @@ namespace EunSung.TeamForge
             // or carry an in-flight tick across the transition.
             if (connected != wasConnected)
             {
+                ResetOwnedPlaySnapshotProtection();
                 _nextSharedTransformTickAt = 0;
                 _sharedTransformTickOpen = false;
                 _sentOnSharedTransformTick = false;

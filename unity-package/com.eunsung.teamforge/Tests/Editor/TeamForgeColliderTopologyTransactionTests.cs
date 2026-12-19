@@ -446,6 +446,39 @@ namespace EunSung.TeamForge.Tests
             Assert.That(restored.enabled, Is.False);
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void OnlyResolvedActivePrimitiveCollidersAllowAnotherAddition(bool newRowFirst)
+        {
+            var box = owner.AddComponent<BoxCollider>();
+            Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+            var first = Saved(box);
+            var registry = (TeamForgeHierarchyRegistry)typeof(TeamForgeHierarchySyncService)
+                .GetField("Authoritative", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            registry.Upsert(new TeamForgeHierarchyState { SceneId = sceneId, ObjectId = first.objectId,
+                Name = owner.name, PrimitiveTemplate = TeamForgePrimitiveTemplateRuntime.Cube });
+            var second = Logical("UnityEngine.BoxCollider", 2);
+            var active = newRowFirst ? new[] { second, first } : new[] { first, second };
+            var plan = Prepare(active, NoComponents);
+            var unknown = owner.AddComponent<BoxCollider>();
+            unknown.size = Vector3.one * 7;
+            Assert.That(plan.Apply(out var error), Is.False);
+            Assert.That(error, Does.Contain("Unbound native Collider"));
+            Assert.That(TeamForgeColliderTopologyTransaction.TryPrepare(active, NoComponents, Rows(active),
+                NoProperties, out _, out error), Is.False);
+            Assert.That(unknown.size, Is.EqualTo(Vector3.one * 7));
+            Assert.That(owner.GetComponents<BoxCollider>(), Has.Length.EqualTo(2));
+            UnityEngine.Object.DestroyImmediate(unknown);
+            Assert.That(TeamForgeColliderTopologyTransaction.TryPrepare(new[] { second }, new[] { first }, Rows(second),
+                NoProperties, out _, out error), Is.False, "A tombstone cannot explain a live primitive Collider.");
+            plan = Prepare(active, NoComponents);
+            Assert.That(plan.Apply(out error), Is.True, error);
+            Assert.That(Resolve(first), Is.SameAs(box));
+            Assert.That(Resolve(second), Is.Not.SameAs(box));
+            Assert.That(plan.Rollback(out error), Is.True, error);
+            Assert.That(owner.GetComponents<BoxCollider>(), Is.EqualTo(new[] { box }));
+        }
+
         [Test]
         public void RemoveLastEmptySnapshotAndReaddKeepExactIdentities()
         {

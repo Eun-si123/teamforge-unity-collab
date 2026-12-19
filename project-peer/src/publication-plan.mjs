@@ -3,8 +3,16 @@ import { lstat, open } from "node:fs/promises";
 import { fail, TeamForgePeerError } from "./errors.mjs";
 import { sha256 } from "./hash.mjs";
 
-function sortedPreview(values, isEligible) {
-  return Object.freeze((isEligible ? values.filter(isEligible) : [...values]).sort().slice(0, 20));
+function sortedPreview(values, { isPreviewPathEligible, displayedMovePaths }) {
+  const paths = (isPreviewPathEligible ? values.filter(isPreviewPathEligible) : [...values]).sort();
+  const preview = paths.slice(0, 20);
+  if (!displayedMovePaths || paths.length <= preview.length) return Object.freeze(preview);
+
+  // The Host checkpoint already displays exact move candidates separately.
+  // Keep one other visible Scene and Prefab per group, even after bulk imports.
+  const featured = [/\.unity$/i, /\.prefab$/i].map(type =>
+    paths.find(name => type.test(name) && !displayedMovePaths.has(name))).filter(Boolean);
+  return Object.freeze([...new Set([...featured, ...preview])].slice(0, 20).sort());
 }
 
 // The Publish fingerprint must not hash an unbounded or swapped file after
@@ -57,10 +65,10 @@ export async function launchSettingsDigest(filePath) {
   }
 }
 
-export function publicPublishReview(review, { isPreviewPathEligible } = {}) {
-  const addedPreview = sortedPreview(review.added, isPreviewPathEligible);
-  const changedPreview = sortedPreview(review.changed, isPreviewPathEligible);
-  const deletedPreview = sortedPreview(review.deleted, isPreviewPathEligible);
+export function publicPublishReview(review, options = {}) {
+  const addedPreview = sortedPreview(review.added, options);
+  const changedPreview = sortedPreview(review.changed, options);
+  const deletedPreview = sortedPreview(review.deleted, options);
   return Object.freeze({
     firstPublish: review.firstPublish,
     reuseExistingBaseline: review.reuseExistingBaseline === true,

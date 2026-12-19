@@ -447,6 +447,14 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (states.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
+                Array.Exists(snapshot.tombstones, item =>
+                    TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(item.sceneId, item.objectId)))
+            {
+                RejectSnapshot("Hierarchy changed the object with an unresolved Edit pose. Keep a local copy before reconnecting.");
+                return;
+            }
+
             var firstSnapshot = !_receivedSnapshot;
             if (firstSnapshot && (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || TeamForgeConnectionService.HierarchyReparentRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchySiblingRecoveryAvailable) &&
@@ -460,12 +468,16 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery(siblingError);
                 return;
             }
-            if (firstSnapshot && !PrepareInitialSnapshot(states, snapshot.tombstones, snapshotSceneIds, out var safetyError))
+            TeamForgeHierarchyState protectedPlayRow = null;
+            if (firstSnapshot && !PrepareInitialSnapshot(states, snapshot.tombstones, snapshotSceneIds, out var safetyError,
+                    out protectedPlayRow))
             {
                 RejectSnapshot(safetyError);
                 return;
             }
 
+            if (protectedPlayRow != null)
+                TeamForgeTransformSyncService.HoldOwnedPlaySnapshotPose(protectedPlayRow, snapshot.serverRevision);
             if (!ApplyAuthoritativeSnapshot(states, snapshot.tombstones, firstSnapshot, out var applyError))
             {
                 RejectSnapshot(applyError);
@@ -1097,6 +1109,33 @@ namespace EunSung.TeamForge
                     deferDestinationCreate = moveBeforeSiblingCreate && destinationCreate;
                 }
 
+                HashSet<string> groupsWithUnsharedComponentSlots = null;
+                Dictionary<string, int> lastSharedLocalSlots = null;
+                HashSet<string> movingSharedSiblingGroups = null;
+                bool InsertionCountsEarlierLocalComponent(TeamForgeHierarchyState state)
+                {
+                    if (groupsWithUnsharedComponentSlots?.Contains(state.ParentObjectId) != true) return false;
+                    if (lastSharedLocalSlots == null)
+                    {
+                        lastSharedLocalSlots = new Dictionary<string, int>(StringComparer.Ordinal);
+                        // Current rows are sorted by parent and native sibling index.
+                        foreach (var row in current)
+                        {
+                            if (!previousById.TryGetValue(row.ObjectId, out var prior)) continue;
+                            lastSharedLocalSlots[row.ParentObjectId] = row.SiblingIndex;
+                            if (prior.ParentObjectId == row.ParentObjectId) continue;
+                            (movingSharedSiblingGroups ??= new HashSet<string>(StringComparer.Ordinal)).Add(prior.ParentObjectId);
+                            movingSharedSiblingGroups.Add(row.ParentObjectId);
+                        }
+                    }
+                    if (movingSharedSiblingGroups?.Contains(state.ParentObjectId) == true) return true;
+                    // The server clamps an append to the end of the shared list.
+                    // Any insertion before a shared sibling would use a different
+                    // slot if it counted the earlier local-only component tree.
+                    return lastSharedLocalSlots.TryGetValue(state.ParentObjectId, out var last) &&
+                        state.SiblingIndex < last;
+                }
+
                 // Create parents before children so every destination parent already exists authoritatively.
                 foreach (var state in current)
                 {
@@ -1134,6 +1173,11 @@ namespace EunSung.TeamForge
                     }
                     // These local indices do not yet describe the shared sibling list.
                     if (incompleteSiblingGroups?.Contains(state.ParentObjectId) == true) continue;
+                    if (InsertionCountsEarlierLocalComponent(state))
+                    {
+                        SetStatus("This insertion stays local because an earlier local-only object changes its shared sibling index.");
+                        continue;
+                    }
                     if (moveBeforeSiblingCreate && (state.ParentObjectId == departing.ParentObjectId ||
                         state.ParentObjectId == movingPlacement.ParentObjectId)) continue;
                     // Generic Hierarchy wire carries only Transform/name/parent. Sending a
@@ -1146,11 +1190,13 @@ namespace EunSung.TeamForge
                         // A plain earlier insert keeps its true index. A native
                         // M3 receipt still requires complete sibling membership.
                         if (prefabSlots?.ContainsKey(state.ParentObjectId) == true) continue;
-                        // Native built-in Cube/Sphere uses the same signed M3
+                        // A native primitive uses the same signed M3
                         // authority/catalog as the explicit shared menu.
                         // Unsupported graphs remain local; no type name guessing.
                         if (TryShareNativePrimitive(state, target, out var primitiveError)) return;
-                        // A recognized Cube/Sphere that could not be shared owes
+                        (groupsWithUnsharedComponentSlots ??= new HashSet<string>(StringComparer.Ordinal))
+                            .Add(state.ParentObjectId);
+                        // A recognized primitive that could not be shared owes
                         // the user the exact reason; the generic notice below is
                         // for objects this build cannot represent at all.
                         if (!string.IsNullOrEmpty(primitiveError))
@@ -1162,8 +1208,8 @@ namespace EunSung.TeamForge
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform only, not RectTransform, Mesh, Renderer, Collider or child Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
-                            "component-bearing objects, or use the explicitly enabled shared " +
-                            "Cube, Sphere, Capsule or Cylinder flow. Never treat the remote empty object as success.";
+                            "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
+                            "can share through Unity’s 3D Object menu with compatible Editors.";
                         if (!_componentOnlyCreationWarningIssued)
                         {
                             _componentOnlyCreationWarningIssued = true;
@@ -1931,12 +1977,14 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        private static bool PrepareInitialSnapshot(
+        internal static bool PrepareInitialSnapshot(
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             IEnumerable<string> authoritativeSceneIds,
-            out string error)
+            out string error,
+            out TeamForgeHierarchyState protectedPlayRow)
         {
+            protectedPlayRow = null;
             // A server tombstone is authoritative even if this Editor was offline long enough to
             // dirty the stale local object. Apply only tombstone deletes before the dirty-scene
             // safety gate; live objects are still protected from silent overwrite below.
@@ -1956,15 +2004,18 @@ namespace EunSung.TeamForge
                 _suppressLocalChanges = false;
             }
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
-            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, out error);
+            var witness = TeamForgeOwnedPlayReturn.TakeForFirstHierarchy(TeamForgeConnectionService.ConnectionId);
+            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, witness, out protectedPlayRow, out error);
         }
 
         private static bool CanApplyInitialSnapshot(
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             IEnumerable<string> authoritativeSceneIds,
-            out string error)
+            (TeamForgeOwnedPlayPoseFence fence, string runtime, string route) witness,
+            out TeamForgeHierarchyState protectedPlayRow, out string error)
         {
+            protectedPlayRow = null;
             var scenes = new HashSet<string>(authoritativeSceneIds ?? Array.Empty<string>(), StringComparer.Ordinal);
             foreach (var state in states) scenes.Add(state.SceneId);
             foreach (var tombstone in tombstones) scenes.Add(tombstone.sceneId);
@@ -1975,7 +2026,7 @@ namespace EunSung.TeamForge
                 {
                     continue;
                 }
-                if (scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, out error))
+                if (scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
                 {
                     return false;
                 }
@@ -2045,7 +2096,8 @@ namespace EunSung.TeamForge
             Scene scene,
             string sceneId,
             List<TeamForgeHierarchyState> states,
-            out string error)
+            (TeamForgeOwnedPlayPoseFence fence, string runtime, string route) witness,
+            ref TeamForgeHierarchyState protectedPlayRow, out string error)
         {
             var authoritativeById = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             foreach (var state in states)
@@ -2145,7 +2197,16 @@ namespace EunSung.TeamForge
                     (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target)) ||
                     (siblingChanged && !savedSiblingGroups[state.ParentObjectId]) ||
                     currentTransform == null ||
-                    !currentTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()))
+                    (!currentTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()) &&
+                     !(protectedPlayRow == null && witness.fence != null && witness.fence.MatchesObject(state.SceneId, state.ObjectId) &&
+                       TeamForgeConnectionService.TransformSyncAvailable &&
+                       target.name == state.Name && !siblingChanged && target.transform.parent == null &&
+                       string.IsNullOrEmpty(state.ParentObjectId) && string.IsNullOrEmpty(state.PrimitiveTemplate) &&
+                       PrefabStageUtility.GetPrefabStage(target) == null && !PrefabUtility.IsPartOfPrefabInstance(target) &&
+                       !currentTransform.HasRectLayout && state.Transform != null && !state.Transform.HasRectLayout &&
+                       witness.fence.TryConsumeVerifiedReturn(witness.runtime, witness.route, state.SceneId, state.ObjectId,
+                           localParentId, TeamForgeConnectionService.ConnectionId, OwnedPlayPoseValues(currentTransform)) &&
+                       (protectedPlayRow = state) != null)))
                 {
                     error =
                         $"Scene '{scene.name}' has unsaved Hierarchy/Transform changes on live object '{target.name}'. " +
@@ -2289,7 +2350,8 @@ namespace EunSung.TeamForge
                             {
                                 continue;
                             }
-                            if (!EnsureAndApplyObjectCore(state, out var target, out error, true, reopenedScene))
+                            var writePose = !TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(state.SceneId, state.ObjectId);
+                            if (!EnsureAndApplyObjectCore(state, out var target, out error, writePose, reopenedScene))
                             {
                                 return false;
                             }
@@ -2329,6 +2391,13 @@ namespace EunSung.TeamForge
             List<TeamForgeHierarchyState> changed,
             out string error)
         {
+            if (changed.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
+                Array.Exists(message.deletedObjectIds, objectId =>
+                    TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(message.sceneId, objectId)))
+            {
+                error = "A teammate moved or deleted the object with an unresolved Edit pose. Keep a local copy before reconnecting.";
+                return false;
+            }
             if (message.componentTopologyChanged && message.deletedObjectIds.Length > 0 &&
                 !ValidatePrimitiveDeletionFrame(message, out error)) return false;
             _suppressLocalChanges = true;
@@ -2812,19 +2881,16 @@ namespace EunSung.TeamForge
         private static TeamForgeHierarchyState ProjectIndependentInspectorEdits(
             TeamForgeHierarchyState before, TeamForgeHierarchyState shared, GameObject target)
         {
-            var tag = target.tag;
-            var layer = target.layer;
-            var flags = TeamForgeHierarchyState.StaticFlagsOf(target);
-            if ((tag == before.Tag && layer == before.Layer && flags == before.StaticFlags) ||
-                (tag != before.Tag && shared.Tag != before.Tag && tag != shared.Tag) ||
-                (layer != before.Layer && shared.Layer != before.Layer && layer != shared.Layer) ||
-                (flags != before.StaticFlags && shared.StaticFlags != before.StaticFlags && flags != shared.StaticFlags) ||
-                !TeamForgeHierarchyState.IsObjectSettings(tag, layer, flags)) return shared;
+            var local = (Tag: target.tag, Layer: target.layer, StaticFlags: TeamForgeHierarchyState.StaticFlagsOf(target));
+            if (!TeamForgeInspectorProjection.TryProject(
+                    (before.Tag, before.Layer, before.StaticFlags), local,
+                    (shared.Tag, shared.Layer, shared.StaticFlags), out var settings) ||
+                !TeamForgeHierarchyState.IsObjectSettings(local.Tag, local.Layer, local.StaticFlags)) return shared;
 
             var projected = shared.Clone();
-            if (tag != before.Tag) projected.Tag = tag;
-            if (layer != before.Layer) projected.Layer = layer;
-            if (flags != before.StaticFlags) projected.StaticFlags = flags;
+            projected.Tag = settings.Tag;
+            projected.Layer = settings.Layer;
+            projected.StaticFlags = settings.StaticFlags;
             return projected.CanApplyObjectSettings(out _) ? projected : shared;
         }
 

@@ -375,7 +375,8 @@ static Task TestProjectUpdateReviewAsync()
     {
         var recovery = RecoveryUx.Resolve(code, previous);
         True(recovery.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
-        True(recovery.Actions.Contains(RecoveryActionKind.UseLatestProject));
+        True(recovery.Actions.Contains(RecoveryActionKind.ReviewProjectUpdateAgain));
+        False(recovery.Actions.Contains(RecoveryActionKind.UseLatestProject));
     }
     return Task.CompletedTask;
 }
@@ -1059,7 +1060,7 @@ static Task TestDeclinedPublisherRecoveryAsync()
     False(declined.Actions.Contains(RecoveryActionKind.UseLatestProject));
     var update = RecoveryUx.Resolve("project_update_declined", previous);
     Equal("Project update declined", update.Title);
-    True(update.Actions.Contains(RecoveryActionKind.UseLatestProject));
+    True(update.Actions.Contains(RecoveryActionKind.ReviewProjectUpdateAgain));
     return Task.CompletedTask;
 }
 

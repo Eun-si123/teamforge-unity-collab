@@ -14,7 +14,8 @@ namespace EunSung.TeamForge
         internal const string Capsule = "capsule-v1";
         internal const string Cylinder = "cylinder-v1";
         internal static bool IsTemplate(string value) =>
-            value == Cube || value == Sphere || value == Capsule || value == Cylinder;
+            value == Cube || value == Sphere || value == Capsule || value == Cylinder ||
+            TeamForgeStockSurface.IsTemplate(value);
 
         // Unity's own Collider for each built-in shape. Cylinder has no
         // cylinder Collider in Unity; its primitive gets a CapsuleCollider.
@@ -25,7 +26,8 @@ namespace EunSung.TeamForge
 
         internal static string DisplayName(string template) =>
             template == Cube ? "Cube" : template == Sphere ? "Sphere" :
-            template == Capsule ? "Capsule" : template == Cylinder ? "Cylinder" : "Primitive";
+            template == Capsule ? "Capsule" : template == Cylinder ? "Cylinder" :
+            TeamForgeStockSurface.IsTemplate(template) ? TeamForgeStockSurface.Shape(template).ToString() : "Primitive";
 
         private static PrimitiveType PrimitiveFor(string template) =>
             template == Cube ? PrimitiveType.Cube : template == Sphere ? PrimitiveType.Sphere :
@@ -46,6 +48,7 @@ namespace EunSung.TeamForge
             {
                 foreach (var template in MeshTemplates)
                     if (Resources.GetBuiltinResource<Mesh>(MeshResource(template)) == mesh) return template;
+                return TeamForgeStockSurface.MeshTemplate(mesh);
             }
             catch (Exception) { /* A missing engine resource is not proof of identity. */ }
             return null;
@@ -101,6 +104,16 @@ namespace EunSung.TeamForge
             GameObject created = null;
             try
             {
+                if (TeamForgeStockSurface.IsTemplate(template))
+                {
+                    if (!TeamForgeStockSurface.SupportsPipeline)
+                        throw new InvalidOperationException("Stock surfaces require the Built-in pipeline.");
+                    created = GameObject.CreatePrimitive(TeamForgeStockSurface.Shape(template));
+                    if (!TryIdentifyStockSurface(created, out var shape) || shape != TeamForgeStockSurface.Shape(template))
+                        throw new InvalidOperationException("Unexpected stock surface graph.");
+                    target = created;
+                    return true;
+                }
                 created = GameObject.CreatePrimitive(PrimitiveFor(template));
                 var generated = created.GetComponents<Collider>();
                 var expectedCollider = TeamForgeColliderContract.ComponentType(ColliderTypeName(template));
@@ -132,6 +145,17 @@ namespace EunSung.TeamForge
             }
         }
 
+        internal static bool TryIdentifyStockSurface(GameObject target, out PrimitiveType shape)
+        {
+            shape = default;
+            if (target == null || !IsSupportedEditor(out _) || !target.activeSelf ||
+                !MatchesObjectSettings(target, null) || target.transform.childCount != 0 ||
+                target.GetComponents<Component>().Length != 4 ||
+                !TeamForgeStockSurface.TryIdentify(target, out var template)) return false;
+            shape = TeamForgeStockSurface.Shape(template);
+            return true;
+        }
+
         // A native Unity GameObject menu creation may use the authenticated M3
         // template only when its exact engine-owned graph is the default one.
         // Never guess from a name, custom mesh, material, or component subtype.
@@ -139,8 +163,16 @@ namespace EunSung.TeamForge
             string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
             TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings, forNewShare: true);
 
+        // Only the already-submitted pose path may retain a later local
+        // Dynamic Occlusion override. The other strict share checks still apply.
+        internal static bool TryIdentifyPendingNativeForPose(GameObject target, out string template,
+            string capturedActiveState, TeamForgeHierarchyState capturedSettings) =>
+            TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings,
+                forNewShare: true, allowLocalOcclusionOverride: true);
+
         private static bool TryIdentifyNativePrimitive(GameObject target, out string template,
-            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare)
+            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare,
+            bool allowLocalOcclusionOverride = false)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
@@ -164,6 +196,8 @@ namespace EunSung.TeamForge
                 colliders.Length != 1 || filters[0] == null || renderers[0] == null ||
                 colliders[0] == null || target.GetComponents<Transform>().Length != 1)
                 return false;
+            if (colliders[0] is MeshCollider)
+                return TeamForgeStockSurface.TryIdentify(target, out template);
             // A CapsuleCollider belongs to both Capsule and Cylinder; the
             // built-in mesh tells them apart.
             var colliderType = TeamForgeColliderContract.TypeNameOf(colliders[0]);
@@ -202,6 +236,14 @@ namespace EunSung.TeamForge
             // Extra vertex streams can override the visible geometry without
             // changing the built-in MeshFilter. The template cannot carry them.
             if (forNewShare && renderer.additionalVertexStreams != null)
+                return false;
+            // Renderer sorting order rides with native Duplicate but is not
+            // part of the shared template or Collider receipt.
+            if (forNewShare && renderer.sortingOrder != 0)
+                return false;
+            // A fixed template cannot carry the Inspector's Dynamic Occlusion
+            // override. A later local override must not strand a pending receipt.
+            if (forNewShare && !allowLocalOcclusionOverride && !renderer.allowOcclusionWhenDynamic)
                 return false;
             template = candidate;
             return true;
@@ -288,6 +330,12 @@ namespace EunSung.TeamForge
             {
                 var filters = target.GetComponents<MeshFilter>();
                 var renderers = target.GetComponents<MeshRenderer>();
+                if (TeamForgeStockSurface.IsTemplate(template))
+                {
+                    if (TeamForgeStockSurface.TryIdentify(target, out var actual) && actual == template) return true;
+                    error = "The Built-in surface mesh, renderer or MeshCollider differs. Preserve local work before reconnecting.";
+                    return false;
+                }
                 var expected = Resources.GetBuiltinResource<Mesh>(MeshResource(template));
                 if (expected == null || filters.Length != 1 || renderers.Length != 1 ||
                     filters[0] == null || renderers[0] == null || filters[0].sharedMesh != expected)

@@ -119,6 +119,7 @@ namespace EunSung.TeamForge
         public bool supportsExtendedCollider = true;
         public bool supportsComponentStructureSync = true;
         public bool supportsPrimitiveTemplateSync = true;
+        public bool supportsStockSurfaces;
         public bool supportsComponentRecoveryPreview;
     }
 
@@ -146,6 +147,7 @@ namespace EunSung.TeamForge
         public string componentPropertySceneId;
         public bool componentStructureSyncEnabled;
         public bool primitiveTemplateSyncEnabled;
+        public bool stockSurfacesEnabled;
         public bool extendedColliderEnabled;
         public string componentStructureSceneId;
         public bool projectTransferEnabled;

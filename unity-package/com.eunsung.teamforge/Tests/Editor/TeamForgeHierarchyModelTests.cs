@@ -749,21 +749,12 @@ namespace EunSung.TeamForge.Tests
                     },
                 };
 
-                var method = typeof(TeamForgeHierarchySyncService).GetMethod(
-                    "PrepareInitialSnapshot",
-                    BindingFlags.Static | BindingFlags.NonPublic);
-                Assert.That(method, Is.Not.Null);
-                var arguments = new object[]
-                {
-                    new List<TeamForgeHierarchyState> { liveState },
-                    tombstones,
-                    new[] { sceneId },
-                    null,
-                };
+                var accepted = TeamForgeHierarchySyncService.PrepareInitialSnapshot(
+                    new List<TeamForgeHierarchyState> { liveState }, tombstones, new[] { sceneId },
+                    out var error, out var protectedPlayRow);
+                Assert.That(protectedPlayRow, Is.Null, "An ordinary join does not inherit a Private Play witness.");
 
-                var accepted = (bool)method.Invoke(null, arguments);
-
-                Assert.That(accepted, Is.True, arguments[3] as string);
+                Assert.That(accepted, Is.True, error);
                 Assert.That(stale == null, Is.True, "Authoritative tombstone must delete the stale offline object.");
                 Assert.That(live, Is.Not.Null);
                 Assert.That(live.name, Is.EqualTo("Live"));
@@ -829,23 +820,14 @@ namespace EunSung.TeamForge.Tests
                         deletedByUserId = "editor-a",
                     },
                 };
-                var method = typeof(TeamForgeHierarchySyncService).GetMethod(
-                    "PrepareInitialSnapshot",
-                    BindingFlags.Static | BindingFlags.NonPublic);
-                Assert.That(method, Is.Not.Null);
-                var arguments = new object[]
-                {
-                    new List<TeamForgeHierarchyState> { authoritativeLive },
-                    tombstones,
-                    new[] { sceneId },
-                    null,
-                };
-
-                var accepted = (bool)method.Invoke(null, arguments);
+                var accepted = TeamForgeHierarchySyncService.PrepareInitialSnapshot(
+                    new List<TeamForgeHierarchyState> { authoritativeLive }, tombstones, new[] { sceneId },
+                    out var error, out var protectedPlayRow);
+                Assert.That(protectedPlayRow, Is.Null, "An ordinary join does not inherit a Private Play witness.");
 
                 Assert.That(accepted, Is.False);
                 Assert.That(stale == null, Is.True, "Tombstone delete must still dominate before live-edit safety rejection.");
-                Assert.That(arguments[3] as string, Does.Contain("unsaved Hierarchy/Transform changes"));
+                Assert.That(error, Does.Contain("unsaved Hierarchy/Transform changes"));
                 Assert.That(live.name, Is.EqualTo("Unsaved Local Rename"), "Unrelated live dirty edit must not be overwritten.");
             }
             finally

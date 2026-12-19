@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using TeamForge.Launcher;
 using TeamForge.Launcher.Core;
 
@@ -823,6 +824,49 @@ internal static class ShutdownTests
         finally { dialog.Close(); }
     }
 
+    public static void ActivationTargetsOnlyVisibleUpdateReview(Action pump)
+    {
+        using var fixture = new Fixture(pump, holdProjectUpdateReview: true);
+        _ = new System.Windows.Interop.WindowInteropHelper(fixture.Window).EnsureHandle();
+        var review = new ProjectUpdateReviewPresentation(ProjectReviewChallenge, 1, 2, 1, 0, 0,
+            Array.Empty<ProjectUpdateDisplayChange>());
+        var dialog = new ProjectUpdateReviewDialog(review) { Owner = fixture.Window };
+        SetField(fixture.Window, "_projectUpdateDialog", dialog);
+        Require(ReferenceEquals(App.ResolveActivationTarget(fixture.Window), fixture.Window),
+            "A review allocated but not shown must not be promoted.");
+        Exception? assertion = null;
+        var rendered = false;
+        var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        timeout.Tick += (_, _) =>
+        {
+            timeout.Stop();
+            assertion = new TimeoutException("The update review did not render.");
+            dialog.Close();
+        };
+        dialog.ContentRendered += (_, _) =>
+        {
+            try
+            {
+                rendered = true;
+                Require(ReferenceEquals(App.ResolveActivationTarget(fixture.Window), dialog),
+                    "An open signed update review must be activated instead of its disabled owner.");
+            }
+            catch (Exception exception) { assertion = exception; }
+            finally { dialog.Close(); }
+        };
+        timeout.Start();
+        try
+        {
+            Require(dialog.ShowDialog() != true, "Resolving the activation target must not approve a review.");
+        }
+        finally { timeout.Stop(); }
+        if (assertion is not null) throw assertion;
+        Require(rendered, "A review must actually render before observing its activation target.");
+        Require(ReferenceEquals(App.ResolveActivationTarget(fixture.Window), fixture.Window),
+            "A closed review must never be shown by an activation signal.");
+        SetField(fixture.Window, "_projectUpdateDialog", null);
+    }
+
     public static void ProjectUpdateReviewDecision(Action pump)
     {
         using var fixture = new Fixture(pump, holdProjectUpdateReview: true);
@@ -915,6 +959,24 @@ internal static class ShutdownTests
             "Approval from a retired receive must never be sent to the current runtime operation.");
     }
 
+    public static void UpdateRecoveryLabelsReviewWithoutStartingReceive(Action pump)
+    {
+        using var fixture = new Fixture(pump, holdInspection: true);
+        var action = (Button)fixture.Window.FindName("UseLatestProjectButton");
+        var epoch = GetField(fixture.Window, "_receiveEpoch");
+        foreach (var code in new[] { "project_update_declined", "guest_saved_work_changed", "project_update_stale" })
+        {
+            Invoke(fixture.Window, "ShowFailure", "", code, "");
+            Require(action.Visibility == Visibility.Visible && Equals(action.Content, "Review update again"),
+                "Review failures must offer fresh review, not imply automatic update acceptance.");
+        }
+        Invoke(fixture.Window, "ShowFailure", "", "scene_baseline_mismatch", "");
+        Require(action.Visibility == Visibility.Visible && Equals(action.Content, "Use latest project"),
+            "A separate baseline recovery must not inherit the review-only label.");
+        Require(Equals(epoch, GetField(fixture.Window, "_receiveEpoch")) && PendingCount(fixture.Bridge) == 0,
+            "Presenting a recovery action must not start a receive or send approval.");
+    }
+
     public static void RecoveryActionsCannotInterruptReceive(Action pump)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-recovery-busy-" + Guid.NewGuid().ToString("N"));
@@ -939,7 +1001,9 @@ internal static class ShutdownTests
             Require(failure.Visibility == Visibility.Collapsed, "Old failure remained visible at receive start.");
             // A current control failure may make the panel visible again while
             // receive still owns its lifetime. Exercise every recovery handler.
-            Invoke(window, "ShowFailure", "Current control failure", "peer_http_error", "public current failure detail");
+            Invoke(window, "ShowFailure", "Current update review", "guest_saved_work_changed", "public current failure detail");
+            Require(((Button)window.FindName("UseLatestProjectButton")).Visibility == Visibility.Visible,
+                "The review retry fixture must offer the action before checking that it is disabled.");
             var context = GetField(window, "_unityProjectContext");
             var epoch = GetField(window, "_receiveEpoch");
             var code = GetField(window, "_pendingAccessCode");

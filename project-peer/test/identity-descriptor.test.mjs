@@ -96,6 +96,23 @@ test("Ed25519 Owner and authorized Publisher produce a server-compatible signed 
   assert.throws(() => validateDescriptor(tampered));
 });
 
+test("a delegated publisher and its descriptor use the same canonical Project UUID", () => {
+  const owner = generateIdentity("Owner");
+  const publisher = generateIdentity("Publisher");
+  const lower = "123e4567-e89b-72d3-a456-426614174000";
+  const input = { projectId: "signed-project", projectUuid: lower, baselineRevision: 1,
+    manifestHash: "a".repeat(64), unityVersion: "6000.3.21f1", ownerIdentity: owner,
+    publisherIdentity: publisher };
+  const canonical = createDescriptor(input);
+  const provided = createDescriptor({ ...input, projectUuid: lower.toUpperCase(),
+    publisherAuthorization: canonical.publisherAuthorization });
+  assert.deepEqual(provided, canonical, "Using preapproved canonical authorization remains unchanged.");
+  assert.deepEqual(createDescriptor({ ...input, projectUuid: lower.toUpperCase() }), canonical);
+  assert.throws(() => createDescriptor({ ...input,
+    publisherAuthorization: createDescriptor({ ...input, publisherIdentity: generateIdentity("Other") }).publisherAuthorization,
+  }), { code: "invalid_publisher_authorization" });
+});
+
 test("signed descriptor text fields enforce raw length even when padded with spaces", () => {
   const owner = generateIdentity("Owner");
   const descriptor = createDescriptor({

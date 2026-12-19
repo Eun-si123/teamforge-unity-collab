@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
@@ -83,6 +84,207 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 Selection.objects = previousSelection;
+            }
+        }
+
+        [TestCase(PrimitiveType.Plane)]
+        [TestCase(PrimitiveType.Quad)]
+        public void NativeSurfaceDefaultsSurviveSceneRoundTripWithoutTemplateAdmission(PrimitiveType shape)
+        {
+            var args = System.Environment.GetCommandLineArgs();
+            if (!Application.isBatchMode ||
+                (System.Array.IndexOf(args, "-teamforgeCiE2E") < 0 &&
+                 System.Array.IndexOf(args, "-teamforgeCiLockContentionE2E") < 0))
+                Assert.Ignore("Use a disposable batch-mode Project for native Scene serialization evidence.");
+            if (TeamForgeConnectionService.ConnectionDesired ||
+                TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve any active or pending collaboration connection.");
+
+            // These flags opt in to the same disposable project contract as the baseline path tests.
+            var previousSelection = Selection.objects;
+            var scenePath = "Assets/TeamForgeNativeSurface-" + System.Guid.NewGuid().ToString("N") + ".unity";
+            try
+            {
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var factoryPrimitive = ObjectFactory.CreatePrimitive(shape);
+                var factoryDefaults = Observe(factoryPrimitive, "ObjectFactory");
+                Object.DestroyImmediate(factoryPrimitive);
+
+                Selection.activeObject = null;
+                Assert.That(EditorApplication.ExecuteMenuItem("GameObject/3D Object/" + shape), Is.True,
+                    "Invoke the ordinary Unity Editor command, not a TeamForge menu.");
+                var native = Selection.activeGameObject;
+                Assert.That(native, Is.Not.Null, "The Unity menu must select the primitive it created.");
+                Assert.That(native.scene, Is.EqualTo(scene));
+                Assert.That(scene.GetRootGameObjects(), Is.EqualTo(new[] { native }));
+                var editorDefaults = Observe(native, "Unity menu");
+                Assert.That(editorDefaults, Is.EqualTo(factoryDefaults),
+                    "The menu path must preserve the same render and collision defaults as ObjectFactory.");
+                var expectedMesh = native.GetComponent<MeshFilter>().sharedMesh;
+                Assert.That(ReferencesSameMesh(native, expectedMesh), Is.True);
+                AssertStockPolicy(native);
+                CheckIdentityControls(native, expectedMesh);
+                if (GraphicsSettings.currentRenderPipeline == null)
+                {
+                    var collider = native.GetComponent<MeshCollider>();
+                    var renderer = native.GetComponent<MeshRenderer>();
+                    var cooking = collider.cookingOptions;
+                    collider.cookingOptions = MeshColliderCookingOptions.CookForFasterSimulation;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
+                        "Nondefault cooking is not part of the shared stock shape.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out _), Is.False);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(
+                        shape == PrimitiveType.Plane ? TeamForgeStockSurface.Plane : TeamForgeStockSurface.Quad,
+                        native, out _), Is.False);
+                    Assert.That(collider.cookingOptions, Is.EqualTo(MeshColliderCookingOptions.CookForFasterSimulation));
+                    collider.cookingOptions = cooking;
+                    var block = new MaterialPropertyBlock();
+                    block.SetColor("_Color", Color.magenta);
+                    renderer.SetPropertyBlock(block);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
+                        "Instance-specific render values cannot be recreated from the stock mesh.");
+                    renderer.SetPropertyBlock(null);
+                    renderer.allowOcclusionWhenDynamic = false;
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False);
+                    renderer.allowOcclusionWhenDynamic = true;
+                    var parent = new GameObject("Stock surface parent") { layer = 2 };
+                    try
+                    {
+                        GameObjectUtility.SetParentAndAlign(native, parent);
+                        Assert.That(native.layer, Is.EqualTo(parent.layer));
+                        AssertStockPolicy(native);
+                        native.layer = 0;
+                        Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(native, out _), Is.False,
+                            "A non-inherited layer override is not carried by this stock predicate.");
+                    }
+                    finally
+                    {
+                        native.transform.SetParent(null, false);
+                        native.layer = 0;
+                        Object.DestroyImmediate(parent);
+                    }
+                    AssertStockPolicy(native);
+                }
+
+                GameObject reconstructed;
+                if (GraphicsSettings.currentRenderPipeline == null)
+                {
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out var template), Is.True);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out reconstructed, out var error), Is.True, error);
+                    Assert.That(reconstructed.GetComponents<Collider>(), Has.Length.EqualTo(1));
+                    Assert.That(reconstructed.GetComponent<MeshRenderer>().sharedMaterial,
+                        Is.SameAs(native.GetComponent<MeshRenderer>().sharedMaterial));
+                }
+                else reconstructed = GameObject.CreatePrimitive(shape);
+                try
+                {
+                    Assert.That(Observe(reconstructed, "CreatePrimitive"), Is.EqualTo(editorDefaults));
+                    Assert.That(ReferencesSameMesh(reconstructed, expectedMesh), Is.True);
+                    AssertStockPolicy(reconstructed);
+                }
+                finally { Object.DestroyImmediate(reconstructed); }
+
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                var roots = scene.GetRootGameObjects();
+                Assert.That(roots, Has.Length.EqualTo(1));
+                Assert.That(ReferencesSameMesh(roots[0], expectedMesh), Is.True,
+                    "Saved built-in geometry must resolve to the same managed Unity asset.");
+                Assert.That(Observe(roots[0], "SavedAndReopened"), Is.EqualTo(editorDefaults),
+                    "Compare actual per-version defaults; do not assume Editor and runtime factories agree.");
+                AssertStockPolicy(roots[0]);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(scenePath);
+                Selection.objects = previousSelection;
+            }
+
+            void AssertStockPolicy(GameObject target)
+            {
+                var eligible = TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(target, out var recognized);
+                var collider = target.GetComponent<MeshCollider>();
+                var renderer = target.GetComponent<MeshRenderer>();
+                Assert.That(eligible, Is.EqualTo(GraphicsSettings.currentRenderPipeline == null),
+                    $"Stock candidate {shape}: contact offset={collider.contactOffset:R}, " +
+                    $"cooking={collider.cookingOptions}, mask={renderer.renderingLayerMask}, " +
+                    $"sortLayer={renderer.sortingLayerID}, shadows={renderer.shadowCastingMode}");
+                if (eligible) Assert.That(recognized, Is.EqualTo(shape));
+            }
+
+            bool ReferencesSameMesh(GameObject target, Mesh expected) =>
+                expected != null && target.GetComponent<MeshFilter>().sharedMesh == expected &&
+                target.GetComponent<MeshCollider>().sharedMesh == expected;
+
+            void CheckIdentityControls(GameObject target, Mesh expected)
+            {
+                var filter = target.GetComponent<MeshFilter>();
+                var collider = target.GetComponent<MeshCollider>();
+                Assert.That(TeamForgePrimitiveTemplateRuntime.BuiltInMeshTemplate(expected),
+                    Is.EqualTo(shape == PrimitiveType.Plane ? TeamForgeStockSurface.Plane : TeamForgeStockSurface.Quad));
+                var clone = Object.Instantiate(expected);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.BuiltInMeshTemplate(clone), Is.Null);
+                var different = GameObject.CreatePrimitive(shape == PrimitiveType.Plane ? PrimitiveType.Quad : PrimitiveType.Plane);
+                try
+                {
+                    clone.name = expected.name;
+                    filter.sharedMesh = clone;
+                    collider.sharedMesh = clone;
+                    Assert.That(clone.vertexCount, Is.EqualTo(expected.vertexCount));
+                    Assert.That(ReferencesSameMesh(target, expected), Is.False,
+                        "Matching display names, vertex counts and linked meshes must not prove identity.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(target, out _), Is.False);
+                    filter.sharedMesh = expected;
+                    collider.sharedMesh = different.GetComponent<MeshFilter>().sharedMesh;
+                    Assert.That(ReferencesSameMesh(target, expected), Is.False,
+                        "Using the opposite stock surface as a Collider must not prove identity.");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(target, out _), Is.False);
+                }
+                finally
+                {
+                    filter.sharedMesh = expected;
+                    collider.sharedMesh = expected;
+                    Object.DestroyImmediate(different);
+                    Object.DestroyImmediate(clone);
+                }
+                Assert.That(ReferencesSameMesh(target, expected), Is.True);
+            }
+
+            string Observe(GameObject target, string stage)
+            {
+                var mesh = target.GetComponent<MeshFilter>().sharedMesh;
+                var material = target.GetComponent<MeshRenderer>().sharedMaterial;
+                var colliders = target.GetComponents<Collider>();
+                Assert.That(mesh, Is.Not.Null);
+                Assert.That(material, Is.Not.Null);
+                Assert.That(mesh.vertexCount, Is.GreaterThan(0));
+                var geometry = string.Join(";", System.Array.ConvertAll(colliders, collider =>
+                {
+                    var result = $"{collider.GetType().FullName}:enabled={collider.enabled}:trigger={collider.isTrigger}";
+                    if (collider is MeshCollider surface)
+                        result += $":mesh={surface.sharedMesh?.name}:matchesRenderMesh={surface.sharedMesh == mesh}" +
+                                  $":convex={surface.convex}:cooking={surface.cookingOptions}";
+                    return result;
+                }));
+                var evidence = $"name={target.name};mesh={mesh.name};vertices={mesh.vertexCount};" +
+                               $"material={material.name};shader={material.shader?.name};" +
+                               $"colliders={colliders.Length}[{geometry}]";
+                Debug.Log($"TeamForge {shape} {stage} pipeline={GraphicsSettings.currentRenderPipeline?.GetType().FullName ?? "Built-in"} {evidence}");
+                bool hasAssetId = AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh,
+                    out string assetGuid, out long meshFileId);
+                Debug.Log($"TeamForge {shape} {stage} mesh asset path={AssetDatabase.GetAssetPath(mesh)};" +
+                          $"hasAssetId={hasAssetId};guid={assetGuid};localFileId={meshFileId}");
+                var supported = GraphicsSettings.currentRenderPipeline == null;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.EqualTo(supported));
+                if (supported)
+                {
+                    Assert.That(TeamForgeStockSurface.Shape(template), Is.EqualTo(shape));
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, target, out var error), Is.True, error);
+                }
+                else Assert.That(template, Is.Empty);
+                return evidence;
             }
         }
 
@@ -389,6 +591,74 @@ namespace EunSung.TeamForge.Tests
                 if (copy != null) Object.DestroyImmediate(copy);
                 Object.DestroyImmediate(source);
                 Object.DestroyImmediate(stream);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube, -9)]
+        [TestCase(PrimitiveType.Sphere, 12)]
+        [TestCase(PrimitiveType.Capsule, 4)]
+        [TestCase(PrimitiveType.Cylinder, -3)]
+        public void NativeDuplicateDoesNotAdvertiseUnsharedSortingOrder(PrimitiveType shape, int order)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                var renderer = source.GetComponent<MeshRenderer>();
+                Assert.That(renderer.sortingOrder, Is.Zero);
+                renderer.sortingOrder = order;
+                copy = Object.Instantiate(source);
+                var local = copy.GetComponent<MeshRenderer>();
+                Assert.That(local.sortingOrder, Is.EqualTo(order));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(local.sortingOrder, Is.EqualTo(order));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, source.GetComponent<Collider>()), Is.True);
+                local.sortingOrder = 0;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(renderer.sortingOrder, Is.EqualTo(order));
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
+            }
+        }
+
+        [TestCase(PrimitiveType.Cube)]
+        [TestCase(PrimitiveType.Sphere)]
+        [TestCase(PrimitiveType.Capsule)]
+        [TestCase(PrimitiveType.Cylinder)]
+        public void NativeDuplicateKeepsDynamicOcclusionOverrideLocalUntilRestored(PrimitiveType shape)
+        {
+            var source = GameObject.CreatePrimitive(shape);
+            GameObject copy = null;
+            try
+            {
+                var renderer = source.GetComponent<MeshRenderer>();
+                Assert.That(renderer.allowOcclusionWhenDynamic, Is.True);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(source, out var template), Is.True);
+                renderer.allowOcclusionWhenDynamic = false;
+                copy = Object.Instantiate(source);
+                var copyRenderer = copy.GetComponent<MeshRenderer>();
+                Assert.That(copyRenderer.allowOcclusionWhenDynamic, Is.False, "Unity Duplicate is expected to keep this setting.");
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var rejected), Is.False);
+                Assert.That(rejected, Is.Empty);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
+                    source, template, source.GetComponent<Collider>()), Is.True,
+                    "An override after submission must not block adoption on receipt.");
+                copyRenderer.allowOcclusionWhenDynamic = true;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var restored), Is.True);
+                Assert.That(restored, Is.EqualTo(template));
+                Assert.That(renderer.allowOcclusionWhenDynamic, Is.False);
+            }
+            finally
+            {
+                if (copy != null) Object.DestroyImmediate(copy);
+                Object.DestroyImmediate(source);
             }
         }
 

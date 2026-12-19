@@ -13,6 +13,7 @@ public enum RecoveryActionKind
     ChooseUnityExecutable,
     ChooseShorterProjectLocation,
     CopyDiagnostics,
+    ReviewProjectUpdateAgain,
 }
 
 public sealed record DiagnosticContext
@@ -133,19 +134,19 @@ public static class RecoveryUx
             case "project_update_declined":
                 title = "Project update declined";
                 message = "Your existing project folder was kept. You can review the update again when you're ready.";
-                actions.Add(RecoveryActionKind.UseLatestProject);
+                actions.Add(RecoveryActionKind.ReviewProjectUpdateAgain);
                 AddExistingAction(actions, state);
                 break;
             case "guest_saved_work_changed":
                 title = "Saved work changed during review";
                 message = "Your existing project folder was kept. Review the current saved work before receiving the update.";
-                actions.Add(RecoveryActionKind.UseLatestProject);
+                actions.Add(RecoveryActionKind.ReviewProjectUpdateAgain);
                 AddExistingAction(actions, state);
                 break;
             case "project_update_stale":
                 title = "Project revision changed during review";
                 message = "Review the latest changes before receiving the project.";
-                actions.Add(RecoveryActionKind.UseLatestProject);
+                actions.Add(RecoveryActionKind.ReviewProjectUpdateAgain);
                 AddExistingAction(actions, state);
                 break;
             case "matching_copy_picker_unavailable":

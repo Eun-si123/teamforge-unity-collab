@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -17,6 +18,127 @@ import { ChunkStore } from "../../project-peer/src/content-store.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { buildManifest } from "../../project-peer/src/manifest.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
+
+test("Coordinator closes the startup listener when durable epoch rotation rejects", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-listener-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => { await server.stop(); await cleanup(root); });
+  const prepareRestore = DurableSessionRuntime.prototype.prepareRestore;
+  const injected = new Error("test-only durable rotation failure");
+  let reachedRotation = false;
+  t.mock.method(DurableSessionRuntime.prototype, "prepareRestore", function () {
+    t.mock.method(this.store, "rotateRestoredEpochs", () => {
+      reachedRotation = true;
+      throw injected;
+    });
+    return prepareRestore.call(this);
+  });
+  await assert.rejects(server.start(), error => error === injected);
+  assert.equal(reachedRotation, true);
+  assert.equal(server.httpServer.listening, false);
+  assert.equal(server.httpServer.address(), null);
+  assert.equal(server.connectionCount, 0);
+  assert.equal(server.projectRegistryCount, 0);
+});
+
+
+test("Coordinator releases the bound port even if activation and database close both fail", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-cleanup-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const prepareRestore = DurableSessionRuntime.prototype.prepareRestore;
+  const startupError = new Error("test-only activation failure");
+  const closeError = new Error("test-only close failure");
+  t.mock.method(DurableSessionRuntime.prototype, "prepareRestore", async function () {
+    await prepareRestore.call(this);
+    const close = this.store.close;
+    this.store.close = () => { close(); throw closeError; };
+    return () => { throw startupError; };
+  });
+  let boundPort;
+  server.httpServer.once("listening", () => { boundPort = server.httpServer.address().port; });
+  t.after(async () => { await server.stop(); await cleanup(root); });
+  await assert.rejects(server.start(), error => {
+    assert.strictEqual(error.cause, startupError);
+    assert.deepEqual(error.errors, [startupError, closeError]);
+    return true;
+  });
+  assert.ok(boundPort > 0);
+  assert.equal(server.httpServer.address(), null);
+  const proof = createHttpServer();
+  proof.listen(boundPort, "127.0.0.1");
+  await once(proof, "listening");
+  await new Promise((resolve, reject) => proof.close(error => error ? reject(error) : resolve()));
+});
+
+test("bound Coordinator rejects health and WebSocket clients until durable activation", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-ready-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const registered = server.httpServer.once;
+  let releaseBind;
+  let bound;
+  const didBind = new Promise(resolve => { bound = resolve; });
+  t.mock.method(server.httpServer, "once", function (event, listener) {
+    if (event !== "listening") return registered.call(this, event, listener);
+    return registered.call(this, event, () => { releaseBind = listener; bound(this.address().port); });
+  });
+  const starting = server.start();
+  t.after(async () => {
+    releaseBind?.();
+    await server.stop();
+    await cleanup(root);
+  });
+  const port = await Promise.race([didBind, starting]);
+  try {
+    const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(3000) });
+    assert.equal(health.status, 503);
+    assert.deepEqual(await health.json(), { error: "server_not_ready" });
+    await assert.rejects(openClient(`ws://127.0.0.1:${port}/ws`), /Unexpected server response: 503/);
+    assert.equal(server.connectionCount, 0);
+  } finally { releaseBind?.(); }
+  await starting;
+  const health = await fetch(`http://127.0.0.1:${port}/health`);
+  assert.equal(health.status, 200);
+  await health.json();
+  const client = await openClient(`ws://127.0.0.1:${port}/ws`);
+  await client.close();
+});
+
+
+test("stopping at bind leaves the durable restore uncommitted", async t => {
+  const root = await temporaryRoot("teamforge-epoch-rotation-stop-");
+  const server = createTeamForgeServer({
+    host: "127.0.0.1", port: 0, componentProjectManagedRoot: root,
+    durableSessionDatabasePath: path.join(root, "sessions.sqlite"),
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  const prepareRestore = DurableSessionRuntime.prototype.prepareRestore;
+  const activate = t.mock.fn();
+  t.mock.method(DurableSessionRuntime.prototype, "prepareRestore", async function () {
+    const apply = await prepareRestore.call(this);
+    return () => { activate(); apply(); };
+  });
+  let stopping;
+  server.httpServer.once("listening", () => { stopping = server.stop(); });
+  t.after(async () => { await server.stop(); await cleanup(root); });
+  await assert.rejects(server.start(), { code: "server_stopping" });
+  assert.ok(stopping, "the actual transport bound before shutdown");
+  await stopping;
+  assert.equal(activate.mock.callCount(), 0);
+  assert.equal(server.httpServer.address(), null);
+});
+
 
 const sceneId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const scenePath = "Assets/Scenes/Shared.unity";
@@ -222,7 +344,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   });
   const f = {
     get server() { return server; },
-    publication, store, databasePath,
+    publication, store, databasePath, serverOptions,
     async restart() {
       await Promise.all(clients.map(client => client.close()));
       await server.stop();
@@ -239,7 +361,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
         presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
+        surfaces = false, recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -249,6 +371,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
         supportsProjectTransfer: true, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
         ...(extended ? {supportsExtendedCollider: true} : {}),
+        ...(surfaces ? {supportsStockSurfaces: true} : {}),
         ...(activeState ? {supportsHierarchyActiveState: true} : {}),
         ...(objectSettings ? {supportsHierarchyObjectSettings: true} : {}),
         ...(recovery ? { supportsDurableSessionRecovery: true } : {}),
@@ -713,6 +836,69 @@ test("M3 retired primitive owner IDs remain unavailable after bounded Hierarchy 
   const after=await f.snapshot(a,current);
   assert.equal(after.serverRevision,current.serverRevision);assert.deepEqual(after.components,current.components);
   assert.ok(!after.components.some(row=>row.objectId===cube.message.objectId));
+});
+
+test("occupied Coordinator port does not change an acknowledged durable session", async t => {
+  const f = await fixture(t, { empty: true, durable: true });
+  const editor = await f.connect();
+  assert.equal(await f.bootstrap(editor), 0);
+  const initial = await f.join(editor, 0);
+  const cube = await create(f, editor, initial);
+  await f.stop();
+
+  const scope = { projectId, projectUuid, sessionId: "m3-wire-session" };
+  function readSaved() {
+    const store = openDurableSessionStore({ filePath: f.databasePath });
+    try {
+      return {
+        session: store.load(scope),
+        receipt: store.findOperation({ scope, epoch: editor.ack.authorityEpoch,
+          operationId: cube.message.operationId, userId: editor.userId,
+          fingerprint: hierarchyOperationFingerprint(cube.message) }),
+      };
+    } finally { store.close(); }
+  }
+  const before = readSaved();
+  assert.equal(before.session.epoch, editor.ack.authorityEpoch);
+  assert.equal(before.receipt.revision, cube.applied.serverRevision);
+
+  const blocker = createHttpServer();
+  blocker.listen(0, "127.0.0.1");
+  await once(blocker, "listening");
+  async function releasePort() {
+    if (blocker.listening) await new Promise((resolve, reject) =>
+      blocker.close(error => error ? reject(error) : resolve()));
+  }
+  t.after(releasePort);
+  const config = f.serverOptions;
+  const candidate = createTeamForgeServer({
+    ...config, port: blocker.address().port,
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  t.after(() => candidate.stop());
+  await assert.rejects(candidate.start(), { code: "EADDRINUSE" });
+  assert.equal(candidate.httpServer.listening, false);
+  const afterFailure = openDurableSessionStore({ filePath: f.databasePath });
+  try { assert.equal(afterFailure.load(scope).epoch, before.session.epoch); }
+  finally { afterFailure.close(); }
+  assert.deepEqual(readSaved(), before);
+  await releasePort();
+  const address = await candidate.start();
+  const health = await fetch(`http://127.0.0.1:${address.port}${address.healthPath}`);
+  assert.equal(health.status, 200);
+  await health.json();
+  await candidate.stop();
+
+  const persisted = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const after = persisted.load(scope);
+    assert.notEqual(after.epoch, before.session.epoch);
+    assert.equal(after.revision, before.session.revision);
+    assert.deepEqual(after.checkpoint, before.session.checkpoint);
+    assert.deepEqual(persisted.findOperation({ scope, epoch: before.session.epoch,
+      operationId: cube.message.operationId, userId: editor.userId,
+      fingerprint: hierarchyOperationFingerprint(cube.message) }), before.receipt);
+  } finally { persisted.close(); }
 });
 
 test("M4 signed WebSocket edits survive a fresh Coordinator with stable lineage, a new epoch and no old leases", async t => {
@@ -2181,4 +2367,109 @@ test("native insertion shifts an existing sibling without changing its agreed bu
   }
   assert.equal(next.topology.components.length,2);
   assert.deepEqual(next.topology.components.find(row=>row.objectId===existing.message.objectId),existing.collider);
+});
+
+test("Built-in surfaces negotiate across the entire Hierarchy without changing legacy Cube sessions", async t => {
+  const f = await fixture(t, {empty:true});
+  const a = await f.connect("new", {surfaces:true});
+  assert.equal(a.ack.stockSurfacesEnabled, true);
+  await f.bootstrap(a);
+  const initial = await f.join(a);
+  const legacy = await f.connect("legacy");
+  assert.equal(Object.hasOwn(legacy.ack, "stockSurfacesEnabled"), false);
+  // Even an Editor waiting for Scene admission receives Hierarchy broadcasts.
+  const intent = hierarchy(a, initial, "create_object", {primitiveTemplate:"plane-v1"});
+  assertRefused(await a.request(intent), /stock_surface_editor_required/);
+  assert.equal((await f.snapshot(a, initial)).serverRevision, initial.serverRevision);
+  assert.equal(legacy.frames.some(frame => frame.operationId === intent.operationId), false);
+  await f.join(legacy);
+  assertRefused(await legacy.request(hierarchy(legacy, initial, "create_object", {primitiveTemplate:"quad-v1"})),
+    /stock_surface_editor_required/);
+  const cube = await create(f, legacy, initial);
+  assert.deepEqual((await topologyAfter(a, cube.applied)).components, cube.topology.components);
+  const invalid = await f.connect("missing-dependency", {surfaces:true, primitive:false, expected:"error"});
+  assert.equal(invalid.ack.code, "invalid_hello");
+});
+
+test("stock Plane and Quad survive a Coordinator crash, reconnect and lease-checked deletion without phantom geometry", async t => {
+  const f = await fixture(t, {empty:true, durable:true, subprocess:true});
+  const modern = {surfaces:true, activeState:true, objectSettings:true};
+  const a = await f.connect("creator", modern);
+  await f.bootstrap(a);
+  let snapshot = await f.join(a);
+  const b = await f.connect("observer", modern);
+  await f.join(b);
+  const templates = new Map();
+  let last;
+  for (const primitiveTemplate of ["plane-v1", "quad-v1"]) {
+    const intent = hierarchy(a, snapshot, "create_object", {primitiveTemplate,
+      name:"Renamed surface", parentObjectId:gid(10), siblingIndex:templates.size,
+      tag:"Player", layer:2, staticFlags:4, activeState:"inactive"});
+    const applied = await a.request(intent);
+    assert.equal(applied.type, "hierarchy_applied", JSON.stringify(applied));
+    const peer = await b.next(x => x.type === "hierarchy_applied" && x.operationId === intent.operationId);
+    assert.deepEqual(peer.changedObjects, applied.changedObjects);
+    const row = peer.changedObjects.find(x => x.objectId === intent.objectId);
+    for (const key of ["primitiveTemplate","parentObjectId","name","siblingIndex","activeState","tag","layer","staticFlags","localScale"])
+      assert.deepEqual(row[key], intent[key]);
+    templates.set(intent.objectId, row);
+    snapshot = await topologyAfter(a, applied);
+    assert.deepEqual(await topologyAfter(b, peer), snapshot);
+    assertOrdered(b, intent.operationId, peer.serverRevision);
+    assert.equal(snapshot.structureRevision, applied.serverRevision);
+    assert.deepEqual(snapshot.components, []);
+    assert.deepEqual(snapshot.properties, []);
+    const replay = await a.request({...intent, requestId:"replay-"+primitiveTemplate});
+    assert.equal(replay.replayed, true);
+    assert.deepEqual(await topologyAfter(a, replay), snapshot);
+    assertRefused(await a.request({...intent, requestId:"conflict-"+primitiveTemplate, name:"Other"}), /operation_id_conflict/);
+    last = intent;
+  }
+  await f.crash();
+  await f.restart();
+  const old = await f.connect("legacy-late", {activeState:true, objectSettings:true, expected:"error"});
+  assert.equal(old.ack.code, "stock_surface_editor_required");
+  assert.deepEqual(old.frames.map(x => x.type), ["error"]);
+  const resumed = await f.connect("creator", modern);
+  assert.notEqual(resumed.ack.authorityEpoch, a.ack.authorityEpoch);
+  const restored = await resumed.next(x => x.type === "hierarchy_snapshot");
+  for (const [id,row] of templates) assert.deepEqual(restored.objects.find(x => x.objectId === id), row);
+  snapshot = await f.join(resumed, snapshot.serverRevision);
+  assertSnapshot(snapshot, {count:0});
+  assertRefused(await resumed.request({...last,requestId:"old-epoch"}),/authority_epoch_mismatch/);
+  for (const objectId of templates.keys()) {
+    assertRefused(await resumed.request(deletion(resumed, snapshot, objectId)), /lock/);
+    await f.lock(resumed, objectId);
+    const removed = await resumed.request(deletion(resumed, snapshot, objectId));
+    assert.deepEqual(removed.deletedObjectIds, [objectId]);
+    snapshot = await topologyAfter(resumed, removed);
+    assert.deepEqual(snapshot.tombstones, []);
+    assertRefused(await resumed.request(hierarchy(resumed, snapshot, "create_object", {objectId})), /identity|reuse|retired|tombstone|deleted/);
+  }
+  const late = await f.connect("legacy-after-delete", {activeState:true, objectSettings:true});
+  const current = await late.next(x => x.type === "hierarchy_snapshot");
+  assert.equal(current.objects.some(row => templates.has(row.objectId)), false);
+  for (const id of templates.keys()) assert(current.tombstones.some(row => row.objectId === id));
+});
+
+test("a returning legacy Editor never receives retired stock surfaces through a saved rename receipt", async t => {
+  const f = await fixture(t, {empty:true});
+  const a = await f.connect("former-owner", {surfaces:true});
+  await f.bootstrap(a);
+  const initial = await f.join(a);
+  const createPlane = hierarchy(a, initial, "create_object", {primitiveTemplate:"plane-v1"});
+  const applied = await a.request(createPlane);
+  const plane = await topologyAfter(a, applied);
+  const objectId = createPlane.objectId;
+  await f.lock(a, objectId);
+  const rename = hierarchy(a, plane, "rename_object", {objectId, name:"Courtyard"});
+  const renamed = await a.request(rename);
+  assert.equal(renamed.changedObjects[0].primitiveTemplate, "plane-v1");
+  const removed = await a.request(deletion(a, renamed, objectId, {componentEpoch:plane.epoch}));
+  const after = await topologyAfter(a, removed);
+  await a.close();
+  const older = await f.connect("former-owner");
+  assertSnapshot(await f.join(older, after.serverRevision), {count:0});
+  assertRefused(await older.request({...rename, requestId:"old-rename-receipt"}), /stock_surface_editor_required/);
+  assert.equal(older.frames.some(frame => JSON.stringify(frame).includes("plane-v1")), false);
 });

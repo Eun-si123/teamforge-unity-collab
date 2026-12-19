@@ -198,7 +198,8 @@ namespace EunSung.TeamForge
                          !LocalFieldsUnchanged(target))))
                     { error = "A tombstoned Collider changed locally after preflight."; return false; }
                 }
-                return DependenciesRemainValid(_active, _removed, out error);
+                return ValidatePrimitiveAdditions(_active, out error) &&
+                    DependenciesRemainValid(_active, _removed, out error);
             }
 
             private bool RollbackOwned(out string error)
@@ -298,6 +299,7 @@ namespace EunSung.TeamForge
                         !TryTarget(captured, false, nativeTargets, out var target, out error)) return false;
                     active.Add(target);
                 }
+                if (!ValidatePrimitiveAdditions(active, out error)) return false;
                 foreach (var row in tombstones)
                 {
                     var captured = row?.Copy();
@@ -355,12 +357,6 @@ namespace EunSung.TeamForge
             if (native == null && !remove &&
                 TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, owner, out var adopted))
             { native = adopted; nativeOrigin = true; }
-            // If a shared template already has an unbound native Collider but
-            // no exact, approved origin, materializing another one would create
-            // duplicate physics. Pause instead of guessing the alias.
-            if (native == null && !remove &&
-                TeamForgeHierarchySyncService.HasUnboundNativePrimitiveCollider(row, owner))
-            { error = "Unbound native Collider on shared primitive; exact original admission is required."; return false; }
             if (native == null && SavedIdHasNativeObject(row.componentId))
             { error = "A saved Component ID resolves to a different owner or type."; return false; }
             if (native == null && !remove && !TeamForgeColliderComponentBindings.CanCreateMissing(row, out error))
@@ -423,6 +419,28 @@ namespace EunSung.TeamForge
                         (existing.SceneId != row.sceneId || existing.ObjectId != row.objectId || existing.TypeName != row.typeName))
                     { error = "A canonical Collider identity cannot change owner, type or Scene."; return false; }
             error = string.Empty;
+            return true;
+        }
+
+        // Resolve the entire active catalog before checking additions. An
+        // existing template Collider can sort after the new row. Only its
+        // exact active binding explains it, never type, order or a tombstone.
+        // Run again just before mutation in case a local sibling appeared.
+        private static bool ValidatePrimitiveAdditions(List<Target> active, out string error)
+        {
+            error = string.Empty;
+            if (!active.Exists(target => !target.HadNative)) return true;
+            var resolved = new HashSet<EntityId>();
+            foreach (var target in active)
+                if (target.HadNative && target.Native != null) resolved.Add(target.Native.GetEntityId());
+            var checkedOwners = new HashSet<GameObject>();
+            foreach (var target in active)
+                if (!target.HadNative && checkedOwners.Add(target.Owner) &&
+                    TeamForgeHierarchySyncService.HasUnboundNativePrimitiveCollider(target.Row, target.Owner, resolved))
+                {
+                    error = "Unbound native Collider on shared primitive; exact original admission is required.";
+                    return false;
+                }
             return true;
         }
 

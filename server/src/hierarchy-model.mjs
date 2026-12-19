@@ -79,13 +79,18 @@ export function carriesHierarchyObjectSettings(message) {
 }
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
+// A stock surface owns its immutable MeshCollider as part of the engine
+// template. It never supplies mesh data or an editable Collider schema.
+export function isStockSurface(template) {
+  return template === "plane-v1" || template === "quad-v1";
+}
 export const PRIMITIVE_TEMPLATE_TYPES = Object.freeze({
   "cube-v1": "UnityEngine.BoxCollider", "sphere-v1": "UnityEngine.SphereCollider",
   // Unity has no cylinder Collider: its Cylinder primitive gets a capsule.
   "capsule-v1": "UnityEngine.CapsuleCollider", "cylinder-v1": "UnityEngine.CapsuleCollider",
 });
 export function isPrimitiveTemplate(value) {
-  return typeof value === "string" && Object.hasOwn(PRIMITIVE_TEMPLATE_TYPES,value);
+  return isStockSurface(value) || (typeof value === "string" && Object.hasOwn(PRIMITIVE_TEMPLATE_TYPES,value));
 }
 const preparedOperations = new WeakMap();
 export function isPreparedHierarchyOperation(value,session) {
@@ -344,7 +349,7 @@ export function validateHierarchyOperation(message, config) {
 
   if (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "" &&
       (message.kind !== "create_object" || !isPrimitiveTemplate(message.primitiveTemplate)))
-    return "primitiveTemplate must be cube-v1, sphere-v1, capsule-v1 or cylinder-v1 on a create_object only.";
+    return "primitiveTemplate must be cube-v1, sphere-v1, capsule-v1, cylinder-v1, plane-v1 or quad-v1 on a create_object only.";
   if (validateOptionalActiveState(message.activeState, "activeState") ||
       (isHierarchyActiveState(message.activeState) && !["create_object", "set_active_state"].includes(message.kind)))
     return "activeState must be active or inactive, on a create_object or set_active_state only.";

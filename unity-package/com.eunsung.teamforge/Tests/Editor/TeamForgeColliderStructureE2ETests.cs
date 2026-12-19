@@ -509,6 +509,42 @@ namespace EunSung.TeamForge.Tests
             finally { _cleanup = null; }
         }
 
+        private IEnumerator ExerciseAdditionalPrimitiveCollider(TeamForgeColliderComponentCatalogRow original,
+            BoxCollider native, List<string> properties)
+        {
+            var prior = CatalogIds();
+            Assert.That(TeamForgeColliderSyncService.AddColliderToSelection(BoxType, out var error), Is.True, error);
+            yield return Wait(() => CatalogReady(prior.Count + 1), 15, "Second BoxCollider on the accepted Unity Cube");
+            var added = NewlyAdded(prior, BoxType, original.objectId);
+            var second = Resolve<BoxCollider>(added);
+            Assert.That(second.gameObject, Is.SameAs(native.gameObject));
+            Assert.That(second, Is.Not.SameAs(native));
+            Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            var before = properties.Count;
+            using (var inspector = new SerializedObject(second))
+            {
+                inspector.FindProperty("m_Center").vector3Value = Vector3.right * 3;
+                Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+            }
+            yield return Wait(() => properties.Count > before && CatalogReady(prior.Count + 1), 15,
+                "Inspector edit reaches the second logical Collider");
+            Assert.That(JsonUtility.FromJson<TeamForgeComponentMessage>(properties[before]).componentId,
+                Is.EqualTo(added.componentId));
+            Assert.That(native.center, Is.EqualTo(Vector3.zero));
+            Assert.That(TeamForgeColliderSyncService.RemoveCollider(added, out error), Is.True, error);
+            yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
+                "Remove only the second BoxCollider");
+            Assert.That(TeamForgeColliderSyncService.UndoOwnEdit(), Is.True);
+            yield return Wait(() => CatalogReady(prior.Count + 1) && FindRow(added.componentId) != null, 15,
+                "Restore the edited sibling beside the original primitive Collider");
+            Assert.That(Resolve<BoxCollider>(FindRow(added.componentId)).center, Is.EqualTo(Vector3.right * 3));
+            Assert.That(TeamForgeColliderSyncService.RedoOwnEdit(), Is.True);
+            yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
+                "Redo the second BoxCollider removal");
+            Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            Assert.That(native.gameObject.GetComponents<Collider>(), Has.Length.EqualTo(1));
+        }
+
         private IEnumerator ExerciseUnpolledCenter(string root, GameObject otherOwner,
             TeamForgeColliderComponentCatalogRow cube, BoxCollider box, List<string> properties, string peerPath)
         {
@@ -683,9 +719,13 @@ namespace EunSung.TeamForge.Tests
                 20, "Shared primitive Transform commit");
             Assert.That(TeamForgeTransformSyncService.ReleaseSelectedLock(), Is.True);
             Selection.activeObject = null;
+            Assert.That(TeamForgeConnectionService.StockSurfacesAvailable, Is.True);
+            yield return CreateMenuPlane(originalOwner);
+            var plane = originalOwner.transform.GetChild(0).gameObject;
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(plane, out var planeId), Is.True);
             var beforeSphere = CatalogIds();
             WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
-            { phase = "primitive", sceneId = sceneId, objectId = cubeId, componentId = cubeColliderId }));
+            { phase = "primitive", sceneId = sceneId, objectId = cubeId, componentId = cubeColliderId, otherObjectId = planeId }));
             yield return Wait(() => CatalogReady(3), 30, "Node creates a remote shared Sphere");
             var sphereRow = NewlyCreatedPrimitive(beforeSphere, SphereType);
             var sphere = ResolvePrimitiveOwner(sphereRow);
@@ -700,6 +740,14 @@ namespace EunSung.TeamForge.Tests
             yield return ExerciseUnpolledCenter(fixtureRoot, originalOwner, cubeRow, cubeBox, appliedProperties, peerPath);
             var remote = JsonUtility.FromJson<PrimitivePeerResult>(File.ReadAllText(peerPath));
             Assert.That(remote.primitiveVerified, Is.True);
+            Assert.That(remote.planeId, Is.EqualTo(planeId));
+            Assert.That(AssertSurface(planeId, originalOwner, TeamForgeStockSurface.Plane, 0), Is.SameAs(plane));
+            var quad = AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1);
+            var planePhysics = TeamForgeEditComparisonWindow.ColliderFingerprint(plane, sceneId, planeId);
+            var quadPhysics = TeamForgeEditComparisonWindow.ColliderFingerprint(quad, sceneId, remote.quadId);
+            Assert.That(planePhysics, Is.Not.EqualTo("-"));
+            Assert.That(quadPhysics, Is.Not.EqualTo("-").And.Not.EqualTo(planePhysics));
+            Assert.That(quad.transform.localPosition, Is.EqualTo(new Vector3(0, 1, 2)));
             Assert.That(remote.cubeObjectId, Is.EqualTo(cubeId));
             Assert.That(remote.cubeComponentId, Is.EqualTo(cubeColliderId));
             Assert.That(remote.sphereComponentId, Is.EqualTo(sphereRow.componentId));
@@ -802,6 +850,8 @@ namespace EunSung.TeamForge.Tests
             var aliasAfterDisconnect = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(cubeId);
             TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(cubeId);
             TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(remote.sphereObjectId);
+            TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(planeId);
+            TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(remote.quadId);
             TeamForgeColliderComponentBindings.ClearContext();
             var aliasAfterClearingLiveHints = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(cubeId);
             scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
@@ -826,6 +876,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(reopenedCube.GetComponents<BoxCollider>(), Has.Length.EqualTo(1),
                 "The saved primitive must reopen with its single exact native Collider.");
             Assert.That(reopenedSphere.GetComponents<SphereCollider>(), Has.Length.EqualTo(1));
+            var savedPlane = AssertSurface(planeId, originalOwner, TeamForgeStockSurface.Plane, 0).GetComponent<MeshCollider>();
+            var savedQuad = AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1).GetComponent<MeshCollider>();
             if (_durableTransformEnabled)
                 Assert.That(reopenedCube.transform.localPosition, Is.EqualTo(unconfirmedPosition));
             if (_durableEnabled)
@@ -889,6 +941,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeConnectionService.DurableSessionId, Is.EqualTo(durableSessionId));
                 Assert.That(cube, Is.SameAs(reopenedCube));
                 Assert.That(sphere, Is.SameAs(reopenedSphere));
+                Assert.That(AssertSurface(planeId, originalOwner, TeamForgeStockSurface.Plane, 0)
+                    .GetComponent<MeshCollider>(), Is.SameAs(savedPlane));
+                Assert.That(AssertSurface(remote.quadId, originalOwner, TeamForgeStockSurface.Quad, 1)
+                    .GetComponent<MeshCollider>(), Is.SameAs(savedQuad));
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(savedPlane.gameObject, sceneId, planeId),
+                    Is.EqualTo(planePhysics));
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(savedQuad.gameObject, sceneId, remote.quadId),
+                    Is.EqualTo(quadPhysics));
                 Assert.That(CountSceneObjects(scene), Is.EqualTo(savedObjectCount),
                     "Durable recovery must reuse the saved native owners rather than duplicate primitives.");
                 var recovered = FindRecovery(remote.sphereComponentId, "m_Radius");
@@ -1010,6 +1070,16 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Resolve<SphereCollider>(FindRow(originalColliderId)).gameObject, Is.SameAs(originalOwner));
             Assert.That(originalOwner.GetComponents<Collider>(), Has.Length.EqualTo(1));
 
+            foreach (var id in new[] { remote.quadId, planeId })
+            {
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var surface), Is.True);
+                Selection.activeGameObject = surface;
+                yield return Wait(OwnsSelectedLock, 15, "Stock surface deletion lease");
+                Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
+                yield return Wait(() => CatalogReady(1) && !TeamForgeObjectIdentity.TryResolveGameObject(id, out _),
+                    20, "Shared surface and its exact MeshCollider removed");
+            }
+
             // Exercise the actual Unity GameObject > 3D Object > Cube creation
             // path, without invoking the TeamForge-specific M3 menu. The
             // existing local Cube/Collider must survive the signed M3 ack.
@@ -1031,7 +1101,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(nativeCube.GetComponents<BoxCollider>(), Has.Length.EqualTo(1));
             Assert.That(nativeCube.GetComponents<MeshRenderer>(), Has.Length.EqualTo(1));
             Selection.activeGameObject = nativeCube;
-            yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube exact shared deletion lease");
+            yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube shared edits lease");
+            yield return ExerciseAdditionalPrimitiveCollider(nativeRow, nativeBox, appliedProperties);
             Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
             yield return Wait(() => CatalogReady(1) && FindRow(nativeRow.componentId) == null &&
                 !TeamForgeObjectIdentity.TryResolveGameObject(nativeRow.objectId, out _), 20,
@@ -1160,6 +1231,35 @@ namespace EunSung.TeamForge.Tests
                 yield return ExerciseDirtyReopen(fixtureRoot, sceneId, originalOwnerId, originalOwner, appliedRenames);
             _primitiveReconnectDelete = true;
             _durableRestartVerified = _durableEnabled;
+        }
+
+        private IEnumerator CreateMenuPlane(GameObject parent)
+        {
+            var revision = TeamForgeAuthorityView.Current.SessionRevision;
+            Assert.That(parent.transform.childCount, Is.Zero);
+            Assert.That(EditorApplication.ExecuteMenuItem("GameObject/3D Object/Plane"), Is.True);
+            var plane = Selection.activeGameObject;
+            Assert.That(plane, Is.Not.Null);
+            var collider = plane.GetComponent<MeshCollider>();
+            Assert.That(collider, Is.Not.Null);
+            GameObjectUtility.SetParentAndAlign(plane, parent);
+            Selection.activeObject = null;
+            yield return Wait(() => TeamForgeAuthorityView.Current.SessionRevision > revision &&
+                !TeamForgeHierarchySyncService.HasPendingOperation && CatalogReady(2), 20,
+                "Unity menu Plane accepted under the existing shared parent");
+            Assert.That(parent.transform.GetChild(0).gameObject, Is.SameAs(plane));
+            Assert.That(plane.GetComponent<MeshCollider>(), Is.SameAs(collider));
+        }
+
+        private static GameObject AssertSurface(string id, GameObject parent, string template, int sibling)
+        {
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var target), Is.True);
+            Assert.That(target.transform.parent, Is.SameAs(parent.transform));
+            Assert.That(target.transform.GetSiblingIndex(), Is.EqualTo(sibling));
+            Assert.That(target.GetComponents<Collider>(), Has.Length.EqualTo(1));
+            Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, target, out var error), Is.True, error);
+            Assert.That(target.GetComponent<MeshCollider>().sharedMesh, Is.SameAs(target.GetComponent<MeshFilter>().sharedMesh));
+            return target;
         }
 
         // Last stage of the disposable M3 Scene, after placement and layer
@@ -1529,7 +1629,8 @@ namespace EunSung.TeamForge.Tests
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Position);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Rotation);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Scale);
-                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined);
+                yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined,
+                    localOcclusionOverride: true);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Combined, rename: true);
                 yield return ExercisePendingNativePose(sceneId, nativeChild, accepted, PendingPoseEdit.Position,
                     fittedCylinder: true);
@@ -1660,7 +1761,8 @@ namespace EunSung.TeamForge.Tests
         }
 
         private IEnumerator ExercisePendingNativePose(string sceneId, GameObject source,
-            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false, bool fittedCylinder = false)
+            List<HierarchyAppliedMessage> accepted, PendingPoseEdit edit, bool rename = false,
+            bool fittedCylinder = false, bool localOcclusionOverride = false)
         {
             var prior = CatalogIds();
             var copy = fittedCylinder ? ObjectFactory.CreatePrimitive(PrimitiveType.Cylinder) :
@@ -1708,6 +1810,13 @@ namespace EunSung.TeamForge.Tests
                 {
                     Undo.RecordObject(copy, "Rename native copy");
                     copy.name = newName;
+                }
+                if (localOcclusionOverride)
+                {
+                    var renderer = copy.GetComponent<MeshRenderer>();
+                    Assert.That(renderer.allowOcclusionWhenDynamic, Is.True);
+                    Undo.RecordObject(renderer, "Disable dynamic occlusion locally");
+                    renderer.allowOcclusionWhenDynamic = false;
                 }
                 Undo.RecordObject(copy.transform, "Edit native copy");
                 if (edit == PendingPoseEdit.Combined) copy.transform.localScale = Vector3.one * 3f;
@@ -1856,6 +1965,13 @@ namespace EunSung.TeamForge.Tests
                 AssertPendingPose(TeamForgeTransformState.Capture(parent), parentPose, "Parent changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(source.transform), original, "Source changed.");
                 AssertPendingPose(TeamForgeTransformState.Capture(copy.transform), desired, "The copy changed.");
+                if (localOcclusionOverride)
+                {
+                    Assert.That(copy.GetComponent<MeshRenderer>().allowOcclusionWhenDynamic, Is.False,
+                        "The accepted create and subsequent leased pose must keep the local renderer override.");
+                    Assert.That(source.GetComponent<MeshRenderer>().allowOcclusionWhenDynamic, Is.True);
+                    Debug.Log("TeamForge verified a post-submission Dynamic Occlusion override and independently leased native pose.");
+                }
                 yield return DeleteSharedPrimitive(copy, row, 2, $"Selected native copy {edit} during creation");
                 if (fittedCylinder)
                 {
@@ -2776,6 +2892,7 @@ namespace EunSung.TeamForge.Tests
         [Serializable] private sealed class PrimitivePeerResult
         {
             public bool primitiveVerified; public string cubeObjectId; public string cubeComponentId;
+            public string planeId; public string quadId;
             public string sphereObjectId; public string sphereComponentId; public long serverRevision;
             public string centerOperationId; public string triggerOperationId;
         }
