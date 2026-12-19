@@ -1,4 +1,5 @@
 using UnityEditor;
+using UnityEditor.PackageManager;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -10,7 +11,29 @@ namespace EunSung.TeamForge
     {
         internal const string Plane = "plane-v1";
         internal const string Quad = "quad-v1";
-        internal static bool SupportsPipeline => GraphicsSettings.currentRenderPipeline == null;
+        // Keep URP optional. The template carries no material reference, so
+        // only accept Unity's package Lit resource, never a project default
+        // with a matching name, shader or a copied asset GUID.
+        private const string UrpLit = "Packages/com.unity.render-pipelines.universal/Runtime/Materials/Lit.mat";
+        internal static bool SupportsPipeline
+        {
+            get
+            {
+                var pipeline = GraphicsSettings.currentRenderPipeline;
+                if (pipeline == null) return true;
+                var type = pipeline.GetType();
+                if (type.FullName != "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset" ||
+                    type.Assembly.GetName().Name != "Unity.RenderPipelines.Universal.Runtime") return false;
+                var material = pipeline.defaultMaterial;
+                if (material == null || AssetDatabase.GetAssetPath(material) != UrpLit ||
+                    !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material, out string guid, out long id) ||
+                    guid != "31321ba15b8f8eb4c954353edc038b1d" || id != 2100000 ||
+                    material.shader == null || material.shader.name != "Universal Render Pipeline/Lit") return false;
+                var package = PackageInfo.FindForAssetPath(UrpLit);
+                return package != null && (package.source == PackageSource.BuiltIn || package.source == PackageSource.Registry);
+            }
+        }
+
         internal static bool IsTemplate(string template) => template == Plane || template == Quad;
         internal static PrimitiveType Shape(string template) => template == Plane ? PrimitiveType.Plane :
             template == Quad ? PrimitiveType.Quad : throw new System.ArgumentException(nameof(template));

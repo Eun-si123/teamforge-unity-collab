@@ -1114,7 +1114,7 @@ export function createTeamForgeServer(options = {}) {
       .some(row => isStockSurface(row.primitiveTemplate));
     if (!wants.supportsStockSurfaces && hasSurfaces()) {
       closeWithProtocolError(socket, "stock_surface_editor_required",
-        "This Session has shared Planes or Quads. Join with an updated Built-in Editor.", message.requestId);
+        "This Session has shared Planes or Quads. Join with a compatible Editor using Built-in or URP with the package Lit default.", message.requestId);
       return;
     }
     const extendedColliderEnabled = enableComponentPropertySync && wants.supportsExtendedCollider;

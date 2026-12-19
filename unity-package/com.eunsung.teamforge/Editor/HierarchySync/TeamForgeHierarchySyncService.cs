@@ -1208,7 +1208,7 @@ namespace EunSung.TeamForge
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform only, not RectTransform, Mesh, Renderer, Collider or child Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
-                            "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
+                            "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and stock Plane or Quad " +
                             "can share through Unity’s 3D Object menu with compatible Editors.";
                         if (!_componentOnlyCreationWarningIssued)
                         {

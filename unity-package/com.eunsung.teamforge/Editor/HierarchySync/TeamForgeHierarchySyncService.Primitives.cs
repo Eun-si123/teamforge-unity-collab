@@ -950,7 +950,7 @@ namespace EunSung.TeamForge
             error = string.Empty;
             if (TeamForgeStockSurface.IsTemplate(template) &&
                 (!TeamForgeConnectionService.StockSurfacesAvailable || !TeamForgeStockSurface.SupportsPipeline))
-            { error = "Plane and Quad require Built-in rendering and an updated Coordinator. Local work is preserved."; return false; }
+            { error = "Plane and Quad require Built-in or URP with the package Lit default, plus a compatible Coordinator. Local work is preserved."; return false; }
             if ((template == TeamForgePrimitiveTemplateRuntime.Capsule || template == TeamForgePrimitiveTemplateRuntime.Cylinder) &&
                 !TeamForgeConnectionService.ExtendedColliderAvailable)
             { error = "Update the Coordinator to share Capsule and Cylinder. Any existing Unity object stays local."; return false; }

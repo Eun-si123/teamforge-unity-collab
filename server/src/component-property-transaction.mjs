@@ -626,7 +626,7 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
   if (creating) {
     const surface = isStockSurface(message.primitiveTemplate);
     if (surface && !connection.supportsStockSurfaces)
-      return rejected("stock_surface_editor_required","Built-in surface support was not negotiated.",session);
+      return rejected("stock_surface_editor_required","Stock surface support was not negotiated.",session);
     const nextOwner = prepared.nextObjects.get(JSON.stringify([sceneId,objectId]));
     if (!isLogicalHierarchyObjectId(objectId) || primitiveOwners.has(objectId) ||
         session.hierarchyObjects.has(JSON.stringify([sceneId,objectId])) || !nextOwner ||

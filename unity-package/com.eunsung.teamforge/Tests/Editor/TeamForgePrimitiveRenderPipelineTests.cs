@@ -90,7 +90,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(PrimitiveType.Plane)]
         [TestCase(PrimitiveType.Quad)]
         public void NativeSurfaceDefaultsSurviveSceneRoundTripWithoutTemplateAdmission(PrimitiveType shape) =>
-            VerifySurfaceRoundTrip(shape, GraphicsSettings.currentRenderPipeline == null);
+            VerifySurfaceRoundTrip(shape, GraphicsSettings.currentRenderPipeline == null || TeamForgeStockSurface.SupportsPipeline);
 
         // The test project can exercise this same contract with a real pipeline
         // without adding a render-pipeline dependency to the TeamForge package.
@@ -267,13 +267,15 @@ namespace EunSung.TeamForge.Tests
                 var material = renderer.sharedMaterial;
                 var mask = renderer.renderingLayerMask;
                 var prefix = System.IO.Path.ChangeExtension(scenePath, null);
-                var customMaterial = new Material(material) { name = material.name };
+                var customMaterial = new Material(material);
                 var customMesh = Object.Instantiate(mesh);
-                customMesh.name = mesh.name;
                 try
                 {
                     AssetDatabase.CreateAsset(customMaterial, prefix + ".mat");
                     AssetDatabase.CreateAsset(customMesh, prefix + ".asset");
+                    customMaterial.name = material.name;
+                    customMesh.name = mesh.name;
+                    Assert.That(AssetDatabase.Contains(customMaterial) && AssetDatabase.Contains(customMesh), Is.True);
                     renderer.sharedMaterial = customMaterial;
                     RejectOverride("Project material");
                     renderer.sharedMaterial = material;
@@ -331,9 +333,8 @@ namespace EunSung.TeamForge.Tests
                     out string assetGuid, out long meshFileId);
                 Debug.Log($"TeamForge {shape} {stage} mesh asset path={AssetDatabase.GetAssetPath(mesh)};" +
                           $"hasAssetId={hasAssetId};guid={assetGuid};localFileId={meshFileId}");
-                var supported = expectAdmission;
-                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.EqualTo(supported));
-                if (supported)
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.EqualTo(expectAdmission));
+                if (expectAdmission)
                 {
                     Assert.That(TeamForgeStockSurface.Shape(template), Is.EqualTo(shape));
                     Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, target, out var error), Is.True, error);
@@ -427,6 +428,25 @@ namespace EunSung.TeamForge.Tests
             GraphicsSettings.defaultRenderPipeline = _asset;
             _switched = true;
             Assert.That(GraphicsSettings.currentRenderPipeline, Is.SameAs(_asset));
+        }
+
+        [TestCase(PrimitiveType.Plane)]
+        [TestCase(PrimitiveType.Quad)]
+        public void ArbitrarySrpWithADefaultMaterialCannotOfferStockSurfaces(PrimitiveType shape)
+        {
+            UsePipeline();
+            Assert.That(TeamForgeStockSurface.SupportsPipeline, Is.False);
+            var template = shape == PrimitiveType.Plane ? TeamForgeStockSurface.Plane : TeamForgeStockSurface.Quad;
+            Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out var copy, out _), Is.False);
+            Assert.That(copy, Is.Null);
+            var target = GameObject.CreatePrimitive(shape);
+            try
+            {
+                target.GetComponent<MeshRenderer>().sharedMaterial = _pipelineMaterial;
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _), Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(template, target, out _), Is.False);
+            }
+            finally { Object.DestroyImmediate(target); }
         }
 
         [Test]
