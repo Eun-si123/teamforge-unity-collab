@@ -20,11 +20,30 @@ const scannerSha256 = '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c
 const skipped = reason => ({ status: 'not-scanned', reason });
 
 class MetadataError extends Error {
-  constructor(diagnostic, retry = false) {
+  constructor(diagnostic, retry = false, waitMs = undefined) {
     super(diagnostic);
     this.diagnostic = diagnostic;
     this.retry = retry;
+    this.waitMs = waitMs;
   }
+}
+
+// Many PR workflows finish together and share the job token's API quota, so
+// a read can meet a rate limit that lifts within seconds. Wait out a limit
+// that GitHub says lifts within a minute, once; anything longer stays a
+// visible no-scan.
+const maxRateLimitWaitMs = 60_000;
+export function rateLimitWaitMs(headers, now = Date.now()) {
+  const after = headers.get('retry-after');
+  if (after !== null) {
+    if (!/^\d{1,3}$/u.test(after)) return undefined;
+    const wait = Math.max(1000, Number(after) * 1000);
+    return wait <= maxRateLimitWaitMs ? wait : undefined;
+  }
+  const reset = headers.get('x-ratelimit-reset');
+  if (headers.get('x-ratelimit-remaining') !== '0' || !/^\d{1,12}$/u.test(reset ?? '')) return undefined;
+  const wait = Number(reset) * 1000 - now + 1000;
+  return wait > 0 && wait <= maxRateLimitWaitMs ? wait : undefined;
 }
 
 // Anonymous API reads share a 60-per-hour limit with every job on the same
@@ -58,7 +77,8 @@ async function publicJsonOnce(path, fetchImpl, token) {
     const rateLimited = status === 429 || (status === 403 && (retryAfter || quotaBlocked));
     await response.body?.cancel().catch(() => {});
     throw new MetadataError(rateLimited ? 'rate-limited-' + status : 'http-' + status,
-      [500, 502, 503, 504].includes(status) && !retryAfter && !quotaBlocked);
+      [500, 502, 503, 504].includes(status) && !retryAfter && !quotaBlocked,
+      rateLimited ? rateLimitWaitMs(response.headers) : undefined);
   }
 
   if (Number(response.headers.get('content-length')) > limit || !response.body) {
@@ -94,8 +114,8 @@ async function publicJson(path, fetchImpl, sleep, token) {
   try {
     return await publicJsonOnce(path, fetchImpl, token);
   } catch (first) {
-    if (first instanceof MetadataError && first.retry) {
-      await sleep(350);
+    if (first instanceof MetadataError && (first.retry || first.waitMs !== undefined)) {
+      await sleep(first.waitMs ?? 350);
       try { return await publicJsonOnce(path, fetchImpl, token); }
       catch (last) {
         if (last instanceof MetadataError)

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observe, policy, trustedToken } from './pr-gitleaks-observer.mjs';
+import { observe, policy, rateLimitWaitMs, trustedToken } from './pr-gitleaks-observer.mjs';
 
 const baseSha = 'a'.repeat(40), headSha = 'b'.repeat(40);
 const repo = {id: policy.repoId, full_name: policy.repository};
@@ -11,7 +11,7 @@ const event = {action: 'completed', repository: repo, workflow_run: {
   status: 'completed', event: 'pull_request', repository: repo, workflow_id: policy.workflowId,
   path: policy.workflowPath, head_sha: headSha, head_repository: repo, pull_requests: [{number: 12, base, head}],
 }};
-function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false, token} = {}) {
+function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false, token, waits = []} = {}) {
   const calls = [];
   const fetchImpl = async (url, options) => {
     assert.equal(options.redirect, 'manual');
@@ -29,7 +29,7 @@ function fixture({scanResult = 'pass', reads = [], input = event, scanReject = f
     if (scanReject) throw Error('scanner unavailable');
     return scanResult;
   };
-  return {calls, result: observe(input, {fetchImpl, scan, sleep: async () => {}, token})};
+  return {calls, result: observe(input, {fetchImpl, scan, sleep: async ms => { waits.push(ms); }, token})};
 }
 
 test('the job token authenticates only the fixed metadata reads', async () => {
@@ -99,8 +99,8 @@ test('transient failure once more is a sanitized no-scan', async () => {
 });
 
 for (const [name, response, diagnostic] of [
-  ['primary rate-limit', new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate-limited-403'],
-  ['secondary retry-after', new Response('',{status:403,headers:{'retry-after':'59'}}),'rate-limited-403'],
+  ['primary rate-limit without a reset', new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate-limited-403'],
+  ['secondary retry-after past a minute', new Response('',{status:403,headers:{'retry-after':'120'}}),'rate-limited-403'],
   ['429', new Response('',{status:429}),'rate-limited-429'],
   ['forbidden', new Response('',{status:403}),'http-403'],
   ['server retry-after', new Response('',{status:503,headers:{'retry-after':'99'}}),'http-503'],
@@ -111,6 +111,35 @@ for (const [name, response, diagnostic] of [
   const {calls, result} = fixture({reads:[pr,response]});
   assert.deepEqual(await result,{status:'not-scanned',reason:'github-metadata-unavailable',diagnostic:'base-'+diagnostic});
   assert.deepEqual(calls,['pulls/12','branches/main']);
+});
+
+test('a rate limit that lifts within a minute is waited out once', async () => {
+  const waits = [];
+  const limited = () => new Response('',{status:403,headers:{'retry-after':'59'}});
+  const {calls, result} = fixture({reads:[limited()], waits});
+  assert.equal((await result).status, 'pass');
+  assert.deepEqual(waits, [59000]);
+  assert.deepEqual(calls, ['pulls/12','pulls/12','branches/main','scan','pulls/12','branches/main']);
+
+  const again = [];
+  const second = fixture({reads:[limited(), new Response('',{status:429,headers:{'retry-after':'1'}})], waits: again});
+  assert.deepEqual(await second.result,
+    {status:'not-scanned', reason:'github-metadata-unavailable', diagnostic:'pull-request-rate-limited-429-after-retry'});
+  assert.deepEqual(again, [59000]);
+  assert.deepEqual(second.calls, ['pulls/12','pulls/12']);
+});
+
+test('only a short, well-formed rate limit is waited out', () => {
+  const now = 1_700_000_000_000;
+  const headers = values => new Headers(values);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'0'}), now), 1000);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'60'}), now), 60000);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'61'}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'Wed, 21 Oct 2015 07:28:00 GMT'}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 + 20)}), now), 21000);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 + 3600)}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 - 5)}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'3','x-ratelimit-reset':String(now / 1000 + 20)}), now), undefined);
 });
 
 test('revalidation metadata failures cannot become a stale positive', async () => {
