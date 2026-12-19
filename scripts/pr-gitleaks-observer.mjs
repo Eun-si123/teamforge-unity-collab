@@ -33,6 +33,18 @@ class MetadataError extends Error {
 // that GitHub says lifts within a minute, once; anything longer stays a
 // visible no-scan.
 const maxRateLimitWaitMs = 60_000;
+// Which limit GitHub reported and roughly how long it said it lasts, so a
+// no-scan shows whether waiting longer or spending fewer requests would help.
+// Only digits from the two headers are kept; nothing else is echoed.
+export function rateLimitKind(headers, now = Date.now()) {
+  const after = headers.get('retry-after');
+  if (after !== null) return /^\d{1,5}$/u.test(after) ? '-retry-after-' + Number(after) + 's' : '-retry-after';
+  if (headers.get('x-ratelimit-remaining') !== '0') return '';
+  const reset = headers.get('x-ratelimit-reset');
+  if (!/^\d{1,12}$/u.test(reset ?? '')) return '-quota';
+  return '-quota-reset-' + Math.max(0, Math.ceil((Number(reset) * 1000 - now) / 60_000)) + 'm';
+}
+
 export function rateLimitWaitMs(headers, now = Date.now()) {
   const after = headers.get('retry-after');
   if (after !== null) {
@@ -76,7 +88,7 @@ async function publicJsonOnce(path, fetchImpl, token) {
     const quotaBlocked = response.headers.get('x-ratelimit-remaining') === '0';
     const rateLimited = status === 429 || (status === 403 && (retryAfter || quotaBlocked));
     await response.body?.cancel().catch(() => {});
-    throw new MetadataError(rateLimited ? 'rate-limited-' + status : 'http-' + status,
+    throw new MetadataError(rateLimited ? 'rate-limited-' + status + rateLimitKind(response.headers) : 'http-' + status,
       [500, 502, 503, 504].includes(status) && !retryAfter && !quotaBlocked,
       rateLimited ? rateLimitWaitMs(response.headers) : undefined);
   }

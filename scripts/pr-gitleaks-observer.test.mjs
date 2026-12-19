@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observe, policy, rateLimitWaitMs, trustedToken } from './pr-gitleaks-observer.mjs';
+import { observe, policy, rateLimitKind, rateLimitWaitMs, trustedToken } from './pr-gitleaks-observer.mjs';
 
 const baseSha = 'a'.repeat(40), headSha = 'b'.repeat(40);
 const repo = {id: policy.repoId, full_name: policy.repository};
@@ -99,8 +99,8 @@ test('transient failure once more is a sanitized no-scan', async () => {
 });
 
 for (const [name, response, diagnostic] of [
-  ['primary rate-limit without a reset', new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate-limited-403'],
-  ['secondary retry-after past a minute', new Response('',{status:403,headers:{'retry-after':'120'}}),'rate-limited-403'],
+  ['primary rate-limit without a reset', new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate-limited-403-quota'],
+  ['secondary retry-after past a minute', new Response('',{status:403,headers:{'retry-after':'120'}}),'rate-limited-403-retry-after-120s'],
   ['429', new Response('',{status:429}),'rate-limited-429'],
   ['forbidden', new Response('',{status:403}),'http-403'],
   ['server retry-after', new Response('',{status:503,headers:{'retry-after':'99'}}),'http-503'],
@@ -124,9 +124,19 @@ test('a rate limit that lifts within a minute is waited out once', async () => {
   const again = [];
   const second = fixture({reads:[limited(), new Response('',{status:429,headers:{'retry-after':'1'}})], waits: again});
   assert.deepEqual(await second.result,
-    {status:'not-scanned', reason:'github-metadata-unavailable', diagnostic:'pull-request-rate-limited-429-after-retry'});
+    {status:'not-scanned', reason:'github-metadata-unavailable', diagnostic:'pull-request-rate-limited-429-retry-after-1s-after-retry'});
   assert.deepEqual(again, [59000]);
   assert.deepEqual(second.calls, ['pulls/12','pulls/12']);
+});
+
+test('a no-scan names which rate limit GitHub reported', () => {
+  const now = 1_700_000_000_000;
+  const headers = values => new Headers(values);
+  assert.equal(rateLimitKind(headers({}), now), '');
+  assert.equal(rateLimitKind(headers({'retry-after':'45'}), now), '-retry-after-45s');
+  assert.equal(rateLimitKind(headers({'retry-after':'soon <script>'}), now), '-retry-after');
+  assert.equal(rateLimitKind(headers({'x-ratelimit-remaining':'0'}), now), '-quota');
+  assert.equal(rateLimitKind(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 + 1500)}), now), '-quota-reset-25m');
 });
 
 test('only a short, well-formed rate limit is waited out', () => {
