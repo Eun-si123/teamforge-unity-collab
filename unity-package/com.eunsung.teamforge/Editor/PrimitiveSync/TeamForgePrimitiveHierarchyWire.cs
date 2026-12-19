@@ -23,6 +23,7 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class ActiveStateField { public string activeState; }
         [Serializable] private sealed class ObjectSettingsFields { public string tag; public int layer, staticFlags; }
         [Serializable] private sealed class RectLayoutFields { public bool hasRectLayout = true; public TeamForgeRectLayoutDto rectLayout; }
+        [Serializable] private sealed class PrefabFields { public string prefabAssetGuid; public TeamForgePrefabPartDto[] prefabParts; }
         [Serializable] private sealed class LegacyRecord
         {
             public string sceneId, objectId, name, parentObjectId;
@@ -77,6 +78,9 @@ namespace EunSung.TeamForge
                 json = Append(json, new ObjectSettingsFields { tag = message.tag, layer = message.layer, staticFlags = message.staticFlags });
             if (message.hasRectLayout && message.rectLayout != null)
                 json = Append(json, new RectLayoutFields { rectLayout = message.rectLayout });
+            if (!string.IsNullOrEmpty(message.prefabAssetGuid))
+                json = Append(json, new PrefabFields
+                { prefabAssetGuid = message.prefabAssetGuid, prefabParts = message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>() });
             return json;
         }
 

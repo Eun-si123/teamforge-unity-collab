@@ -1,0 +1,112 @@
+import { validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import {
+  isLogicalHierarchyObjectId,
+  isPrimitiveTemplate,
+  validateHierarchyName,
+  validateOptionalActiveState,
+  validateOptionalObjectSettings,
+  validateTransformFields,
+} from "./hierarchy-model.mjs";
+
+// A Prefab instance someone placed in a Scene during the Session (#1143,
+// #600). Every Editor has the Prefab asset at the same GUID in the signed
+// Project, so the create names the asset and lists every object Unity builds
+// for the instance, in the order the asset defines them. Each Editor
+// instantiates the asset and binds those objects by parent and sibling index.
+// Only an instance with no overrides beyond its root's pose and name is
+// placed this way, so that order is the same on every Editor.
+const PREFAB_ASSET_GUID = /^[0-9a-f]{32}$/u;
+const PART_FIELDS = new Set([
+  "objectId", "name", "parentObjectId", "siblingIndex", "localPosition", "localRotation", "localScale",
+  "activeState", "tag", "layer", "staticFlags", "hasRectLayout", "rectLayout",
+]);
+
+export function isPrefabAssetGuid(value) {
+  return typeof value === "string" && PREFAB_ASSET_GUID.test(value);
+}
+
+/** True when a message places a Prefab instance. Unity writes "" when it does not. */
+export function carriesPrefabPlacement(message) {
+  return typeof message?.prefabAssetGuid === "string" && message.prefabAssetGuid !== "";
+}
+
+function prefabParts(message) {
+  return Array.isArray(message.prefabParts) ? message.prefabParts : [];
+}
+
+/** The first reason a message's optional Prefab placement is wrong, or null. */
+export function validatePrefabPlacement(message, config) {
+  const listsParts = message.prefabParts !== undefined && message.prefabParts !== null &&
+    !(Array.isArray(message.prefabParts) && message.prefabParts.length === 0);
+  if (!carriesPrefabPlacement(message)) {
+    if (message.prefabAssetGuid !== undefined && message.prefabAssetGuid !== null && message.prefabAssetGuid !== "")
+      return "prefabAssetGuid must be a string.";
+    return listsParts ? "prefabParts requires prefabAssetGuid." : null;
+  }
+  if (message.kind !== "create_object") return "prefabAssetGuid is allowed on a create_object only.";
+  if (!isPrefabAssetGuid(message.prefabAssetGuid)) return "prefabAssetGuid must be 32 lowercase hexadecimal characters.";
+  if (isPrimitiveTemplate(message.primitiveTemplate)) return "A Prefab instance cannot also be a primitive template.";
+  if (message.prefabParts !== undefined && message.prefabParts !== null && !Array.isArray(message.prefabParts))
+    return "prefabParts must be an array.";
+  const parts = prefabParts(message);
+  if (parts.length >= config.maxHierarchyObjects) return "The Prefab instance exceeds the Hierarchy object safety limit.";
+  const rootId = message.objectId.trim();
+  const ids = new Set([rootId]);
+  const childCounts = new Map([[rootId, 0]]);
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    const prefix = `prefabParts[${index}]`;
+    if (part === null || typeof part !== "object" || Array.isArray(part)) return `${prefix} must be an object.`;
+    const unknown = Object.keys(part).find(key => !PART_FIELDS.has(key));
+    if (unknown) return `${prefix}.${unknown} is not a Prefab part field.`;
+    if (!isLogicalHierarchyObjectId(part.objectId) || ids.has(part.objectId))
+      return `${prefix}.objectId must be a new logical objectId in tf:<32 lowercase hex> format.`;
+    if (typeof part.parentObjectId !== "string" || !ids.has(part.parentObjectId))
+      return `${prefix}.parentObjectId must be the instance root or an earlier part.`;
+    if (part.siblingIndex !== childCounts.get(part.parentObjectId))
+      return `${prefix}.siblingIndex must follow the earlier parts of the same parent.`;
+    const error = validateHierarchyName(part.name, `${prefix}.name`, config.maxHierarchyNameLength) ??
+      validateTransformFields(part, prefix) ??
+      validateOptionalActiveState(part.activeState, `${prefix}.activeState`) ??
+      validateOptionalObjectSettings(part, `${prefix}.`) ??
+      validateOptionalRectLayout(part);
+    if (error) return error;
+    ids.add(part.objectId);
+    childCounts.set(part.parentObjectId, part.siblingIndex + 1);
+    childCounts.set(part.objectId, 0);
+  }
+  return null;
+}
+
+/** The Prefab placement in a message's identity, spread-ready. */
+export function prefabPlacementFingerprintOf(message) {
+  if (!carriesPrefabPlacement(message)) return {};
+  return {
+    prefabAssetGuid: message.prefabAssetGuid,
+    prefabParts: prefabParts(message).map(part => Object.fromEntries(
+      [...PART_FIELDS].filter(field => Object.hasOwn(part, field)).map(field => [field, part[field]]))),
+  };
+}
+
+/** The Prefab fields of a stored row, spread-ready. */
+export function prefabFieldsOf(record) {
+  if (isPrefabAssetGuid(record?.prefabAssetGuid)) return { prefabAssetGuid: record.prefabAssetGuid };
+  return record?.prefabPart === true ? { prefabPart: true } : {};
+}
+
+/** A row that belongs to a Prefab instance placed in this Session. */
+export function isSessionPrefabRow(record) {
+  return isLogicalHierarchyObjectId(record?.objectId) &&
+    (isPrefabAssetGuid(record.prefabAssetGuid) || record.prefabPart === true);
+}
+
+/** True when a stored row's Prefab fields are malformed. */
+export function hasInvalidStoredPrefabFields(row) {
+  if (row.prefabAssetGuid !== undefined && (!isPrefabAssetGuid(row.prefabAssetGuid) || !isLogicalHierarchyObjectId(row.objectId)))
+    return true;
+  if (row.prefabPart !== undefined && (row.prefabPart !== true || !isLogicalHierarchyObjectId(row.objectId) ||
+      row.prefabAssetGuid !== undefined)) return true;
+  return false;
+}
+
+export { prefabParts };

@@ -1207,6 +1207,64 @@ test("a new UI object is created only where every Hierarchy Editor can build it 
   }
 });
 
+test("a placed Prefab instance asks a later older Editor to update first (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "prefab-instance-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    const ack = await nextOfType(inbox, "hello_ack");
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox, ack };
+  };
+  const capable = { supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true };
+  try {
+    const a = await join("editor-a", capable);
+    assert.equal(a.ack.prefabInstanceCreateEnabled, true);
+    const noLayout = await join("editor-b", { supportsPrefabInstanceCreate: true });
+    assert.equal(Object.hasOwn(noLayout.ack, "prefabInstanceCreateEnabled"), false, "the capability needs the UI layout");
+    await closeWebSocket(noLayout.socket);
+    await nextOfType(a.inbox, "user_left");
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "prefab-seed", objects: [hierarchyRecord({})] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+    a.socket.send(JSON.stringify(hierarchyOperation("create_object", {
+      requestId: "place", operationId: "place", baseRevision: seeded.serverRevision, name: "Car",
+      prefabAssetGuid: "0123456789abcdef0123456789abcdef",
+      prefabParts: [{ objectId: "tf:22222222222222222222222222222222", name: "Body",
+        parentObjectId: "tf:11111111111111111111111111111111", siblingIndex: 0,
+        localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } }],
+    })));
+    const placed = await nextOfType(a.inbox, "hierarchy_applied");
+    assert.equal(placed.changedObjects.length, 2);
+
+    const late = await openWebSocket(url);
+    editors.push(late);
+    const lateInbox = createJsonInbox(late);
+    try {
+      late.send(JSON.stringify(hierarchyHello({ requestId: "late-hello", sessionId, userId: "editor-c",
+        supportsRectTransformLayout: true })));
+      const refusal = await lateInbox.next();
+      assert.equal(refusal.type, "error");
+      assert.equal(refusal.code, "prefab_instance_create_upgrade_required");
+    } finally {
+      lateInbox.dispose();
+    }
+    const modern = await join("editor-d", capable);
+    assert.equal(modern.ack.prefabInstanceCreateEnabled, true);
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";
