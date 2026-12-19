@@ -83,4 +83,7 @@ jobs:
 
       - name: Observe exact PR history without checkout or permission changes
         if: github.event_name == 'workflow_run'
+        env:
+          # Read-only (contents: read) job token, for GitHub's API quota only.
+          GITHUB_TOKEN: ${{ github.token }}
         run: node trusted-policy/scripts/pr-gitleaks-observer.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/gitleaks"
