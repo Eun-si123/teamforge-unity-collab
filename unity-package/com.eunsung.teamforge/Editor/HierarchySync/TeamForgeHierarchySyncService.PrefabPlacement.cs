@@ -11,9 +11,8 @@ namespace EunSung.TeamForge
     // Every Editor has the Prefab asset at the same GUID in the signed
     // Project, so the create names the asset and lists every object Unity
     // builds for the instance. Each Editor instantiates the asset and binds
-    // those objects by parent and sibling index. Only an instance with no
-    // overrides beyond its root's pose and name is placed this way, so that
-    // order is the same on every Editor; any other stays a local Prefab slot.
+    // those objects by parent and sibling index. Child names may differ,
+    // but unsupported overrides or source-order changes stay in a local Prefab slot.
     public static partial class TeamForgeHierarchySyncService
     {
         private sealed class PrefabPlacement
@@ -41,11 +40,12 @@ namespace EunSung.TeamForge
                 // instance, which its own asset does not describe.
                 var parent = instance.transform.parent;
                 if (parent != null && PrefabUtility.IsPartOfPrefabInstance(parent.gameObject)) continue;
-                if (PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false)) continue;
                 var assetPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance);
                 if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
                 if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) continue;
+                if (PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) &&
+                    !HasOnlySupportedPlacementNames(instance, assetPath)) continue;
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
@@ -54,6 +54,50 @@ namespace EunSung.TeamForge
                     new PrefabPlacement { AssetGuid = guid, Parts = parts.ToArray() };
             }
             return placements;
+        }
+
+        private static bool HasOnlySupportedPlacementNames(GameObject instance, string assetPath)
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+            var modifications = PrefabUtility.GetPropertyModifications(instance);
+            if (asset == null || modifications == null ||
+                PrefabUtility.GetAddedGameObjects(instance).Count != 0 ||
+                PrefabUtility.GetRemovedGameObjects(instance).Count != 0 ||
+                PrefabUtility.GetAddedComponents(instance).Count != 0 ||
+                PrefabUtility.GetRemovedComponents(instance).Count != 0) return false;
+
+            // Receivers bind by sibling index. Check source identity at every
+            // position, including children that were not renamed.
+            var renamed = new Dictionary<GameObject, string>();
+            if (!TryCollectOrderedPrefabNames(instance.transform, asset.transform, instance, renamed)) return false;
+
+            if (renamed.Count == 0) return false;
+            foreach (var modification in modifications)
+            {
+                if (modification == null || modification.target == null) return false;
+                if ((modification.target == asset || modification.target == asset.transform) &&
+                    PrefabUtility.IsDefaultOverride(modification)) continue;
+                if (modification.propertyPath != "m_Name" || modification.objectReference != null ||
+                    !(modification.target is GameObject source) || !renamed.TryGetValue(source, out var name) ||
+                    !string.Equals(modification.value, name, StringComparison.Ordinal)) return false;
+                renamed.Remove(source);
+            }
+            return renamed.Count == 0;
+        }
+
+        private static bool TryCollectOrderedPrefabNames(Transform node, Transform source, GameObject root,
+            Dictionary<GameObject, string> renamed)
+        {
+            if (PrefabUtility.GetNearestPrefabInstanceRoot(node.gameObject) != root ||
+                PrefabUtility.GetCorrespondingObjectFromSource(node.gameObject) != source.gameObject ||
+                node.childCount != source.childCount) return false;
+
+            if (node.gameObject != root && !string.Equals(node.name, source.name, StringComparison.Ordinal))
+                renamed.Add(source.gameObject, node.name);
+            for (var index = 0; index < node.childCount; index++)
+                if (!TryCollectOrderedPrefabNames(node.GetChild(index), source.GetChild(index), root, renamed))
+                    return false;
+            return true;
         }
 
         // The objects Unity built inside the instance, parent first and in

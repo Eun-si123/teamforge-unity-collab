@@ -1200,9 +1200,11 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void UnmodifiedProjectPrefabIsPlacedForEveryoneWithItsParts(bool modified)
+        [TestCase("unchanged")]
+        [TestCase("child-name")]
+        [TestCase("mixed-property")]
+        [TestCase("added-component")]
+        public void ProjectPrefabPlacementSharesOnlySupportedOverrides(string edit)
         {
             var path = $"Assets/__TeamForgePlacedPrefab_{Guid.NewGuid():N}.prefab";
             var available = Field(typeof(TeamForgeConnectionService), "<PrefabInstanceCreateAvailable>k__BackingField");
@@ -1218,17 +1220,24 @@ namespace EunSung.TeamForge.Tests
                     instance.transform.localPosition = new Vector3(2f, 0f, -3f);
                     Assert.That(instance.transform.childCount, Is.EqualTo(1));
                     var part = instance.transform.GetChild(0).gameObject;
-                    if (modified)
+                    if (edit != "unchanged")
                     {
                         part.name = "Changed inside the instance";
                         PrefabUtility.RecordPrefabInstancePropertyModifications(part);
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
                     }
+                    if (edit == "mixed-property")
+                    {
+                        part.transform.localScale = new Vector3(2f, 1f, 1f);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(part.transform);
+                    }
+                    if (edit == "added-component") Undo.AddComponent<BoxCollider>(part);
                     Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
                     scenario.Update();
 
-                    if (modified)
+                    if (edit == "mixed-property" || edit == "added-component")
                     {
-                        Assert.That(scenario.SentOperations, Is.Empty, "An instance with overrides keeps the local Prefab slot.");
+                        Assert.That(scenario.SentOperations, Is.Empty, "Do not publish a partial instance.");
                         Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Prefab"));
                         return;
                     }
@@ -1285,7 +1294,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         new TeamForgeHierarchyState
                         {
-                            SceneId = scenario.FirstSceneId, ObjectId = partId, Name = "Bulb", PrefabPart = true,
+                            SceneId = scenario.FirstSceneId, ObjectId = partId, Name = "Renamed Bulb", PrefabPart = true,
                             ParentObjectId = rootId, SiblingIndex = 0, Transform = new TeamForgeTransformState(),
                         },
                     });
@@ -1305,6 +1314,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var bulb), Is.True);
                     Assert.That(bulb, Is.EqualTo(root.transform.GetChild(0).gameObject));
+                    var original = AssetDatabase.LoadAssetAtPath<GameObject>(path).transform.GetChild(0).gameObject;
+                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(bulb), Is.EqualTo(original));
+                    Assert.That(bulb.name, Is.EqualTo("Renamed Bulb"));
+                    Assert.That(original.name, Is.EqualTo("Bulb"));
                 }
             }
             finally { AssetDatabase.DeleteAsset(path); }
