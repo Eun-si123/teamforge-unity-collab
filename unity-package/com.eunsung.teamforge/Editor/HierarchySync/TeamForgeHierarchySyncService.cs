@@ -1206,7 +1206,8 @@ namespace EunSung.TeamForge
                         }
                         const string message =
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
-                            "plain Transform only, not RectTransform, Mesh, Renderer, Collider or child Components. " +
+                            "plain Transform (and an empty RectTransform with compatible Editors), not UI, Mesh, Renderer, " +
+                            "Collider or other Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
                             "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
                             "can share through Unity’s 3D Object menu with compatible Editors.";
@@ -1429,9 +1430,14 @@ namespace EunSung.TeamForge
             {
                 foreach (var component in transform.GetComponents<Component>())
                 {
-                    // RectTransform derives from Transform, but peers create a
-                    // plain GameObject with no anchors, pivot or layout size.
-                    if (component == null || component.GetType() != typeof(Transform)) return false;
+                    if (component == null) return false;
+                    var type = component.GetType();
+                    if (type == typeof(Transform)) continue;
+                    // An empty UI container: every Editor in the Session builds it
+                    // with a RectTransform and places it by its layout (#1143).
+                    // Without that capability peers would build a plain GameObject.
+                    if (type == typeof(RectTransform) && TeamForgeConnectionService.RectTransformCreateAvailable) continue;
+                    return false;
                 }
             }
             return true;
@@ -2974,7 +2980,10 @@ namespace EunSung.TeamForge
                     return false;
                 if (string.IsNullOrEmpty(state.PrimitiveTemplate))
                 {
-                    target = new GameObject(state.Name);
+                    // A UI container a teammate created carries its layout.
+                    target = state.Transform?.HasRectLayout == true
+                        ? new GameObject(state.Name, typeof(RectTransform))
+                        : new GameObject(state.Name);
                     if (_wasConnected && !_hierarchyOnlyCreationNoticeIssued)
                     {
                         _hierarchyOnlyCreationNoticeIssued = true;

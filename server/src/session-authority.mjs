@@ -689,6 +689,7 @@ export class SessionAuthority {
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
+      supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -1099,6 +1100,25 @@ export class SessionAuthority {
         timestamp,
       )));
       return { effects };
+    }
+    // A created UI object needs a RectTransform on every Editor. One without
+    // the capability would build a plain GameObject and diverge.
+    if (message.kind === "create_object" && carriesRectLayout(message)) {
+      if (connection.supportsRectTransformCreate !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "rect_transform_create_not_negotiated",
+          "Creating a UI object requires the negotiated RectTransform create capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsRectTransformCreate")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_rect_transform_create_peer_unsupported",
+          "Another Editor in this Session cannot create UI objects yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
     }
     const prepared = prepareHierarchyOperation(
       session,

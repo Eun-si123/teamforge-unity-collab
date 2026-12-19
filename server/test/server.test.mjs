@@ -1134,6 +1134,79 @@ test("GameObject Tag, Layer and Static flags are shared only between Editors tha
   }
 });
 
+test("a new UI object is created only where every Hierarchy Editor can build it (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "rect-transform-create-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    const ack = await nextOfType(inbox, "hello_ack");
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox, ack };
+  };
+  const helloRefusal = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    editors.push(socket);
+    const inbox = createJsonInbox(socket);
+    try {
+      socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+      return await inbox.next();
+    } finally {
+      inbox.dispose();
+    }
+  };
+  const rectLayout = {
+    anchoredPosition: { x: 0, y: -40, z: 0 }, anchorMin: { x: 0, y: 1 }, anchorMax: { x: 1, y: 1 },
+    pivot: { x: 0.5, y: 1 }, sizeDelta: { x: -20, y: 60 },
+  };
+  const capable = { supportsRectTransformLayout: true, supportsRectTransformCreate: true };
+  try {
+    const a = await join("editor-a", capable);
+    assert.equal(a.ack.rectTransformCreateEnabled, true);
+    const layoutOnly = await join("editor-b", { supportsRectTransformLayout: true });
+    assert.equal(Object.hasOwn(layoutOnly.ack, "rectTransformCreateEnabled"), false);
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "ui-seed", objects: [hierarchyRecord({})] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+
+    const create = (requestId, baseRevision) => hierarchyOperation("create_object", {
+      requestId, operationId: requestId, baseRevision, name: "Header", hasRectLayout: true, rectLayout,
+    });
+    a.socket.send(JSON.stringify(create("ui-create-blocked", seeded.serverRevision)));
+    const blocked = await nextOfType(a.inbox, "hierarchy_conflict");
+    assert.equal(blocked.reason, "hierarchy_rect_transform_create_peer_unsupported",
+      "an Editor with layout but no UI creation would build a plain GameObject");
+    layoutOnly.socket.send(JSON.stringify({ ...create("ui-create-legacy", seeded.serverRevision), userId: "editor-b" }));
+    assert.equal((await nextOfType(layoutOnly.inbox, "error")).code, "rect_transform_create_not_negotiated");
+
+    await closeWebSocket(layoutOnly.socket);
+    await nextOfType(a.inbox, "user_left");
+    const b = await join("editor-c", capable);
+    a.socket.send(JSON.stringify(create("ui-create", seeded.serverRevision)));
+    const applied = await nextOfType(a.inbox, "hierarchy_applied");
+    const row = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.name === "Header");
+    assert.equal(applied.kind, "create_object");
+    assert.deepEqual(row.rectLayout, rectLayout);
+
+    const late = await helloRefusal("editor-d", { supportsRectTransformLayout: true });
+    assert.equal(late.type, "error");
+    assert.equal(late.code, "rect_transform_create_upgrade_required");
+    assert.equal(late.requestId, "editor-d-hello");
+    const modern = await join("editor-e", capable);
+    assert.equal(modern.ack.rectTransformCreateEnabled, true);
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";

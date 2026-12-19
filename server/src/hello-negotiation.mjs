@@ -21,6 +21,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsHierarchyActiveState",
   "supportsHierarchyObjectSettings",
   "supportsRectTransformLayout",
+  "supportsRectTransformCreate",
   "supportsMessageParts",
   "supportsRealtimeBatch",
 ]);

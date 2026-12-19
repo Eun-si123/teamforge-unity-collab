@@ -1100,6 +1100,106 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // With every Editor able to build one, an empty UI container is shared
+        // on creation, placed by its layout; a UI object with more Components
+        // still stays local (#1143).
+        [Test]
+        public void NewEmptyUiContainerIsSharedWithItsLayoutWhenEveryEditorCanBuildIt()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var connection = typeof(TeamForgeConnectionService);
+                var fields = new[]
+                {
+                    Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                    Field(connection, "<RectTransformCreateAvailable>k__BackingField"),
+                };
+                var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+                try
+                {
+                    foreach (var field in fields) field.SetValue(null, true);
+                    var visual = new GameObject("Local visual UI", typeof(RectTransform), typeof(BoxCollider));
+                    if (visual.scene != scenario.SecondRoot.scene)
+                        SceneManager.MoveGameObjectToScene(visual, scenario.SecondRoot.scene);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty, "A UI object with other Components stays local.");
+
+                    var container = new GameObject("Header", typeof(RectTransform));
+                    if (container.scene != scenario.SecondRoot.scene)
+                        SceneManager.MoveGameObjectToScene(container, scenario.SecondRoot.scene);
+                    container.transform.SetSiblingIndex(visual.transform.GetSiblingIndex());
+                    var rect = (RectTransform)container.transform;
+                    rect.anchorMin = new Vector2(0f, 1f);
+                    rect.anchorMax = new Vector2(1f, 1f);
+                    rect.pivot = new Vector2(0.5f, 1f);
+                    rect.sizeDelta = new Vector2(-20f, 60f);
+                    rect.anchoredPosition3D = new Vector3(0f, -40f, 0f);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("create_object"));
+                    Assert.That(sent.name, Is.EqualTo("Header"));
+                    Assert.That(sent.hasRectLayout, Is.True);
+                    Assert.That(sent.rectLayout.sizeDelta.x, Is.EqualTo(-20f));
+                    Assert.That(sent.rectLayout.pivot.y, Is.EqualTo(1f));
+                    Assert.That(sent.rectLayout.anchorMax.x, Is.EqualTo(1f));
+                }
+                finally
+                {
+                    for (var index = 0; index < fields.Length; index++) fields[index].SetValue(null, saved[index]);
+                }
+            }
+        }
+
+        [Test]
+        public void TeammatesUiContainerIsBuiltWithARectTransformAtItsLayout()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var connection = typeof(TeamForgeConnectionService);
+                var fields = new[]
+                {
+                    Field(connection, "<RectTransformLayoutAvailable>k__BackingField"),
+                    Field(connection, "<RectTransformCreateAvailable>k__BackingField"),
+                };
+                var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+                try
+                {
+                    foreach (var field in fields) field.SetValue(null, true);
+                    var layout = new TeamForgeTransformState
+                    {
+                        LocalPosition = new Vector3(812f, 433f, 0f),
+                        HasRectLayout = true,
+                        AnchoredPosition = new Vector3(0f, -40f, 0f),
+                        AnchorMin = new Vector2(0f, 1f),
+                        AnchorMax = new Vector2(1f, 1f),
+                        Pivot = new Vector2(0.5f, 1f),
+                        SizeDelta = new Vector2(-20f, 60f),
+                    };
+                    const string id = "tf:abcdefabcdefabcdefabcdefabcdef01";
+                    scenario.ReceiveTeammateChange("create_object", id, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = id, Name = "Header",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = scenario.FirstRoot.transform.childCount,
+                        Transform = layout,
+                    });
+                    scenario.Update();
+
+                    var built = scenario.FirstRoot.transform.Find("Header");
+                    Assert.That(built, Is.Not.Null);
+                    Assert.That(built, Is.InstanceOf<RectTransform>(), "a plain GameObject would lose the layout");
+                    Assert.That(TeamForgeTransformState.Capture(built).SameAuthoredLayout(layout), Is.True);
+                }
+                finally
+                {
+                    for (var index = 0; index < fields.Length; index++) fields[index].SetValue(null, saved[index]);
+                }
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void LocalOnlyParentPreservesMoveAndShiftedSiblingsWithoutBlockingOtherSettings(bool durable)
