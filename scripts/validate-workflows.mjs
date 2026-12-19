@@ -81,8 +81,8 @@ const gitleaksObserverSource = await readFile(join(root, "scripts/pr-gitleaks-ob
 const gitleaksTargetSource = await readFile(join(root, "scripts/pr-gitleaks-target.mjs"), "utf8");
 export function assertReviewedGitleaksWorkflow(workflow, observer = gitleaksObserverSource, target = gitleaksTargetSource) {
   for (const [source, digest] of [
-    [workflow, "dd699800e1d4296249908acec007904f24b8c5ed557bfe494c72c28187bb7280"],
-    [observer, "616798ab9f459011043add74041b663ded05a8661ed7968749686006c792524d"],
+    [workflow, "60fd83836e8a7677b71375ab0170ea4f9eefc04a0a18a77910c3109f2f775d62"],
+    [observer, "8d7a96d505d14d57a08b08044a408dc98a4502036fdb2b906bb802fd5462a757"],
     [target, "9f453567e3f9e9614e3bcf6a9326c7a7a78b47acc8c2b456790be6822416cd3c"],
   ]) {
     assert.equal(createHash("sha256").update(source.replace(/\r\n/gu, "\n")).digest("hex"), digest,

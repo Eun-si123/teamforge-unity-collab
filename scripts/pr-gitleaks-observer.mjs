@@ -27,12 +27,21 @@ class MetadataError extends Error {
   }
 }
 
-async function publicJsonOnce(path, fetchImpl) {
+// Anonymous API reads share a 60-per-hour limit with every job on the same
+// runner address, so PR observations were often not scanned at all. The job's
+// own read-only token raises that to the repository's quota. It is sent only
+// to the fixed api.github.com endpoints above, never to Git or the scanner.
+export function trustedToken(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_.-]{20,255}$/u.test(value) ? value : undefined;
+}
+
+async function publicJsonOnce(path, fetchImpl, token) {
   let response;
   try {
     response = await fetchImpl(apiRoot + path, {
       redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
-      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'cache-control': 'no-cache' },
+      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'cache-control': 'no-cache',
+        ...(token ? { authorization: 'Bearer ' + token } : {}) },
     });
   } catch (error) {
     throw new MetadataError(error?.name === 'TimeoutError' ? 'timeout' : 'transport', true);
@@ -80,14 +89,14 @@ async function publicJsonOnce(path, fetchImpl) {
   }
 }
 
-async function publicJson(path, fetchImpl, sleep) {
+async function publicJson(path, fetchImpl, sleep, token) {
   const endpoint = path === 'branches/main' ? 'base' : 'pull-request';
   try {
-    return await publicJsonOnce(path, fetchImpl);
+    return await publicJsonOnce(path, fetchImpl, token);
   } catch (first) {
     if (first instanceof MetadataError && first.retry) {
       await sleep(350);
-      try { return await publicJsonOnce(path, fetchImpl); }
+      try { return await publicJsonOnce(path, fetchImpl, token); }
       catch (last) {
         if (last instanceof MetadataError)
           throw new MetadataError(endpoint + '-' + last.diagnostic + '-after-retry');
@@ -100,7 +109,7 @@ async function publicJson(path, fetchImpl, sleep) {
 const diagnosticFailure = (reason, error) =>
   error instanceof MetadataError ? {...skipped(reason), diagnostic: error.diagnostic} : skipped(reason);
 
-export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
+export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), token} = {}) {
   const run = event?.workflow_run;
   const headLink = run?.pull_requests;
   const number = headLink?.[0]?.number;
@@ -118,8 +127,8 @@ export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new
   if (!selectPrAuditTarget(event, linkedExpectation, policy).ok)
     return skipped('not-a-trusted-ci-completion');
   async function confirm() {
-    const pr = await publicJson('pulls/' + number, fetchImpl, sleep);
-    const branch = await publicJson('branches/main', fetchImpl, sleep);
+    const pr = await publicJson('pulls/' + number, fetchImpl, sleep, token);
+    const branch = await publicJson('branches/main', fetchImpl, sleep, token);
     const target = selectPrAuditTarget(event, pr, policy);
     return target.ok && target.baseSha === branch?.commit?.sha ? target : null;
   }
@@ -201,7 +210,8 @@ async function main() {
   try {
     if (!eventPath || !binary || (await stat(eventPath)).size > limit) throw Error();
     const event = JSON.parse(await readFile(eventPath, 'utf8'));
-    outcome = await observe(event, { scan: target => scanRepository(target, binary) });
+    outcome = await observe(event, { scan: target => scanRepository(target, binary),
+      token: trustedToken(process.env.GITHUB_TOKEN) });
   } catch { outcome = skipped('observer-input-unavailable'); }
   const message = report(outcome);
   process.stdout.write(message);

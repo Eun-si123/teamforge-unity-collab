@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observe, policy } from './pr-gitleaks-observer.mjs';
+import { observe, policy, trustedToken } from './pr-gitleaks-observer.mjs';
 
 const baseSha = 'a'.repeat(40), headSha = 'b'.repeat(40);
 const repo = {id: policy.repoId, full_name: policy.repository};
@@ -11,11 +11,11 @@ const event = {action: 'completed', repository: repo, workflow_run: {
   status: 'completed', event: 'pull_request', repository: repo, workflow_id: policy.workflowId,
   path: policy.workflowPath, head_sha: headSha, head_repository: repo, pull_requests: [{number: 12, base, head}],
 }};
-function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false} = {}) {
+function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false, token} = {}) {
   const calls = [];
   const fetchImpl = async (url, options) => {
     assert.equal(options.redirect, 'manual');
-    assert.equal(options.headers.authorization, undefined);
+    assert.equal(options.headers.authorization, token ? 'Bearer ' + token : undefined);
     assert.match(url, /^https:\/\/api\.github\.com\/repos\/Eun-si123\/teamforge-unity-collab\/(pulls\/12|branches\/main)$/u);
     calls.push(url.split('/').slice(-2).join('/'));
     const next = reads.shift();
@@ -29,8 +29,18 @@ function fixture({scanResult = 'pass', reads = [], input = event, scanReject = f
     if (scanReject) throw Error('scanner unavailable');
     return scanResult;
   };
-  return {calls, result: observe(input, {fetchImpl, scan, sleep: async () => {}})};
+  return {calls, result: observe(input, {fetchImpl, scan, sleep: async () => {}, token})};
 }
+
+test('the job token authenticates only the fixed metadata reads', async () => {
+  const token = 'ghs_' + 'x'.repeat(36);
+  const {calls, result} = fixture({token});
+  assert.equal((await result).status, 'pass');
+  assert.deepEqual(calls, ['pulls/12', 'branches/main', 'scan', 'pulls/12', 'branches/main']);
+  assert.equal(trustedToken(token), token);
+  for (const unsafe of [undefined, '', 'short', 'ghs_' + 'x'.repeat(36) + '\nX-Injected: 1', 'a b'.repeat(10), 7])
+    assert.equal(trustedToken(unsafe), undefined, 'anything else reads anonymously, as before');
+});
 
 for (const status of ['pass', 'findings']) test(status + ' requires 2 fixed public reads before and after scan', async () => {
   const {calls, result} = fixture({scanResult: status});
