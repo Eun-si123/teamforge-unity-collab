@@ -1255,12 +1255,17 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(false, false)]
-        [TestCase(false, true)]
-        [TestCase(true, false)]
-        public void TeammatesPrefabIsBuiltFromTheProjectAssetWithSharedIds(bool missingAsset, bool unpackBeforeRejoin)
+        [TestCase("matching")]
+        [TestCase("unpacked")]
+        [TestCase("different-source")]
+        [TestCase("missing")]
+        public void TeammatesPrefabIsBuiltFromTheProjectAssetWithSharedIds(string localState)
         {
+            var missingAsset = localState == "missing";
+            var unpackBeforeRejoin = localState == "unpacked";
+            var swapBeforeRejoin = localState == "different-source";
             var path = $"Assets/__TeamForgeTeammatePrefab_{Guid.NewGuid():N}.prefab";
+            var replacementPath = $"Assets/__TeamForgeReplacementPrefab_{Guid.NewGuid():N}.prefab";
             var source = new GameObject("Lamp");
             new GameObject("Bulb").transform.SetParent(source.transform, false);
             try
@@ -1309,6 +1314,23 @@ namespace EunSung.TeamForge.Tests
 
                     if (unpackBeforeRejoin)
                         PrefabUtility.UnpackPrefabInstance(root, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                    if (swapBeforeRejoin)
+                    {
+                        Assert.That(AssetDatabase.CopyAsset(path, replacementPath), Is.True);
+                        var replacementGuid = AssetDatabase.AssetPathToGUID(replacementPath);
+                        Assert.That(replacementGuid, Is.Not.Empty.And.Not.EqualTo(guid));
+                        var replacement = AssetDatabase.LoadAssetAtPath<GameObject>(replacementPath);
+                        Assert.That(replacement, Is.Not.Null);
+                        PrefabUtility.ReplacePrefabAssetOfPrefabInstance(root, replacement,
+                            new PrefabReplacingSettings { objectMatchMode = ObjectMatchMode.ByHierarchy },
+                            InteractionMode.AutomatedAction);
+                        // Keep the shared name: this case changes only the Prefab source.
+                        root.name = "Lamp";
+                        Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                    }
+                    var expectedSource = swapBeforeRejoin ? replacementPath : path;
+                    if (!unpackBeforeRejoin)
+                        Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
                     Assert.That(EditorSceneManager.SaveScene(root.scene), Is.True);
                     Assert.That(root.scene.isDirty, Is.False);
                     TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
@@ -1316,17 +1338,25 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(beforeRejoin, Is.SameAs(root), "Only Prefab identity, not the shared object id, changed.");
                     Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpackBeforeRejoin));
 
-                    scenario.ReceiveFirstSnapshot(unpackBeforeRejoin ? "no longer uses the shared Prefab" : null);
+                    var expectRefusal = unpackBeforeRejoin || swapBeforeRejoin;
+                    scenario.ReceiveFirstSnapshot(expectRefusal ? "no longer uses the shared Prefab" : null);
+                    Assert.That(scenario.SentOperations, Is.Empty);
 
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var afterRejoin), Is.True);
                     Assert.That(afterRejoin, Is.SameAs(root));
                     Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
                     Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                     Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpackBeforeRejoin));
+                    if (!unpackBeforeRejoin)
+                        Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
                     Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(before + 1));
                 }
             }
-            finally { AssetDatabase.DeleteAsset(path); }
+            finally
+            {
+                if (swapBeforeRejoin) AssetDatabase.DeleteAsset(replacementPath);
+                AssetDatabase.DeleteAsset(path);
+            }
         }
 
         [TestCase(false)]
