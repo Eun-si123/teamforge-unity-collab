@@ -21,6 +21,10 @@ namespace EunSung.TeamForge
         public int StaticFlags;
         public int SiblingIndex;
         public TeamForgeTransformState Transform = new TeamForgeTransformState();
+        // A Prefab instance placed in this Session: the root names its asset,
+        // and every object the asset defines inside it is a part (#1143).
+        public string PrefabAssetGuid = string.Empty;
+        public bool PrefabPart;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -39,6 +43,8 @@ namespace EunSung.TeamForge
                 StaticFlags = StaticFlags,
                 SiblingIndex = SiblingIndex,
                 Transform = Transform?.Clone(),
+                PrefabAssetGuid = PrefabAssetGuid,
+                PrefabPart = PrefabPart,
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -64,6 +70,8 @@ namespace EunSung.TeamForge
                 localScale = transform.ScaleDto(),
                 hasRectLayout = transform.HasRectLayout,
                 rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
+                prefabAssetGuid = PrefabAssetGuid,
+                prefabPart = PrefabPart,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
             };
@@ -82,6 +90,10 @@ namespace EunSung.TeamForge
                 !IsActiveStateOrEmpty(record.activeState) ||
                 (!string.IsNullOrEmpty(record.tag) && !IsObjectSettings(record.tag, record.layer, record.staticFlags)) ||
                 record.siblingIndex < 0 ||
+                (!string.IsNullOrEmpty(record.prefabAssetGuid) &&
+                 (!IsPrefabAssetGuid(record.prefabAssetGuid) || record.prefabPart ||
+                  !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId))) ||
+                (record.prefabPart && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
             {
@@ -115,6 +127,8 @@ namespace EunSung.TeamForge
                 StaticFlags = string.IsNullOrEmpty(record.tag) ? 0 : record.staticFlags,
                 SiblingIndex = record.siblingIndex,
                 Transform = transform,
+                PrefabAssetGuid = record.prefabAssetGuid ?? string.Empty,
+                PrefabPart = record.prefabPart,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };
@@ -204,6 +218,23 @@ namespace EunSung.TeamForge
             foreach (var character in value)
             {
                 if (char.IsControl(character))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // A Unity asset GUID: 32 lowercase hexadecimal digits.
+        internal static bool IsPrefabAssetGuid(string value)
+        {
+            if (value == null || value.Length != 32)
+            {
+                return false;
+            }
+            foreach (var character in value)
+            {
+                if (!((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')))
                 {
                     return false;
                 }

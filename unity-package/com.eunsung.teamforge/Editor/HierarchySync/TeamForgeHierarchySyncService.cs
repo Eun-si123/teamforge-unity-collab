@@ -1033,8 +1033,11 @@ namespace EunSung.TeamForge
                 Dictionary<string, int> prefabSlots = null;
                 bool CountsLocalPrefab(TeamForgeHierarchyState row) =>
                     prefabSlots != null && prefabSlots.TryGetValue(row.ParentObjectId, out var first) && row.SiblingIndex >= first;
+                // An unmodified instance of a Project Prefab is placed for everyone.
+                var prefabPlacements = current.Count > previous.Count
+                    ? FindPrefabPlacements(sceneId, current, previousById, currentById, currentObjects) : null;
                 if (current.Count > previous.Count &&
-                    !TryFindNewPrefabSlots(sceneId, current, previousById, currentById, currentObjects, out prefabSlots))
+                    !TryFindNewPrefabSlots(sceneId, current, previousById, currentById, currentObjects, prefabPlacements, out prefabSlots))
                 {
                     PauseHierarchyRecovery("The local Prefab instance could not be distinguished from a shared object.");
                     return;
@@ -1042,7 +1045,9 @@ namespace EunSung.TeamForge
                 if (prefabSlots != null)
                 {
                     const string message = "The new Prefab instance and its new local parents were NOT shared. " +
-                        "Dependent placements stay local. Publish a saved Project baseline to include the Prefab.";
+                        "Only an instance of a Prefab in Assets with no overrides, placed outside other Prefab instances, " +
+                        "is shared with compatible Editors. Dependent placements stay local. " +
+                        "Publish a saved Project baseline to include the Prefab.";
                     SetStatus(message);
                     if (!_componentOnlyCreationWarningIssued)
                     {
@@ -1147,7 +1152,9 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
-                    if (!currentObjects.TryGetValue(Key(sceneId, state.ObjectId), out var target) || IsUnsafePrefabContext(target))
+                    PrefabPlacement placement = null;
+                    if (!currentObjects.TryGetValue(Key(sceneId, state.ObjectId), out var target) ||
+                        (IsUnsafePrefabContext(target) && prefabPlacements?.TryGetValue(state.ObjectId, out placement) != true))
                     {
                         if (target != null && CountsLocalPrefab(state) && !IsPrefabModeObject(target) &&
                             PrefabUtility.IsOutermostPrefabInstanceRoot(target)) continue;
@@ -1185,6 +1192,11 @@ namespace EunSung.TeamForge
                     // invisible/incomplete object on peers while appearing successful here.
                     // Keep the exact local work untouched until a component-aware,
                     // server-authorized operation can represent it.
+                    if (placement != null)
+                    {
+                        SendOperation(PrefabPlacementOperation(state, placement));
+                        return;
+                    }
                     if (!CanShareAsHierarchyOnly(target))
                     {
                         // A plain earlier insert keeps its true index. A native
@@ -1448,12 +1460,13 @@ namespace EunSung.TeamForge
         // enclosing tree. Do not change existing shared Prefab overrides.
         private static bool TryFindNewPrefabSlots(string sceneId, List<TeamForgeHierarchyState> current,
             Dictionary<string, TeamForgeHierarchyState> previousById, Dictionary<string, TeamForgeHierarchyState> currentById,
-            Dictionary<string, GameObject> currentObjects, out Dictionary<string, int> slots)
+            Dictionary<string, GameObject> currentObjects, Dictionary<string, PrefabPlacement> placements,
+            out Dictionary<string, int> slots)
         {
             slots = null;
             foreach (var added in current)
             {
-                if (previousById.ContainsKey(added.ObjectId) ||
+                if (previousById.ContainsKey(added.ObjectId) || placements?.ContainsKey(added.ObjectId) == true ||
                     !currentObjects.TryGetValue(Key(sceneId, added.ObjectId), out var instance) ||
                     instance == null || !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance)) continue;
                 if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(instance, out var id) ||
@@ -2339,6 +2352,7 @@ namespace EunSung.TeamForge
                     // A Session Scene that is not open here keeps its shared
                     // state in the model and is brought up to it when opened.
                     var remaining = states.FindAll(state => TryFindLoadedScene(state.SceneId, out _));
+                    if (!TryValidatePrefabRows(remaining, out error)) return false;
                     // On first join, finalize only the Scenes admitted and materialized
                     // here. Closed additive Scenes stay in the registry until reopen.
                     var initialOrder = initial ? new List<TeamForgeHierarchyState>(remaining) : null;
@@ -2406,6 +2420,7 @@ namespace EunSung.TeamForge
             }
             if (message.componentTopologyChanged && message.deletedObjectIds.Length > 0 &&
                 !ValidatePrimitiveDeletionFrame(message, out error)) return false;
+            if (message.kind == "create_object" && !TryValidatePrefabRows(changed, out error)) return false;
             _suppressLocalChanges = true;
             try
             {
@@ -2810,6 +2825,7 @@ namespace EunSung.TeamForge
         private static List<TeamForgeHierarchyState> GetRemotePlacementApplyOrder(
             HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
+            if (message.kind == "create_object" && changed.Exists(row => row.PrefabPart)) return ParentFirst(changed);
             if (message.kind != "reparent_object" || message.componentTopologyChanged || message.replayed ||
                 message.deletedObjectIds.Length != 0 ||
                 TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
@@ -2978,7 +2994,13 @@ namespace EunSung.TeamForge
                 }
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && !state.CanApplyObjectSettings(out error))
                     return false;
-                if (string.IsNullOrEmpty(state.PrimitiveTemplate))
+                // A placed Prefab is built from the asset and binds its own identities.
+                var prefabRow = !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabPart;
+                if (prefabRow)
+                {
+                    if (!TryMaterializePrefabRow(state, scene, parentTransform, out target, out error)) return false;
+                }
+                else if (string.IsNullOrEmpty(state.PrimitiveTemplate))
                 {
                     // A UI container a teammate created carries its layout.
                     target = state.Transform?.HasRectLayout == true
@@ -2995,9 +3017,12 @@ namespace EunSung.TeamForge
                     return false;
                 }
                 else target.layer = TeamForgePrimitiveTemplateRuntime.CreationLayer(parentTransform);
-                SceneManager.MoveGameObjectToScene(target, scene);
-                TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
-                EditorSceneManager.MarkSceneDirty(scene);
+                if (!prefabRow)
+                {
+                    SceneManager.MoveGameObjectToScene(target, scene);
+                    TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
+                    EditorSceneManager.MarkSceneDirty(scene);
+                }
             }
 
             // The scene-open Transform callback already held this local pose

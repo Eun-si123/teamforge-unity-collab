@@ -35,6 +35,7 @@ import {
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight } from "./realtime-batch.mjs";
 import { hasSessionObjectSettingsChange, isSessionCreatedUiRow, isStockSurface } from "./hierarchy-model.mjs";
+import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
   MESSAGE_PART_TYPE,
@@ -1151,6 +1152,16 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync &&
+        !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate) &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionPrefabRow)) {
+      // An older Editor could not build a Prefab instance placed in this
+      // Session or bind its parts.
+      closeWithProtocolError(socket, "prefab_instance_create_upgrade_required",
+        "This Session shared placed Prefab instances. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     state.helloAccepted = true;
     // Never send a frame larger than this client announced it can receive.
     socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
@@ -1179,6 +1190,9 @@ export function createTeamForgeServer(options = {}) {
     // its layout, so creating one needs both the layout and Hierarchy Sync.
     state.supportsRectTransformCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsRectTransformCreate;
+    // A placed Prefab instance can hold UI objects, so it needs the layout too.
+    state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
+      wants.supportsPrefabInstanceCreate;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1272,6 +1286,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
       ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
+      ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1399,6 +1414,7 @@ export function createTeamForgeServer(options = {}) {
       supportsHierarchyObjectSettings: false,
       supportsRectTransformLayout: false,
       supportsRectTransformCreate: false,
+      supportsPrefabInstanceCreate: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,
