@@ -4,6 +4,7 @@ import { createServer, isIP } from "node:net";
 import path from "node:path";
 import { parseSessionJoinCode } from "./bootstrap-invite.mjs";
 import { enforceNoOpPublishPolicy } from "./cli-policy.mjs";
+import { validateDescriptor } from "./descriptor.mjs";
 import { TeamForgePeerError } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { uniqueManifestChunks } from "./manifest.mjs";
@@ -61,10 +62,79 @@ async function assertRealDirectory(directory) {
   return entry;
 }
 
+async function hasRealDirectoryChain(directories) {
+  for (const directory of directories) if (!(await assertRealDirectory(directory))) return false;
+  return true;
+}
+
+// Bind an owned Session route to a reviewed signed
+// Baseline without moving legacy Session files or overriding operator paths.
+async function plannedGenerationPath(plan) {
+  const descriptor = plan.publication.descriptor;
+  validateDescriptor(descriptor, { expectedProjectUuid: plan.publication.project.projectUuid });
+  const { root } = await hostSessionLocation(plan.launch.managedRoot);
+  const namespace = path.join(root, "generations");
+  // The signed descriptor hash includes the project UUID. Avoid a redundant
+  // path segment so Windows SQLite has room for journal and WAL sidecars.
+  const directory = path.join(namespace, descriptor.descriptorHash);
+  const database = path.join(directory, "durable-sessions.sqlite");
+  // Record the selection outside the database directory so removal of the
+  // generation cannot, by itself, trigger a legacy database fallback.
+  const routes = path.join(root, "generation-routes");
+  const projectRoutes = path.join(routes, descriptor.projectUuid);
+  const route = path.join(projectRoutes, descriptor.descriptorHash);
+  if (plan.mode === "existing_baseline") {
+    const hasRoute = await hasRealDirectoryChain([root, routes, projectRoutes, route]);
+    const hasGeneration = await hasRealDirectoryChain([root, namespace, directory]);
+    if (!hasRoute) {
+      if (hasGeneration) {
+        throw new TeamForgePeerError("owner_metadata_mismatch", "Approved Session generation route is unavailable. Existing Session data was preserved.");
+      }
+      return null;
+    }
+    if (!hasGeneration) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Approved Session generation directory is unavailable.");
+    }
+    const published = await plan.engine.publishedBaseline(descriptor.projectUuid);
+    if (!published || published.ownerKeyId !== descriptor.ownerKeyId ||
+        published.baselineRevision !== descriptor.baselineRevision ||
+        published.descriptorHash !== descriptor.descriptorHash ||
+        published.manifestHash !== descriptor.manifestHash) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Session generation does not match the approved Baseline.");
+    }
+    const entry = await lstat(database).catch(error => { if (error.code === "ENOENT") return null; throw error; });
+    if (!entry?.isFile() || entry.isSymbolicLink() || entry.size === 0) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Approved Session generation database is unavailable.");
+    }
+    return database;
+  }
+  const published = await plan.engine.publishedBaseline(descriptor.projectUuid);
+  if (!plan.previousPublication) {
+    if (published) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "First publication has an existing approved Baseline.");
+    }
+    // Always isolate a new owned publication, even if no legacy directory
+    // exists yet. A different Host can open that directory before we bind.
+  } else {
+    const previous = plan.previousPublication.descriptor;
+    if (!published || published.ownerKeyId !== previous.ownerKeyId ||
+        published.baselineRevision !== previous.baselineRevision ||
+        published.descriptorHash !== previous.descriptorHash ||
+        published.manifestHash !== previous.manifestHash) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Source does not match the previously approved Baseline.");
+    }
+  }
+  for (const ancestor of [root, namespace, directory, routes, projectRoutes, route]) {
+    await mkdir(ancestor, { mode: 0o700 }).catch(error => { if (error.code !== "EEXIST") throw error; });
+    await assertRealDirectory(ancestor);
+  }
+  return database;
+}
+
 // A compatible Coordinator may still have this Session database open.
 // Check the actual bind address (including wildcard interfaces), not just
 // loopback health. This does not reserve the port or prove store ownership.
-async function checkArchiveEndpoint({ host, port }) {
+async function checkPublishEndpoint({ host, port }) {
   const probe = createServer(socket => socket.destroy());
   try {
     await new Promise((resolve, reject) => {
@@ -77,17 +147,14 @@ async function checkArchiveEndpoint({ host, port }) {
     throw new TeamForgePeerError(
       "lifecycle_identity_mismatch",
       (error?.code === "EADDRINUSE" ? "The Coordinator endpoint is occupied. " : "Could not verify a free Coordinator endpoint. ") +
-        "The previous Session was not archived. Check that its Host has stopped before republishing.",
+        "The previous Session was left in place. Check that its Host has stopped before republishing.",
     );
   }
 }
 
-// A Coordinator refuses to publish a new signed Baseline over Session state it
-// confirmed against the previous one (durable_checkpoint_required), and a live
-// M4 to M5 rotation does not exist yet. Before the Host-owned Coordinator starts
-// for a new Baseline, move its whole Session directory aside: the database and
-// its WAL/SHM sidecars travel in one rename, and nothing is deleted. A store
-// that is still open (Windows) or aliased fails closed instead.
+// Legacy maintenance helper. Normal Host publication does not archive.
+// Move the whole legacy Session directory so its database and WAL/SHM travel
+// together. Callers must stop the old writer first.
 export async function archiveHostDurableSessions(managedRoot, now = new Date(), expectedDirectory = undefined) {
   const { root, sessions } = await hostSessionLocation(managedRoot);
   const directory = await assertRealDirectory(root) && await assertRealDirectory(sessions);
@@ -617,7 +684,6 @@ export class TeamForgeHostOrchestrator {
     // Explicit, non-secret stage identifiers are scoped to this one Host
     // attempt. They describe the failed boundary, NOT its network root cause.
     let stage = "validate_approved_review";
-    let archivedSessions = null;
     try {
       const currentLaunch = await loadLaunchSettings(plan.launch.filePath, { requireSeedSource: true });
       if (currentLaunch.digest !== plan.launch.digest) {
@@ -647,38 +713,39 @@ export class TeamForgeHostOrchestrator {
         primitiveTemplateSync,
       });
       if (plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase) {
-        const { root, sessions } = await hostSessionLocation(plan.launch.managedRoot);
-        const priorDirectory = await assertRealDirectory(root) && await assertRealDirectory(sessions);
-        // Republish must first rearm the signed Baseline. Detect an already
-        // incomplete cache before detaching the Session. Check the source and
-        // endpoint after this scan; revalidate chunks again at actual rearm.
-        if (priorDirectory && plan.previousPublication) {
+        // Fail before allocating a route or starting a child. The actual
+        // rearm and publish still revalidate: these scans are not locks.
+        if (plan.previousPublication) {
           stage = "restore_approved_baseline";
           await assertCompleteApprovedPublication(plan.previousPublication);
           stage = "prepare_session_store";
+          await plan.publication.assertSourceUnchanged();
         }
-        // Reject a stale republish before moving the previous Session out of
-        // reach. This metadata check is not a snapshot lock: the publishing
-        // child must still rehash the Project and verify the full fingerprint.
-        if (plan.previousPublication) await plan.publication.assertSourceUnchanged();
         const { sourceProjectRoot, sourceDescriptorState } = plan.publication;
         await assertUnityProjectDescriptorUnchanged({
           projectRoot: sourceProjectRoot,
           explicitPath: sourceDescriptorState.destination,
           expectedDigest: sourceDescriptorState.digest,
         });
-        if (priorDirectory) {
-          stage = "start_coordinator";
-          await checkArchiveEndpoint(endpoint);
-          stage = "prepare_session_store";
-        }
-        archivedSessions = await archiveHostDurableSessions(plan.launch.managedRoot, new Date(), priorDirectory);
       }
+      if (plan.mode === "publish" && plan.previousPublication && coordinatorEnvironment.hostOwnedDatabase) {
+        stage = "start_coordinator";
+        await checkPublishEndpoint(endpoint);
+        stage = "prepare_session_store";
+      }
+      const generationPath = coordinatorEnvironment.hostOwnedDatabase
+        ? await plannedGenerationPath(plan) : null;
+      if (generationPath) coordinatorEnvironment.variables.TEAMFORGE_DURABLE_SESSION_DB = generationPath;
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
         ...endpoint,
         authToken,
         environment: coordinatorEnvironment.variables,
+        requireOwnedStore: coordinatorEnvironment.hostOwnedDatabase,
+        ownedLegacyStore: coordinatorEnvironment.hostOwnedDatabase && !generationPath,
+        ownedProjectId: generationPath ? settings.projectId : "",
+        generationDescriptorHash: generationPath ? plan.publication.descriptor.descriptorHash : "",
+        resumeOwnedStore: Boolean(generationPath && plan.mode === "existing_baseline"),
       });
       stage = "read_coordinator_baseline";
       let coordinatorBaseline = await inspectCoordinatorBaseline(
@@ -880,7 +947,6 @@ export class TeamForgeHostOrchestrator {
         }),
         invite: inviteJson.trim(),
         invitePath: created.outputPath,
-        ...(archivedSessions ? { previousSessionArchived: true } : {}),
         ...(bootstrapInvite
           ? { bootstrapInvite: JSON.stringify(bootstrapInvite) }
           : {}),
@@ -893,10 +959,7 @@ export class TeamForgeHostOrchestrator {
       // retry instead of reporting Idle over a live owned child (#667).
       const { complete } = await this.#stopOwnedChildren();
       this.#requiresStop = !complete;
-      const result = failureResult(operationId, "commitHost", error, stage);
-      return archivedSessions
-        ? Object.freeze({ ...result, failure: Object.freeze({ ...result.failure, previousSessionArchived: true }) })
-        : result;
+      return failureResult(operationId, "commitHost", error, stage);
     } finally {
       this.#transition = null;
     }
