@@ -1045,7 +1045,7 @@ namespace EunSung.TeamForge
                 if (prefabSlots != null)
                 {
                     const string message = "The new Prefab instance and its new local parents were NOT shared. " +
-                        "Only an instance of a Prefab in Assets with no overrides, placed outside other Prefab instances, " +
+                        "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, " +
                         "is shared with compatible Editors. Dependent placements stay local. " +
                         "Publish a saved Project baseline to include the Prefab.";
                     SetStatus(message);
