@@ -29,7 +29,7 @@ namespace EunSung.TeamForge
                     !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material, out string guid, out long id) ||
                     guid != "31321ba15b8f8eb4c954353edc038b1d" || id != 2100000 ||
                     material.shader == null || material.shader.name != "Universal Render Pipeline/Lit") return false;
-                var package = PackageInfo.FindForAssetPath(UrpLit);
+                var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(UrpLit);
                 return package != null && (package.source == PackageSource.BuiltIn || package.source == PackageSource.Registry);
             }
         }
