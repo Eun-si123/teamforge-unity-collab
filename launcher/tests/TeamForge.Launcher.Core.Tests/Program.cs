@@ -848,10 +848,10 @@ static async Task TestPriorLauncherHandoffAsync()
     // Even the same revision and manifest are insufficient if the signed
     // descriptor differs. No online check should retire the original handoff.
     await PublishPointer(first,3,'a','f');
-    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
     True(File.Exists(waiting.HandoffPath));
     await PublishPointer(second,4,'e','f');
-    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
     True(File.Exists(waiting.HandoffPath));
 
     await PublishPointer(first,3,'a','b');
@@ -859,7 +859,7 @@ static async Task TestPriorLauncherHandoffAsync()
     await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed);
     await PublishPointer(second,4,'e','f');
     var currentBefore = await File.ReadAllBytesAsync(pointer);
-    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
     var currentAfter = await File.ReadAllBytesAsync(pointer);
     True(currentBefore.SequenceEqual(currentAfter));
 
@@ -1272,6 +1272,16 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var superseded = RecoveryUx.Resolve("guest_online_project_superseded", new DiagnosticContext());
+    True(superseded.Actions.Contains(RecoveryActionKind.Retry));
+    True(superseded.Actions.Contains(RecoveryActionKind.PasteNewInvite));
+    False(superseded.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var supersededWithOffline = RecoveryUx.Resolve("guest_online_project_superseded", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true, ActivePath = "verified-local-copy",
+    });
+    True(supersededWithOffline.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
 
     var failedHandoff = RecoveryUx.Resolve("guest_handoff_write_failed", new DiagnosticContext
     {

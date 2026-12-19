@@ -56,6 +56,16 @@ internal static class UnityLaunchTests
             ? f.Refreshed is not null && !File.Exists(f.Refreshed.HandoffPath)
             : f.Refreshed is null, "Do not retain a refreshed handoff for a launch that was blocked.");
         Require(Directory.Exists(f.Project.ActivePath), "Keep the earlier verified project on disk.");
+        var offlineButton = (Button)f.Window.FindName("OpenExistingProjectButton");
+        Require(offlineButton.Visibility == Visibility.Visible && offlineButton.IsEnabled,
+            "The earlier verified project must be available as an explicit offline recovery action.");
+        Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: guest_online_project_superseded",
+            "Do not show a generic launch failure when the current version changed.");
+        f.Wait(f.OpenExisting());
+        Require(f.Starts == 1 && f.ExistingValidated && f.LastStartInfo is not null &&
+            !f.LastStartInfo.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH") &&
+            !f.LastStartInfo.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable),
+            "Explicit offline recovery must reverify the earlier version and start without a handoff or access code.");
     }
 
     public static void ReceiveCompletion(Action pump, bool cancel)

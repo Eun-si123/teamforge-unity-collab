@@ -2,6 +2,12 @@ using System.Text.Json;
 
 namespace TeamForge.Launcher.Core;
 
+public sealed class SupersededOnlineProjectException : IOException
+{
+    internal SupersededOnlineProjectException()
+        : base("This received project is no longer the current version for online launch.") { }
+}
+
 public static partial class UnityLaunchPolicy
 {
     private const int MaximumCurrentPointerBytes = 64 * 1024;
@@ -51,18 +57,29 @@ public static partial class UnityLaunchPolicy
             if (root.ValueKind != JsonValueKind.Object ||
                 root.EnumerateObject().Count() != 8 ||
                 !MatchesNumber(root, "schemaVersion", 1) ||
-                !MatchesNumber(root, "baselineRevision", project.BaselineRevision) ||
+                !root.TryGetProperty("baselineRevision", out var revisionValue) ||
+                revisionValue.ValueKind != JsonValueKind.Number || !revisionValue.TryGetInt64(out var revision) ||
+                !IsSupportedActiveBaselineRevision(revision) ||
                 !MatchesText(root, "projectUuid", project.ProjectUuid) ||
-                !MatchesText(root, "manifestHash", project.ManifestSha256) ||
-                !MatchesText(root, "descriptorHash", project.DescriptorSha256) ||
-                !MatchesText(root, "publisherKeyId", project.PublisherKeyId) ||
-                !MatchesText(root, "activeRelativePath", $"active/{activeName}") ||
                 !root.TryGetProperty("activatedAtUnixMs", out var timestamp) ||
                 timestamp.ValueKind != JsonValueKind.Number || !timestamp.TryGetInt64(out var ms) ||
                 !IsSupportedActiveBaselineRevision(ms))
             {
-                throw new InvalidDataException("This received project is no longer the current version for online launch. Receive the current project again.");
+                throw new InvalidDataException("The managed current pointer identity is invalid.");
             }
+
+            var manifest = PathSafety.RequireSha256(ReadRequiredString(root, "manifestHash"), "Current manifest hash");
+            var descriptor = PathSafety.RequireSha256(ReadRequiredString(root, "descriptorHash"), "Current descriptor hash");
+            var publisher = PathSafety.RequireSha256(ReadRequiredString(root, "publisherKeyId"), "Current publisher key ID");
+            var relative = FormattableString.Invariant($"active/{revision}-{manifest[..12]}");
+            if (!MatchesText(root, "activeRelativePath", relative))
+                throw new InvalidDataException("The managed current pointer does not use its canonical path.");
+
+            if (revision != project.BaselineRevision ||
+                !string.Equals(manifest, project.ManifestSha256, StringComparison.Ordinal) ||
+                !string.Equals(descriptor, project.DescriptorSha256, StringComparison.Ordinal) ||
+                !string.Equals(publisher, project.PublisherKeyId, StringComparison.Ordinal))
+                throw new SupersededOnlineProjectException();
         }
         catch (JsonException)
         {
