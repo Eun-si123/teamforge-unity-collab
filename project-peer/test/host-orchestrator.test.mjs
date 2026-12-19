@@ -2988,3 +2988,88 @@ test("owned generation handoff accepts alternate sessions for its project but no
       assert.equal(guest.ack.type,"hello_ack",JSON.stringify(guest.ack));
     }
   });
+
+test("same signed Host generation takes over another endpoint after its owner stops", {timeout:45000}, async t => {
+  const root=await temporaryRoot("teamforge-same-generation-");
+  const f=await hostFixture(root);
+  const previous=process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  const [a,b,c,d]=Array.from({length:4},()=>new TeamForgeHostOrchestrator({workspaceRoot}));
+  const sockets=[];
+  t.after(async ()=>{
+    for(const socket of sockets) socket.terminate();
+    for(const host of [d,c,b,a]) await host.stop();
+    if(previous===undefined) delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    else process.env.TEAMFORGE_DURABLE_SESSION_DB=previous;
+    await cleanup(root);
+  });
+  const start=async(host,launchPath)=>{
+    const plan=await host.planHost({launchSettingsPath:launchPath});
+    assert.equal(plan.state,"awaiting_publish_confirmation",JSON.stringify(plan.failures));
+    return host.commitHost({planId:plan.planId,reviewFingerprint:plan.reviewFingerprint,confirmation:"PUBLISH"});
+  };
+  const connect=async(fixture,user)=>{
+    const e=await durableEditor(fixture,user);
+    sockets.push(e.socket);
+    assert.equal(e.ack.type,"hello_ack",JSON.stringify(e.ack));
+    return e;
+  };
+  const original=await start(a,f.launchPath);
+  assert.equal(original.state,"host_ready",JSON.stringify(original.failure));
+  const first=await connect(f,"host-editor");
+  const kept=await confirmUnsavedHostMove(first);
+  const serverPort=await unusedPort();
+  const alternate=JSON.parse(await readFile(f.launchPath,"utf8"));
+  alternate.serverAddress="http://127.0.0.1:"+serverPort;
+  const secondLaunch=path.join(f.projectRoot,"same-generation-alternate.launch.json");
+  await writeFile(secondLaunch,JSON.stringify(alternate));
+  const second=await start(b,secondLaunch);
+  assert.equal(second.state,"needs_action",JSON.stringify(second.failure));
+  assert.equal(second.failure?.stage,"start_coordinator");
+  assert.equal(second.failure?.rawCode,"durable_store_busy");
+  assert.equal(second.failure?.recoverable,true);
+  assert.match(second.failure?.message, /Changing ports does not release the store/u);
+  const target={
+    userId:"host-editor",sceneId:FIXTURE_SCENE_GUID,authorityEpoch:first.ack.authorityEpoch,
+    objectId:`GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`,
+  };
+  const secondPosition={x:17,y:18,z:19};
+  const update=await first.request("transform_update",{
+    ...target,operationId:"second-ordinary-move",baseRevision:kept.serverRevision,localPosition:secondPosition,
+    localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1},
+  });
+  assert.equal(update.type,"transform_applied",JSON.stringify(update));
+  assert.equal(update.serverRevision,kept.serverRevision+1);
+  for(const socket of sockets) socket.terminate();
+  await b.stop();
+  await a.stop();
+  const restarted=await start(c,secondLaunch);
+  assert.equal(restarted.state,"host_ready",JSON.stringify(restarted.failure));
+  assert.equal(restarted.baseline.descriptorHash,original.baseline.descriptorHash);
+  const reopened=await connect({...f,serverPort},"host-editor");
+  assert.equal(reopened.ack.durableSessionId,first.ack.durableSessionId);
+  assert.notEqual(reopened.ack.authorityEpoch,first.ack.authorityEpoch);
+  const snapshot=await reopened.snapshot("hierarchy_snapshot");
+  assert.equal(snapshot.serverRevision,update.serverRevision);
+  assert.deepEqual(snapshot.objects[0].localPosition,secondPosition);
+  const movedTarget={...target,authorityEpoch:reopened.ack.authorityEpoch};
+  assert.equal((await reopened.request("lock_request",movedTarget)).type,"lock_granted");
+  const finalPosition={x:27,y:28,z:29};
+  const finalUpdate=await reopened.request("transform_update",{
+    ...movedTarget,operationId:"move-on-alternate-endpoint",baseRevision:snapshot.serverRevision,localPosition:finalPosition,
+    localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1},
+  });
+  assert.equal(finalUpdate.type,"transform_applied",JSON.stringify(finalUpdate));
+  assert.equal(finalUpdate.serverRevision,3);
+  reopened.socket.terminate();
+  await c.stop();
+  const back=await start(d,f.launchPath);
+  assert.equal(back.state,"host_ready",JSON.stringify(back.failure));
+  assert.equal(back.baseline.descriptorHash,original.baseline.descriptorHash);
+  const returned=await connect(f,"returned");
+  const returnedSnapshot=await returned.snapshot("hierarchy_snapshot");
+  assert.equal(returned.ack.durableSessionId,first.ack.durableSessionId);
+  assert.equal(returnedSnapshot.serverRevision,3);
+  assert.deepEqual(returnedSnapshot.objects[0].localPosition,finalPosition);
+
+});

@@ -594,12 +594,16 @@ export class TeamForgeProcessLifecycleManager {
     try {
       const ready = await waitForChildMessage(
         child,
-        (message) => message?.channel === CHANNEL && message.type === "ready" &&
+        (message) => message?.channel === CHANNEL &&
+          (message.type === "ready" || (message.type === "failure" && message.code === "durable_store_busy")) &&
           message.kind === "coordinator" && message.instanceId === instanceId,
         timeoutMilliseconds,
         "coordinator_start_timeout",
       );
       if (record.startupCancelled) fail("operation_cancelled", "Coordinator startup was stopped before readiness.");
+      if (ready.type === "failure") {
+        fail("durable_store_busy", "The Session store is busy. If a previous Host is still using it, stop that Host normally, then retry. Changing ports does not release the store.");
+      }
       const endpoint = Object.freeze({
         host: ready.endpoint.host,
         port: ready.endpoint.port,

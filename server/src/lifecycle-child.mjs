@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import process from "node:process";
 import { configFromEnv } from "./config.mjs";
+import { DurableSessionStoreError } from "./durable-session-store.mjs";
 import { createTeamForgeServer } from "./teamforge-server.mjs";
 
 const CHANNEL = "teamforge-lifecycle-v1";
@@ -70,7 +71,17 @@ try {
   // An authenticated stop/disconnect during startup owns the final IPC and
   // exit status. Its expected startup cancellation is not a separate failure.
   if (!stoppingPromise) {
-    send("failure", { code: error.code ?? "coordinator_start_failed" });
+    const sqlite = error instanceof DurableSessionStoreError && error.code === "STORAGE_ERROR"
+      && error.cause?.code === "ERR_SQLITE_ERROR" ? error.cause.errcode : undefined;
+    const busy = Number.isInteger(sqlite) && ((sqlite & 255) === 5 || (sqlite & 255) === 6);
+    if (busy && process.connected) {
+      // Wait for the bounded, static reason to reach the parent before closing IPC.
+      await new Promise(resolve => process.send({
+        channel: CHANNEL, type: "failure", kind: "coordinator", instanceId, code: "durable_store_busy",
+      }, () => resolve()));
+    } else {
+      send("failure", { code: error.code ?? "coordinator_start_failed" });
+    }
     process.exitCode = 1;
     if (process.connected) process.disconnect();
   }
