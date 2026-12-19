@@ -89,7 +89,12 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(PrimitiveType.Plane)]
         [TestCase(PrimitiveType.Quad)]
-        public void NativeSurfaceDefaultsSurviveSceneRoundTripWithoutTemplateAdmission(PrimitiveType shape)
+        public void NativeSurfaceDefaultsSurviveSceneRoundTripWithoutTemplateAdmission(PrimitiveType shape) =>
+            VerifySurfaceRoundTrip(shape, GraphicsSettings.currentRenderPipeline == null);
+
+        // The test project can exercise this same contract with a real pipeline
+        // without adding a render-pipeline dependency to the TeamForge package.
+        public static void VerifySurfaceRoundTrip(PrimitiveType shape, bool expectAdmission)
         {
             var args = System.Environment.GetCommandLineArgs();
             if (!Application.isBatchMode ||
@@ -124,7 +129,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ReferencesSameMesh(native, expectedMesh), Is.True);
                 AssertStockPolicy(native);
                 CheckIdentityControls(native, expectedMesh);
-                if (GraphicsSettings.currentRenderPipeline == null)
+                CheckProjectOverrides(native);
+                if (expectAdmission)
                 {
                     var collider = native.GetComponent<MeshCollider>();
                     var renderer = native.GetComponent<MeshRenderer>();
@@ -167,7 +173,7 @@ namespace EunSung.TeamForge.Tests
                 }
 
                 GameObject reconstructed;
-                if (GraphicsSettings.currentRenderPipeline == null)
+                if (expectAdmission)
                 {
                     Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(native, out var template), Is.True);
                     Assert.That(TeamForgePrimitiveTemplateRuntime.TryCreate(template, out reconstructed, out var error), Is.True, error);
@@ -207,7 +213,7 @@ namespace EunSung.TeamForge.Tests
                 var eligible = TeamForgePrimitiveTemplateRuntime.TryIdentifyStockSurface(target, out var recognized);
                 var collider = target.GetComponent<MeshCollider>();
                 var renderer = target.GetComponent<MeshRenderer>();
-                Assert.That(eligible, Is.EqualTo(GraphicsSettings.currentRenderPipeline == null),
+                Assert.That(eligible, Is.EqualTo(expectAdmission),
                     $"Stock candidate {shape}: contact offset={collider.contactOffset:R}, " +
                     $"cooking={collider.cookingOptions}, mask={renderer.renderingLayerMask}, " +
                     $"sortLayer={renderer.sortingLayerID}, shadows={renderer.shadowCastingMode}");
@@ -252,6 +258,50 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ReferencesSameMesh(target, expected), Is.True);
             }
 
+            void CheckProjectOverrides(GameObject target)
+            {
+                var renderer = target.GetComponent<MeshRenderer>();
+                var filter = target.GetComponent<MeshFilter>();
+                var collider = target.GetComponent<MeshCollider>();
+                var mesh = filter.sharedMesh;
+                var material = renderer.sharedMaterial;
+                var mask = renderer.renderingLayerMask;
+                var prefix = System.IO.Path.ChangeExtension(scenePath, null);
+                var customMaterial = new Material(material) { name = material.name };
+                var customMesh = Object.Instantiate(mesh);
+                customMesh.name = mesh.name;
+                try
+                {
+                    AssetDatabase.CreateAsset(customMaterial, prefix + ".mat");
+                    AssetDatabase.CreateAsset(customMesh, prefix + ".asset");
+                    renderer.sharedMaterial = customMaterial;
+                    RejectOverride("Project material");
+                    renderer.sharedMaterial = material;
+                    filter.sharedMesh = collider.sharedMesh = customMesh;
+                    RejectOverride("Project mesh on both render and physics components");
+                    filter.sharedMesh = collider.sharedMesh = mesh;
+                    renderer.renderingLayerMask = mask ^ 2u;
+                    RejectOverride("Rendering layer override");
+                }
+                finally
+                {
+                    renderer.renderingLayerMask = mask;
+                    renderer.sharedMaterial = material;
+                    filter.sharedMesh = collider.sharedMesh = mesh;
+                    AssetDatabase.DeleteAsset(prefix + ".mat");
+                    AssetDatabase.DeleteAsset(prefix + ".asset");
+                }
+                AssertStockPolicy(target);
+
+                void RejectOverride(string kind)
+                {
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out _), Is.False, kind);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(
+                        shape == PrimitiveType.Plane ? TeamForgeStockSurface.Plane : TeamForgeStockSurface.Quad,
+                        target, out _), Is.False, kind);
+                }
+            }
+
             string Observe(GameObject target, string stage)
             {
                 var mesh = target.GetComponent<MeshFilter>().sharedMesh;
@@ -260,6 +310,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(mesh, Is.Not.Null);
                 Assert.That(material, Is.Not.Null);
                 Assert.That(mesh.vertexCount, Is.GreaterThan(0));
+                var mask = target.GetComponent<MeshRenderer>().renderingLayerMask;
+                Debug.Log($"TeamForge {shape} {stage} materialPath={AssetDatabase.GetAssetPath(material)} " +
+                    $"renderingLayerMask={mask} pipelineDefault={TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(material)}");
+                Assert.That(mask, Is.EqualTo(1u));
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(material), Is.True, stage);
                 var geometry = string.Join(";", System.Array.ConvertAll(colliders, collider =>
                 {
                     var result = $"{collider.GetType().FullName}:enabled={collider.enabled}:trigger={collider.isTrigger}";
@@ -276,7 +331,7 @@ namespace EunSung.TeamForge.Tests
                     out string assetGuid, out long meshFileId);
                 Debug.Log($"TeamForge {shape} {stage} mesh asset path={AssetDatabase.GetAssetPath(mesh)};" +
                           $"hasAssetId={hasAssetId};guid={assetGuid};localFileId={meshFileId}");
-                var supported = GraphicsSettings.currentRenderPipeline == null;
+                var supported = expectAdmission;
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(target, out var template), Is.EqualTo(supported));
                 if (supported)
                 {
