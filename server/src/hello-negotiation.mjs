@@ -53,7 +53,7 @@ export function helloValidationError(message, wants, { durable, enablePrimitiveT
     (durable && editor && (!wants.supportsDurableSessionRecovery || !wants.supportsProjectTransfer)
       ? "Durable realtime editing requires the Session recovery capability and Project Transfer." : null) ??
     (wants.supportsStockSurfaces && !wants.supportsPrimitiveTemplateSync
-      ? "Built-in Plane and Quad require primitive template synchronization." : null) ??
+      ? "Stock Plane and Quad require primitive template synchronization." : null) ??
     (wants.supportsPrimitiveTemplateSync && (!wants.supportsComponentStructureSync ||
         !wants.supportsComponentPropertySync || !wants.supportsHierarchySync || !wants.supportsProjectTransfer)
       ? "Primitive template synchronization requires Component property/structure, Hierarchy and Project Transfer capabilities." : null) ??
