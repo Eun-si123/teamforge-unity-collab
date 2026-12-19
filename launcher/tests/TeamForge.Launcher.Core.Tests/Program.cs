@@ -128,6 +128,7 @@ var windowsOnly = new HashSet<Func<Task>>
 var failures = new List<string>();
 var skipped = 0;
 var executed = 0;
+tests.Add(("online launch freshness preserves earlier offline project", TestPriorLauncherHandoffAsync));
 foreach (var test in tests)
 {
     if (!OperatingSystem.IsWindows() && windowsOnly.Contains(test.Run))
@@ -812,6 +813,73 @@ static async Task TestActiveRevisionCompatibilityAsync()
     False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(long.MaxValue));
 }
 
+static async Task TestPriorLauncherHandoffAsync()
+{
+    const long now = 1_786_643_000_000;
+    const string first = "3-aaaaaaaaaaaa";
+    const string second = "4-eeeeeeeeeeee";
+    await using var fixture = await ActiveFixture.CreateAsync(activeName:first);
+    var oldResult = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    var projectRoot = Path.Combine(fixture.ManagedRoot, oldResult.ProjectUuid);
+    var pointerDir = Path.Combine(projectRoot,"metadata");
+    Directory.CreateDirectory(pointerDir);
+    var pointer = Path.Combine(pointerDir,"current.json");
+    var newPath = Path.Combine(projectRoot,"active",second);
+    Directory.CreateDirectory(Path.Combine(newPath,"Assets"));
+    Directory.CreateDirectory(Path.Combine(newPath,"Packages"));
+    Directory.CreateDirectory(Path.Combine(newPath,"ProjectSettings"));
+    await File.WriteAllTextAsync(Path.Combine(newPath,"Packages","manifest.json"),"{}");
+    await File.WriteAllTextAsync(Path.Combine(newPath,"ProjectSettings","ProjectVersion.txt"),$"m_EditorVersion: {oldResult.UnityVersion}\n");
+    async Task PublishPointer(string folder,long version,char hash,char descriptor)
+    {
+        var temp = pointer + ".new";
+        await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(new {
+            schemaVersion=1,projectUuid=oldResult.ProjectUuid,baselineRevision=version,
+            manifestHash=new string(hash,64),descriptorHash=new string(descriptor,64),
+            publisherKeyId=new string('d',64),activeRelativePath="active/"+folder,activatedAtUnixMs=now
+        }));
+        File.Move(temp,pointer,overwrite:true);
+    }
+    await PublishPointer(first,3,'a','b');
+    var waiting = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting);
+
+    // Even the same revision and manifest are insufficient if the signed
+    // descriptor differs. No online check should retire the original handoff.
+    await PublishPointer(first,3,'a','f');
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
+    True(File.Exists(waiting.HandoffPath));
+    await PublishPointer(second,4,'e','f');
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
+    True(File.Exists(waiting.HandoffPath));
+
+    await PublishPointer(first,3,'a','b');
+    var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(waiting,now+1);
+    await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed);
+    await PublishPointer(second,4,'e','f');
+    var currentBefore = await File.ReadAllBytesAsync(pointer);
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    var currentAfter = await File.ReadAllBytesAsync(pointer);
+    True(currentBefore.SequenceEqual(currentAfter));
+
+    await File.WriteAllTextAsync(pointer, "{");
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    await File.WriteAllTextAsync(pointer, new string('0',65_537));
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    File.Delete(pointer);
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    var offline = await UnityLaunchPolicy.ValidateExistingActiveAsync(fixture.ManagedRoot, fixture.ActivePath,
+        waiting.UnityVersion,waiting.ProjectUuid,3,waiting.ManifestSha256);
+    Equal(fixture.ActivePath,offline.ActivePath);
+    var editor = new VerifiedUnityEditor(Path.Combine(fixture.Root,"Unity.exe"),waiting.UnityVersion);
+    var offlineStart = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor,offline);
+    Equal(fixture.ActivePath,offlineStart.ArgumentList[1]);
+    False(offlineStart.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"));
+    False(offlineStart.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable));
+    UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
+}
+
 static async Task TestStaleHandoffRefreshAsync()
 {
     const long originalTimestamp = 1_700_000_000_000;
@@ -1204,6 +1272,16 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var superseded = RecoveryUx.Resolve("guest_online_project_superseded", new DiagnosticContext());
+    True(superseded.Actions.Contains(RecoveryActionKind.Retry));
+    True(superseded.Actions.Contains(RecoveryActionKind.PasteNewInvite));
+    False(superseded.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var supersededWithOffline = RecoveryUx.Resolve("guest_online_project_superseded", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true, ActivePath = "verified-local-copy",
+    });
+    True(supersededWithOffline.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
 
     var failedHandoff = RecoveryUx.Resolve("guest_handoff_write_failed", new DiagnosticContext
     {

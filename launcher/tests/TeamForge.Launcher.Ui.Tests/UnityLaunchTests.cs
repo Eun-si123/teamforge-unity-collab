@@ -17,6 +17,8 @@ internal static class UnityLaunchTests
     public static void HealthyActive(Action pump)
     {
         using var f = new Fixture(pump);
+        f.WriteCurrentPointer(3);
+        f.UseProductionOnlinePreparation();
         f.Wait(f.OpenActive());
         Require(f.Starts == 1, "Healthy Active should start exactly once.");
         Require(f.Status.Text.StartsWith($"Unity {Version} started", StringComparison.Ordinal)
@@ -30,6 +32,40 @@ internal static class UnityLaunchTests
             "Successful Active launch must retire working state.");
         Require(f.Refreshed is not null && File.Exists(f.Refreshed.HandoffPath),
             "A started Unity must retain its one-shot handoff for consumption.");
+        Require(f.PreparedOnline is not null && f.PreparedOnline.CanonicalActivePath == f.Project.ActivePath &&
+            f.LastStartInfo.ArgumentList[1] == f.PreparedOnline.UnityVisiblePath &&
+            f.LastStartInfo.Environment["TEAMFORGE_GUEST_HANDOFF_PATH"] == f.Refreshed!.HandoffPath,
+            "The production guards must launch the exact current project online.");
+    }
+
+    public static void ChangedActivePointer(Action pump, bool afterRefresh)
+    {
+        using var f = new Fixture(pump);
+        f.WriteCurrentPointer(afterRefresh ? 3 : 4);
+        f.UseProductionOnlinePreparation(afterRefresh ? () => f.WriteCurrentPointer(4) : null);
+        f.Wait(f.OpenActive());
+        Require(f.Starts == 0, "A superseded Active project must not start online.");
+        Require(f.Status.Text.Contains("Receive it again", StringComparison.Ordinal),
+            "A stale online launch must direct the Guest to receive again.");
+        Require(((TextBox)f.Window.FindName("DiagnosticsTextBox")).Text.Contains(
+            "no longer the current version", StringComparison.Ordinal),
+            "The rejection must be the freshness check, not an unrelated path or startup error.");
+        Require(File.Exists(f.Project.HandoffPath) == !afterRefresh,
+            "A stale generation noticed before refresh must leave the source handoff untouched.");
+        Require(afterRefresh
+            ? f.Refreshed is not null && !File.Exists(f.Refreshed.HandoffPath)
+            : f.Refreshed is null, "Do not retain a refreshed handoff for a launch that was blocked.");
+        Require(Directory.Exists(f.Project.ActivePath), "Keep the earlier verified project on disk.");
+        var offlineButton = (Button)f.Window.FindName("OpenExistingProjectButton");
+        Require(offlineButton.Visibility == Visibility.Visible && offlineButton.IsEnabled,
+            "The earlier verified project must be available as an explicit offline recovery action.");
+        Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: guest_online_project_superseded",
+            "Do not show a generic launch failure when the current version changed.");
+        f.Wait(f.OpenExisting());
+        Require(f.Starts == 1 && f.ExistingValidated && f.LastStartInfo is not null &&
+            !f.LastStartInfo.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH") &&
+            !f.LastStartInfo.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable),
+            "Explicit offline recovery must reverify the earlier version and start without a handoff or access code.");
     }
 
     public static void ReceiveCompletion(Action pump, bool cancel)
@@ -764,6 +800,7 @@ internal static class UnityLaunchTests
         public bool ExistingValidated { get; private set; }
         public ProcessStartInfo? LastStartInfo { get; private set; }
         public VerifiedActiveProject? Refreshed { get; set; }
+        public PreparedUnityLaunchPath? PreparedOnline { get; private set; }
         public Func<string, string, JsonElement, CancellationToken, Task<VerifiedActiveProject>> ValidateActive { get; set; }
         public Func<VerifiedExistingProject, CancellationToken, Task<VerifiedExistingProject>> ValidateExisting { get; set; }
         public Func<string, CancellationToken, Task<VerifiedUnityEditor?>> FindEditor { get; set; }
@@ -833,6 +870,46 @@ internal static class UnityLaunchTests
             PrepareActive = (project, _) => Prepare(project);
             PrepareExisting = (project, _) => Prepare(project);
             Install();
+        }
+
+        public void UseProductionOnlinePreparation(Action? beforePrepare = null)
+        {
+            var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
+            var production = type.GetProperty("Production")!.GetValue(null)!;
+            var refresh = (Func<VerifiedActiveProject, CancellationToken, Task<VerifiedActiveProject>>)
+                type.GetProperty("RefreshHandoff")!.GetValue(production)!;
+            var prepare = (Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>>)
+                type.GetProperty("PrepareActive")!.GetValue(production)!;
+            Refresh = async (project, token) =>
+            {
+                Refreshed = await refresh(project, token);
+                return Refreshed!;
+            };
+            PrepareActive = async (project, token) =>
+            {
+                beforePrepare?.Invoke();
+                PreparedOnline = await prepare(project, token);
+                return PreparedOnline!;
+            };
+            Install();
+        }
+
+        public void WriteCurrentPointer(int revision)
+        {
+            var metadata = Path.Combine(Project.ProjectsRoot, Project.ProjectUuid, "metadata");
+            Directory.CreateDirectory(metadata);
+            var path = Path.Combine(metadata, "current.json");
+            var next = path + ".next";
+            var hash = revision == 3 ? 'a' : 'e';
+            File.WriteAllText(next, JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, projectUuid = Project.ProjectUuid, baselineRevision = revision,
+                manifestHash = new string(hash, 64), descriptorHash = new string(revision == 3 ? 'b' : 'f', 64),
+                publisherKeyId = new string('d', 64),
+                activeRelativePath = FormattableString.Invariant($"active/{revision}-{new string(hash, 12)}"),
+                activatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            }));
+            File.Move(next, path, overwrite: true);
         }
 
         public async Task<PreparedUnityLaunchPath> Prepare(VerifiedActiveProject project)
