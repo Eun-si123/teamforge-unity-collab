@@ -19,12 +19,16 @@ namespace TeamForge.Validation
         private UniversalRenderPipelineAsset _pipeline;
         private TeamForgeStockSurfaceSession _session;
 
-        [SetUp]
-        public void ConfigureUniversalRenderer()
+        [UnitySetUp]
+        public IEnumerator ConfigureUniversalRenderer()
         {
             if (!Application.isBatchMode ||
                 Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgePrimitiveE2E") < 0)
                 Assert.Ignore("Use the disposable primitive E2E project.");
+            // A previous test can remove a temporary script on disk. Refresh
+            // through the test runner before URP imports its resources, so any
+            // pending compilation finishes before we own a scene or connection.
+            yield return new RecompileScripts(false);
             Assert.That(GraphicsSettings.defaultRenderPipeline, Is.Null);
             Assert.That(QualitySettings.renderPipeline, Is.Null);
             _prefix = "Assets/TeamForgeUrp-" + Guid.NewGuid().ToString("N");
