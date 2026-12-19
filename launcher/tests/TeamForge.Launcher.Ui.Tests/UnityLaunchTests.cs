@@ -17,6 +17,8 @@ internal static class UnityLaunchTests
     public static void HealthyActive(Action pump)
     {
         using var f = new Fixture(pump);
+        f.WriteCurrentPointer(3);
+        f.UseProductionOnlinePreparation();
         f.Wait(f.OpenActive());
         Require(f.Starts == 1, "Healthy Active should start exactly once.");
         Require(f.Status.Text.StartsWith($"Unity {Version} started", StringComparison.Ordinal)
@@ -30,30 +32,17 @@ internal static class UnityLaunchTests
             "Successful Active launch must retire working state.");
         Require(f.Refreshed is not null && File.Exists(f.Refreshed.HandoffPath),
             "A started Unity must retain its one-shot handoff for consumption.");
+        Require(f.PreparedOnline is not null && f.PreparedOnline.CanonicalActivePath == f.Project.ActivePath &&
+            f.LastStartInfo.ArgumentList[1] == f.PreparedOnline.UnityVisiblePath &&
+            f.LastStartInfo.Environment["TEAMFORGE_GUEST_HANDOFF_PATH"] == f.Refreshed!.HandoffPath,
+            "The production guards must launch the exact current project online.");
     }
 
     public static void ChangedActivePointer(Action pump, bool afterRefresh)
     {
         using var f = new Fixture(pump);
-        var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
-        var production = type.GetProperty("Production")!.GetValue(null)!;
-        var refresh = (Func<VerifiedActiveProject, CancellationToken, Task<VerifiedActiveProject>>)
-            type.GetProperty("RefreshHandoff")!.GetValue(production)!;
-        var prepare = (Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>>)
-            type.GetProperty("PrepareActive")!.GetValue(production)!;
-
         f.WriteCurrentPointer(afterRefresh ? 3 : 4);
-        f.Refresh = async (project, token) =>
-        {
-            f.Refreshed = await refresh(project, token);
-            return f.Refreshed!;
-        };
-        f.PrepareActive = (project, token) =>
-        {
-            if (afterRefresh) f.WriteCurrentPointer(4);
-            return prepare(project, token);
-        };
-        f.Install();
+        f.UseProductionOnlinePreparation(afterRefresh ? () => f.WriteCurrentPointer(4) : null);
         f.Wait(f.OpenActive());
         Require(f.Starts == 0, "A superseded Active project must not start online.");
         Require(f.Status.Text.Contains("Receive it again", StringComparison.Ordinal),
@@ -801,6 +790,7 @@ internal static class UnityLaunchTests
         public bool ExistingValidated { get; private set; }
         public ProcessStartInfo? LastStartInfo { get; private set; }
         public VerifiedActiveProject? Refreshed { get; set; }
+        public PreparedUnityLaunchPath? PreparedOnline { get; private set; }
         public Func<string, string, JsonElement, CancellationToken, Task<VerifiedActiveProject>> ValidateActive { get; set; }
         public Func<VerifiedExistingProject, CancellationToken, Task<VerifiedExistingProject>> ValidateExisting { get; set; }
         public Func<string, CancellationToken, Task<VerifiedUnityEditor?>> FindEditor { get; set; }
@@ -869,6 +859,28 @@ internal static class UnityLaunchTests
             };
             PrepareActive = (project, _) => Prepare(project);
             PrepareExisting = (project, _) => Prepare(project);
+            Install();
+        }
+
+        public void UseProductionOnlinePreparation(Action? beforePrepare = null)
+        {
+            var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
+            var production = type.GetProperty("Production")!.GetValue(null)!;
+            var refresh = (Func<VerifiedActiveProject, CancellationToken, Task<VerifiedActiveProject>>)
+                type.GetProperty("RefreshHandoff")!.GetValue(production)!;
+            var prepare = (Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>>)
+                type.GetProperty("PrepareActive")!.GetValue(production)!;
+            Refresh = async (project, token) =>
+            {
+                Refreshed = await refresh(project, token);
+                return Refreshed!;
+            };
+            PrepareActive = async (project, token) =>
+            {
+                beforePrepare?.Invoke();
+                PreparedOnline = await prepare(project, token);
+                return PreparedOnline!;
+            };
             Install();
         }
 
