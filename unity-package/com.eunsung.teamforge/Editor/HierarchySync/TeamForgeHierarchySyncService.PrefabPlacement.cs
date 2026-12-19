@@ -118,17 +118,27 @@ namespace EunSung.TeamForge
             return message;
         }
 
-        // Before anything is created, check that this Editor's copy of each
-        // placed asset builds exactly the objects the shared rows list. A
-        // different or missing asset changes nothing here.
+        // An existing placed root must still use the shared asset. For a
+        // missing root, check the asset shape before materializing any live row.
         private static bool TryValidatePrefabRows(List<TeamForgeHierarchyState> rows, out string error)
         {
             error = string.Empty;
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
             foreach (var root in rows)
             {
-                if (string.IsNullOrEmpty(root.PrefabAssetGuid) ||
-                    TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out _)) continue;
+                if (string.IsNullOrEmpty(root.PrefabAssetGuid)) continue;
+                if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
+                {
+                    var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
+                        ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
+                    if (!string.IsNullOrEmpty(existingPath) &&
+                        string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
+                        continue;
+
+                    error = $"Local object '{existing.name}' no longer uses the shared Prefab ({ShortId(root.PrefabAssetGuid)}). " +
+                        "Keep a copy of local edits, then open a Scene with the matching Prefab instance before rejoining.";
+                    return false;
+                }
                 if (partsByParent == null)
                 {
                     partsByParent = new Dictionary<string, List<TeamForgeHierarchyState>>(StringComparer.Ordinal);

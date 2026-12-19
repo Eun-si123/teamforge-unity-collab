@@ -1255,9 +1255,10 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void TeammatesPrefabIsBuiltFromTheProjectAssetWithSharedIds(bool missingAsset)
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        public void TeammatesPrefabIsBuiltFromTheProjectAssetWithSharedIds(bool missingAsset, bool unpackBeforeRejoin)
         {
             var path = $"Assets/__TeamForgeTeammatePrefab_{Guid.NewGuid():N}.prefab";
             var source = new GameObject("Lamp");
@@ -1305,6 +1306,24 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var bulb), Is.True);
                     Assert.That(bulb, Is.EqualTo(root.transform.GetChild(0).gameObject));
+
+                    if (unpackBeforeRejoin)
+                        PrefabUtility.UnpackPrefabInstance(root, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                    Assert.That(EditorSceneManager.SaveScene(root.scene), Is.True);
+                    Assert.That(root.scene.isDirty, Is.False);
+                    TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var beforeRejoin), Is.True);
+                    Assert.That(beforeRejoin, Is.SameAs(root), "Only Prefab identity, not the shared object id, changed.");
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpackBeforeRejoin));
+
+                    scenario.ReceiveFirstSnapshot(unpackBeforeRejoin ? "no longer uses the shared Prefab" : null);
+
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var afterRejoin), Is.True);
+                    Assert.That(afterRejoin, Is.SameAs(root));
+                    Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                    Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpackBeforeRejoin));
+                    Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(before + 1));
                 }
             }
             finally { AssetDatabase.DeleteAsset(path); }
