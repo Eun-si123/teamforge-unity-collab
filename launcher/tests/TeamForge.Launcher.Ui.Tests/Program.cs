@@ -133,6 +133,8 @@ internal static class Program
             ("closing retires late preview validation", () => PreviewTests.CloseDuringValidation(Pump)),
             ("current preview rejection remains actionable", () => PreviewTests.CurrentFailure(Pump)),
             ("healthy Active handoff retires transient auth after one start", () => UnityLaunchTests.HealthyActive(Pump)),
+            ("superseded Active does not refresh the original handoff", () => UnityLaunchTests.ChangedActivePointer(Pump, false)),
+            ("Active superseded after refresh does not start Unity", () => UnityLaunchTests.ChangedActivePointer(Pump, true)),
             ("healthy completed receive opens verified Unity once", () => UnityLaunchTests.ReceiveCompletion(Pump, false)),
             ("late receive cancellation preserves Active for manual opening", () => UnityLaunchTests.ReceiveCompletion(Pump, true)),
             ("closing final receive validation cannot publish or launch", () => UnityLaunchTests.CloseDuringReceiveCompletion(Pump)),

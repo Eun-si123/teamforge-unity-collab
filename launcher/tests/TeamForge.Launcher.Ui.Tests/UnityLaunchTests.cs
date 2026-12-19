@@ -32,6 +32,43 @@ internal static class UnityLaunchTests
             "A started Unity must retain its one-shot handoff for consumption.");
     }
 
+    public static void ChangedActivePointer(Action pump, bool afterRefresh)
+    {
+        using var f = new Fixture(pump);
+        var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
+        var production = type.GetProperty("Production")!.GetValue(null)!;
+        var refresh = (Func<VerifiedActiveProject, CancellationToken, Task<VerifiedActiveProject>>)
+            type.GetProperty("RefreshHandoff")!.GetValue(production)!;
+        var prepare = (Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>>)
+            type.GetProperty("PrepareActive")!.GetValue(production)!;
+
+        f.WriteCurrentPointer(afterRefresh ? 3 : 4);
+        f.Refresh = async (project, token) =>
+        {
+            f.Refreshed = await refresh(project, token);
+            return f.Refreshed!;
+        };
+        f.PrepareActive = (project, token) =>
+        {
+            if (afterRefresh) f.WriteCurrentPointer(4);
+            return prepare(project, token);
+        };
+        f.Install();
+        f.Wait(f.OpenActive());
+        Require(f.Starts == 0, "A superseded Active project must not start online.");
+        Require(f.Status.Text.Contains("Receive it again", StringComparison.Ordinal),
+            "A stale online launch must direct the Guest to receive again.");
+        Require(((TextBox)f.Window.FindName("DiagnosticsTextBox")).Text.Contains(
+            "no longer the current version", StringComparison.Ordinal),
+            "The rejection must be the freshness check, not an unrelated path or startup error.");
+        Require(File.Exists(f.Project.HandoffPath) == !afterRefresh,
+            "A stale generation noticed before refresh must leave the source handoff untouched.");
+        Require(afterRefresh
+            ? f.Refreshed is not null && !File.Exists(f.Refreshed.HandoffPath)
+            : f.Refreshed is null, "Do not retain a refreshed handoff for a launch that was blocked.");
+        Require(Directory.Exists(f.Project.ActivePath), "Keep the earlier verified project on disk.");
+    }
+
     public static void ReceiveCompletion(Action pump, bool cancel)
     {
         using var f = new Fixture(pump);
@@ -833,6 +870,24 @@ internal static class UnityLaunchTests
             PrepareActive = (project, _) => Prepare(project);
             PrepareExisting = (project, _) => Prepare(project);
             Install();
+        }
+
+        public void WriteCurrentPointer(int revision)
+        {
+            var metadata = Path.Combine(Project.ProjectsRoot, Project.ProjectUuid, "metadata");
+            Directory.CreateDirectory(metadata);
+            var path = Path.Combine(metadata, "current.json");
+            var next = path + ".next";
+            var hash = revision == 3 ? 'a' : 'e';
+            File.WriteAllText(next, JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, projectUuid = Project.ProjectUuid, baselineRevision = revision,
+                manifestHash = new string(hash, 64), descriptorHash = new string(revision == 3 ? 'b' : 'f', 64),
+                publisherKeyId = new string('d', 64),
+                activeRelativePath = FormattableString.Invariant($"active/{revision}-{new string(hash, 12)}"),
+                activatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            }));
+            File.Move(next, path, overwrite: true);
         }
 
         public async Task<PreparedUnityLaunchPath> Prepare(VerifiedActiveProject project)

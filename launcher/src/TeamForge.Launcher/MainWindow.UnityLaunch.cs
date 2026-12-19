@@ -305,8 +305,17 @@ public partial class MainWindow
                 project.BaselineRevision, project.ManifestSha256, token),
             FindEditorAsync,
             (path, version, token) => UnityLaunchPolicy.VerifyEditorAsync(path, version, token),
-            (project, token) => UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(project, cancellationToken: token),
-            (project, _) => UnityPathStrategy.PrepareAsync(project),
+            async (project, token) =>
+            {
+                await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(project, token);
+                return await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(project, cancellationToken: token);
+            },
+            async (project, token) =>
+            {
+                var prepared = await UnityPathStrategy.PrepareAsync(project);
+                await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(project, token);
+                return prepared;
+            },
             (project, _) => UnityPathStrategy.PrepareAsync(project),
             Process.Start);
 
