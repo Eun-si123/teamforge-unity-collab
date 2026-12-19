@@ -78,6 +78,8 @@ namespace EunSung.TeamForge
         public bool supportsHierarchyObjectSettings = true;
         // Share a UI object's anchors, pivot, size and anchored position (#1143).
         public bool supportsRectTransformLayout = true;
+        // Build a UI object a teammate created with a RectTransform (#1143).
+        public bool supportsRectTransformCreate = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -133,6 +135,7 @@ namespace EunSung.TeamForge
         public bool hierarchyActiveStateEnabled;
         public bool hierarchyObjectSettingsEnabled;
         public bool rectTransformLayoutEnabled;
+        public bool rectTransformCreateEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;

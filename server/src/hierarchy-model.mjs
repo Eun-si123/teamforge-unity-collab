@@ -251,6 +251,12 @@ function validateHierarchyName(value, name, maximumLength) {
   return null;
 }
 
+// A UI object created in this Session: it exists only as this row, so every
+// Editor must build it with a RectTransform (#1143).
+export function isSessionCreatedUiRow(record) {
+  return isLogicalHierarchyObjectId(record?.objectId) && carriesRectLayout(record);
+}
+
 export function isLogicalHierarchyObjectId(value) {
   return typeof value === "string" && LOGICAL_OBJECT_ID.test(value);
 }

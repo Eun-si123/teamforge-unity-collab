@@ -25,7 +25,7 @@ const key = (objectId) => JSON.stringify(["scene", objectId]);
 function connection(overrides = {}) {
   const value = {
     connectionId: "connection-a", supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
-    supportsRectTransformLayout: true, userId: "editor-a", userName: "Editor A", userColor: "#336699",
+    supportsRectTransformLayout: true, supportsRectTransformCreate: true, userId: "editor-a", userName: "Editor A", userColor: "#336699",
     projectId: "project-a", sessionId: "session-a", ...overrides,
   };
   value.sessionKey = makeSessionKey(value.projectId, value.sessionId);
