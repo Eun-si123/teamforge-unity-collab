@@ -103,7 +103,7 @@ namespace EunSung.TeamForge
             var shown = _review;
             if (TeamForgeColliderSyncService.StructureRecoveryCount > 0)
             {
-                EditorGUILayout.HelpBox("Unconfirmed Component intents require review against the current shared Scene. Recovered inverses retain their original server preconditions. Reviewed ordinary additions receive a fresh logical ID.", MessageType.Warning);
+                EditorGUILayout.HelpBox("Unconfirmed Component intents require review against the current shared Scene. Recovered inverses retain their original server preconditions. Inspector additions keep their exact local target and reserved ID. Other new additions receive a fresh ID.", MessageType.Warning);
                 EditorGUILayout.LabelField(TeamForgeColliderSyncService.StructureRecoverySummary(), EditorStyles.wordWrappedLabel);
                 using (new EditorGUI.DisabledScope(!TeamForgeColliderSyncService.StructureReady || TeamForgeColliderSyncService.Pending))
                     if (GUILayout.Button("Resubmit next reviewed Component intent") && Reviewed(shown))
