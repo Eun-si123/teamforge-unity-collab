@@ -272,6 +272,19 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        /// <summary>
+        /// Writes this pose to a Transform with no Undo or dirty bookkeeping.
+        /// A UI object takes the anchored layout, which means the same on
+        /// every Game view size; anything else takes localPosition (#1143).
+        /// </summary>
+        internal void WritePose(Transform transform)
+        {
+            if (HasRectLayout && transform is RectTransform rect) WriteRectLayout(rect, this);
+            else transform.localPosition = LocalPosition;
+            transform.localRotation = LocalRotation;
+            transform.localScale = LocalScale;
+        }
+
         private static void WriteRectLayout(RectTransform rect, TeamForgeTransformState state)
         {
             // Anchors and pivot first: anchoredPosition and sizeDelta are measured from them.

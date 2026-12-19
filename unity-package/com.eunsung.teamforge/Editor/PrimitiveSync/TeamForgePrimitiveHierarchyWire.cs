@@ -22,6 +22,7 @@ namespace EunSung.TeamForge
         // Negotiated Hierarchy values; written only when the sender tracks them.
         [Serializable] private sealed class ActiveStateField { public string activeState; }
         [Serializable] private sealed class ObjectSettingsFields { public string tag; public int layer, staticFlags; }
+        [Serializable] private sealed class RectLayoutFields { public bool hasRectLayout = true; public TeamForgeRectLayoutDto rectLayout; }
         [Serializable] private sealed class LegacyRecord
         {
             public string sceneId, objectId, name, parentObjectId;
@@ -74,6 +75,8 @@ namespace EunSung.TeamForge
                 json = Append(json, new ActiveStateField { activeState = message.activeState });
             if (!string.IsNullOrEmpty(message.tag))
                 json = Append(json, new ObjectSettingsFields { tag = message.tag, layer = message.layer, staticFlags = message.staticFlags });
+            if (message.hasRectLayout && message.rectLayout != null)
+                json = Append(json, new RectLayoutFields { rectLayout = message.rectLayout });
             return json;
         }
 

@@ -62,6 +62,8 @@ namespace EunSung.TeamForge
                 localPosition = transform.PositionDto(),
                 localRotation = transform.RotationDto(),
                 localScale = transform.ScaleDto(),
+                hasRectLayout = transform.HasRectLayout,
+                rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
             };
@@ -92,6 +94,8 @@ namespace EunSung.TeamForge
                 localPosition = record.localPosition,
                 localRotation = record.localRotation,
                 localScale = record.localScale,
+                hasRectLayout = record.hasRectLayout,
+                rectLayout = record.rectLayout,
             };
             if (!TeamForgeTransformState.TryFromMessage(synthetic, out var transform, out error))
             {

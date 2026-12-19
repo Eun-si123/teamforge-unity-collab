@@ -423,6 +423,16 @@ function objectSettingsNegotiationError(connection, message) {
     : null;
 }
 
+function rectLayoutNegotiationError(connection, message) {
+  return carriesRectLayout(message) && connection.supportsRectTransformLayout !== true
+    ? send(connection.connectionId, errorMessage(
+      "rect_transform_layout_not_negotiated",
+      "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
 function hasLegacyHierarchyPeer(session, connection, capability = "supportsHierarchyActiveState") {
   for (const member of session.members.values()) {
     if (member.connectionId !== connection.connectionId &&
@@ -926,7 +936,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? rectLayoutNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
     const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
@@ -1416,13 +1426,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
-    if (carriesRectLayout(message) && connection.supportsRectTransformLayout !== true) {
-      return { effects: [send(connection.connectionId, errorMessage(
-        "rect_transform_layout_not_negotiated",
-        "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
-        message.requestId ?? "",
-      ))] };
-    }
+    const layoutError = rectLayoutNegotiationError(connection, message);
+    if (layoutError) return { effects: [layoutError] };
     const reviewedRecovery = Object.hasOwn(message,"expectedTransformRevision");
     if (reviewedRecovery && !connection.supportsDurableSessionRecovery) {
       return {effects:[send(connection.connectionId,errorMessage("transform_recovery_not_negotiated",
@@ -1546,6 +1551,7 @@ export class SessionAuthority {
           localPosition: copyVector3(hierarchyRecord.localPosition),
           localRotation: copyQuaternion(hierarchyRecord.localRotation),
           localScale: copyVector3(hierarchyRecord.localScale),
+          ...rectLayoutFieldOf(hierarchyRecord),
         }
       : null;
     session.transforms.set(objectKey, applied);
@@ -1554,6 +1560,7 @@ export class SessionAuthority {
         localPosition: copyVector3(message.localPosition),
         localRotation: normalizedQuaternion(message.localRotation),
         localScale: copyVector3(message.localScale),
+        ...rectLayoutFieldOf(message),
       });
     }
     const transformSnapshotBytes = transformSnapshotAdmissionByteLength(session);
