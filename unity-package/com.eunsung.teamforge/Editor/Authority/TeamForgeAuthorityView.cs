@@ -50,6 +50,7 @@ namespace EunSung.TeamForge
         }
 
         internal static event Action Changed;
+        internal static event Action ConnectionChanged;
 
         internal static IAuthorityView Current => State;
 
@@ -91,6 +92,7 @@ namespace EunSung.TeamForge
         private static void OnConnectionChanged()
         {
             ObserveConnection();
+            ConnectionChanged?.Invoke();
         }
 
         private static void ObserveConnection()

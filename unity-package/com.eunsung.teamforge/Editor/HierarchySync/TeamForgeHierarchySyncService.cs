@@ -47,7 +47,10 @@ namespace EunSung.TeamForge
 
         static TeamForgeHierarchySyncService()
         {
-            TeamForgeConnectionService.Changed += OnConnectionChanged;
+            // Read the refreshed authority state even when Unity initialized this
+            // service first. Scanning after the identity epoch ends can assign
+            // fresh logical IDs to saved objects from the previous snapshot.
+            TeamForgeAuthorityView.ConnectionChanged += OnConnectionChanged;
             TeamForgeConnectionService.HierarchyMessageReceived += OnHierarchyMessageReceived;
             TeamForgeConnectionService.ProtocolErrorReceived += OnProtocolErrorReceived;
             TeamForgeColliderSyncService.Changed += OnColliderSceneChanged;
