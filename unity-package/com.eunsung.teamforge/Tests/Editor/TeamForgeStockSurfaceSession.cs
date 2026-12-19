@@ -52,8 +52,8 @@ namespace EunSung.TeamForge.Tests
             var ids = new string[2];
             var shapes = new[] { PrimitiveType.Plane, PrimitiveType.Quad };
             var templates = new[] { TeamForgeStockSurface.Plane, TeamForgeStockSurface.Quad };
-            var meshes = new Mesh[2];
-            var material = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.defaultMaterial;
+            var meshes = new (string, long)[2];
+            var material = AssetIdentity(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.defaultMaterial);
             for (var i = 0; i < shapes.Length; i++)
             {
                 Selection.activeObject = null;
@@ -62,10 +62,13 @@ namespace EunSung.TeamForge.Tests
                 if (i == 1) GameObjectUtility.SetParentAndAlign(source, group);
                 Selection.activeObject = null;
                 var collider = source.GetComponent<MeshCollider>();
-                meshes[i] = source.GetComponent<MeshFilter>().sharedMesh;
+                var originalMesh = source.GetComponent<MeshFilter>().sharedMesh;
+                meshes[i] = AssetIdentity(originalMesh);
+                Assert.That(AssetIdentity(source.GetComponent<MeshRenderer>().sharedMaterial), Is.EqualTo(material));
                 yield return Settled(i + 2, "Share " + shapes[i]);
                 ids[i] = Id(source);
                 Assert.That(source.GetComponents<Collider>().Single(), Is.SameAs(collider));
+                Assert.That(source.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(originalMesh));
                 CheckSurface(source, i);
             }
             yield return Read("check");
@@ -95,10 +98,13 @@ namespace EunSung.TeamForge.Tests
             void CheckSurface(GameObject target, int i)
             {
                 Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(templates[i], target, out var why), Is.True, why);
-                Assert.That(target.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(meshes[i]));
-                Assert.That(((MeshCollider)target.GetComponents<Collider>().Single()).sharedMesh, Is.SameAs(meshes[i]));
+                var mesh = target.GetComponent<MeshFilter>().sharedMesh;
+                Assert.That(AssetIdentity(mesh), Is.EqualTo(meshes[i]));
+                Assert.That(((MeshCollider)target.GetComponents<Collider>().Single()).sharedMesh, Is.SameAs(mesh));
                 var renderer = target.GetComponent<MeshRenderer>();
-                Assert.That(renderer.sharedMaterial, Is.SameAs(material));
+                Assert.That(AssetIdentity(renderer.sharedMaterial), Is.EqualTo(material));
+                Assert.That(renderer.sharedMaterial == UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.defaultMaterial,
+                    Is.True, "The current URP default must still be assigned.");
                 Assert.That(renderer.renderingLayerMask, Is.EqualTo(1u));
             }
 
@@ -112,6 +118,16 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(row.parentObjectId, Is.EqualTo(i == 0 ? string.Empty : groupId));
                 }
             }
+        }
+
+        // Import and scene reload can replace a managed asset wrapper. Compare
+        // the actual persistent asset identity across those boundaries.
+        private static (string, long) AssetIdentity(UnityEngine.Object asset)
+        {
+            Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string guid, out long id), Is.True);
+            Assert.That(guid, Is.Not.Empty);
+            Assert.That(id, Is.Not.Zero);
+            return (guid, id);
         }
 
         private static string Id(GameObject target)
