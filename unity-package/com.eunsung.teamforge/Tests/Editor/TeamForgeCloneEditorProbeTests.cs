@@ -243,6 +243,14 @@ namespace EunSung.TeamForge.Tests
             TestContext.Progress.WriteLine("The clone Editor imported the empty nested UTF-8 folder with its supplied folder GUID.");
         }
 
+        internal static void RequireOwnedExport(string source, string sourceSha)
+        {
+            var token = EnabledRun("-teamforgeCiExportClone");
+            Assert.That(Path.GetFileName(source), Is.EqualTo("unity-project"));
+            var owner = ReadOwner(RunRoot(Directory.GetParent(source).FullName, token), token);
+            Assert.That(owner.sourceSha, Is.EqualTo(sourceSha));
+        }
+
         [UnityEngine.TestTools.UnityTest]
         public IEnumerator ReopenSourceAndReviewSavedRename()
         {

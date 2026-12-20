@@ -31,6 +31,8 @@ namespace EunSung.TeamForge.Tests
         // Leave just this new, unsent edit in the disposable source Project.
         private IEnumerator SaveUnsentVersionA(string root, string project, string sceneId, string objectId, FixtureReady ready)
         {
+            TeamForgeCloneEditorProbeTests.RequireOwnedExport(project, ready.sourceSha);
+            Assert.That(_cleanup.OriginalDescriptor, Is.Null);
             Assert.That(_durableRestartVerified && _durableHierarchyVerified, Is.True);
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var owner), Is.True);
             Assert.That(owner.name, Is.EqualTo(RecoveredOwnerName));
@@ -169,12 +171,14 @@ namespace EunSung.TeamForge.Tests
             Assert.That(b.objectId, Is.EqualTo(seed.objectId).And.EqualTo(local.objectId));
             Assert.That(b.editorWrites, Is.EqualTo(1));
             Assert.That(seed.scenePath, Does.Match(@"\AAssets/__TeamForgeM2E2E/[0-9a-f]{32}\.unity\z"));
-            var descriptor = Path.Combine(source, "ProjectSettings", "TeamForgeProject.json");
-            Assert.That(File.Exists(descriptor), Is.False);
+            Assert.That(Connection.Settings.ProjectId, Is.EqualTo(a.projectId));
+            Assert.That(Connection.Settings.SessionId, Is.EqualTo(a.sessionId));
+            Assert.That(Connection.Settings.ServerAddress, Is.EqualTo(a.serverAddress));
+            Assert.That(TeamForgeProjectService.Descriptor?.descriptorHash, Is.EqualTo(a.descriptor.descriptorHash));
             Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
             Assert.That(Connection.ConnectionDesired, Is.False);
 
-            // The original Project, Library and saved Scene. No copy, server or descriptor injection.
+            // Cold load from the original Project and Library before starting any server.
             var scene = EditorSceneManager.OpenScene(seed.scenePath, OpenSceneMode.Single);
             yield return null;
             Assert.That(scene.isLoaded && !scene.isDirty, Is.True);
@@ -194,13 +198,14 @@ namespace EunSung.TeamForge.Tests
             WriteAtomic(Path.Combine(root, "return-a-offline.json"), JsonUtility.ToJson(draft));
             Debug.Log("M5 offline reopen passed. Original Scene, GlobalObjectId and unsent review entry survived B.");
 
+            Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(seed.sceneId),
+                "The cold Editor must already hold A's original signed Collider source.");
             using var peer = new VersionPeer(workspace, source, "return-a");
             yield return peer.Until(() => File.Exists(Path.Combine(root, "return-a-ready.json")), "Restart original A store");
             var ready = Read<DurableHierarchyResult>("return-a-ready.json");
             Assert.That(ready.sourceSha, Is.EqualTo(sourceSha));
             Assert.That(ready.durableSessionId, Is.EqualTo(local.durableSessionId).And.Not.EqualTo(b.durableSessionId));
             Assert.That(ready.authorityEpoch, Is.Not.EqualTo(local.authorityEpoch));
-            ConfigureFixtureEditor(a, descriptor, Connection.Settings);
             Connection.Connect();
             yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
                 Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady &&

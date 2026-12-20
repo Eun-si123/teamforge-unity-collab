@@ -458,7 +458,11 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
                     10, "M2 cleanup waits for the actual transport close");
                 yield return null;
-                Assert.That(TeamForgeColliderSyncService.LeaveScene(true, out var error), Is.True, error);
+                // Disconnect preserves the original signed source for the cold return.
+                // LeaveScene explicitly discards it, even when the Scene is saved.
+                string error;
+                if (cleanup.RetainedRenameKey == null)
+                    Assert.That(TeamForgeColliderSyncService.LeaveScene(true, out error), Is.True, error);
                 if (_durableTransformEnabled)
                     foreach (var row in TeamForgeTransformSyncService.RecoveryRows())
                         if (row.scenePath == cleanup.ScenePath)
@@ -486,12 +490,15 @@ namespace EunSung.TeamForge.Tests
                     Is.True, error);
                 Assert.That(TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(cleanup.WasPropertyOptedIn, out error),
                     Is.True, error);
-                EditorJsonUtility.FromJsonOverwrite(cleanup.OriginalSettings, cleanup.Settings);
-                cleanup.Settings.SaveSettings();
-                if (cleanup.OriginalDescriptor != null)
-                    File.WriteAllBytes(cleanup.DescriptorPath, cleanup.OriginalDescriptor);
-                else if (File.Exists(cleanup.DescriptorPath)) File.Delete(cleanup.DescriptorPath);
-                TeamForgeProjectService.ReloadDescriptor();
+                if (cleanup.RetainedRenameKey == null)
+                {
+                    EditorJsonUtility.FromJsonOverwrite(cleanup.OriginalSettings, cleanup.Settings);
+                    cleanup.Settings.SaveSettings();
+                    if (cleanup.OriginalDescriptor != null)
+                        File.WriteAllBytes(cleanup.DescriptorPath, cleanup.OriginalDescriptor);
+                    else if (File.Exists(cleanup.DescriptorPath)) File.Delete(cleanup.DescriptorPath);
+                    TeamForgeProjectService.ReloadDescriptor();
+                }
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 if (!string.IsNullOrEmpty(cleanup.ScenePath) && cleanup.RetainedRenameKey == null)
