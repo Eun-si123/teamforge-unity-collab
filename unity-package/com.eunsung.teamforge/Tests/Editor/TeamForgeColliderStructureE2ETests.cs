@@ -496,15 +496,27 @@ namespace EunSung.TeamForge.Tests
                     Is.True, error);
                 Assert.That(TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(cleanup.WasPropertyOptedIn, out error),
                     Is.True, error);
-                if (cleanup.RetainedRenameKey == null)
+                if (cleanup.RetainedRenameKey != null)
                 {
-                    EditorJsonUtility.FromJsonOverwrite(cleanup.OriginalSettings, cleanup.Settings);
-                    cleanup.Settings.SaveSettings();
+                    // Later EditMode cases derive their own temporary checkpoint keys
+                    // from Settings. Give them their normal defaults, then return the
+                    // owned source profile at shutdown. No recovery file is copied.
+                    var profile = EditorJsonUtility.ToJson(cleanup.Settings);
+                    EditorApplication.quitting += () =>
+                    {
+                        EditorJsonUtility.FromJsonOverwrite(profile, cleanup.Settings);
+                        cleanup.Settings.SaveSettings();
+                    };
+                }
+                else
+                {
                     if (cleanup.OriginalDescriptor != null)
                         File.WriteAllBytes(cleanup.DescriptorPath, cleanup.OriginalDescriptor);
                     else if (File.Exists(cleanup.DescriptorPath)) File.Delete(cleanup.DescriptorPath);
                     TeamForgeProjectService.ReloadDescriptor();
                 }
+                EditorJsonUtility.FromJsonOverwrite(cleanup.OriginalSettings, cleanup.Settings);
+                cleanup.Settings.SaveSettings();
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 if (!string.IsNullOrEmpty(cleanup.ScenePath) && cleanup.RetainedRenameKey == null)
