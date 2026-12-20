@@ -38,11 +38,20 @@ internal static class UnityLaunchTests
             "The production guards must launch the exact current project online.");
     }
 
-    public static void ChangedActivePointer(Action pump, bool afterRefresh)
+    public static void ChangedActivePointer(Action pump, bool afterRefresh, bool canReopenOffline = true)
     {
         using var f = new Fixture(pump);
+        var localEdit = Path.Combine(f.Project.ActivePath, "Assets", "local-scene-note.txt");
+        const string localEditText = "Guest-only edit, keep this file.";
+        File.WriteAllText(localEdit, localEditText);
         f.WriteCurrentPointer(afterRefresh ? 3 : 4);
-        f.UseProductionOnlinePreparation(afterRefresh ? () => f.WriteCurrentPointer(4) : null);
+        f.UseProductionOnlinePreparation(afterRefresh ? () =>
+        {
+            f.WriteCurrentPointer(4);
+            if (!canReopenOffline)
+                File.WriteAllText(Path.Combine(f.Project.ActivePath, "ProjectSettings", "ProjectVersion.txt"),
+                    "m_EditorVersion: 6000.3.28f1\n");
+        } : null);
         f.Wait(f.OpenActive());
         Require(f.Starts == 0, "A superseded Active project must not start online.");
         Require(f.Status.Text.Contains("Receive it again", StringComparison.Ordinal),
@@ -55,12 +64,19 @@ internal static class UnityLaunchTests
         Require(afterRefresh
             ? f.Refreshed is not null && !File.Exists(f.Refreshed.HandoffPath)
             : f.Refreshed is null, "Do not retain a refreshed handoff for a launch that was blocked.");
-        Require(Directory.Exists(f.Project.ActivePath), "Keep the earlier verified project on disk.");
+        Require(File.Exists(localEdit) && File.ReadAllText(localEdit) == localEditText,
+            "Blocking the launch must preserve the earlier project's local edits.");
         var offlineButton = (Button)f.Window.FindName("OpenExistingProjectButton");
-        Require(offlineButton.Visibility == Visibility.Visible && offlineButton.IsEnabled,
-            "The earlier verified project must be available as an explicit offline recovery action.");
         Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: guest_online_project_superseded",
             "Do not show a generic launch failure when the current version changed.");
+        if (!canReopenOffline)
+        {
+            Require(offlineButton.Visibility != Visibility.Visible && Get(f.Window, "_existingVerifiedProject") is null,
+                "Do not offer an offline launch when the previous folder can no longer be verified.");
+            return;
+        }
+        Require(offlineButton.Visibility == Visibility.Visible && offlineButton.IsEnabled,
+            "The earlier verified project must be available as an explicit offline recovery action.");
         f.Wait(f.OpenExisting());
         Require(f.Starts == 1 && f.ExistingValidated && f.LastStartInfo is not null &&
             !f.LastStartInfo.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH") &&
