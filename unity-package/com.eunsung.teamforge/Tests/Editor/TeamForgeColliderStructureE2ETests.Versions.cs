@@ -69,7 +69,7 @@ namespace EunSung.TeamForge.Tests
 
         // The editable Scene hash changes with the rename. The original admission
         // must remain bound to the same durable session and signed seed on disk.
-        private static void CheckSavedAdmission(string project, FixtureReady ready, string sceneId)
+        private static void CheckSavedAdmission(string project, FixtureReady ready, string sceneId, bool loaded = true)
         {
             using var sha = System.Security.Cryptography.SHA256.Create();
             var scope = System.Text.Encoding.UTF8.GetBytes(ready.projectId + "\n" + ready.sessionId);
@@ -82,8 +82,9 @@ namespace EunSung.TeamForge.Tests
             Assert.That(saved.durableSessionId, Is.EqualTo(ready.durableSessionId), "Lost durable scope. " + status);
             Assert.That(saved.source.descriptorHash, Is.EqualTo(ready.descriptor.descriptorHash));
             Assert.That(saved.structureVersion, Is.EqualTo(1));
-            Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(sceneId),
-                "Admission persisted but missing from the Editor. " + status);
+            if (loaded)
+                Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(sceneId),
+                    "Admission persisted but missing from the Editor. " + status);
         }
 
         private static string SceneHash(string project, string scenePath)
@@ -136,6 +137,7 @@ namespace EunSung.TeamForge.Tests
             CheckVersionA(source, local, a, seed.sceneId, seed.scenePath);
             Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
             Assert.That(Connection.ConnectionDesired, Is.False);
+            CheckSavedAdmission(source, a, seed.sceneId, loaded: false);
             Assert.That(Hierarchy.RecoveryRenameRows(), Is.Empty);
             var descriptor = Path.Combine(clone, "ProjectSettings", "TeamForgeProject.json");
             Assert.That(File.Exists(descriptor), Is.False);

@@ -458,11 +458,17 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
                     10, "M2 cleanup waits for the actual transport close");
                 yield return null;
-                // Disconnect preserves the original signed source for the cold return.
-                // LeaveScene explicitly discards it, even when the Scene is saved.
-                string error;
-                if (cleanup.RetainedRenameKey == null)
-                    Assert.That(TeamForgeColliderSyncService.LeaveScene(true, out error), Is.True, error);
+                // Only after the real disconnect has persisted A, isolate the rest
+                // of the source suite (including LeaveScene and quit callbacks).
+                // Never rewrite or reinsert A's checkpoint in the returning Editor.
+                if (cleanup.RetainedRenameKey != null)
+                {
+                    var slot = typeof(TeamForgeColliderSyncService).GetField("_stateSessionId",
+                        BindingFlags.Static | BindingFlags.NonPublic);
+                    Assert.That(slot.GetValue(null), Is.EqualTo(cleanup.Settings.SessionId));
+                    slot.SetValue(null, "ci-disposed-" + Guid.NewGuid().ToString("N"));
+                }
+                Assert.That(TeamForgeColliderSyncService.LeaveScene(true, out var error), Is.True, error);
                 if (_durableTransformEnabled)
                     foreach (var row in TeamForgeTransformSyncService.RecoveryRows())
                         if (row.scenePath == cleanup.ScenePath)
