@@ -1,0 +1,181 @@
+using System;
+using System.Collections;
+using System.IO;
+using System.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using Connection = EunSung.TeamForge.TeamForgeConnectionService;
+using Hierarchy = EunSung.TeamForge.TeamForgeHierarchySyncService;
+
+namespace EunSung.TeamForge.Tests
+{
+    public sealed partial class TeamForgeColliderLiveE2ETests
+    {
+        private const string InstanceName = "Renamed left";
+
+        [Serializable]
+        private sealed class PlacementReceipt
+        {
+            public string sessionId, operationId, guid;
+            public string[] ids;
+            public long[] sourceIds;
+            public long serverRevision;
+        }
+
+        private static void PreparePrefabFixture(string path)
+        {
+            var root = new GameObject("Pair");
+            try
+            {
+                foreach (var side in new[] { -1, 1 })
+                {
+                    var child = new GameObject(side < 0 ? "Left" : "Right");
+                    child.transform.SetParent(root.transform, false);
+                    child.AddComponent<BoxCollider>().center = Vector3.right * side;
+                }
+                Assert.That(PrefabUtility.SaveAsPrefabAsset(root, path), Is.Not.Null);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(root); }
+        }
+
+        private static long SourceId(GameObject source, string guid)
+        {
+            Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(source, out var actual, out long id), Is.True);
+            Assert.That(actual, Is.EqualTo(guid));
+            Assert.That(id, Is.Not.Zero);
+            return id;
+        }
+
+        private static void CheckChild(GameObject child, string guid, long id, int side)
+        {
+            var source = PrefabUtility.GetCorrespondingObjectFromSource(child);
+            Assert.That(source, Is.Not.Null);
+            Assert.That(SourceId(source, guid), Is.EqualTo(id), "Logical child bound to the wrong Prefab source.");
+            Assert.That(child.GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.right * side));
+            Assert.That(child.name, Is.EqualTo(side < 0 ? InstanceName : "Right"));
+            Assert.That(source.name, Is.EqualTo(side < 0 ? "Left" : "Right"));
+        }
+
+        private IEnumerator ExercisePrefabPlacement(string directory, string path)
+        {
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            GameObject Asset() => AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            var original = Asset();
+            var sources = new[] { SourceId(original.transform.GetChild(0).gameObject, guid),
+                SourceId(original.transform.GetChild(1).gameObject, guid) };
+            Assert.That(sources[0], Is.Not.EqualTo(sources[1]));
+            var ids = new string[2];
+            string rootId = null;
+            foreach (var role in new[] { "sender", "matching", "reordered" })
+            {
+                Selection.activeObject = null;
+                Connection.Disconnect();
+                yield return Wait(() => Connection.State == TeamForgeConnectionState.Disconnected, 15, "Disconnect " + role);
+                Assert.That(TeamForgeColliderSyncService.LeaveScene(false, out var error), Is.True, error);
+                var scene = EditorSceneManager.OpenScene(path + ".unity", OpenSceneMode.Single);
+                Assert.That(scene.rootCount, Is.EqualTo(1));
+                if (role == "reordered")
+                {
+                    // Unique source names let Unity preserve file IDs on overwrite.
+                    // Check both IDs independently before treating this as drift.
+                    var contents = PrefabUtility.LoadPrefabContents(path);
+                    try
+                    {
+                        contents.transform.GetChild(1).SetSiblingIndex(0);
+                        Assert.That(PrefabUtility.SaveAsPrefabAsset(contents, path), Is.Not.Null);
+                    }
+                    finally { PrefabUtility.UnloadPrefabContents(contents); }
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    Assert.That(SourceId(Asset().transform.GetChild(0).gameObject, guid), Is.EqualTo(sources[1]));
+                    Assert.That(SourceId(Asset().transform.GetChild(1).gameObject, guid), Is.EqualTo(sources[0]));
+                }
+                var bytes = File.ReadAllBytes(path);
+                var prefix = Path.Combine(directory, "prefab-" + role);
+                WriteAtomic(prefix + "-start.json", "{}");
+                yield return Wait(() => File.Exists(prefix + "-ready.json"), 15, "Prepare " + role);
+                var setup = JsonUtility.FromJson<PlacementReceipt>(File.ReadAllText(prefix + "-ready.json"));
+                Connection.Settings.SessionId = setup.sessionId;
+                Connection.Settings.UserId = "ci-prefab-" + role;
+                Connection.Settings.SaveSettings();
+                Connection.Connect();
+                yield return Wait(() => Connection.State == TeamForgeConnectionState.Connected &&
+                    Hierarchy.SnapshotReady && TeamForgeColliderSyncService.Ready, 25, "Signed Scene admission " + role);
+                Assert.That(Connection.PrefabInstanceCreateAvailable, Is.True);
+                Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(AssetDatabase.AssetPathToGUID(scene.path)));
+                Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out error), Is.True, error);
+                Assert.That(scene.rootCount, Is.EqualTo(1));
+                HierarchyAppliedMessage create = null;
+                void Observe(string type, string json)
+                {
+                    if (type != "hierarchy_applied") return;
+                    var applied = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
+                    if (applied.kind == "create_object") create = applied;
+                }
+                Connection.HierarchyMessageReceived += Observe;
+                try
+                {
+                    if (role == "sender")
+                    {
+                        var instance = (GameObject)PrefabUtility.InstantiatePrefab(Asset(), scene);
+                        var left = instance.transform.GetChild(0).gameObject;
+                        Undo.RecordObject(left, "Rename Prefab child");
+                        left.name = InstanceName;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(left);
+                        EditorSceneManager.MarkSceneDirty(scene);
+                        yield return Wait(() => create != null && !Hierarchy.HasPendingOperation, 15, "First native placement");
+                        Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(instance, out rootId), Is.True);
+                        Assert.That(create.objectId, Is.EqualTo(rootId));
+                        for (int i = 0; i < 2; i++)
+                            Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(
+                                instance.transform.GetChild(i).gameObject, out ids[i]), Is.True);
+                        Assert.That(ids[0], Is.Not.EqualTo(ids[1]));
+                    }
+                    else
+                    {
+                        foreach (var id in ids.Append(rootId))
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out _), Is.False);
+                    }
+                    WriteAtomic(prefix + "-admitted.json", JsonUtility.ToJson(new PlacementReceipt
+                    {
+                        guid = guid, ids = ids, sourceIds = sources, operationId = create?.operationId,
+                        serverRevision = TeamForgeAuthorityView.Current.SessionRevision,
+                    }));
+                    if (role != "sender")
+                    {
+                        yield return Wait(() => create != null && File.Exists(prefix + "-sent.json"), 15, "Receive " + role);
+                        Assert.That(create.operationId, Is.EqualTo("place-" + role));
+                    }
+                    Assert.That(create.changedObjects, Has.Length.EqualTo(3));
+                    CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+                    if (role == "reordered")
+                    {
+                        if (TeamForgeObjectIdentity.TryResolveGameObject(ids[0], out var misplaced))
+                        {
+                            var actual = SourceId(PrefabUtility.GetCorrespondingObjectFromSource(misplaced), guid);
+                            Assert.Fail($"Reordered first placement bound {ids[0]} to {actual} instead of {sources[0]}. " +
+                                $"Name {misplaced.name}, Box center {misplaced.GetComponent<BoxCollider>().center}.");
+                        }
+                        Assert.That(scene.rootCount, Is.EqualTo(1), "Reordered sources must not receive an instance by slot.");
+                        foreach (var id in ids.Append(rootId))
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out _), Is.False);
+                        Assert.That(Hierarchy.Status, Does.Contain("Prefab"));
+                        continue;
+                    }
+                    Assert.That(scene.rootCount, Is.EqualTo(2), Hierarchy.Status);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.True);
+                    for (int i = 0; i < 2; i++)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ids[i], out var child), Is.True);
+                        Assert.That(child.transform.parent, Is.EqualTo(root.transform));
+                        CheckChild(child, guid, sources[i], i == 0 ? -1 : 1);
+                    }
+                    Debug.Log("Verified first Prefab placement " + role + " on both logical IDs and original source file IDs.");
+                }
+                finally { Connection.HierarchyMessageReceived -= Observe; }
+            }
+        }
+    }
+}

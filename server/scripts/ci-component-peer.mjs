@@ -23,7 +23,7 @@ const projectId = "ci-m1-project", sessionId = "ci-m1-session", userId = "ci-m1-
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 const relaySockets = new Set();
-let reopenTraffic;
+let reopenTraffic, prefabTraffic;
 const relayFault = createOwnedRelayFault();
 const envelope = (type, fields = {}) => ({ type, protocolVersion: 1, requestId: `ci-component-${++sequence}`, ...fields });
 
@@ -81,13 +81,14 @@ async function client(url) {
     return result;
   } };
 }
-async function connectPeer(url) {
+async function connectPeer(url, session = sessionId) {
   const connected = await client(url);
   const ack = await connected.request(envelope("hello", {
-    projectId, sessionId, userId, userName: "CI M1 Node peer", userColor: "#AABBCC",
+    projectId, sessionId: session, userId, userName: "CI M1 Node peer", userColor: "#AABBCC",
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
+    supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true,
   }));
   assert.equal(ack.componentPropertySyncEnabled, true);
   return connected;
@@ -102,6 +103,10 @@ async function startOwnedRelay(upstreamUrl) {
     const queued = [];
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (prefabTraffic) {
+        const message = JSON.parse(data.toString("utf8"));
+        if (message.type === "component_scene_join" || message.type === "hierarchy_operation") prefabTraffic.push(message);
+      }
       if (reopenTraffic) {
         const message = JSON.parse(data.toString("utf8"));
         if (["component_snapshot_request", "component_scene_join", "component_property_set",
@@ -154,8 +159,16 @@ try {
   const metaBytes = await boundedRead(sceneFile + ".meta", 64 * 1024);
   const fixtureRoot = path.join(evidence, "fixture");
   const sourceRoot = path.join(fixtureRoot, "source");
-  await createUnityProject(sourceRoot, { unityVersion: request.unityVersion,
-    assetFiles: { [request.scenePath]: sceneBytes, [request.scenePath + ".meta"]: metaBytes } });
+  const assetFiles = { [request.scenePath]: sceneBytes, [request.scenePath + ".meta"]: metaBytes };
+  if (request.prefabPath) {
+    assert.equal(request.prefabPath, request.scenePath.replace(/\.unity$/u, ".prefab"));
+    for (const item of [request.prefabPath, request.prefabPath + ".unity"]) {
+      const file = path.join(workspace, "unity-project", item);
+      assetFiles[item] = await boundedRead(file, 2 * 1024 * 1024);
+      assetFiles[item + ".meta"] = await boundedRead(file + ".meta", 64 * 1024);
+    }
+  }
+  await createUnityProject(sourceRoot, { unityVersion: request.unityVersion, assetFiles });
   const projectUuid = randomUUID(), managedRoot = path.join(fixtureRoot, "managed");
   const engine = new ProjectPeerEngine({ managedRoot });
   await engine.ensureProject({ projectId, projectUuid });
@@ -307,6 +320,7 @@ try {
   if (request.exerciseAutomaticReconnect === true) {
     await runOwnedRelayFaultPhase({ fault: relayFault, waitJson, output });
   }
+  if (request.prefabPath) await exercisePrefabPlacement(url, request.prefabPath, assetFiles);
   const result = await waitJson("result.json", value => value.passed === true);
   assert.equal(result.passed, true);
   await output("fixture-result.json", { passed: true, evidenceClass: "one-unity-editor-plus-node-peer",
@@ -320,4 +334,51 @@ try {
     process.exitCode = 1;
   }
   await stop();
+}
+
+// Forward the actual Editor create, with new envelope identity, into two
+// independently admitted empty-of-instances Sessions. Never synthesize rows.
+async function exercisePrefabPlacement(url, prefabPath, assets) {
+  const scenePath = prefabPath + ".unity";
+  let placement;
+  for (const role of ["sender", "matching", "reordered"]) {
+    await waitJson("prefab-" + role + "-start.json");
+    peer.socket.terminate();
+    peer = await connectPeer(url, sessionId + "-" + role);
+    prefabTraffic = [];
+    await output("prefab-" + role + "-ready.json", { sessionId: sessionId + "-" + role });
+    const step = await waitJson("prefab-" + role + "-admitted.json");
+    const joins = prefabTraffic.filter(row => row.type === "component_scene_join");
+    assert.equal(joins.length, 1);
+    const join = joins[0];
+    assert.equal(join.scenePath, scenePath);
+    assert.equal(join.sceneFileSha256, sha(assets[scenePath]));
+    assert.equal(join.sceneMetaSha256, sha(assets[scenePath + ".meta"]));
+    const same = sha(await boundedRead(path.join(workspace, "unity-project", prefabPath), 2 * 1024 * 1024)) === sha(assets[prefabPath]);
+    assert.equal(same, role !== "reordered");
+    if (role === "sender") {
+      const applied = await peer.next(row => row.type === "hierarchy_applied" && row.operationId === step.operationId);
+      const commands = prefabTraffic.filter(row => row.type === "hierarchy_operation");
+      assert.equal(commands.length, 1);
+      [placement] = commands;
+      assert.equal(placement.kind, "create_object");
+      assert.equal(placement.operationId, applied.operationId);
+      assert.equal(placement.prefabParts.length, 2);
+      assert.equal(placement.prefabAssetGuid, step.guid);
+      assert.deepEqual(placement.prefabParts.map(part => part.objectId), step.ids);
+      assert.equal(applied.changedObjects.length, 3);
+      await output("prefab-create.json", placement);
+      continue;
+    }
+    assert.equal(join.sceneId, placement.sceneId);
+    const snapshot = await peer.request({ ...join, ...envelope("component_scene_join"), baseRevision: step.serverRevision });
+    assert.equal(snapshot.type, "component_snapshot");
+    const applied = await peer.request({ ...placement, ...envelope("hierarchy_operation"), userId,
+      operationId: "place-" + role, baseRevision: snapshot.serverRevision });
+    assert.equal(applied.type, "hierarchy_applied", JSON.stringify(applied));
+    assert.equal(applied.changedObjects.length, 3);
+    await output("prefab-" + role + "-sent.json", { operationId: applied.operationId,
+      signedScene: true, matchesSignedPrefab: same, serverRevision: applied.serverRevision });
+  }
+  prefabTraffic = null;
 }
