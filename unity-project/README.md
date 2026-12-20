@@ -20,7 +20,7 @@ must be reported separately. Do not infer either from Node/static validation.
 
 ## URP stock surface verification
 
-Only this validation project declares Universal RP. The realtime EditMode suite
+Only this validation project declares Universal RP and High Definition RP. The realtime EditMode suite
 uses `-teamforgeCiE2E -teamforgePrimitiveE2E` on a disposable checkout with Node and the server
 and project-peer dependencies already staged. The two
 `TeamForge.Validation.UrpSurfaceTests.MenuSurfaceRoundTripsInUniversalRenderer`
@@ -39,5 +39,15 @@ version, Lit asset path, mask, engine mesh IDs and one matching MeshCollider
 after reload. The separate `MenuSurfacesReachPeerAndMaterializeFromSnapshot`
 case needs the realtime suite environment. It uses an independent Node
 participant, a late join, the returning observer and the same Editor
-rejoining an untouched Scene. The project
-can generate URP global resources during the run. Use a disposable checkout.
+rejoining an untouched Scene. Unity can generate global pipeline resources
+during the run. Use a disposable checkout.
+
+## HDRP menu measurement
+
+Run the same command on a fresh disposable checkout with the filter
+`TeamForge.Validation.HdrpSurfaceTests.MeasureMenuSurfaceInHighDefinition`.
+The fixture selects a real HDRenderPipelineAsset, loads its Editor resources
+and records the material path, shader, material and mesh IDs, rendering layer
+mask, probe settings and MeshCollider. It compares the menu, both factories
+and saved scene without assuming the URP mask or enabling HDRP sharing.
+A headless run covers Editor defaults, not GPU output.

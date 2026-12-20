@@ -94,7 +94,7 @@ namespace EunSung.TeamForge.Tests
 
         // The test project can exercise this same contract with a real pipeline
         // without adding a render-pipeline dependency to the TeamForge package.
-        public static void VerifySurfaceRoundTrip(PrimitiveType shape, bool expectAdmission)
+        public static void VerifySurfaceRoundTrip(PrimitiveType shape, bool expectAdmission, uint? expectedMask = 1u)
         {
             var args = System.Environment.GetCommandLineArgs();
             if (!Application.isBatchMode ||
@@ -330,7 +330,13 @@ namespace EunSung.TeamForge.Tests
                 var mask = target.GetComponent<MeshRenderer>().renderingLayerMask;
                 Debug.Log($"TeamForge {shape} {stage} materialPath={AssetDatabase.GetAssetPath(material)} " +
                     $"renderingLayerMask={mask} pipelineDefault={TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(material)}");
-                Assert.That(mask, Is.EqualTo(1u));
+                if (expectedMask.HasValue) Assert.That(mask, Is.EqualTo(expectedMask.Value));
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material,
+                    out string materialGuid, out long materialId), Is.True);
+                var renderer = target.GetComponent<MeshRenderer>();
+                Debug.Log($"TeamForge {shape} {stage} material={materialGuid}/{materialId} " +
+                    $"probes={renderer.lightProbeUsage}/{renderer.reflectionProbeUsage} " +
+                    $"components={target.GetComponents<Component>().Length}");
                 Assert.That(TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(material), Is.True, stage);
                 var geometry = string.Join(";", System.Array.ConvertAll(colliders, collider =>
                 {
@@ -342,6 +348,7 @@ namespace EunSung.TeamForge.Tests
                 }));
                 var evidence = $"name={target.name};mesh={mesh.name};vertices={mesh.vertexCount};" +
                                $"material={material.name};shader={material.shader?.name};" +
+                               $"materialId={materialGuid}/{materialId};mask={mask};" +
                                $"colliders={colliders.Length}[{geometry}]";
                 Debug.Log($"TeamForge {shape} {stage} pipeline={GraphicsSettings.currentRenderPipeline?.GetType().FullName ?? "Built-in"} {evidence}");
                 bool hasAssetId = AssetDatabase.TryGetGUIDAndLocalFileIdentifier(mesh,
@@ -391,10 +398,8 @@ namespace EunSung.TeamForge.Tests
         }
     }
 
-    // URP and HDRP are not installed in the CI test Project. A minimal
-    // scriptable pipeline exercises the contract both of them use: the
-    // pipeline asset's defaultMaterial is the material Unity's own
-    // GameObject > 3D Object menu gives a new primitive.
+    // A third-party SRP can supply the material for Unity's native menu
+    // without implementing the stock surface contract.
     public sealed class TeamForgePrimitiveRenderPipelineTests
     {
         private sealed class MaterialOnlyPipeline : RenderPipeline

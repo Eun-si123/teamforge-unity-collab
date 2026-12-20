@@ -2,6 +2,7 @@
   "dependencies": {
     "com.eunsung.teamforge": "file:../../unity-package/com.eunsung.teamforge",
     "com.unity.modules.physics": "1.0.0",
+    "com.unity.render-pipelines.high-definition": "17.3.0",
     "com.unity.render-pipelines.universal": "17.3.0",
     "com.unity.test-framework": "1.6.0"
   },

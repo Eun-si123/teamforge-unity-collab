@@ -1,8 +1,9 @@
 {
-  "name": "TeamForge.Validation.Urp.Editor.Tests",
+  "name": "TeamForge.Validation.SurfacePipelines.Editor.Tests",
   "references": [
     "EunSung.TeamForge.Editor.Tests",
     "Unity.RenderPipelines.Core.Runtime",
+    "Unity.RenderPipelines.HighDefinition.Runtime",
     "Unity.RenderPipelines.Universal.Runtime"
   ],
   "includePlatforms": ["Editor"],
