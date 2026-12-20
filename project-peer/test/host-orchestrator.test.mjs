@@ -861,7 +861,10 @@ test("WP4 Host rejects a prior cached Scene fingerprint after a reviewed Scene s
       confirmation: "PUBLISH",
       realtimeJoinCode: staleJoinCode,
     });
-    assert.equal(firstReady.state, "host_ready");
+    assert.equal(firstReady.state, "host_ready", JSON.stringify({
+      kind: firstReady.failure?.kind,
+      rawCode: firstReady.failure?.rawCode,
+    }));
     assert.equal(firstReady.baseline.revision, 1);
     await orchestrator.stop();
 
