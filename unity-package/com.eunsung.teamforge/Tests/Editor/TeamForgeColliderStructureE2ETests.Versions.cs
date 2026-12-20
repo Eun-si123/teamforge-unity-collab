@@ -4,8 +4,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
-using NUnit.Framework.Interfaces;
-using UnityEngine.TestRunner;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -14,39 +12,18 @@ using Connection = EunSung.TeamForge.TeamForgeConnectionService;
 using Hierarchy = EunSung.TeamForge.TeamForgeHierarchySyncService;
 using Process = System.Diagnostics.Process;
 
-[assembly: TestRunCallback(typeof(EunSung.TeamForge.Tests.TeamForgeSourceProfileReturn))]
-
 namespace EunSung.TeamForge.Tests
 {
-    // In batch mode the test runner can exit without EditorApplication.quitting.
-    // Only the owned export case arms this callback, after verifying the saved A draft.
-    public sealed class TeamForgeSourceProfileReturn : ITestRunCallback
-    {
-        private static string retained;
-        internal static void Retain(TeamForgeConnectionSettings settings) => retained = EditorJsonUtility.ToJson(settings);
-        public void RunStarted(ITest testsToRun) => retained = null;
-        public void TestStarted(ITest test) { }
-        public void TestFinished(ITestResult result) { }
-        public void RunFinished(ITestResult testResults)
-        {
-            if (retained == null) return;
-            var profile = retained;
-            retained = null;
-            EditorJsonUtility.FromJsonOverwrite(profile, Connection.Settings);
-            Connection.Settings.SaveSettings();
-            Debug.Log("M5 saved the owned source connection profile after the EditMode suite.");
-        }
-    }
-
     public sealed partial class TeamForgeColliderStructureE2ETests
     {
+        private const string Profile = "UserSettings/TeamForgeSettings.asset";
         private const string LocalA = "Version A saved locally";
         private const string SharedB = "Version B reviewed name";
 
         [Serializable]
         private sealed class VersionReceipt
         {
-            public string key, sceneHash, operationId, objectId, authorityEpoch, durableSessionId;
+            public string key, sceneHash, profileHash, operationId, objectId, authorityEpoch, durableSessionId;
             public int editorWrites;
             public long serverRevision;
         }
@@ -74,10 +51,15 @@ namespace EunSung.TeamForge.Tests
             var receipt = new VersionReceipt
             {
                 key = draft.Key, objectId = objectId, authorityEpoch = epoch, durableSessionId = ready.durableSessionId,
-                sceneHash = SceneHash(project, _cleanup.ScenePath),
+                sceneHash = FileHash(project, _cleanup.ScenePath),
             };
             CheckVersionA(project, receipt, ready, sceneId, _cleanup.ScenePath);
             CheckSavedAdmission(project, ready, sceneId);
+            // Other source-suite tests use the default connection profile. Keep
+            // A's actual saved settings private in this disposable Project until
+            // the suite exits. Scene and Library files remain in their own slots.
+            receipt.profileHash = FileHash(project, Profile);
+            File.Copy(Path.Combine(project, Profile), Path.Combine(project, Profile + ".version-a"));
             _cleanup.RetainedRenameKey = draft.Key;
             WriteAtomic(Path.Combine(root, "version-a-local.json"), JsonUtility.ToJson(receipt));
             TestContext.Progress.WriteLine("Version A saved an unsent rename on the signed seed after same-version recovery.");
@@ -111,16 +93,16 @@ namespace EunSung.TeamForge.Tests
                     "Admission persisted but missing from the Editor. " + status);
         }
 
-        private static string SceneHash(string project, string scenePath)
+        private static string FileHash(string project, string relativePath)
         {
             using var sha = System.Security.Cryptography.SHA256.Create();
-            return BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(Path.Combine(project, scenePath))));
+            return BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(Path.Combine(project, relativePath))));
         }
 
         private static void CheckVersionA(string project, VersionReceipt receipt, FixtureReady ready,
             string sceneId, string scenePath)
         {
-            Assert.That(SceneHash(project, scenePath), Is.EqualTo(receipt.sceneHash));
+            Assert.That(FileHash(project, scenePath), Is.EqualTo(receipt.sceneHash));
             var disk = ReadArchive(project);
             Assert.That(disk.TryGet(receipt.key, out var row), Is.True, "A must still have its own recovery record.");
             Assert.That(row.sceneId, Is.EqualTo(sceneId));
@@ -208,6 +190,13 @@ namespace EunSung.TeamForge.Tests
             yield return peer.Finish(owner, id, SharedB, b.durableSessionId, b.authorityEpoch);
             Assert.That(Hierarchy.RecoveryRenameRows(), Is.Empty);
             CheckVersionA(source, local, a, seed.sceneId, seed.scenePath);
+            // The source Editor has exited. Select its saved profile for the
+            // cold launch, keeping the suite defaults and all recovery data.
+            Assert.That(FileHash(source, Profile + ".version-a"), Is.EqualTo(local.profileHash));
+            var profile = Path.Combine(source, Profile);
+            Assert.That(File.Exists(profile + ".suite"), Is.False);
+            File.Replace(profile + ".version-a", profile, profile + ".suite");
+            Assert.That(FileHash(source, Profile), Is.EqualTo(local.profileHash));
             Debug.Log("M5 sequential Editors verified one B rename, no A replay and A recovery on disk.");
 
             T Read<T>(string name) => JsonUtility.FromJson<T>(File.ReadAllText(Path.Combine(root, name)));
