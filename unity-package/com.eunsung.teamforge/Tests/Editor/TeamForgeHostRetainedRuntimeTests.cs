@@ -556,7 +556,16 @@ namespace EunSung.TeamForge.Tests
                 }
 
                 yield return new RecompileScripts();
+                // On 6000.3.28f1 the second compile can finish before Unity
+                // reloads Assembly-CSharp. Await that pending reload. Never
+                // request a substitute reload or accept the original domain.
+                if (DomainMarker == SessionState.GetString(ReloadKey + "secondDomain", DomainMarker))
+                    yield return new WaitForDomainReload();
                 Assert.That(DomainMarker, Is.Not.EqualTo(SessionState.GetString(ReloadKey + "secondDomain", DomainMarker)));
+                var scriptName = Path.GetFileNameWithoutExtension(SessionState.GetString(ReloadKey + "script", string.Empty));
+                var revision = Type.GetType(scriptName + ", Assembly-CSharp", true)
+                    .GetField("Revision", BindingFlags.Static | BindingFlags.NonPublic);
+                Assert.That(revision?.GetRawConstantValue(), Is.EqualTo(2), "Load the second compiled script.");
                 var secondDeadline = EditorApplication.timeSinceStartup + 30;
                 while (!RetainedHostReady() && EditorApplication.timeSinceStartup < secondDeadline)
                     yield return null;
