@@ -238,7 +238,8 @@ function assertSequentialCloneProbe(source) {
   };
   const ordered = ["Initialize owned clone Editor probe", "Test clone evidence boundaries before any Editor", "Run Unity EditMode tests",
     "Verify CI peer observed full Unity lock handoff", "Verify owned clone export", "Stop E2E processes", "Open clone in a separate sequential Editor",
-    "Verify separate clone Editor evidence", "Upload clone Editor evidence", "Remove this run's owned clone"];
+    "Verify separate clone Editor evidence", "Return to the source Editor after B",
+    "Verify source recovery evidence", "Upload clone Editor evidence", "Remove this run's owned clone"];
   const positions = ordered.map(name => authority.indexOf(`      - name: ${name}\n`));
   assert(positions.every((position, index) => position >= 0 && (!index || position > positions[index - 1])),
     "Export, E2E shutdown, probe, evidence upload and owned cleanup must remain sequential");
@@ -275,8 +276,19 @@ function assertSequentialCloneProbe(source) {
   assert.match(step("Remove this run's owned clone"), /unity-clone-probe\.py cleanup/u);
   assert.match(step("Remove this run's owned clone"), /sudo -- python3 scripts\/unity-clone-probe\.py cleanup/u,
     "Root-owned container output requires bounded privileged cleanup of the validated run only");
-  assert.equal((authority.match(/uses: game-ci\/unity-test-runner@/gu) ?? []).length, 2,
-    "Exactly one sequential clone Editor is added");
+  const reopen = step("Return to the source Editor after B");
+  const verify = step("Verify source recovery evidence");
+  assert(reopen.includes(`        if: ${checked}\n`) && verify.includes(`        if: ${checked}\n`));
+  assert(!reopen.includes("continue-on-error:") && !verify.includes("continue-on-error:"));
+  assert.equal(reopen, open.replace("Open clone in a separate sequential Editor", "Return to the source Editor after B")
+    .replace("clone-tests", "return-tests").replace("${{ steps.clone-export.outputs.clonePath }}", "unity-project")
+    .replace("probeResultsPath", "returnResultsPath").replace("Clone Editor Probe", "Source Recovery")
+    .replace("CloneEditorResolvesItsOwnEmbeddedPackage -teamforgeCiCloneProbe", "ReopenSourceAndReviewSavedRename -teamforgeCiReturnToSource"));
+  assert(verify.includes("unity-clone-probe.py verify-return") &&
+    verify.includes("--return-results '${{ steps.clone-init.outputs.returnResultsPath }}'"));
+  assert(step("Upload clone Editor evidence").includes("${{ steps.clone-init.outputs.returnResultsPath }}"));
+  assert.equal((authority.match(/uses: game-ci\/unity-test-runner@/gu) ?? []).length, 3,
+    "Only the source, verified clone and original source return may launch Editors");
   const rest = normalized.split("  lock-contention-e2e:\n")[1];
   assert(!rest.includes("unity-clone-probe.py") && !rest.includes("-teamforgeCiCloneProbe"),
     "Clone validation must not expand Lock or other jobs");
@@ -300,6 +312,8 @@ for (const newline of ["\n", "\r\n"]) {
     ["unverified export", "if: success() && matrix.editor == '6000.3.21f1' && steps.clone-export.outputs.ready == 'true'", "if: matrix.editor == '6000.3.21f1'"],
     ["all-version export", "if: matrix.editor == '6000.3.21f1'", "if: success()"],
     ["wrong probe filter", "-testFilter EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.CloneEditorResolvesItsOwnEmbeddedPackage", "-testFilter TeamForgeRealServerE2ETests"],
+    ["return with wrong filter", "ReopenSourceAndReviewSavedRename", "CloneEditorResolvesItsOwnEmbeddedPackage"],
+    ["stale return XML", "artifactsPath: ${{ steps.clone-init.outputs.returnResultsPath }}", "artifactsPath: stale"],
     ["recursive export", "-teamforgeCiCloneProbe -teamforgeCiCloneRun", "-teamforgeCiCloneProbe -teamforgeCiExportClone -teamforgeCiCloneRun"],
     ["unsupported coverage negation", "coverageEnabled: true", "coverageEnabled: false"],
     ["stale artifact location", "artifactsPath: ${{ steps.clone-init.outputs.probeResultsPath }}", "artifactsPath: unity-test-results"],

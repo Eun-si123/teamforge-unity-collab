@@ -24,6 +24,7 @@ namespace EunSung.TeamForge.Tests
         {
             public string key, sceneHash, operationId, objectId, authorityEpoch, durableSessionId;
             public int editorWrites;
+            public long serverRevision;
         }
 
         // The existing restart and explicit resubmission have already completed.
@@ -65,9 +66,7 @@ namespace EunSung.TeamForge.Tests
             string sceneId, string scenePath)
         {
             Assert.That(SceneHash(project, scenePath), Is.EqualTo(receipt.sceneHash));
-            var disk = new TeamForgeHierarchyRenameRecoveryStore(
-                Path.Combine(project, "Library", "TeamForge", "HierarchyRenameRecovery-v1.json"));
-            Assert.That(disk.Load(out var error), Is.True, error);
+            var disk = ReadArchive(project);
             Assert.That(disk.TryGet(receipt.key, out var row), Is.True, "A must still have its own recovery record.");
             Assert.That(row.sceneId, Is.EqualTo(sceneId));
             Assert.That(row.scenePath, Is.EqualTo(scenePath));
@@ -82,6 +81,14 @@ namespace EunSung.TeamForge.Tests
             Assert.That(row.scope.baselineRevision, Is.EqualTo(1));
             Assert.That(row.scope.manifestHash, Is.EqualTo(ready.descriptor.manifestHash));
             Assert.That(row.scope.descriptorHash, Is.EqualTo(ready.descriptor.descriptorHash));
+        }
+
+        private static TeamForgeHierarchyRenameRecoveryStore ReadArchive(string project)
+        {
+            var disk = new TeamForgeHierarchyRenameRecoveryStore(
+                Path.Combine(project, "Library", "TeamForge", "HierarchyRenameRecovery-v1.json"));
+            Assert.That(disk.Load(out var error), Is.True, error);
+            return disk;
         }
 
         // Entered only after the runner has launched and verified the separate, owned clone.
@@ -113,80 +120,172 @@ namespace EunSung.TeamForge.Tests
             Assert.That(id, Is.EqualTo(seed.objectId));
             Assert.That(owner.name, Is.EqualTo(seed.ownerName));
 
-            using var peer = Process.Start(new System.Diagnostics.ProcessStartInfo
+            using var peer = new VersionPeer(workspace, clone, "version-b");
+            yield return peer.Until(() => File.Exists(Path.Combine(root, "version-b-ready.json")), "Start signed B");
+            var b = Read<FixtureReady>("version-b-ready.json");
+            Assert.That(b.sourceSha, Is.EqualTo(sourceSha));
+            Assert.That(b.projectId, Is.EqualTo(a.projectId));
+            Assert.That(b.sessionId, Is.EqualTo(a.sessionId));
+            Assert.That(b.serverAddress, Is.EqualTo(a.serverAddress));
+            Assert.That(b.descriptor.projectUuid, Is.EqualTo(a.descriptor.projectUuid));
+            Assert.That(b.descriptor.baselineRevision, Is.EqualTo(2));
+            Assert.That(b.descriptor.descriptorHash, Is.Not.EqualTo(a.descriptor.descriptorHash));
+            Assert.That(b.descriptor.manifestHash, Is.Not.EqualTo(a.descriptor.manifestHash));
+            Assert.That(b.durableSessionId, Is.Not.EqualTo(local.durableSessionId));
+            Assert.That(b.authorityEpoch, Is.Not.EqualTo(local.authorityEpoch));
+            ConfigureFixtureEditor(b, descriptor, Connection.Settings);
+            Connection.Connect();
+            yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
+                Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Join B");
+            Assert.That(Connection.DurableSessionId, Is.EqualTo(b.durableSessionId));
+            Assert.That(Connection.AuthorityEpoch, Is.EqualTo(b.authorityEpoch));
+            Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
+            Assert.That(pin.DescriptorHash, Is.EqualTo(b.descriptor.descriptorHash));
+            Assert.That(TeamForgeColliderSyncService.CatalogRows().Single().objectId, Is.EqualTo(id));
+            Selection.activeGameObject = owner;
+            yield return peer.Until(OwnsSelectedLock, "Lock B seed");
+            Assert.That(owner.name, Is.EqualTo(seed.ownerName));
+            Assert.That(peer.Commits, Is.Empty);
+            Undo.RecordObject(owner, "Rename version B seed");
+            owner.name = SharedB;
+            EditorSceneManager.MarkSceneDirty(scene);
+            yield return peer.Finish(owner, id, SharedB, b.durableSessionId, b.authorityEpoch);
+            Assert.That(Hierarchy.RecoveryRenameRows(), Is.Empty);
+            CheckVersionA(source, local, a, seed.sceneId, seed.scenePath);
+            Debug.Log("M5 sequential Editors verified one B rename, no A replay and A recovery on disk.");
+
+            T Read<T>(string name) => JsonUtility.FromJson<T>(File.ReadAllText(Path.Combine(root, name)));
+        }
+
+        internal static IEnumerator ReturnToVersionA(string workspace, string source, string sourceSha)
+        {
+            var root = Path.Combine(workspace, "test-results", "component-structure-e2e");
+            T Read<T>(string name) => JsonUtility.FromJson<T>(File.ReadAllText(Path.Combine(root, name)));
+            var seed = Read<FixtureRequest>("request.json");
+            var a = Read<FixtureReady>("ready.json");
+            var local = Read<VersionReceipt>("version-a-local.json");
+            var b = Read<VersionReceipt>("version-b-result.json");
+            Assert.That(a.sourceSha, Is.EqualTo(sourceSha));
+            Assert.That(b.objectId, Is.EqualTo(seed.objectId).And.EqualTo(local.objectId));
+            Assert.That(b.editorWrites, Is.EqualTo(1));
+            Assert.That(seed.scenePath, Does.Match(@"\AAssets/__TeamForgeM2E2E/[0-9a-f]{32}\.unity\z"));
+            var descriptor = Path.Combine(source, "ProjectSettings", "TeamForgeProject.json");
+            Assert.That(File.Exists(descriptor), Is.False);
+            Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
+            Assert.That(Connection.ConnectionDesired, Is.False);
+
+            // The original Project, Library and saved Scene. No copy, server or descriptor injection.
+            var scene = EditorSceneManager.OpenScene(seed.scenePath, OpenSceneMode.Single);
+            yield return null;
+            Assert.That(scene.isLoaded && !scene.isDirty, Is.True);
+            Assert.That(AssetDatabase.AssetPathToGUID(scene.path), Is.EqualTo(seed.sceneId));
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(seed.objectId, out var owner), Is.True);
+            Assert.That(owner.scene, Is.EqualTo(scene));
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(owner, out var id), Is.True);
+            Assert.That(id, Is.EqualTo(seed.objectId));
+            Assert.That(owner.name, Is.EqualTo(LocalA));
+            var draft = Hierarchy.RecoveryRenameRows().Single(row => row.Key == local.key);
+            Assert.That(draft.desiredName, Is.EqualTo(owner.name));
+            Assert.That(draft.needsReview, Is.True);
+            Assert.That(draft.operationId, Is.Null.Or.Empty);
+            CheckVersionA(source, local, a, seed.sceneId, scene.path);
+            Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
+            Assert.That(Connection.ConnectionDesired, Is.False);
+            WriteAtomic(Path.Combine(root, "return-a-offline.json"), JsonUtility.ToJson(draft));
+            Debug.Log("M5 offline reopen passed. Original Scene, GlobalObjectId and unsent review entry survived B.");
+
+            using var peer = new VersionPeer(workspace, source, "return-a");
+            yield return peer.Until(() => File.Exists(Path.Combine(root, "return-a-ready.json")), "Restart original A store");
+            var ready = Read<DurableHierarchyResult>("return-a-ready.json");
+            Assert.That(ready.sourceSha, Is.EqualTo(sourceSha));
+            Assert.That(ready.durableSessionId, Is.EqualTo(local.durableSessionId).And.Not.EqualTo(b.durableSessionId));
+            Assert.That(ready.authorityEpoch, Is.Not.EqualTo(local.authorityEpoch));
+            ConfigureFixtureEditor(a, descriptor, Connection.Settings);
+            Connection.Connect();
+            yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
+                Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady &&
+                TeamForgeColliderSyncService.IsSceneEditReady(seed.sceneId), "Read original A authority");
+            Assert.That(Connection.DurableSessionId, Is.EqualTo(ready.durableSessionId));
+            Assert.That(Connection.AuthorityEpoch, Is.EqualTo(ready.authorityEpoch));
+            Assert.That(Hierarchy.TryRecoveryRenameShared(draft.Key, out var shared, out var revision), Is.True);
+            Assert.That(shared, Is.EqualTo(RecoveredOwnerName));
+            Assert.That(revision, Is.EqualTo(ready.hierarchyRevision));
+            Assert.That(Hierarchy.SelectRecoveryRenameTarget(draft.Key, out var error), Is.True, error);
+            Assert.That(Hierarchy.RestoreSharedRecoveryName(draft.Key, out error), Is.True, error);
+            Assert.That(owner.name, Is.EqualTo(shared));
+            yield return peer.Until(() => TeamForgeTransformSyncService.TrackedObject == owner, "Select A for review");
+            Assert.That(Hierarchy.RequestRecoveryRenameLock(draft.Key, out error), Is.True, error);
+            yield return peer.Until(OwnsSelectedLock, "Fresh A lock");
+            WriteAtomic(Path.Combine(root, "return-a-review.json"), JsonUtility.ToJson(ready));
+            yield return peer.Until(() => File.Exists(Path.Combine(root, "return-a-armed.json")), "No automatic A write");
+            Assert.That(peer.Commits, Is.Empty);
+            Assert.That(Hierarchy.ResubmitRecoveryRename(draft.Key, revision, out error), Is.True, error);
+            yield return peer.Finish(owner, id, LocalA, ready.durableSessionId, ready.authorityEpoch);
+            Assert.That(Hierarchy.RecoveryRenameRows().Any(row => row.Key == draft.Key), Is.False);
+            Assert.That(ReadArchive(source).TryGet(draft.Key, out _), Is.False);
+            var fresh = Read<VersionReceipt>("version-b-after-return.json");
+            Assert.That(fresh.durableSessionId, Is.EqualTo(b.durableSessionId));
+            Assert.That(fresh.authorityEpoch, Is.Not.EqualTo(b.authorityEpoch));
+            Assert.That(fresh.serverRevision, Is.EqualTo(b.serverRevision));
+            Debug.Log("M5 explicit review passed. One acknowledged A rename, recovery cleared and fresh B snapshot unchanged.");
+        }
+
+        private sealed class VersionPeer : IDisposable
+        {
+            private readonly Process peer;
+            private readonly string prefix;
+            internal readonly List<HierarchyAppliedMessage> Commits = new List<HierarchyAppliedMessage>();
+
+            internal VersionPeer(string workspace, string project, string phase)
             {
-                FileName = Path.Combine(workspace, "test-results", "host-bridge-node", "node"),
-                WorkingDirectory = clone, UseShellExecute = false,
-                Arguments = "\"" + Path.Combine(workspace, "server/scripts/ci-component-structure-peer.mjs") + "\" --version-b",
-            });
-            var commits = new List<HierarchyAppliedMessage>();
-            void Observe(string type, string json)
-            {
-                if (type == "hierarchy_applied") commits.Add(JsonUtility.FromJson<HierarchyAppliedMessage>(json));
+                prefix = Path.Combine(workspace, "test-results", "component-structure-e2e", phase);
+                peer = Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = Path.Combine(workspace, "test-results", "host-bridge-node", "node"),
+                    WorkingDirectory = project, UseShellExecute = false,
+                    Arguments = "\"" + Path.Combine(workspace, "server/scripts/ci-component-structure-peer.mjs") + "\" --" + phase,
+                });
+                Connection.HierarchyMessageReceived += Observe;
             }
-            Connection.HierarchyMessageReceived += Observe;
-            try
+
+            private void Observe(string type, string json)
             {
-                yield return Until(() => File.Exists(Path.Combine(root, "version-b-ready.json")), "Start signed B");
-                var b = Read<FixtureReady>("version-b-ready.json");
-                Assert.That(b.sourceSha, Is.EqualTo(sourceSha));
-                Assert.That(b.projectId, Is.EqualTo(a.projectId));
-                Assert.That(b.sessionId, Is.EqualTo(a.sessionId));
-                Assert.That(b.serverAddress, Is.EqualTo(a.serverAddress));
-                Assert.That(b.descriptor.projectUuid, Is.EqualTo(a.descriptor.projectUuid));
-                Assert.That(b.descriptor.baselineRevision, Is.EqualTo(2));
-                Assert.That(b.descriptor.descriptorHash, Is.Not.EqualTo(a.descriptor.descriptorHash));
-                Assert.That(b.descriptor.manifestHash, Is.Not.EqualTo(a.descriptor.manifestHash));
-                Assert.That(b.durableSessionId, Is.Not.EqualTo(local.durableSessionId));
-                Assert.That(b.authorityEpoch, Is.Not.EqualTo(local.authorityEpoch));
-                ConfigureFixtureEditor(b, descriptor, Connection.Settings);
-                Connection.Connect();
-                yield return Until(() => Connection.State == TeamForgeConnectionState.Connected &&
-                    Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Join B");
-                Assert.That(Connection.DurableSessionId, Is.EqualTo(b.durableSessionId));
-                Assert.That(Connection.AuthorityEpoch, Is.EqualTo(b.authorityEpoch));
-                Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
-                Assert.That(pin.DescriptorHash, Is.EqualTo(b.descriptor.descriptorHash));
-                Assert.That(TeamForgeColliderSyncService.CatalogRows().Single().objectId, Is.EqualTo(id));
-                Selection.activeGameObject = owner;
-                yield return Until(OwnsSelectedLock, "Lock B seed");
-                Assert.That(owner.name, Is.EqualTo(seed.ownerName));
-                Assert.That(commits, Is.Empty);
-                Undo.RecordObject(owner, "Rename version B seed");
-                owner.name = SharedB;
-                EditorSceneManager.MarkSceneDirty(scene);
-                yield return Until(() => commits.Count > 0 && !Hierarchy.HasPendingOperation, "Commit B rename");
-                var commit = commits.Single();
+                if (type == "hierarchy_applied") Commits.Add(JsonUtility.FromJson<HierarchyAppliedMessage>(json));
+            }
+
+            internal IEnumerator Finish(GameObject owner, string id, string expectedName, string session, string epoch)
+            {
+                yield return Until(() => Commits.Count > 0 && !Hierarchy.HasPendingOperation, "Commit " + expectedName);
+                var commit = Commits.Single();
                 Assert.That(commit.replayed, Is.False);
                 Assert.That(commit.objectId, Is.EqualTo(id));
-                Assert.That(commit.changedObjects.Single().name, Is.EqualTo(SharedB));
+                Assert.That(commit.changedObjects.Single().name, Is.EqualTo(expectedName));
+                Assert.That(owner.name, Is.EqualTo(expectedName));
                 Assert.That(commit.operationId, Is.Not.Null.And.Not.Empty);
-                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                Assert.That(EditorSceneManager.SaveScene(owner.scene), Is.True);
                 Connection.Disconnect();
-                yield return Until(() => Connection.State == TeamForgeConnectionState.Disconnected, "Disconnect B");
-                WriteAtomic(Path.Combine(root, "version-b-disconnected.json"), JsonUtility.ToJson(
-                    new VersionReceipt { operationId = commit.operationId }));
-                yield return Until(() => peer.HasExited, "Drain B wire audit");
+                yield return Until(() => Connection.State == TeamForgeConnectionState.Disconnected, "Disconnect " + expectedName);
+                WriteAtomic(prefix + "-disconnected.json", JsonUtility.ToJson(new VersionReceipt { operationId = commit.operationId }));
+                yield return Until(() => peer.HasExited, "Drain Editor wire audit");
                 Assert.That(peer.ExitCode, Is.Zero);
-                var witness = Read<VersionReceipt>("version-b-result.json");
+                var witness = JsonUtility.FromJson<VersionReceipt>(File.ReadAllText(prefix + "-result.json"));
                 Assert.That(witness.editorWrites, Is.EqualTo(1));
                 Assert.That(witness.operationId, Is.EqualTo(commit.operationId));
                 Assert.That(witness.objectId, Is.EqualTo(id));
-                Assert.That(witness.durableSessionId, Is.EqualTo(b.durableSessionId));
-                Assert.That(witness.authorityEpoch, Is.EqualTo(b.authorityEpoch));
-                Assert.That(Hierarchy.RecoveryRenameRows(), Is.Empty);
-                CheckVersionA(source, local, a, seed.sceneId, seed.scenePath);
-                Debug.Log("M5 sequential Editors verified one B rename, no A replay and A recovery on disk.");
+                Assert.That(witness.durableSessionId, Is.EqualTo(session));
+                Assert.That(witness.authorityEpoch, Is.EqualTo(epoch));
+                Assert.That(witness.serverRevision, Is.EqualTo(commit.serverRevision));
             }
-            finally
+
+            public void Dispose()
             {
                 Connection.HierarchyMessageReceived -= Observe;
                 BeginCleanupDisconnect();
                 if (!peer.HasExited) peer.Kill();
+                peer.Dispose();
             }
 
-            T Read<T>(string name) => JsonUtility.FromJson<T>(File.ReadAllText(Path.Combine(root, name)));
-            IEnumerator Until(Func<bool> complete, string step)
+            internal IEnumerator Until(Func<bool> complete, string step)
             {
                 var end = EditorApplication.timeSinceStartup + 30;
                 while (!complete() && !peer.HasExited && EditorApplication.timeSinceStartup < end) yield return null;

@@ -294,9 +294,19 @@ source project. B imports the same signed seed ID into the actual clone path
 under a second signed manifest and a new durable authority. A Node participant
 checks one B rename and a fresh snapshot. The relay counts submitted edits
 through disconnect, including attempts rejected by the Coordinator. The clone
-then checks A’s recovery file again. This tests an unsent edit, not a lost
-acknowledgement, a live migration or a Launcher update. The fixture signs the
-seed project, not the full Editor workspace.
+then checks A’s recovery file again.
+
+After the clone passes, the baseline job starts a fresh Editor on the original
+project. Before starting a peer, it opens the saved Scene offline and verifies
+the local name, GlobalObjectId and review entry in `return-a-offline.json`.
+The recovery test reconnects to A’s original database, checks the shared name,
+restores it, locks the target and resubmits the reviewed name. The peer rejects
+any submission before review and requires exactly one acknowledged rename.
+Compare `return-a-result.json` with the Editor’s operation ID and
+`version-b-after-return.json` with the earlier B revision and hierarchy.
+The return requires its own NUnit XML. The signed fixture covers the seed
+project and an unsent edit. Launcher handover, lost acknowledgements, live
+migration and two physical PCs remain separate checks.
 
 The host boundary regressions run before any Editor in that cell. On Linux with Bash and Python 3, run them separately with `python3 -m unittest discover -s scripts -p test_unity_clone_probe.py`; they use synthetic XML and temporary files, not Unity. CI retains logs, XML and bounded receipts under nonce-specific evidence paths, uploads them, then removes only that run's owned clone using a path-checked privileged cleanup command because container output can be root-owned. It does not upload the complete clone or remove earlier labs. Static path checks do not guarantee protection against another process changing filesystem links during execution.
 
