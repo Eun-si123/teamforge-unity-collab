@@ -8,24 +8,23 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
-import { ProjectPeerEngine } from "../../project-peer/src/project-peer.mjs";
-import { ChunkStore } from "../../project-peer/src/content-store.mjs";
-import { buildManifest } from "../../project-peer/src/manifest.mjs";
-import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
+import { validateDescriptor } from "../../project-peer/src/descriptor.mjs";
+import { signGeneration } from "./ci-signed-scene.mjs";
 import { generateIdentity } from "../../project-peer/src/identity.mjs";
-import { createUnityProject } from "../../project-peer/test/helpers.mjs";
 import { createComponentFixtureWait } from "./ci-component-fixture-deadline.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const evidence = path.join(workspace, "test-results/component-structure-e2e");
 const projectId = "ci-m2-project", sessionId = "ci-m2-session", userId = "ci-m2-peer";
 const sourceSha = process.env.GITHUB_SHA ?? "local-uncommitted";
-const primitiveEnabled = process.env.TEAMFORGE_PRIMITIVE_E2E === "1";
-const durableEnabled = process.env.TEAMFORGE_DURABLE_E2E === "1";
-const durableTransformEnabled = process.env.TEAMFORGE_DURABLE_TRANSFORM_E2E === "1";
-const durableHierarchyEnabled = process.env.TEAMFORGE_DURABLE_HIERARCHY_E2E === "1";
-const durableReparentEnabled = process.env.TEAMFORGE_DURABLE_REPARENT_E2E === "1";
-const durableSiblingEnabled = process.env.TEAMFORGE_DURABLE_SIBLING_E2E === "1";
+// The clone Editor runs later, after the source Editor and its Coordinator exit.
+const versionB = process.argv[2] === "--version-b";
+const primitiveEnabled = versionB || process.env.TEAMFORGE_PRIMITIVE_E2E === "1";
+const durableEnabled = versionB || process.env.TEAMFORGE_DURABLE_E2E === "1";
+const durableTransformEnabled = versionB || process.env.TEAMFORGE_DURABLE_TRANSFORM_E2E === "1";
+const durableHierarchyEnabled = versionB || process.env.TEAMFORGE_DURABLE_HIERARCHY_E2E === "1";
+const durableReparentEnabled = versionB || process.env.TEAMFORGE_DURABLE_REPARENT_E2E === "1";
+const durableSiblingEnabled = versionB || process.env.TEAMFORGE_DURABLE_SIBLING_E2E === "1";
 const recoveredOwnerName = "M4 reviewed local Hierarchy name";
 const authorityEpochCommands = new Set([
   "hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request", "lock_release", "component_scene_join",
@@ -36,6 +35,7 @@ let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
 let placementProbe, siblingProbe;
 const relaySockets = new Set();
+let transitionWrites;
 const envelope = (type, fields = {}) => ({
   type, protocolVersion: 1, requestId: "ci-structure-" + ++sequence, ...fields,
 });
@@ -181,6 +181,11 @@ async function startOwnedRelay(upstreamUrl) {
           }
         }
       }
+      if (transitionWrites) {
+        const message = JSON.parse(data.toString("utf8"));
+        if (["hierarchy_operation", "transform_update", "component_property_set", "component_structure_set"].includes(message.type))
+          transitionWrites.push(message);
+      }
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data.toString("utf8"));
       else queued.push(data.toString("utf8"));
     });
@@ -303,14 +308,20 @@ async function stop() {
 process.once("SIGTERM", () => void stop());
 process.once("SIGINT", () => void stop());
 
-try {
+async function drainEditor() {
+  const deadline = Date.now() + 5000;
+  while (relaySockets.size && Date.now() < deadline) await delay(25);
+  assert.equal(relaySockets.size, 0, "Observe all Editor commands through disconnect.");
+}
+
+async function run() {
   assert(!durableEnabled || primitiveEnabled, "Durable E2E requires the full shared primitive E2E.");
   assert(!durableTransformEnabled || durableEnabled, "Transform recovery E2E requires durable restart E2E.");
   assert(!durableHierarchyEnabled || durableTransformEnabled, "Hierarchy E2E requires the full durable recovery sequence.");
   assert(!durableReparentEnabled || durableHierarchyEnabled, "Reparent E2E requires the full durable recovery sequence.");
   assert(!durableSiblingEnabled || durableReparentEnabled, "Sibling E2E follows restored root placement.");
   await mkdir(evidence, { recursive: true });
-  await output("waiting.json", { ready: true });
+  if (!versionB) await output("waiting.json", { ready: true });
   const request = await waitForEditorRequest();
   assert(/^Assets\/__TeamForgeM2E2E\/[a-f0-9]{32}\.unity$/u.test(request.scenePath),
     "Invalid fixed structure fixture Scene path.");
@@ -332,32 +343,30 @@ try {
     "Editor and Node must request the same reparent recovery evidence.");
   assert.equal(request.durableSiblingEnabled ?? false, durableSiblingEnabled,
     "Editor and Node must request the same sibling recovery evidence.");
-  const sceneFile = path.join(workspace, "unity-project", request.scenePath);
+  const sceneFile = path.join(versionB ? process.cwd() : path.join(workspace, "unity-project"), request.scenePath);
   const sceneBytes = await boundedRead(sceneFile, 16 * 1024 * 1024);
   const metaBytes = await boundedRead(sceneFile + ".meta", 64 * 1024);
-  const fixtureRoot = path.join(evidence, "fixture"), sourceRoot = path.join(fixtureRoot, "source");
-  await createUnityProject(sourceRoot, { unityVersion: request.unityVersion,
-    assetFiles: { [request.scenePath]: sceneBytes, [request.scenePath + ".meta"]: metaBytes } });
-  const projectUuid = randomUUID(), managedRoot = path.join(fixtureRoot, "managed");
-  const engine = new ProjectPeerEngine({ managedRoot });
-  await engine.ensureProject({ projectId, projectUuid });
-  const metadataRoot = engine.metadataRoot(projectUuid);
-  const store = new ChunkStore(path.join(metadataRoot, "chunks"));
-  const { manifest } = await buildManifest({ projectRoot: sourceRoot, projectUuid, baselineRevision: 1, store });
-  const descriptor = createDescriptor({
-    projectId, projectUuid, baselineRevision: 1, manifestHash: manifest.manifestHash,
-    unityVersion: request.unityVersion, ownerIdentity: generateIdentity("CI structure fixture"),
-  });
-  for (const [directory, hash, value] of [
-    ["manifests", manifest.manifestHash, manifest], ["descriptors", descriptor.descriptorHash, descriptor],
-  ]) {
-    await mkdir(path.join(metadataRoot, directory), { recursive: true });
-    await writeFile(path.join(metadataRoot, directory, hash + ".json"), JSON.stringify(value));
+  const root = path.join(evidence, "fixture");
+  const nextRoot = path.join(root, "version-b");
+  const managedRoot = path.join(versionB ? nextRoot : root, "managed");
+  const signer = versionB ? null : generateIdentity("CI structure fixture");
+  const handoff = versionB ? JSON.parse(await boundedRead(path.join(root, "handoff.json"), 64 * 1024)) : null;
+  const descriptor = versionB ? handoff.next :
+    await signGeneration(root, request, sceneBytes, metaBytes, {
+      projectId, projectUuid: randomUUID(), baselineRevision: 1, ownerIdentity: signer,
+    });
+  if (versionB) {
+    validateDescriptor(handoff.previous, { expectedProjectId: projectId });
+    validateDescriptor(descriptor, { expectedProjectId: projectId, expectedProjectUuid: handoff.previous.projectUuid,
+      trustedOwnerKeyId: handoff.previous.ownerKeyId });
+    assert.equal(handoff.previous.baselineRevision, 1);
+    assert.equal(descriptor.baselineRevision, 2);
+    assert.notEqual(descriptor.manifestHash, handoff.previous.manifestHash);
+    assert.notEqual(descriptor.descriptorHash, handoff.previous.descriptorHash);
+    assert.equal(sha(sceneBytes), handoff.sceneHash);
+    assert.equal(sha(metaBytes), handoff.metaHash);
+    assert.equal(sha(await boundedRead("Assets/GenerationB.txt", 1024)), handoff.markerHash);
   }
-  await writeFile(engine.publishedPointerPath(projectUuid), JSON.stringify({
-    schemaVersion: 1, projectUuid, baselineRevision: 1, manifestHash: manifest.manifestHash,
-    descriptorHash: descriptor.descriptorHash, ownerKeyId: descriptor.ownerKeyId, approvedAtUnixMs: Date.now(),
-  }));
   const serverOptions = {
     host: "127.0.0.1", port: 5083,
     enableComponentPropertySync: true, enableComponentStructureSync: true,
@@ -371,6 +380,13 @@ try {
   await startOwnedRelay(url);
   peer = await connectPeer(url);
   const originalAuthorityEpoch = peer.authorityEpoch, durableSessionId = peer.durableSessionId;
+  // A fresh explicit publication starts at revision one, even on the new
+  // authority. Advance signed history before admitting any Editor or scene.
+  if (versionB) {
+    const { descriptorSchemaVersion, projectId, ...first } = handoff.previous;
+    const initial = await peer.request(envelope("project_baseline_publish", { userId, ...first }));
+    assert.equal(initial.type, "project_baseline_changed");
+  }
   const { descriptorSchemaVersion: _schema, projectId: _project, ...baseline } = descriptor;
   const published = await peer.request(envelope("project_baseline_publish", { userId, ...baseline }));
   assert.equal(published.type, "project_baseline_changed");
@@ -394,6 +410,47 @@ try {
   assert.equal(admitted.type, "component_snapshot");
   assert.equal(admitted.structureVersion, 1);
   assert.equal(admitted.components.length, 1);
+  const localDescriptor = { schemaVersion: 1 };
+  for (const field of [
+    "projectUuid", "baselineRevision", "manifestHash", "descriptorHash", "unityVersion",
+    "teamForgePackageVersion", "realtimeProtocolVersion", "transferProtocolVersion", "manifestSchemaVersion",
+  ]) localDescriptor[field] = descriptor[field];
+  if (versionB) {
+    assert.notEqual(durableSessionId, handoff.durableSessionId);
+    assert.notEqual(originalAuthorityEpoch, handoff.authorityEpoch);
+    transitionWrites = [];
+    await output("version-b-ready.json", {
+      serverAddress: "http://127.0.0.1:5084", projectId, sessionId, descriptor: localDescriptor,
+      authorityEpoch: originalAuthorityEpoch, durableSessionId, sourceSha: handoff.sourceSha,
+    });
+    const receipt = await waitJson("version-b-disconnected.json");
+    const applied = await peer.next(row => row.type === "hierarchy_applied");
+    await drainEditor();
+    assert.equal(transitionWrites.length, 1, "B must send only its own edit, including any rejected attempts.");
+    const [sent] = transitionWrites;
+    assert.equal(sent.type, "hierarchy_operation");
+    assert.equal(sent.kind, "rename_object");
+    assert.equal(sent.sceneId, request.sceneId);
+    assert.equal(sent.objectId, request.objectId);
+    assert.equal(sent.name, "Version B reviewed name");
+    assert.equal(sent.authorityEpoch, originalAuthorityEpoch);
+    assert.equal(sent.operationId, receipt.operationId);
+    assert.equal(applied.operationId, sent.operationId);
+    assert.equal(applied.userId, "ci-m2-unity");
+    assert.equal(applied.changedObjects.length, 1);
+    assert.equal(applied.changedObjects[0].name, sent.name);
+    assert.equal(applied.serverRevision, admitted.serverRevision + 1);
+    peer.socket.terminate();
+    peer = await connectPeer(url);
+    const after = await peer.next(row => row.type === "hierarchy_snapshot");
+    assert.equal(after.serverRevision, applied.serverRevision);
+    assert.equal(after.objects.length, 1);
+    assert.equal(after.objects[0].objectId, request.objectId);
+    assert.equal(after.objects[0].name, sent.name);
+    await output("version-b-result.json", { operationId: sent.operationId, editorWrites: transitionWrites.length,
+      objectId: request.objectId, authorityEpoch: originalAuthorityEpoch, durableSessionId });
+    return;
+  }
   const initialLease = await peer.request(envelope("lock_request", {
     userId, sceneId: request.sceneId, objectId: request.objectId,
   }));
@@ -426,11 +483,6 @@ try {
   assert.equal(retained.serverRevision, moved.serverRevision);
   assert.equal(retained.source.sceneFileSha256, sha(sceneBytes));
   assert.equal(retained.source.sceneMetaSha256, sha(metaBytes));
-  const localDescriptor = { schemaVersion: 1 };
-  for (const field of [
-    "projectUuid", "baselineRevision", "manifestHash", "descriptorHash", "unityVersion",
-    "teamForgePackageVersion", "realtimeProtocolVersion", "transferProtocolVersion", "manifestSchemaVersion",
-  ]) localDescriptor[field] = descriptor[field];
   await output("ready.json", {
     serverAddress: "http://127.0.0.1:5084", projectId, sessionId, descriptor: localDescriptor, sourceSha,
     lateJoinOwnerName, lateJoinLocalPosition, lateJoinServerRevision: retained.serverRevision,
@@ -1048,6 +1100,7 @@ try {
     assert.equal(placementProbe.sent.length, 0, "Restoring and reopening a draft must not submit it.");
     assert.equal(placementProbe.conflicts.length, 0);
     placementProbe = undefined;
+    transitionWrites = [];
     await output(phaseName + "-verified.json", { ...result, editorHierarchyCommands: 0 });
   }
   const result = await waitJson("result.json", value => value.passed === true);
@@ -1107,6 +1160,19 @@ try {
         "The removed primitive Collider must leave its exact tombstone.");
     }
   }
+  if (result.versionTransition) {
+    await drainEditor();
+    assert.deepEqual(transitionWrites, [], "A's saved rename must never reach the wire.");
+    assert.equal(latestHierarchy.objects.find(row => row.objectId === request.objectId)?.name, recoveredOwnerName);
+    const next = await signGeneration(nextRoot, request, sceneBytes, metaBytes, {
+      projectId, projectUuid: descriptor.projectUuid, baselineRevision: 2, ownerIdentity: signer,
+    });
+    await writeFile(path.join(root, "handoff.json"), JSON.stringify({
+      previous: descriptor, next, sourceSha, durableSessionId, authorityEpoch: peer.authorityEpoch,
+      sceneHash: sha(sceneBytes), metaHash: sha(metaBytes),
+      markerHash: sha(await boundedRead(path.join(nextRoot, "source/Assets/GenerationB.txt"), 1024)),
+    }), { flag: "wx" });
+  }
   await output("fixture-result.json", {
     passed: true, evidenceClass: "one-unity-editor-plus-node-peer", sourceSha,
     unityVersion: request.unityVersion, remoteCommitted: true,
@@ -1118,6 +1184,10 @@ try {
     ...(durableSiblingEnabled ? { durableSiblingVerified } : {}),
     ...(durableSiblingEnabled ? { durableDeleteVerified } : {}),
   });
+}
+
+try {
+  await run();
   await stop();
 } catch (error) {
   if (!stopping) {

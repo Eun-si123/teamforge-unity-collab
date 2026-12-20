@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
 {
     // Drives production authority/transport/apply paths in one actual Editor.
     // The other participant is Node; this is not two-Editor field evidence.
-    public sealed class TeamForgeColliderStructureE2ETests
+    public sealed partial class TeamForgeColliderStructureE2ETests
     {
         private const string Folder = "Assets/__TeamForgeM2E2E";
         private const string BoxType = "UnityEngine.BoxCollider";
@@ -56,6 +56,7 @@ namespace EunSung.TeamForge.Tests
             internal string DescriptorPath;
             internal byte[] OriginalDescriptor;
             internal string ScenePath;
+            internal string RetainedRenameKey;
         }
 
         [UnityTest]
@@ -185,17 +186,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ready.durableHierarchyEnabled, Is.EqualTo(_durableHierarchyEnabled));
                 Assert.That(ready.durableReparentEnabled, Is.EqualTo(_durableReparentEnabled));
                 Assert.That(ready.durableSiblingEnabled, Is.EqualTo(_durableSiblingEnabled));
-                Assert.That(TeamForgeProjectValidation.TryValidateDescriptor(ready.descriptor, out error), Is.True, error);
                 _sourceSha = ready.sourceSha;
-                File.WriteAllText(descriptorPath, JsonUtility.ToJson(ready.descriptor), new UTF8Encoding(false));
-                TeamForgeProjectService.ReloadDescriptor();
-                settings.ServerAddress = ready.serverAddress; settings.RealtimePath = "ws";
-                settings.UserId = "ci-m2-unity"; settings.UserName = "CI M2 Unity";
-                settings.UserColorHtml = "#E57373"; settings.ProjectId = ready.projectId;
-                settings.SessionId = ready.sessionId; settings.AuthenticationToken = string.Empty;
-                settings.AutoReconnect = false; settings.ConnectionTimeoutSeconds = 10;
-                settings.ResumeAfterAssemblyReload = false; settings.LogLevel = TeamForgeLogLevel.Info;
-                settings.SaveSettings();
+                ConfigureFixtureEditor(ready, descriptorPath, settings);
                 Assert.That(scene.isDirty, Is.False, "A genuinely fresh Editor starts from the clean saved source.");
                 Assert.That(owner.name, Is.EqualTo("M2 exact Collider owner"));
                 Assert.That(owner.transform.localPosition, Is.EqualTo(Vector3.zero));
@@ -417,10 +409,13 @@ namespace EunSung.TeamForge.Tests
                 if (_primitiveEnabled)
                     yield return ExerciseSharedPrimitives(sceneId, scene, owner, finalRow.componentId,
                         fixtureRoot, appliedProperties, appliedTransforms, appliedRenames, appliedPlacements);
+                var transition = Environment.GetCommandLineArgs().Contains("-teamforgeCiExportClone");
+                if (transition)
+                    yield return SaveUnsentVersionA(fixtureRoot, projectRoot, sceneId, objectId, ready);
                 passed = true;
                 WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
                 {
-                    passed = true, sourceSha = _sourceSha, unityVersion = Application.unityVersion,
+                    passed = true, versionTransition = transition, sourceSha = _sourceSha, unityVersion = Application.unityVersion,
                     editorCount = 1, nodePeerCount = 1, logicalAddRemove = true, multipleSameType = true,
                     propertyEdit = true, saveReopenBinding = true, conditionalUndoRedo = true,
                     reconnectRecovery = true, pendingAckLossRecovery = true, diagnostics = _diagnostics,
@@ -470,7 +465,7 @@ namespace EunSung.TeamForge.Tests
                             Assert.That(TeamForgeTransformSyncService.DiscardRecovery(row.Key, out error), Is.True, error);
                 if (_durableHierarchyEnabled)
                     foreach (var row in TeamForgeHierarchySyncService.RecoveryRenameRows())
-                        if (row.scenePath == cleanup.ScenePath)
+                        if (row.scenePath == cleanup.ScenePath && row.Key != cleanup.RetainedRenameKey)
                             Assert.That(TeamForgeHierarchySyncService.DiscardRecoveryRename(row.Key, out error), Is.True, error);
                 if (_durableReparentEnabled)
                     foreach (var row in TeamForgeHierarchySyncService.RecoveryReparentRows())
@@ -499,7 +494,8 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeProjectService.ReloadDescriptor();
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                if (!string.IsNullOrEmpty(cleanup.ScenePath)) AssetDatabase.DeleteAsset(cleanup.ScenePath);
+                if (!string.IsNullOrEmpty(cleanup.ScenePath) && cleanup.RetainedRenameKey == null)
+                    AssetDatabase.DeleteAsset(cleanup.ScenePath);
                 if (AssetDatabase.IsValidFolder(Folder) &&
                     AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                     AssetDatabase.DeleteAsset(Folder);
@@ -2813,6 +2809,20 @@ namespace EunSung.TeamForge.Tests
             property.ComponentId == row.componentId && property.TypeName == CapsuleType &&
             property.Path == "m_Direction" && property.Kind == "int32" && property.Number == axis;
 
+        private static void ConfigureFixtureEditor(FixtureReady ready, string descriptorPath, TeamForgeConnectionSettings settings)
+        {
+            Assert.That(TeamForgeProjectValidation.TryValidateDescriptor(ready.descriptor, out var error), Is.True, error);
+            File.WriteAllText(descriptorPath, JsonUtility.ToJson(ready.descriptor), new UTF8Encoding(false));
+            TeamForgeProjectService.ReloadDescriptor();
+            settings.ServerAddress = ready.serverAddress; settings.RealtimePath = "ws";
+            settings.UserId = "ci-m2-unity"; settings.UserName = "CI M2 Unity";
+            settings.UserColorHtml = "#E57373"; settings.ProjectId = ready.projectId;
+            settings.SessionId = ready.sessionId; settings.AuthenticationToken = string.Empty;
+            settings.AutoReconnect = false; settings.ConnectionTimeoutSeconds = 10;
+            settings.ResumeAfterAssemblyReload = false; settings.LogLevel = TeamForgeLogLevel.Info;
+            settings.SaveSettings();
+        }
+
         private static bool CatalogReady(int count) => TeamForgeColliderSyncService.Ready &&
             !TeamForgeColliderSyncService.Pending && TeamForgeColliderSyncService.CatalogRows().Count == count;
 
@@ -2958,6 +2968,7 @@ namespace EunSung.TeamForge.Tests
         }
         [Serializable] private sealed class FixtureResult
         {
+            public bool versionTransition;
             public bool passed; public string sourceSha; public string unityVersion;
             public int editorCount; public int nodePeerCount;
             public bool logicalAddRemove; public bool multipleSameType; public bool propertyEdit;

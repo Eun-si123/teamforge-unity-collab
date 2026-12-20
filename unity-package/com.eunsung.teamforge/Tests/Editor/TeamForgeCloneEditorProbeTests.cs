@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -14,8 +15,8 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace EunSung.TeamForge.Tests
 {
-    // CI-only two-stage proof. This fixture never configures a collaboration
-    // session, writes a clone bootstrap, or starts an Editor process.
+    // The CI runner owns both Editor processes. Only after proving that the
+    // clone loaded its own embedded package can it exercise the new version.
     public sealed class TeamForgeCloneEditorProbeTests
     {
         private const string PackageName = "com.eunsung.teamforge";
@@ -192,8 +193,8 @@ namespace EunSung.TeamForge.Tests
             finally { File.Delete(path); }
         }
 
-        [Test]
-        public void CloneEditorResolvesItsOwnEmbeddedPackage()
+        [UnityEngine.TestTools.UnityTest]
+        public IEnumerator CloneEditorResolvesItsOwnEmbeddedPackage()
         {
             var token = EnabledRun("-teamforgeCiCloneProbe");
             Assert.That(Environment.GetCommandLineArgs(), Does.Not.Contain("-teamforgeCiExportClone"));
@@ -236,6 +237,7 @@ namespace EunSung.TeamForge.Tests
                 packageVersion = loaded.version,
                 packageSource = loaded.source.ToString(),
             };
+            yield return TeamForgeColliderStructureE2ETests.VerifyVersionB(workspace, clone, owner.sourceSha);
             WriteNew(Path.Combine(runRoot, "probe.json"), Utf8.GetBytes(JsonUtility.ToJson(proof, true)));
             TestContext.Progress.WriteLine("A separate clone Editor loaded its own embedded TeamForge package and executed this compiled probe.");
             TestContext.Progress.WriteLine("The clone Editor imported the empty nested UTF-8 folder with its supplied folder GUID.");
