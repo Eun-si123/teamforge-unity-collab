@@ -334,6 +334,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ReadArchive(project).TryGet(draft.Key, out var saved), Is.True);
                 Assert.That(saved.operationId, Is.EqualTo(submitted.operationId));
                 Assert.That(saved.authorityEpoch, Is.EqualTo(epoch));
+                Assert.That(saved.reviewedCommitRevision, Is.EqualTo(acknowledged.serverRevision + 1));
                 Assert.That(saved.scope.durableSessionId, Is.EqualTo(draft.scope.durableSessionId));
                 Assert.That(saved.createdRevision, Is.EqualTo(draft.createdRevision));
                 Assert.That(saved.needsReview, Is.True);
