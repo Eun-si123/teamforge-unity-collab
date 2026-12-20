@@ -1270,7 +1270,12 @@ namespace EunSung.TeamForge.Tests
         {
             var path = $"Assets/__TeamForgeTeammatePrefab_{Guid.NewGuid():N}.prefab";
             var source = new GameObject("Lamp");
-            new GameObject("Bulb").transform.SetParent(source.transform, false);
+            for (var index = 0; index < 2; index++)
+            {
+                var bulb = new GameObject("Bulb");
+                bulb.transform.SetParent(source.transform, false);
+                bulb.AddComponent<BoxCollider>().center = new Vector3(index + 1f, 0f, 0f);
+            }
             try
             {
                 var prefab = PrefabUtility.SaveAsPrefabAsset(source, path);
@@ -1283,6 +1288,8 @@ namespace EunSung.TeamForge.Tests
                 {
                     const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef11";
                     const string partId = "tf:abcdefabcdefabcdefabcdefabcdef12";
+                    const string otherPartId = "tf:abcdefabcdefabcdefabcdefabcdef13";
+                    var assetBytes = File.ReadAllBytes(path);
                     var guid = missingAsset ? "0123456789abcdef0123456789abcdef" : AssetDatabase.AssetPathToGUID(path);
                     var before = scenario.FirstRoot.transform.childCount;
                     scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
@@ -1296,6 +1303,11 @@ namespace EunSung.TeamForge.Tests
                         {
                             SceneId = scenario.FirstSceneId, ObjectId = partId, Name = "Renamed Bulb", PrefabPart = true,
                             ParentObjectId = rootId, SiblingIndex = 0, Transform = new TeamForgeTransformState(),
+                        },
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = otherPartId, Name = "Bulb", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 1, Transform = new TeamForgeTransformState(),
                         },
                     });
                     scenario.Update();
@@ -1314,10 +1326,25 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var bulb), Is.True);
                     Assert.That(bulb, Is.EqualTo(root.transform.GetChild(0).gameObject));
-                    var original = AssetDatabase.LoadAssetAtPath<GameObject>(path).transform.GetChild(0).gameObject;
-                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(bulb), Is.EqualTo(original));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherPartId, out var otherBulb), Is.True);
+                    Assert.That(otherBulb, Is.EqualTo(root.transform.GetChild(1).gameObject));
+                    var originalRoot = AssetDatabase.LoadAssetAtPath<GameObject>(path).transform;
+                    var firstSource = PrefabUtility.GetCorrespondingObjectFromSource(bulb);
+                    var secondSource = PrefabUtility.GetCorrespondingObjectFromSource(otherBulb);
+                    Assert.That(firstSource, Is.EqualTo(originalRoot.GetChild(0).gameObject));
+                    Assert.That(secondSource, Is.EqualTo(originalRoot.GetChild(1).gameObject));
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(firstSource, out string firstGuid, out long firstId), Is.True);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(secondSource, out string secondGuid, out long secondId), Is.True);
+                    Assert.That(firstGuid, Is.EqualTo(guid));
+                    Assert.That(secondGuid, Is.EqualTo(guid));
+                    Assert.That(firstId, Is.Not.EqualTo(secondId));
+                    Assert.That(bulb.GetComponent<BoxCollider>().center.x, Is.EqualTo(1f));
+                    Assert.That(otherBulb.GetComponent<BoxCollider>().center.x, Is.EqualTo(2f));
                     Assert.That(bulb.name, Is.EqualTo("Renamed Bulb"));
-                    Assert.That(original.name, Is.EqualTo("Bulb"));
+                    Assert.That(otherBulb.name, Is.EqualTo("Bulb"));
+                    Assert.That(firstSource.name, Is.EqualTo("Bulb"));
+                    Assert.That(secondSource.name, Is.EqualTo("Bulb"));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
                 }
             }
             finally { AssetDatabase.DeleteAsset(path); }
