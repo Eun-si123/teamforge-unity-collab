@@ -304,9 +304,20 @@ restores it, locks the target and resubmits the reviewed name. The peer rejects
 any submission before review and requires exactly one acknowledged rename.
 Compare `return-a-result.json` with the Editor’s operation ID and
 `version-b-after-return.json` with the earlier B revision and hierarchy.
-The return requires its own NUnit XML. The signed fixture covers the seed
-project and an unsent edit. Launcher handover, lost acknowledgements, live
-migration and two physical PCs remain separate checks.
+The return requires its own NUnit XML. After the acknowledged return, the
+same Editor saves a second A rename on the same object. The first explicit
+review stops at the relay before the Coordinator receives the command. The
+unchanged A snapshot must keep the draft for review. On the next review,
+the relay withholds only the matching rename receipt while the independent
+participant observes the commit. Both attempts reopen A’s original database
+and hold the new hierarchy snapshot until Unity verifies the recovery record
+on disk and in memory. Only the matching new name clears the draft. Compare
+`return-a-uncommitted-result.json` and `return-a-lost-result.json` for the
+operation, request, revision and reconnect write counts. B is checked after
+both attempts. The signed fixture uses a fresh Coordinator and a reconnect
+in the same returning Editor. A second Editor process restart after receipt
+loss, Launcher handover, live migration and two physical PCs remain separate
+checks.
 
 The host boundary regressions run before any Editor in that cell. On Linux with Bash and Python 3, run them separately with `python3 -m unittest discover -s scripts -p test_unity_clone_probe.py`; they use synthetic XML and temporary files, not Unity. CI retains logs, XML and bounded receipts under nonce-specific evidence paths, uploads them, then removes only that run's owned clone using a path-checked privileged cleanup command because container output can be root-owned. It does not upload the complete clone or remove earlier labs. Static path checks do not guarantee protection against another process changing filesystem links during execution.
 

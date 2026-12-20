@@ -37,7 +37,7 @@ let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
 let placementProbe, siblingProbe;
 const relaySockets = new Set();
-let transitionWrites;
+let transitionWrites, renameFault;
 const envelope = (type, fields = {}) => ({
   type, protocolVersion: 1, requestId: "ci-structure-" + ++sequence, ...fields,
 });
@@ -187,6 +187,12 @@ async function startOwnedRelay(upstreamUrl) {
         const message = JSON.parse(data.toString("utf8"));
         if (["hierarchy_operation", "transform_update", "component_property_set", "component_structure_set"].includes(message.type))
           transitionWrites.push(message);
+        if (renameFault && !renameFault.command && message.type === "hierarchy_operation" &&
+            message.kind === "rename_object" && message.sceneId === renameFault.sceneId &&
+            message.objectId === renameFault.objectId && message.expectedHierarchyRevision === renameFault.revision) {
+          renameFault.command = message;
+          if (!renameFault.commit) return; // Separate control. Never forwarded to the Coordinator.
+        }
       }
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data.toString("utf8"));
       else queued.push(data.toString("utf8"));
@@ -197,6 +203,17 @@ async function startOwnedRelay(upstreamUrl) {
     });
     upstream.on("message", data => {
       const message = JSON.parse(data.toString("utf8"));
+      const command = renameFault?.command;
+      if (command && message.type === "hierarchy_applied" && message.kind === command.kind &&
+          message.requestId === command.requestId && message.operationId === command.operationId &&
+          message.userId === command.userId && message.sceneId === command.sceneId && message.objectId === command.objectId) {
+        renameFault.held.push(message);
+        return; // Only the originating Editor misses the exact reviewed receipt.
+      }
+      if (renameFault?.gated && (message.type === "hierarchy_snapshot" || renameFault.frames.length)) {
+        renameFault.frames.push({ downstream, message });
+        return;
+      }
       if (siblingProbe && message.type === "component_property_rejected") siblingProbe.refusal = message;
       if (siblingProbe && message.type === "component_snapshot") siblingProbe.refresh = message;
       if (placementProbe && message.type === "hierarchy_conflict")
@@ -316,6 +333,31 @@ async function drainEditor() {
   assert.equal(relaySockets.size, 0, "Observe all Editor commands through disconnect.");
 }
 
+function checkRenameCommand(sent, request, name, epoch) {
+  assert.equal(sent.type, "hierarchy_operation");
+  assert.equal(sent.kind, "rename_object");
+  assert.equal(sent.sceneId, request.sceneId);
+  assert.equal(sent.objectId, request.objectId);
+  assert.equal(sent.name, name);
+  assert.equal(sent.authorityEpoch, epoch);
+  assert.equal(sent.userId, "ci-m2-unity");
+  assert.match(sent.operationId, /^[a-f0-9]{32}$/u);
+  assert.match(sent.requestId, /^[a-f0-9]{32}$/u);
+}
+
+function checkRenameApplied(sent, applied, revision) {
+  assert.equal(applied.kind, sent.kind);
+  assert.equal(applied.requestId, sent.requestId);
+  assert.equal(applied.objectId, sent.objectId);
+  assert.equal(applied.sceneId, sent.sceneId);
+  assert(!applied.replayed);
+  assert.equal(applied.operationId, sent.operationId);
+  assert.equal(applied.userId, "ci-m2-unity");
+  assert.equal(applied.changedObjects.length, 1);
+  assert.equal(applied.changedObjects[0].name, sent.name);
+  assert.equal(applied.serverRevision, revision + 1);
+}
+
 async function witnessRename(url, request, phase, revision, name) {
   const { authorityEpoch, durableSessionId } = peer;
   const receipt = await waitJson(phase + "-disconnected.json");
@@ -323,21 +365,9 @@ async function witnessRename(url, request, phase, revision, name) {
   await drainEditor();
   assert.equal(transitionWrites.length, 1, phase + " must send only its own edit, including any rejected attempts.");
   const [sent] = transitionWrites;
-  assert.equal(sent.type, "hierarchy_operation");
-  assert.equal(sent.kind, "rename_object");
-  assert.equal(sent.sceneId, request.sceneId);
-  assert.equal(sent.objectId, request.objectId);
-  assert.equal(sent.name, name);
-  assert.equal(sent.authorityEpoch, authorityEpoch);
+  checkRenameCommand(sent, request, name, authorityEpoch);
   assert.equal(sent.operationId, receipt.operationId);
-  assert.equal(applied.objectId, request.objectId);
-  assert.equal(applied.sceneId, request.sceneId);
-  assert(!applied.replayed);
-  assert.equal(applied.operationId, sent.operationId);
-  assert.equal(applied.userId, "ci-m2-unity");
-  assert.equal(applied.changedObjects.length, 1);
-  assert.equal(applied.changedObjects[0].name, sent.name);
-  assert.equal(applied.serverRevision, revision + 1);
+  checkRenameApplied(sent, applied, revision);
   peer.socket.terminate();
   peer = await connectPeer(url);
   const after = await peer.next(row => row.type === "hierarchy_snapshot");
@@ -346,6 +376,77 @@ async function witnessRename(url, request, phase, revision, name) {
   assert.equal(owner?.name, name);
   return { operationId: sent.operationId, editorWrites: transitionWrites.length, objectId: request.objectId,
     authorityEpoch, durableSessionId, serverRevision: after.serverRevision, objects: after.objects };
+}
+
+// Exercise both outcomes of the same reviewed draft. A matching receipt on
+// the relay plus an independent broadcast prove commit before disconnection.
+// Neither path requires the Editor to produce an acknowledgement.
+async function interruptReviewedRename(url, serverOptions, request, before, commit) {
+  const phase = commit ? "return-a-lost" : "return-a-uncommitted";
+  const name = "Version A reviewed after return";
+  const target = row => row.sceneId === request.sceneId && row.objectId === request.objectId;
+  const original = before.objects.find(target);
+  const { authorityEpoch, durableSessionId } = peer;
+  const fault = renameFault = { commit, sceneId: request.sceneId, objectId: request.objectId,
+    revision: original.hierarchyRevision, held: [], frames: [] };
+  await output(phase + "-armed.json", { authorityEpoch });
+  const submitted = await waitJson(phase + "-submitted.json", () => fault.command && (!commit || fault.held.length));
+  const sent = fault.command;
+  checkRenameCommand(sent, request, name, authorityEpoch);
+  assert.equal(sent.operationId, submitted.operationId);
+  assert.notEqual(sent.operationId, before.operationId);
+  assert.equal(sent.baseRevision, before.serverRevision);
+  assert.deepEqual(transitionWrites, [sent]);
+  if (commit) {
+    const observed = await peer.next(row => row.type === "hierarchy_applied");
+    checkRenameApplied(sent, observed, before.serverRevision);
+    assert.deepEqual(fault.held, [observed], "The peer must see exactly the receipt withheld from Unity.");
+  }
+  const evidence = { operationId: sent.operationId, requestId: sent.requestId, kind: sent.kind,
+    expectedHierarchyRevision: sent.expectedHierarchyRevision, objectId: sent.objectId, sceneId: sent.sceneId,
+    durableSessionId, authorityEpoch, beforeRevision: before.serverRevision, withheld: fault.held.length,
+    witnessedRevision: fault.held[0]?.serverRevision ?? null };
+  await output(phase + "-cut.json", evidence);
+  const offline = await waitJson(phase + "-offline.json");
+  assert.equal(offline.operationId, sent.operationId);
+  await drainEditor();
+  assert.deepEqual(transitionWrites, [sent], "No automatic retry through disconnect.");
+  assert.equal(fault.held.length, commit ? 1 : 0);
+
+  // Reopen the original database without republishing or reseeding.
+  peer.socket.terminate();
+  await server.stop();
+  server = createTeamForgeServer(serverOptions);
+  await server.start();
+  peer = await connectPeer(url);
+  assert.equal(peer.durableSessionId, durableSessionId);
+  assert.notEqual(peer.authorityEpoch, authorityEpoch);
+  const restored = await peer.next(row => row.type === "hierarchy_snapshot");
+  assert.equal(restored.serverRevision, before.serverRevision + Number(commit));
+  const expected = commit ? fault.held[0].changedObjects[0] : original;
+  assert.equal(expected.name, commit ? name : "Version A saved locally");
+  assert.deepEqual(restored.objects, before.objects.map(row => target(row) ? expected : row));
+
+  transitionWrites = [];
+  fault.gated = true;
+  const result = { ...evidence, restoredEpoch: peer.authorityEpoch, serverRevision: restored.serverRevision,
+    hierarchyRevision: expected.hierarchyRevision, name: expected.name, objects: restored.objects };
+  await output(phase + "-restart.json", result);
+  await waitJson(phase + "-connecting.json", () => fault.frames.length > 0);
+  const snapshot = fault.frames[0].message;
+  assert.equal(snapshot.type, "hierarchy_snapshot");
+  assert.equal(snapshot.serverRevision, restored.serverRevision);
+  assert.deepEqual(snapshot.objects, restored.objects);
+  await output(phase + "-gated.json", { serverRevision: snapshot.serverRevision });
+  await waitJson(phase + "-release.json");
+  fault.gated = false;
+  for (const { downstream, message } of fault.frames) downstream.send(JSON.stringify(message));
+  await waitJson(phase + "-checked.json");
+  if (commit) await drainEditor();
+  assert.deepEqual(transitionWrites, [], "Reconnecting must not send the archived rename.");
+  await output(phase + "-result.json", { ...result, editorWrites: 1, reconnectWrites: transitionWrites.length });
+  renameFault = undefined;
+  return result;
 }
 
 async function run() {
@@ -435,7 +536,13 @@ async function run() {
     await output("return-a-armed.json", { authorityEpoch: originalAuthorityEpoch });
     const result = await witnessRename(url, request, "return-a", before.serverRevision, "Version A saved locally");
     assert.notEqual(result.operationId, b.operationId);
+    transitionWrites = [];
     await output("return-a-result.json", result);
+    await waitJson("return-a-draft.json");
+    await drainEditor();
+    assert.deepEqual(transitionWrites, [], "The new local draft must remain unsent until reviewed.");
+    const unchanged = await interruptReviewedRename(url, serverOptions, request, result, false);
+    await interruptReviewedRename(url, serverOptions, request, unchanged, true);
 
     // A separate participant reads B again from its original durable store.
     peer.socket.terminate();
