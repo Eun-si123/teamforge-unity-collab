@@ -155,3 +155,39 @@ test("the inside of a placed instance follows its asset; the instance itself mov
   assert.deepEqual(deleted.deletedObjectIds.toSorted(), [rootId, id("b"), id("c"), id("d")].toSorted());
   assert.equal(session.hierarchyObjects.size, 1);
 });
+
+test("ordered Prefab sources survive retries, snapshots and checkpoint restore (#1143)", () => {
+  const prefabSourceOrderHash = "a6".repeat(32);
+  const { session, place } = setup(connection({ supportsPrefabSourceOrder: true }));
+  const first = place("place", { prefabSourceOrderHash, baseRevision: 0 }).effects.at(-1).message;
+  assert.equal(first.type, "hierarchy_applied", JSON.stringify(first));
+  const check = rows => {
+    assert.equal(rows.find(row => row.objectId === rootId).prefabSourceOrderHash, prefabSourceOrderHash);
+    assert.equal(rows.filter(row => Object.hasOwn(row, "prefabSourceOrderHash")).length, 1);
+  };
+  check(first.changedObjects);
+  check(place("place", { prefabSourceOrderHash, baseRevision: 0 }).effects.at(-1).message.changedObjects);
+  const conflict = place("place", { prefabSourceOrderHash: "bb".repeat(32), baseRevision: 0 });
+  assert.equal(conflict.effects[0].message.code, "operation_id_conflict");
+  check(hierarchySnapshotMessage(session).objects);
+  const stored = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  check(hierarchySnapshotMessage(restoreRealtimeCheckpoint(stored, config)).objects);
+  stored.hierarchy.objects.find(row => row.prefabPart).prefabSourceOrderHash = prefabSourceOrderHash;
+  assert.throws(() => restoreRealtimeCheckpoint(stored, config), /invalid object record/);
+});
+
+test("only negotiated placements with children carry an ordered source hash (#1143)", () => {
+  const modern = setup(connection({ supportsPrefabSourceOrder: true }));
+  const legacy = setup();
+  const field = { prefabSourceOrderHash: "ab".repeat(32) };
+  assert.equal(modern.place().effects[0].message.code, "prefab_source_order_mismatch");
+  assert.equal(legacy.place("extra", field).effects[0].message.code, "prefab_source_order_mismatch");
+  for (const fields of [
+    ...[null, 1, "", "AB".repeat(32), "a".repeat(65)].map(prefabSourceOrderHash => ({ prefabSourceOrderHash })),
+    { ...field, prefabParts: [] }, { ...field, prefabParts: [], prefabAssetGuid: "" },
+  ]) assert.equal(modern.place("invalid", fields).effects[0].message.code, "invalid_hierarchy_operation");
+  assert.equal(modern.session.hierarchyObjects.size, 0);
+  assert.equal(legacy.session.hierarchyObjects.size, 0);
+  assert.equal(modern.place("single", { prefabParts: [] }).effects.at(-1).message.type, "hierarchy_applied");
+  assert.equal(legacy.place().effects.at(-1).message.type, "hierarchy_applied");
+});

@@ -24,6 +24,7 @@ namespace EunSung.TeamForge
         // A Prefab instance placed in this Session: the root names its asset,
         // and every object the asset defines inside it is a part (#1143).
         public string PrefabAssetGuid = string.Empty;
+        public string PrefabSourceOrderHash = string.Empty;
         public bool PrefabPart;
         public long CreatedRevision;
         public long HierarchyRevision;
@@ -44,6 +45,7 @@ namespace EunSung.TeamForge
                 SiblingIndex = SiblingIndex,
                 Transform = Transform?.Clone(),
                 PrefabAssetGuid = PrefabAssetGuid,
+                PrefabSourceOrderHash = PrefabSourceOrderHash,
                 PrefabPart = PrefabPart,
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
@@ -71,6 +73,7 @@ namespace EunSung.TeamForge
                 hasRectLayout = transform.HasRectLayout,
                 rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
                 prefabAssetGuid = PrefabAssetGuid,
+                prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
@@ -94,6 +97,9 @@ namespace EunSung.TeamForge
                  (!IsPrefabAssetGuid(record.prefabAssetGuid) || record.prefabPart ||
                   !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId))) ||
                 (record.prefabPart && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
+                (!string.IsNullOrEmpty(record.prefabSourceOrderHash) &&
+                 (string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                  !TeamForgeProjectValidation.TryValidateSha256(record.prefabSourceOrderHash, "Prefab source order", out _))) ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
             {
@@ -128,6 +134,7 @@ namespace EunSung.TeamForge
                 SiblingIndex = record.siblingIndex,
                 Transform = transform,
                 PrefabAssetGuid = record.prefabAssetGuid ?? string.Empty,
+                PrefabSourceOrderHash = record.prefabSourceOrderHash ?? string.Empty,
                 PrefabPart = record.prefabPart,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,

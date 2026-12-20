@@ -23,6 +23,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsRectTransformLayout",
   "supportsRectTransformCreate",
   "supportsPrefabInstanceCreate",
+  "supportsPrefabSourceOrder",
   "supportsMessageParts",
   "supportsRealtimeBatch",
 ]);

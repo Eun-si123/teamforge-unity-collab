@@ -88,9 +88,12 @@ async function connectPeer(url, session = sessionId) {
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
-    supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true,
+    ...(session === sessionId ? {} : {
+      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true,
+    }),
   }));
   assert.equal(ack.componentPropertySyncEnabled, true);
+  if (session !== sessionId) assert.equal(ack.prefabSourceOrderEnabled, true);
   return connected;
 }
 async function startOwnedRelay(upstreamUrl) {
@@ -365,6 +368,12 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
       assert.equal(placement.operationId, applied.operationId);
       assert.equal(placement.prefabParts.length, 2);
       assert.equal(placement.prefabAssetGuid, step.guid);
+      // Unity file IDs can exceed Number.MAX_SAFE_INTEGER. Keep decimal strings.
+      const order = [step.rootSourceId, ...step.sourceIds]
+        .map((id, i) => `${step.guid}:${id}:${i === 0 ? 2 : 0}\n`).join("");
+      assert.equal(placement.prefabSourceOrderHash, sha(order));
+      assert.equal(applied.changedObjects.find(row => row.objectId === placement.objectId).prefabSourceOrderHash,
+        placement.prefabSourceOrderHash);
       assert.deepEqual(placement.prefabParts.map(part => part.objectId), step.ids);
       assert.equal(applied.changedObjects.length, 3);
       await output("prefab-create.json", placement);

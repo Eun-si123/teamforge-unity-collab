@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -20,7 +21,8 @@ namespace EunSung.TeamForge.Tests
         {
             public string sessionId, operationId, guid;
             public string[] ids;
-            public long[] sourceIds;
+            public string rootSourceId;
+            public string[] sourceIds;
             public long serverRevision;
         }
 
@@ -63,6 +65,7 @@ namespace EunSung.TeamForge.Tests
             var guid = AssetDatabase.AssetPathToGUID(path);
             GameObject Asset() => AssetDatabase.LoadAssetAtPath<GameObject>(path);
             var original = Asset();
+            var rootSource = SourceId(original, guid);
             var sources = new[] { SourceId(original.transform.GetChild(0).gameObject, guid),
                 SourceId(original.transform.GetChild(1).gameObject, guid) };
             Assert.That(sources[0], Is.Not.EqualTo(sources[1]));
@@ -88,6 +91,7 @@ namespace EunSung.TeamForge.Tests
                     }
                     finally { PrefabUtility.UnloadPrefabContents(contents); }
                     AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    Assert.That(SourceId(Asset(), guid), Is.EqualTo(rootSource));
                     Assert.That(SourceId(Asset().transform.GetChild(0).gameObject, guid), Is.EqualTo(sources[1]));
                     Assert.That(SourceId(Asset().transform.GetChild(1).gameObject, guid), Is.EqualTo(sources[0]));
                 }
@@ -106,6 +110,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(AssetDatabase.AssetPathToGUID(scene.path)));
                 Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out error), Is.True, error);
                 Assert.That(scene.rootCount, Is.EqualTo(1));
+                Assert.That(Connection.PrefabSourceOrderAvailable, Is.True);
+                var conflicts = Hierarchy.ConflictCount;
                 HierarchyAppliedMessage create = null;
                 void Observe(string type, string json)
                 {
@@ -139,7 +145,9 @@ namespace EunSung.TeamForge.Tests
                     }
                     WriteAtomic(prefix + "-admitted.json", JsonUtility.ToJson(new PlacementReceipt
                     {
-                        guid = guid, ids = ids, sourceIds = sources, operationId = create?.operationId,
+                        guid = guid, ids = ids, operationId = create?.operationId,
+                        rootSourceId = rootSource.ToString(CultureInfo.InvariantCulture),
+                        sourceIds = sources.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray(),
                         serverRevision = TeamForgeAuthorityView.Current.SessionRevision,
                     }));
                     if (role != "sender")
@@ -160,9 +168,12 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(scene.rootCount, Is.EqualTo(1), "Reordered sources must not receive an instance by slot.");
                         foreach (var id in ids.Append(rootId))
                             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out _), Is.False);
+                        Assert.That(Hierarchy.ConflictCount, Is.EqualTo(conflicts + 1), Hierarchy.Status);
                         Assert.That(Hierarchy.Status, Does.Contain("Prefab"));
+                        Debug.Log("Refused reordered Prefab before instantiation or logical ID binding.");
                         continue;
                     }
+                    Assert.That(Hierarchy.ConflictCount, Is.EqualTo(conflicts), Hierarchy.Status);
                     Assert.That(scene.rootCount, Is.EqualTo(2), Hierarchy.Status);
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
                     Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.True);

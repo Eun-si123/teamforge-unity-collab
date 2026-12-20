@@ -1193,6 +1193,7 @@ export function createTeamForgeServer(options = {}) {
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
+    state.supportsPrefabSourceOrder = state.supportsPrefabInstanceCreate && wants.supportsPrefabSourceOrder;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1287,6 +1288,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
+      ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1415,6 +1417,7 @@ export function createTeamForgeServer(options = {}) {
       supportsRectTransformLayout: false,
       supportsRectTransformCreate: false,
       supportsPrefabInstanceCreate: false,
+      supportsPrefabSourceOrder: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,

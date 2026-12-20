@@ -1118,7 +1118,7 @@ export function prepareHierarchyOperation(
         ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
         ...objectSettingsOf(message),
         ...(hasNonDefaultObjectSettings(message) ? {objectSettingsChanged: true} : {}),
-        ...(carriesPrefabPlacement(message) ? {prefabAssetGuid: message.prefabAssetGuid} : {}),
+        ...(carriesPrefabPlacement(message) ? prefabFieldsOf(message) : {}),
       };
       nextObjects.set(key, record);
       copiedKeys.add(key);

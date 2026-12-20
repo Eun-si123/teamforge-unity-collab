@@ -1132,6 +1132,14 @@ export class SessionAuthority {
           message.requestId,
         ))] };
       }
+      if (message.prefabParts?.length &&
+          (connection.supportsPrefabSourceOrder === true) !== (message.prefabSourceOrderHash !== undefined)) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "prefab_source_order_mismatch",
+          "A Prefab with children must include its source order exactly when negotiated.",
+          message.requestId,
+        ))] };
+      }
       if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabInstanceCreate")) {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_prefab_instance_peer_unsupported",

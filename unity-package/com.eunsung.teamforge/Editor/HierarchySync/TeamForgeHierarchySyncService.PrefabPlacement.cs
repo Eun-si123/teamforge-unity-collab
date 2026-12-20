@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -8,16 +11,15 @@ using UnityEngine.SceneManagement;
 namespace EunSung.TeamForge
 {
     // A Prefab instance placed in a Scene during the Session (#1143, #600).
-    // Every Editor has the Prefab asset at the same GUID in the signed
-    // Project, so the create names the asset and lists every object Unity
-    // builds for the instance. Each Editor instantiates the asset and binds
-    // those objects by parent and sibling index. Child names may differ,
-    // but unsupported overrides or source-order changes stay in a local Prefab slot.
+    // A signed Scene can still have locally changed Prefab assets. Check
+    // the source order before binding children by parent and sibling index.
+    // Names are instance overrides and cannot identify source objects.
     public static partial class TeamForgeHierarchySyncService
     {
         private sealed class PrefabPlacement
         {
             internal string AssetGuid;
+            internal string SourceOrderHash;
             internal TeamForgePrefabPartDto[] Parts;
         }
 
@@ -50,8 +52,14 @@ namespace EunSung.TeamForge
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
                     continue;
+                string order = null;
+                if (parts.Count > 0 && TeamForgeConnectionService.PrefabSourceOrderAvailable)
+                {
+                    order = PrefabSourceOrderHash(AssetDatabase.LoadAssetAtPath<GameObject>(assetPath));
+                    if (order == null) continue;
+                }
                 (placements ??= new Dictionary<string, PrefabPlacement>(StringComparer.Ordinal))[added.ObjectId] =
-                    new PrefabPlacement { AssetGuid = guid, Parts = parts.ToArray() };
+                    new PrefabPlacement { AssetGuid = guid, Parts = parts.ToArray(), SourceOrderHash = order };
             }
             return placements;
         }
@@ -154,10 +162,32 @@ namespace EunSung.TeamForge
             return part;
         }
 
+        // One fixed-size witness for the whole ordered tree. Use persistent
+        // source GameObjects, never scene IDs, instance names or file bytes.
+        private static string PrefabSourceOrderHash(GameObject asset)
+        {
+            var order = new StringBuilder();
+            bool Visit(Transform node)
+            {
+                if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(node.gameObject, out var guid, out long id) ||
+                    id == 0 || !TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) return false;
+                order.Append(guid).Append(':').Append(id.ToString(CultureInfo.InvariantCulture)).Append(':')
+                    .Append(node.childCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                for (var i = 0; i < node.childCount; i++)
+                    if (!Visit(node.GetChild(i))) return false;
+                return true;
+            }
+            if (asset == null || !Visit(asset.transform)) return null;
+            using var sha = SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(order.ToString())))
+                .Replace("-", string.Empty).ToLowerInvariant();
+        }
+
         private static HierarchyOperationMessage PrefabPlacementOperation(TeamForgeHierarchyState root, PrefabPlacement placement)
         {
             var message = CreateOperation("create_object", root, null);
             message.prefabAssetGuid = placement.AssetGuid;
+            message.prefabSourceOrderHash = placement.SourceOrderHash;
             message.prefabParts = placement.Parts;
             return message;
         }
@@ -194,7 +224,9 @@ namespace EunSung.TeamForge
                         "Update the Project to the Session's version before rejoining.";
                     return false;
                 }
-                if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent))
+                if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent) ||
+                    (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
+                     PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash))
                 {
                     error = $"This Project's copy of Prefab '{asset.name}' differs from the one a teammate placed. " +
                         "Update the Project to the Session's version before rejoining.";
