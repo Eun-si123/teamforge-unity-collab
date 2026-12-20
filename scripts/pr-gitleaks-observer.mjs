@@ -158,15 +158,24 @@ export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new
   };
   if (!selectPrAuditTarget(event, linkedExpectation, policy).ok)
     return skipped('not-a-trusted-ci-completion');
+  // A PR branch that is behind main keeps, in its own metadata, the base its
+  // CI saw, so it never matched today's main and was never scanned. Its exact
+  // head is still checked against the upstream run; scan it with today's
+  // trusted main (and that main's ignore file) instead. A newer push to the
+  // PR supersedes this run: its own CI completion is observed in turn.
   async function confirm() {
     const pr = await publicJson('pulls/' + number, fetchImpl, sleep, token);
     const branch = await publicJson('branches/main', fetchImpl, sleep, token);
+    if (pr?.state === 'open' && pr?.head?.sha !== run.head_sha) return 'superseded';
     const target = selectPrAuditTarget(event, pr, policy);
-    return target.ok && target.baseSha === branch?.commit?.sha ? target : null;
+    const mainSha = branch?.commit?.sha;
+    return target.ok && typeof mainSha === 'string' && /^[a-f0-9]{40}$/u.test(mainSha)
+      ? { ...target, baseSha: mainSha } : null;
   }
   let target;
   try { target = await confirm(); }
   catch (error) { return diagnosticFailure('github-metadata-unavailable', error); }
+  if (target === 'superseded') return { status: 'superseded', number };
   if (!target) return skipped('head-or-base-not-current');
 
   let status;
@@ -176,7 +185,9 @@ export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new
     return skipped('scanner-unavailable-or-incomplete');
 
   try {
-    if (!await confirm()) return skipped('head-or-base-moved-during-scan');
+    const again = await confirm();
+    if (!again || again === 'superseded' || again.headSha !== target.headSha || again.baseSha !== target.baseSha)
+      return skipped('head-or-base-moved-during-scan');
   } catch (error) { return diagnosticFailure('github-revalidation-unavailable', error); }
   return { status, number, headSha: target.headSha, baseSha: target.baseSha };
 }
@@ -232,6 +243,8 @@ export async function scanRepository(target, binary) {
 }
 
 function report(result) {
+  if (result.status === 'superseded')
+    return 'Gitleaks observation: superseded. PR #' + result.number + ' has a newer head; its own CI run is observed instead.\n';
   if (result.status === 'not-scanned') return 'Gitleaks observation: not scanned (' + result.reason + (result.diagnostic ? '; ' + result.diagnostic : '') + '). No PR status written.\n';
   return 'Gitleaks observation: ' + result.status + '. PR #' + result.number +
     ', head ' + result.headSha + ', base ' + result.baseSha + '. No PR status written.\n';
@@ -250,6 +263,6 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, message);
   // An observer result is not a commit status. Make findings visible in its own run.
   if (outcome.status === 'findings') process.exitCode = 1;
-  else if (outcome.status !== 'pass') process.exitCode = 3;
+  else if (outcome.status !== 'pass' && outcome.status !== 'superseded') process.exitCode = 3;
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main();

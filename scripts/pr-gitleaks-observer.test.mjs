@@ -11,7 +11,7 @@ const event = {action: 'completed', repository: repo, workflow_run: {
   status: 'completed', event: 'pull_request', repository: repo, workflow_id: policy.workflowId,
   path: policy.workflowPath, head_sha: headSha, head_repository: repo, pull_requests: [{number: 12, base, head}],
 }};
-function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false, token, waits = []} = {}) {
+function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false, token, waits = [], scanBase = baseSha} = {}) {
   const calls = [];
   const fetchImpl = async (url, options) => {
     assert.equal(options.redirect, 'manual');
@@ -24,7 +24,7 @@ function fixture({scanResult = 'pass', reads = [], input = event, scanReject = f
       (url.endsWith('/main') ? {commit: {sha: baseSha}} : pr));
   };
   const scan = async target => {
-    assert.deepEqual(target, {ok: true, number: 12, baseSha, headSha});
+    assert.deepEqual(target, {ok: true, number: 12, baseSha: scanBase, headSha});
     calls.push('scan');
     if (scanReject) throw Error('scanner unavailable');
     return scanResult;
@@ -65,8 +65,7 @@ for (const [name, mutate] of Object.entries({
   assert.deepEqual(calls, []);
 });
 for (const [name, reads] of Object.entries({
-  'base moved before scan': [pr, {commit: {sha: headSha}}],
-  'head moved before scan': [{...pr, head: {...head, sha: baseSha}}, {commit: {sha: baseSha}}],
+  'unreadable main': [pr, {commit: {sha: 'not-a-sha'}}],
   'closed before scan': [{...pr, state: 'closed'}, {commit: {sha: baseSha}}],
   'API full': [new Response('', {status: 403}), {commit: {sha: baseSha}}],
   'oversized metadata': [new Response('x'.repeat(512 * 1024 + 1)), {commit: {sha: baseSha}}],
@@ -75,6 +74,19 @@ for (const [name, reads] of Object.entries({
   assert.equal((await result).status, 'not-scanned');
   assert.equal(calls.includes('scan'), false);
 });
+test('a PR branch behind main is scanned against today\'s main', async () => {
+  const mainSha = 'c'.repeat(40);
+  const {calls, result} = fixture({reads: [pr, {commit: {sha: mainSha}}, pr, {commit: {sha: mainSha}}], scanBase: mainSha});
+  assert.deepEqual(await result, {status: 'pass', number: 12, baseSha: mainSha, headSha});
+  assert.deepEqual(calls, ['pulls/12', 'branches/main', 'scan', 'pulls/12', 'branches/main']);
+});
+
+test('a newer push supersedes the run without a scan or a failure', async () => {
+  const {calls, result} = fixture({reads: [{...pr, head: {...head, sha: 'c'.repeat(40)}}, {commit: {sha: baseSha}}]});
+  assert.deepEqual(await result, {status: 'superseded', number: 12});
+  assert.equal(calls.includes('scan'), false);
+});
+
 for (const [name, reads] of Object.entries({
   'base moved after scan':[pr, {commit: {sha: baseSha}}, pr, {commit: {sha: headSha}}],
   'head moved after scan':[pr, {commit: {sha: baseSha}}, {...pr, head: {...head, sha: baseSha}}, {commit: {sha: baseSha}}],
