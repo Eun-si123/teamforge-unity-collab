@@ -53,9 +53,37 @@ namespace EunSung.TeamForge.Tests
                 sceneHash = SceneHash(project, _cleanup.ScenePath),
             };
             CheckVersionA(project, receipt, ready, sceneId, _cleanup.ScenePath);
+            CheckSavedAdmission(project, ready, sceneId);
             _cleanup.RetainedRenameKey = draft.Key;
             WriteAtomic(Path.Combine(root, "version-a-local.json"), JsonUtility.ToJson(receipt));
             TestContext.Progress.WriteLine("Version A saved an unsent rename on the signed seed after same-version recovery.");
+        }
+
+        [Serializable]
+        private sealed class SavedAdmission
+        {
+            public string sceneId, durableSessionId;
+            public TeamForgeComponentSource source;
+            public int structureVersion;
+        }
+
+        // The editable Scene hash changes with the rename. The original admission
+        // must remain bound to the same durable session and signed seed on disk.
+        private static void CheckSavedAdmission(string project, FixtureReady ready, string sceneId)
+        {
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            var scope = System.Text.Encoding.UTF8.GetBytes(ready.projectId + "\n" + ready.sessionId);
+            var file = "ColliderRecovery-" + BitConverter.ToString(sha.ComputeHash(scope)).Replace("-", "") + ".json";
+            var path = Path.Combine(project, "Library", "TeamForge", file);
+            var status = TeamForgeColliderSyncService.Status;
+            Assert.That(File.Exists(path), Is.True, "Missing original Collider checkpoint. " + status);
+            var saved = JsonUtility.FromJson<SavedAdmission>(File.ReadAllText(path));
+            Assert.That(saved.sceneId, Is.EqualTo(sceneId), "Wrong on-disk admission. " + status);
+            Assert.That(saved.durableSessionId, Is.EqualTo(ready.durableSessionId), "Lost durable scope. " + status);
+            Assert.That(saved.source.descriptorHash, Is.EqualTo(ready.descriptor.descriptorHash));
+            Assert.That(saved.structureVersion, Is.EqualTo(1));
+            Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(sceneId),
+                "Admission persisted but missing from the Editor. " + status);
         }
 
         private static string SceneHash(string project, string scenePath)
@@ -198,8 +226,7 @@ namespace EunSung.TeamForge.Tests
             WriteAtomic(Path.Combine(root, "return-a-offline.json"), JsonUtility.ToJson(draft));
             Debug.Log("M5 offline reopen passed. Original Scene, GlobalObjectId and unsent review entry survived B.");
 
-            Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(seed.sceneId),
-                "The cold Editor must already hold A's original signed Collider source.");
+            CheckSavedAdmission(source, a, seed.sceneId);
             using var peer = new VersionPeer(workspace, source, "return-a");
             yield return peer.Until(() => File.Exists(Path.Combine(root, "return-a-ready.json")), "Restart original A store");
             var ready = Read<DurableHierarchyResult>("return-a-ready.json");
