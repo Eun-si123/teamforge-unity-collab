@@ -501,12 +501,7 @@ namespace EunSung.TeamForge.Tests
                     // Later EditMode cases derive their own temporary checkpoint keys
                     // from Settings. Give them their normal defaults, then return the
                     // owned source profile at shutdown. No recovery file is copied.
-                    var profile = EditorJsonUtility.ToJson(cleanup.Settings);
-                    EditorApplication.quitting += () =>
-                    {
-                        EditorJsonUtility.FromJsonOverwrite(profile, cleanup.Settings);
-                        cleanup.Settings.SaveSettings();
-                    };
+                    TeamForgeSourceProfileReturn.Retain(cleanup.Settings);
                 }
                 else
                 {

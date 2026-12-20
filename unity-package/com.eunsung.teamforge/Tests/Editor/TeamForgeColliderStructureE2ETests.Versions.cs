@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using NUnit.Framework.Interfaces;
+using UnityEngine.TestRunner;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -12,8 +14,30 @@ using Connection = EunSung.TeamForge.TeamForgeConnectionService;
 using Hierarchy = EunSung.TeamForge.TeamForgeHierarchySyncService;
 using Process = System.Diagnostics.Process;
 
+[assembly: TestRunCallback(typeof(EunSung.TeamForge.Tests.TeamForgeSourceProfileReturn))]
+
 namespace EunSung.TeamForge.Tests
 {
+    // In batch mode the test runner can exit without EditorApplication.quitting.
+    // Only the owned export case arms this callback, after verifying the saved A draft.
+    public sealed class TeamForgeSourceProfileReturn : ITestRunCallback
+    {
+        private static string retained;
+        internal static void Retain(TeamForgeConnectionSettings settings) => retained = EditorJsonUtility.ToJson(settings);
+        public void RunStarted(ITest testsToRun) => retained = null;
+        public void TestStarted(ITest test) { }
+        public void TestFinished(ITestResult result) { }
+        public void RunFinished(ITestResult testResults)
+        {
+            if (retained == null) return;
+            var profile = retained;
+            retained = null;
+            EditorJsonUtility.FromJsonOverwrite(profile, Connection.Settings);
+            Connection.Settings.SaveSettings();
+            Debug.Log("M5 saved the owned source connection profile after the EditMode suite.");
+        }
+    }
+
     public sealed partial class TeamForgeColliderStructureE2ETests
     {
         private const string LocalA = "Version A saved locally";
