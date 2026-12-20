@@ -266,6 +266,9 @@ namespace EunSung.TeamForge.Tests
                 var mesh = filter.sharedMesh;
                 var material = renderer.sharedMaterial;
                 var mask = renderer.renderingLayerMask;
+                var lighting = renderer.lightProbeUsage;
+                var reflections = renderer.reflectionProbeUsage;
+                var volume = renderer.lightProbeProxyVolumeOverride;
                 var prefix = System.IO.Path.ChangeExtension(scenePath, null);
                 var customMaterial = new Material(material);
                 var customMesh = Object.Instantiate(mesh);
@@ -284,9 +287,21 @@ namespace EunSung.TeamForge.Tests
                     filter.sharedMesh = collider.sharedMesh = mesh;
                     renderer.renderingLayerMask = mask ^ 2u;
                     RejectOverride("Rendering layer override");
+                    renderer.renderingLayerMask = mask;
+                    renderer.lightProbeUsage = LightProbeUsage.Off;
+                    RejectOverride("Light probes disabled");
+                    renderer.lightProbeUsage = lighting;
+                    renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+                    RejectOverride("Reflection probes disabled");
+                    renderer.reflectionProbeUsage = reflections;
+                    renderer.lightProbeProxyVolumeOverride = target;
+                    RejectOverride("Local proxy volume reference");
                 }
                 finally
                 {
+                    renderer.lightProbeProxyVolumeOverride = volume;
+                    renderer.reflectionProbeUsage = reflections;
+                    renderer.lightProbeUsage = lighting;
                     renderer.renderingLayerMask = mask;
                     renderer.sharedMaterial = material;
                     filter.sharedMesh = collider.sharedMesh = mesh;

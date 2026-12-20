@@ -76,6 +76,11 @@ namespace EunSung.TeamForge
                 renderer.sharedMaterials.Length != 1 || !TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
                 renderer.HasPropertyBlock() || renderer.shadowCastingMode != ShadowCastingMode.On ||
                 !renderer.receiveShadows || !renderer.allowOcclusionWhenDynamic ||
+                // A duplicate retains the source's lighting choices. The wire
+                // template can only reconstruct the engine's default probes.
+                renderer.lightProbeUsage != LightProbeUsage.BlendProbes ||
+                renderer.reflectionProbeUsage != ReflectionProbeUsage.BlendProbes ||
+                renderer.lightProbeProxyVolumeOverride != null ||
                 renderer.probeAnchor != null || renderer.additionalVertexStreams != null ||
                 renderer.sortingLayerID != 0 || renderer.sortingOrder != 0 || renderer.renderingLayerMask != 1u)
                 return false;

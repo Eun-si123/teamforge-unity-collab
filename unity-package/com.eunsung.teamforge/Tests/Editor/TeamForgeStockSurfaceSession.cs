@@ -95,6 +95,15 @@ namespace EunSung.TeamForge.Tests
             Assert.That(_reply.creations, Is.EqualTo(ids), "Snapshot application must not echo a creation.");
             CheckPeer();
 
+            // Close the live observer, check a late participant, then return
+            // under the original observer identity with an empty local cache.
+            foreach (var participant in new[] { "fresh", "observe" })
+            {
+                yield return Read(participant);
+                Assert.That(_reply.creations, Is.Empty, "A new snapshot must not replay creates.");
+                CheckPeer();
+            }
+
             void CheckSurface(GameObject target, int i)
             {
                 Assert.That(TeamForgePrimitiveTemplateRuntime.ValidateExisting(templates[i], target, out var why), Is.True, why);
