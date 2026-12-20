@@ -11,10 +11,8 @@ namespace EunSung.TeamForge
     {
         internal const string Plane = "plane-v1";
         internal const string Quad = "quad-v1";
-        // Keep URP optional. The template carries no material reference, so
-        // only accept Unity's package Lit resource, never a project default
-        // with a matching name, shader or a copied asset GUID.
-        private const string UrpLit = "Packages/com.unity.render-pipelines.universal/Runtime/Materials/Lit.mat";
+        // Keep both SRPs optional. The wire template carries no asset references.
+        // Verify the active pipeline and its own package material before offering it.
         internal static bool SupportsPipeline
         {
             get
@@ -22,16 +20,30 @@ namespace EunSung.TeamForge
                 var pipeline = GraphicsSettings.currentRenderPipeline;
                 if (pipeline == null) return true;
                 var type = pipeline.GetType();
-                if (type.FullName != "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset" ||
-                    type.Assembly.GetName().Name != "Unity.RenderPipelines.Universal.Runtime") return false;
-                var material = pipeline.defaultMaterial;
-                if (material == null || AssetDatabase.GetAssetPath(material) != UrpLit ||
-                    !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material, out string guid, out long id) ||
-                    guid != "31321ba15b8f8eb4c954353edc038b1d" || id != 2100000 ||
-                    material.shader == null || material.shader.name != "Universal Render Pipeline/Lit") return false;
-                var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(UrpLit);
-                return package != null && (package.source == PackageSource.BuiltIn || package.source == PackageSource.Registry);
+                var assembly = type.Assembly.GetName().Name;
+                if (type.FullName == "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset" &&
+                    assembly == "Unity.RenderPipelines.Universal.Runtime")
+                    return UsesPackageMaterial(pipeline,
+                        "Packages/com.unity.render-pipelines.universal/Runtime/Materials/Lit.mat",
+                        "31321ba15b8f8eb4c954353edc038b1d", "Universal Render Pipeline/Lit");
+                if (type.FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset" &&
+                    assembly == "Unity.RenderPipelines.HighDefinition.Runtime")
+                    return UsesPackageMaterial(pipeline,
+                        "Packages/com.unity.render-pipelines.high-definition/Runtime/RenderPipelineResources/Material/DefaultHDMaterial.mat",
+                        "73c176f402d2c2f4d929aa5da7585d17", "HDRP/Lit");
+                return false;
             }
+        }
+
+        private static bool UsesPackageMaterial(RenderPipelineAsset pipeline, string path, string expectedGuid, string shader)
+        {
+            var material = pipeline.defaultMaterial;
+            if (material == null || AssetDatabase.GetAssetPath(material) != path ||
+                !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material, out string guid, out long id) ||
+                guid != expectedGuid || id != 2100000 ||
+                material.shader == null || material.shader.name != shader) return false;
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+            return package != null && (package.source == PackageSource.BuiltIn || package.source == PackageSource.Registry);
         }
 
         internal static bool IsTemplate(string template) => template == Plane || template == Quad;

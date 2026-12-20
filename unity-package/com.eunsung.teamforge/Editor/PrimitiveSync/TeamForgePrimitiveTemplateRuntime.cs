@@ -107,7 +107,7 @@ namespace EunSung.TeamForge
                 if (TeamForgeStockSurface.IsTemplate(template))
                 {
                     if (!TeamForgeStockSurface.SupportsPipeline)
-                        throw new InvalidOperationException("Stock surfaces require Built-in or URP with the package Lit default.");
+                        throw new InvalidOperationException("Stock surfaces require Built-in, URP with package Lit or HDRP with DefaultHDMaterial.");
                     created = GameObject.CreatePrimitive(TeamForgeStockSurface.Shape(template));
                     if (!TryIdentifyStockSurface(created, out var shape) || shape != TeamForgeStockSurface.Shape(template))
                         throw new InvalidOperationException("Unexpected stock surface graph.");

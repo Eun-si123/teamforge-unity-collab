@@ -113,7 +113,7 @@ namespace EunSung.TeamForge.Tests
                 var renderer = target.GetComponent<MeshRenderer>();
                 Assert.That(AssetIdentity(renderer.sharedMaterial), Is.EqualTo(material));
                 Assert.That(renderer.sharedMaterial == UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline.defaultMaterial,
-                    Is.True, "The current URP default must still be assigned.");
+                    Is.True, "The current pipeline default must still be assigned.");
                 Assert.That(renderer.renderingLayerMask, Is.EqualTo(1u));
             }
 
@@ -177,8 +177,8 @@ namespace EunSung.TeamForge.Tests
             var settings = Connection.Settings;
             settings.ServerAddress = _reply.serverAddress;
             settings.RealtimePath = "ws";
-            settings.UserId = "urp-unity";
-            settings.UserName = "URP Unity";
+            settings.UserId = "surface-unity";
+            settings.UserName = "Surface Unity";
             settings.UserColorHtml = "#E57373";
             settings.ProjectId = _reply.projectId;
             settings.SessionId = _reply.sessionId;

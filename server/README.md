@@ -244,13 +244,14 @@ references. Current verification and package status are in [STATUS](../docs/STAT
 ### Ordinary Plane and Quad creation
 
 In a joined saved Scene, use **GameObject → 3D Object → Plane** or **Quad**.
-Each participating Hierarchy Editor must negotiate stock surfaces. Built-in and
-URP with Unity’s package Lit default can reproduce these shapes. The receiver
-uses its own pipeline default and the engine mesh for both rendering and the
+Each participating Hierarchy Editor must negotiate stock surfaces. Use Built-in,
+URP with the package Lit default or HDRP with the package DefaultHDMaterial.
+The receiver uses its own pipeline default and the engine mesh for both rendering and the
 single MeshCollider. The protocol carries no material or mesh asset. Custom
-materials, replacement meshes and rendering layer overrides stay local.
+materials, replacement meshes, custom probe settings and rendering layer
+overrides stay local.
 Use the same pipeline configuration on both Editors for matching visuals.
-HDRP surfaces and two-PC operation have not been verified.
+Physical two-PC operation has not been verified.
 
 ### Ordinary Unity Cube, Sphere, Capsule and Cylinder creation
 

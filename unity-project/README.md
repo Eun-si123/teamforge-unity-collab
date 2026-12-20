@@ -42,12 +42,12 @@ participant, a late join, the returning observer and the same Editor
 rejoining an untouched Scene. Unity can generate global pipeline resources
 during the run. Use a disposable checkout.
 
-## HDRP menu measurement
+## HDRP stock surface verification
 
 Run the same command on a fresh disposable checkout with the filter
-`TeamForge.Validation.HdrpSurfaceTests.MeasureMenuSurfaceInHighDefinition`.
+`TeamForge.Validation.HdrpSurfaceTests.MenuSurfaceRoundTripsInHighDefinition`.
 The fixture selects a real HDRenderPipelineAsset, loads its Editor resources
-and records the material path, shader, material and mesh IDs, rendering layer
-mask, probe settings and MeshCollider. It compares the menu, both factories
-and saved scene without assuming the URP mask or enabling HDRP sharing.
-A headless run covers Editor defaults, not GPU output.
+and verifies the package DefaultHDMaterial, HDRP/Lit shader, mesh IDs,
+rendering layer mask 1 and matching MeshCollider through scene reload.
+The HDRP fixture also runs the same live and reconnect test in the realtime
+suite. These tests check asset and renderer state without comparing pixels.

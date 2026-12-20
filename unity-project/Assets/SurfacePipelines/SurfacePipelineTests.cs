@@ -47,13 +47,16 @@ namespace TeamForge.Validation
 
         [TestCase(PrimitiveType.Plane)]
         [TestCase(PrimitiveType.Quad)]
-        public void MeasureMenuSurfaceInHighDefinition(PrimitiveType shape)
+        public void MenuSurfaceRoundTripsInHighDefinition(PrimitiveType shape)
         {
-            // First measure the layer from the Editor. Require the menu, both
-            // factories and the reloaded scene to agree without offering HDRP.
-            TeamForgeConfiguredPrimitivePipelineTests.VerifySurfaceRoundTrip(shape, false, null);
+            Assert.That(AssetDatabase.GetAssetPath(Pipeline.defaultMaterial),
+                Is.EqualTo("Packages/com.unity.render-pipelines.high-definition/Runtime/RenderPipelineResources/Material/DefaultHDMaterial.mat"));
+            TeamForgeConfiguredPrimitivePipelineTests.VerifySurfaceRoundTrip(shape, true);
             Assert.That(GraphicsSettings.currentRenderPipeline, Is.SameAs(Pipeline));
         }
+
+        [UnityTest]
+        public IEnumerator MenuSurfacesReachPeerAndMaterializeFromSnapshot() => VerifySession();
     }
 
     // These assets belong only to the disposable Editor project. Each test

@@ -94,7 +94,7 @@ namespace EunSung.TeamForge.Tests
 
         // The test project can exercise this same contract with a real pipeline
         // without adding a render-pipeline dependency to the TeamForge package.
-        public static void VerifySurfaceRoundTrip(PrimitiveType shape, bool expectAdmission, uint? expectedMask = 1u)
+        public static void VerifySurfaceRoundTrip(PrimitiveType shape, bool expectAdmission)
         {
             var args = System.Environment.GetCommandLineArgs();
             if (!Application.isBatchMode ||
@@ -330,7 +330,7 @@ namespace EunSung.TeamForge.Tests
                 var mask = target.GetComponent<MeshRenderer>().renderingLayerMask;
                 Debug.Log($"TeamForge {shape} {stage} materialPath={AssetDatabase.GetAssetPath(material)} " +
                     $"renderingLayerMask={mask} pipelineDefault={TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(material)}");
-                if (expectedMask.HasValue) Assert.That(mask, Is.EqualTo(expectedMask.Value));
+                Assert.That(mask, Is.EqualTo(1u));
                 Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material,
                     out string materialGuid, out long materialId), Is.True);
                 var renderer = target.GetComponent<MeshRenderer>();
