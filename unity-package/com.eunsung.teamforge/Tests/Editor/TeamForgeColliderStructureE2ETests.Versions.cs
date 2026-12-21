@@ -152,13 +152,7 @@ namespace EunSung.TeamForge.Tests
             foreach (var relative in new[] { seed.scenePath, seed.scenePath + ".meta", "Assets/GenerationB.txt" })
                 File.Copy(Path.Combine(root, "fixture", "version-b", "source", relative), Path.Combine(clone, relative));
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
-            var scene = EditorSceneManager.OpenScene(seed.scenePath, OpenSceneMode.Single);
-            var owner = scene.GetRootGameObjects().Single();
-            Assert.That(AssetDatabase.AssetPathToGUID(seed.scenePath), Is.EqualTo(seed.sceneId));
-            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(owner, out var id), Is.True);
-            Assert.That(id, Is.EqualTo(seed.objectId));
-            Assert.That(owner.name, Is.EqualTo(seed.ownerName));
-
+            Assert.That(SceneManager.GetActiveScene().path, Is.Not.EqualTo(seed.scenePath));
             using var peer = new VersionPeer(workspace, clone, "version-b");
             yield return peer.Until(() => File.Exists(Path.Combine(root, "version-b-ready.json")), "Start signed B");
             var b = Read<FixtureReady>("version-b-ready.json");
@@ -172,10 +166,47 @@ namespace EunSung.TeamForge.Tests
             Assert.That(b.descriptor.manifestHash, Is.Not.EqualTo(a.descriptor.manifestHash));
             Assert.That(b.durableSessionId, Is.Not.EqualTo(local.durableSessionId));
             Assert.That(b.authorityEpoch, Is.Not.EqualTo(local.authorityEpoch));
-            ConfigureFixtureEditor(b, descriptor, Connection.Settings);
-            Connection.Connect();
+            Assert.That(Application.unityVersion, Is.EqualTo(b.descriptor.unityVersion));
+            var bytes = File.ReadAllBytes(Path.Combine(root, "fixture", "version-b", "guest.json"));
+            Assert.That(TeamForgeBaselineFingerprint.HashBytes(bytes), Is.EqualTo(b.guestSha256));
+            Assert.That(TeamForgeGuestHandoff.TryParseConsumedHandoff(bytes, out var guest, out var parseError),
+                Is.True, parseError);
+            Assert.That(guest.activeProjectPath, Is.EqualTo(clone));
+            Assert.That(TeamForgeVerifiedGuestReconnect.Matches(guest), Is.False);
+            var settings = Connection.Settings;
+            settings.UserId = "ci-m2-unity";
+            settings.UserName = "CI M2 Unity";
+            settings.AutoReconnect = false;
+            var originalSession = settings.SessionId;
+            Assert.That(originalSession, Is.Not.EqualTo(b.sessionId));
+
+            // Even the same Project UUID, Scene and object cannot make A a valid B target.
+            File.WriteAllText(descriptor, JsonUtility.ToJson(a.descriptor));
+            ConsumeGuestHandoff(bytes, b.guestSha256);
+            yield return peer.Until(() => TeamForgeDiagnostics.Snapshot().Contains("[guest_handoff_mismatch]"),
+                "Reject B handoff against A descriptor");
+            Assert.That(Connection.ConnectionDesired, Is.False);
+            Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
+            Assert.That(settings.SessionId, Is.EqualTo(originalSession));
+            Assert.That(SceneManager.GetActiveScene().path, Is.Not.EqualTo(seed.scenePath));
+            Assert.That(TeamForgeVerifiedGuestReconnect.Matches(guest), Is.False);
+
+            File.WriteAllText(descriptor, JsonUtility.ToJson(b.descriptor));
+            ConsumeGuestHandoff(bytes, b.guestSha256);
             yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
-                Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Join B");
+                Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Guest join B");
+            Assert.That(TeamForgeVerifiedGuestReconnect.Matches(guest), Is.True);
+            Assert.That(settings.ServerAddress, Is.EqualTo(b.serverAddress));
+            Assert.That(settings.ProjectId, Is.EqualTo(b.projectId));
+            Assert.That(settings.SessionId, Is.EqualTo(b.sessionId));
+            var scene = SceneManager.GetActiveScene();
+            Assert.That(scene.path, Is.EqualTo(seed.scenePath));
+            var owner = scene.GetRootGameObjects().Single();
+            Assert.That(AssetDatabase.AssetPathToGUID(seed.scenePath), Is.EqualTo(seed.sceneId));
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(owner, out var id), Is.True);
+            Assert.That(id, Is.EqualTo(seed.objectId));
+            Assert.That(owner.name, Is.EqualTo(seed.ownerName));
+
             Assert.That(Connection.DurableSessionId, Is.EqualTo(b.durableSessionId));
             Assert.That(Connection.AuthorityEpoch, Is.EqualTo(b.authorityEpoch));
             Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out var error), Is.True, error);
@@ -202,6 +233,38 @@ namespace EunSung.TeamForge.Tests
             Debug.Log("M5 sequential Editors verified one B rename, no A replay and A recovery on disk.");
 
             T Read<T>(string name) => JsonUtility.FromJson<T>(File.ReadAllText(Path.Combine(root, name)));
+        }
+
+        // CI starts the Editor before the peer. Deliver the one-shot controls here
+        // and let the normal Editor update callback validate, open the Scene and join.
+        private static void ConsumeGuestHandoff(byte[] bytes, string digest)
+        {
+            const string pathKey = TeamForgeGuestHandoff.PathEnvironmentVariable;
+            const string hashKey = TeamForgeGuestHandoff.HashEnvironmentVariable;
+            foreach (var key in new[] { pathKey, hashKey, TeamForgeGuestHandoff.AuthenticationEnvironmentVariable })
+                Assert.That(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)), Is.True, key);
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            Assert.That(Path.IsPathRooted(local), Is.True);
+            var directory = Path.Combine(local, "TeamForge", "Launcher", "guest-core", "handoff");
+            Directory.CreateDirectory(directory);
+            var file = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".json");
+            using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+                stream.Write(bytes, 0, bytes.Length);
+            try
+            {
+                Environment.SetEnvironmentVariable(pathKey, file);
+                Environment.SetEnvironmentVariable(hashKey, digest);
+                TeamForgeGuestHandoff.ReadLauncherHandoff();
+                Assert.That(File.Exists(file), Is.False);
+                Assert.That(Environment.GetEnvironmentVariable(pathKey), Is.Null.Or.Empty);
+                Assert.That(Environment.GetEnvironmentVariable(hashKey), Is.Null.Or.Empty);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(pathKey, null);
+                Environment.SetEnvironmentVariable(hashKey, null);
+                File.Delete(file);
+            }
         }
 
         internal static IEnumerator ReturnToVersionA(string workspace, string source, string sourceSha)

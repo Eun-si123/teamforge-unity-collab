@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { validateDescriptor } from "../../project-peer/src/descriptor.mjs";
+import { createBootstrapInvite, SESSION_JOIN_CODE_FORMAT, SESSION_JOIN_CODE_PREFIX,
+  validateBootstrapInvite } from "../../project-peer/src/bootstrap-invite.mjs";
+import { PRODUCT_VERSION } from "../../project-peer/src/constants.mjs";
+import { createInvite } from "../../project-peer/src/invite.mjs";
 import { signGeneration } from "./ci-signed-scene.mjs";
 import { generateIdentity } from "../../project-peer/src/identity.mjs";
 import { createComponentFixtureWait } from "./ci-component-fixture-deadline.mjs";
@@ -16,6 +20,7 @@ import { createComponentFixtureWait } from "./ci-component-fixture-deadline.mjs"
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const evidence = path.join(workspace, "test-results/component-structure-e2e");
 const projectId = "ci-m2-project", sessionId = "ci-m2-session", userId = "ci-m2-peer";
+const guestTarget = { projectId, sessionId, serverAddress: "http://127.0.0.1:5084", realtimePath: "ws" };
 const sourceSha = process.env.GITHUB_SHA ?? "local-uncommitted";
 // The clone Editor runs later, after the source Editor and its Coordinator exit.
 const versionB = process.argv[2] === "--version-b";
@@ -600,8 +605,23 @@ async function run() {
     assert.notEqual(durableSessionId, handoff.durableSessionId);
     assert.notEqual(originalAuthorityEpoch, handoff.authorityEpoch);
     transitionWrites = [];
+    const { envelope, sessionJoin } = validateBootstrapInvite(handoff.invite);
+    assert.equal(envelope.ownerKeyId, descriptor.ownerKeyId);
+    assert.equal(sessionJoin.projectUuid, descriptor.projectUuid);
+    for (const [key, value] of Object.entries(guestTarget)) assert.equal(sessionJoin[key], value);
+    assert.deepEqual(sessionJoin.sceneBaseline, {
+      scenePath: request.scenePath, sceneGuid: request.sceneId, sha256: sha(sceneBytes),
+    });
+    // The clone has its own immutable runner path. Model the Launcher output
+    // for that path, keeping the signed TF1 out of published test evidence.
+    const { projectUuid, baselineRevision, manifestHash, descriptorHash, ownerKeyId, publisherKeyId } = descriptor;
+    const guestBytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1, projectUuid, baselineRevision, manifestHash, descriptorHash, ownerKeyId, publisherKeyId,
+      activeProjectPath: process.cwd(), sessionJoinCode: envelope.sessionJoinCode, createdAtUnixMs: Date.now(),
+    }));
+    await writeFile(path.join(nextRoot, "guest.json"), guestBytes, { flag: "wx", mode: 0o600 });
     await output("version-b-ready.json", {
-      serverAddress: "http://127.0.0.1:5084", projectId, sessionId, descriptor: localDescriptor,
+      serverAddress: guestTarget.serverAddress, projectId, sessionId, descriptor: localDescriptor, guestSha256: sha(guestBytes),
       authorityEpoch: originalAuthorityEpoch, durableSessionId, sourceSha: handoff.sourceSha,
     });
     const result = await witnessRename(url, request, "version-b", admitted.serverRevision, "Version B reviewed name");
@@ -1325,7 +1345,16 @@ async function run() {
     const next = await signGeneration(nextRoot, request, sceneBytes, metaBytes, {
       projectId, projectUuid: descriptor.projectUuid, baselineRevision: 2, ownerIdentity: signer,
     });
+    const target = { ...guestTarget, projectUuid: next.projectUuid };
+    const sessionJoinCode = SESSION_JOIN_CODE_PREFIX + Buffer.from(JSON.stringify({
+      format: SESSION_JOIN_CODE_FORMAT, productVersion: PRODUCT_VERSION, ...target,
+      hostDisplayName: "CI Host", createdUtc: new Date().toISOString(),
+      sceneBaseline: { scenePath: request.scenePath, sceneGuid: request.sceneId, sha256: sha(sceneBytes) },
+    })).toString("base64url");
+    const invite = createBootstrapInvite({ projectInvite: createInvite({ ...target, ownerIdentity: signer }),
+      sessionJoinCode, ownerIdentity: signer });
     await writeFile(path.join(root, "handoff.json"), JSON.stringify({
+      invite,
       previous: descriptor, next, sourceSha, durableSessionId, authorityEpoch: peer.authorityEpoch,
       serverRevision: latestHierarchy.serverRevision,
       sceneHash: sha(sceneBytes), metaHash: sha(metaBytes),

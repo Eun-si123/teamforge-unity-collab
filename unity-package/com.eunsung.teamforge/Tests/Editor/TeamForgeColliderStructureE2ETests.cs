@@ -2898,7 +2898,7 @@ namespace EunSung.TeamForge.Tests
         [Serializable] private sealed class FixtureReady
         {
             public string serverAddress; public string projectId; public string sessionId;
-            public TeamForgeProjectDescriptor descriptor; public string sourceSha;
+            public TeamForgeProjectDescriptor descriptor; public string sourceSha; public string guestSha256;
             public string lateJoinOwnerName; public Vector3 lateJoinLocalPosition; public long lateJoinServerRevision;
             public bool primitiveEnabled; public bool durableEnabled; public bool durableTransformEnabled;
             public bool durableHierarchyEnabled;
