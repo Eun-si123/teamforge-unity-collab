@@ -35,6 +35,15 @@ public partial class MainWindow
         await VerifyChosenUnityEditorAsync(dialog.FileName, requiredUnityVersion);
     }
 
+    private void SetChosenUnityEditor(VerifiedUnityEditor? editor)
+    {
+        _explicitlyVerifiedEditor = editor;
+        UnityEditorTextBox.Text = editor?.ExecutablePath ?? string.Empty;
+        ReadyEditorText.Text = _readyProject is null ? string.Empty : editor is null
+            ? "TeamForge will check the default Unity Hub location. To use another installation, select Unity.exe."
+            : $"Verified Editor  ·  {editor.ExecutablePath}";
+    }
+
     private async Task VerifyChosenUnityEditorAsync(string editorPath, string requiredUnityVersion)
     {
         var operation = BeginUnityOperation();
@@ -44,8 +53,7 @@ public partial class MainWindow
             StatusText.Text = $"Verifying Unity {requiredUnityVersion}…";
             var editor = await _unityLaunchOperations.VerifyEditor(editorPath, requiredUnityVersion, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            _explicitlyVerifiedEditor = editor;
-            UnityEditorTextBox.Text = editor.ExecutablePath;
+            SetChosenUnityEditor(editor);
             StatusText.Text = "Exact Unity Editor verified. You can open the project now.";
             _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion, Operation = "unity_editor_verified" };
             AppendDiagnostic($"unity_editor_verified: {requiredUnityVersion}");
@@ -63,7 +71,7 @@ public partial class MainWindow
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
         {
             if (!IsCurrentUnityOperation(operation)) return;
-            _explicitlyVerifiedEditor = null;
+            SetChosenUnityEditor(null);
             _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion };
             var status = DescribeManualEditorVerificationFailure(exception, requiredUnityVersion);
             ShowFailure(status.Message, status.Code, exception.Message);

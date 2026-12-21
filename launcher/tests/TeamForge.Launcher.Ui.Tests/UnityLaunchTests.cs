@@ -8,7 +8,7 @@ using System.Windows.Controls;
 using TeamForge.Launcher;
 using TeamForge.Launcher.Core;
 
-internal static class UnityLaunchTests
+internal static partial class UnityLaunchTests
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string Version = "6000.3.21f1";
@@ -772,11 +772,11 @@ internal static class UnityLaunchTests
         public Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>> PrepareActive { get; set; }
         public Func<VerifiedExistingProject, CancellationToken, Task<PreparedUnityLaunchPath>> PrepareExisting { get; set; }
 
-        public Fixture(Action pump)
+        public Fixture(Action pump, bool useTestChild = false)
         {
             _pump = pump;
             _root = Path.Combine(Path.GetTempPath(), "tfu-" + Guid.NewGuid().ToString("N"));
-            var projects = Path.Combine(_root, "p");
+            var projects = Path.Combine(_root, useTestChild ? "Guest 작업" : "p");
             var state = Path.Combine(_root, "s");
             var active = Path.Combine(projects, "123e4567-e89b-42d3-a456-426614174000", "active", "3-aaaaaaaaaaaa");
             foreach (var directory in new[] { "Assets", "Packages", "ProjectSettings" }) Directory.CreateDirectory(Path.Combine(active, directory));
@@ -798,13 +798,13 @@ internal static class UnityLaunchTests
             Project = UnityLaunchPolicy.ValidateActiveResultAsync(projects, state, Result.RootElement).GetAwaiter().GetResult();
             Existing = UnityLaunchPolicy.ValidateExistingActiveAsync(projects, active, Version, Project.ProjectUuid,
                 3, new string('a', 64)).GetAwaiter().GetResult();
-            var editorPath = Path.Combine(_root, "Unity.exe");
-            File.WriteAllText(editorPath, "public probe stub - never executed");
+            var editorPath = useTestChild ? Environment.ProcessPath! : Path.Combine(_root, "Unity.exe");
+            if (!useTestChild) File.WriteAllText(editorPath, "public probe stub - never executed");
             Editor = (VerifiedUnityEditor)typeof(VerifiedUnityEditor).GetConstructor(Private, null,
                 new[] { typeof(string), typeof(string) }, null)!.Invoke(new object[] { editorPath, Version });
             // Keep the independently owned alias root short enough for the same
             // real path-budget policy; this fixture tests orchestration, not long-root rejection.
-            AliasRoot = Path.Combine(Path.GetTempPath(), "tfx-ui", Guid.NewGuid().ToString("N")[..16]);
+            AliasRoot = Path.Combine(Path.GetTempPath(), useTestChild ? "tf 작업" : "tfx-ui", Guid.NewGuid().ToString("N")[..16]);
             Window = new MainWindow(); // No production Runtime startup, transfer or state saving.
             Window.Closed += (_, _) => Closed++;
             Set(Window, "_userPaths", new LauncherUserPaths(projects, state, Path.Combine(state, "state.json")));
@@ -853,7 +853,7 @@ internal static class UnityLaunchTests
             _release.Add(() => gate.TrySetResult(value));
             return gate;
         }
-        public void Install()
+        public void Install(Func<ProcessStartInfo, Process?>? startChild = null)
         {
             var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
             var constructor = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
@@ -863,6 +863,7 @@ internal static class UnityLaunchTests
                 Starts++;
                 LastStartInfo = info;
                 TokenSeen = info.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable);
+                if (startChild is not null) return startChild(info);
                 return Process.GetCurrentProcess(); // Stand-in only; no Unity process is launched.
             };
             Set(Window, "_unityLaunchOperations", constructor.Invoke(new object[]

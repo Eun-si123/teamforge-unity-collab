@@ -28,6 +28,7 @@ internal static class Program
         {
             return ShutdownTests.RunChild(args);
         }
+        if (args.Length > 0 && args[0] == "-projectPath") return UnityLaunchTests.RunGuestLaunchChild(args);
         if (args.Length > 0 && args[0] == "--unity-version-fixture")
         {
             return UnityLaunchTests.RunVersionChild(args);
@@ -152,6 +153,7 @@ internal static class Program
             ("metadata refusal shows only safe recovery actions", () => UnityLaunchTests.MetadataFailureRecovery(Pump)),
             ("unreachable Host offers verified offline recovery separately from retry", () => UnityLaunchTests.OfflineHostRecovery(Pump)),
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
+            ("manual Editor retry sends the received project to a real Windows test child", () => UnityLaunchTests.ManualGuestLaunch(Pump)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),
             ("failed automatic Editor probe preserves offline Active and offers manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsExistingActive(Pump)),

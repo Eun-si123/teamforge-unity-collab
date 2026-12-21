@@ -712,10 +712,11 @@ public partial class MainWindow : Window
             TransferState = "complete",
             PreviousVerifiedActiveAvailable = true,
         };
-        ReadySummaryText.Text = $"Approved project received and activated. Required Unity: {project.UnityVersion}";
+        ReadySummaryText.Text = $"Revision {project.BaselineRevision} requires Unity {project.UnityVersion}.";
+        ReadyFolderText.Text = project.ActivePath;
+        SetChosenUnityEditor(null);
         ReadyBorder.Visibility = Visibility.Visible;
         ClearFailure();
-        UnityEditorTextBox.Text = UnityLaunchPolicy.FindStandardEditor(project.UnityVersion);
         var openAutomatically = !_cancellingReceive;
         StatusText.Text = openAutomatically ? "Project received and verified. Opening the exact Unity version…"
             : "Project received and verified. Automatic Unity opening was cancelled; you can open it when ready.";
@@ -1244,7 +1245,9 @@ public partial class MainWindow : Window
         _existingVerifiedProject = null;
         _offerExistingRecovery = false;
         _readyResult = null;
-        _explicitlyVerifiedEditor = null;
+        SetChosenUnityEditor(null);
+        ReadySummaryText.Text = string.Empty;
+        ReadyFolderText.Text = string.Empty;
         _verifiedServerHost = null;
         ReadyBorder.Visibility = Visibility.Collapsed;
         UpdateButtons();
