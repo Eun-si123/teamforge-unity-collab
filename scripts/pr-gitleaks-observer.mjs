@@ -156,8 +156,9 @@ export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new
     base: { ...linked.base, repo: {id: policy.repoId, full_name: policy.repository} },
     head: linked.head,
   };
-  if (!selectPrAuditTarget(event, linkedExpectation, policy).ok)
-    return skipped('not-a-trusted-ci-completion');
+  const linkedTarget = selectPrAuditTarget(event, linkedExpectation, policy);
+  if (!linkedTarget.ok)
+    return {...skipped('not-a-trusted-ci-completion'), diagnostic: linkedTarget.reason + '-' + linkedTarget.field};
   // A PR branch that is behind main keeps, in its own metadata, the base its
   // CI saw, so it never matched today's main and was never scanned. Its exact
   // head is still checked against the upstream run; scan it with today's

@@ -61,8 +61,29 @@ for (const [name, mutate] of Object.entries({
   const input = structuredClone(event);
   mutate(input);
   const {calls, result} = fixture({input});
-  assert.equal((await result).status, 'not-scanned');
+  const outcome = await result;
+  assert.equal(outcome.status, 'not-scanned');
+  assert.match(outcome.diagnostic ?? outcome.reason, /^(not-a-trusted-ci-completion-[a-z-]+|missing-or-ambiguous-pr-link|not-a-unique-current-pr-[a-z-]+)$/u);
   assert.deepEqual(calls, []);
+});
+
+test('a refused CI completion names the check that failed, never a value', async () => {
+  const cases = {
+    path: e => { e.workflow_run.path += '@refs/heads/main'; },
+    workflow: e => { e.workflow_run.workflow_id++; },
+    'run-repository': e => { e.workflow_run.repository = {...repo, full_name: 'someone/else'}; },
+    'linked-head-sha': e => { e.workflow_run.pull_requests[0].head = {...head, sha: baseSha}; },
+    'head-repository': e => { e.workflow_run.head_repository = {id: repo.id + 1}; },
+  };
+  for (const [field, mutate] of Object.entries(cases)) {
+    const input = structuredClone(event);
+    mutate(input);
+    const {calls, result} = fixture({input});
+    const outcome = await result;
+    assert.equal(outcome.reason, 'not-a-trusted-ci-completion');
+    assert.match(outcome.diagnostic, new RegExp('-' + field + '$', 'u'));
+    assert.deepEqual(calls, []);
+  }
 });
 for (const [name, reads] of Object.entries({
   'unreadable main': [pr, {commit: {sha: 'not-a-sha'}}],
@@ -201,5 +222,5 @@ test('trusted observer, selection logic and workflow are pinned together', async
   assert.throws(() => assertReviewedGitleaksWorkflow(workflow,
     observer.replace("baseRef + ':.gitleaksignore'", "headRef + ':.gitleaksignore'"), target), /security review/u);
   assert.throws(() => assertReviewedGitleaksWorkflow(workflow, observer,
-    target.replace('r.workflow_id !== policy.workflowId', 'false')), /security review/u);
+    target.replace('r?.workflow_id === policy.workflowId', 'true')), /security review/u);
 });
