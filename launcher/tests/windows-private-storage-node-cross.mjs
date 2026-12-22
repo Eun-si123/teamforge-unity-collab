@@ -297,7 +297,7 @@ if(mode==="--bundle") {
     // Exercise the actual internal Host preparation function against a
     // real signed, approved A; the earlier fixture only exercised primitives.
     const runtimeImport=name=>import(pathToFileURL(path.join(executable,"backend","project-peer","src",name)).href);
-    const {prepareWindowsPrivateHostCheckpoint:prepare}=await runtimeImport("host-private-checkpoint.mjs");
+    const {prepareWindowsPrivateHostCheckpoint:prepare,reviewWindowsPrivateHostCheckpoint:review}=await runtimeImport("host-private-checkpoint.mjs");
     const {ProjectPeerEngine}=await runtimeImport("project-peer.mjs");
     const {unityProjectDescriptorFromBaseline}=await runtimeImport("unity-project-descriptor.mjs");
     const work=path.join(root,"Workflow");
@@ -340,6 +340,12 @@ if(mode==="--bundle") {
     await writeFile(changed,"saved B for actual workflow");
     const prepared=await prepare(actualInput,options);
     assert.deepEqual([prepared.state,prepared.shared,prepared.revision],["prepared_locally",false,2]);
+    const reviewOptions={...bundleArguments,expectedManifestHash:prepared.manifestHash,expectedDescriptorHash:prepared.descriptorHash};
+    const reviewedB=await review(actualInput,reviewOptions);
+    assert.deepEqual(reviewedB.fileDelta,{added:0,changed:1,deleted:0});
+    assert.deepEqual([reviewedB.state,reviewedB.shared,reviewedB.commitPermitted,reviewedB.editorResumePermitted],
+      ["private_review_ready",false,false,false]);
+    await assert.rejects(review(actualInput,{...reviewOptions,slotId:randomUUID()}),{code:"private_storage_refused"});
     const recoveredWorkflow=await prepare(actualInput,options);
     assert.deepEqual(recoveredWorkflow,{...prepared,state:"recovered_locally"});
     prepareSlot=await slotFactory(actualInput,bundleArguments);
@@ -364,6 +370,12 @@ if(mode==="--bundle") {
     await prepareSlot.client.close();prepareSlot=null;
     const nextPrepared=await prepare(actualInput,{...options,slotId:nextSlotId});
     assert.equal(nextPrepared.state,"prepared_locally");assert.notEqual(nextPrepared.manifestHash,prepared.manifestHash);
+    await assert.rejects(review(actualInput,reviewOptions),{code:"checkpoint_source_differs"});
+    await assert.rejects(review(actualInput,{...reviewOptions,slotId:nextSlotId}),{code:"invalid_checkpoint_record"});
+    const reviewedC=await review(actualInput,{...bundleArguments,slotId:nextSlotId,
+      expectedManifestHash:nextPrepared.manifestHash,expectedDescriptorHash:nextPrepared.descriptorHash});
+    assert.deepEqual(reviewedC.candidate,{revision:2,manifestHash:nextPrepared.manifestHash,descriptorHash:nextPrepared.descriptorHash});
+    assert.deepEqual([reviewedC.commitPermitted,reviewedC.editorResumePermitted],[false,false]);
     const nextRecovered=await prepare(actualInput,{...options,slotId:nextSlotId});
     assert.deepEqual(nextRecovered,{...nextPrepared,state:"recovered_locally"});
     prepareSlot=await slotFactory(actualInput,bundleArguments);
@@ -379,6 +391,7 @@ if(mode==="--bundle") {
     assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
     assert.deepEqual(await readFile(approvedPath),aPointer);
     console.log("PASS actual packaged Windows explicit second attempt preserves B and excludes concurrent project preparation");
+    console.log("PASS actual packaged Windows read-only exact candidate review, absent slot, stale B and wrong C digest refusal");
 
 
   } finally {

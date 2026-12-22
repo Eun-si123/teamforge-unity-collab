@@ -410,14 +410,91 @@ export async function prepareWindowsPrivateHostCheckpoint(input, {runtimeRoot,ma
   }
 }
 
-function validateWindowsPrepareInput(input,maxChunkBytes) {
+function validateWindowsBaselineInput(input) {
   const {projectUuid,revision,manifestHash,descriptorHash,launchSettingsDigest}=input??{};
   if(typeof projectUuid!=="string" || !UUID_PATTERN.test(projectUuid) || projectUuid!==projectUuid.toLowerCase() ||
       ![manifestHash,descriptorHash,launchSettingsDigest].every(value=>typeof value==="string"&&SHA256_PATTERN.test(value)) ||
-      !Number.isSafeInteger(revision)||revision<1||revision===Number.MAX_SAFE_INTEGER ||
-      !Number.isSafeInteger(maxChunkBytes)||maxChunkBytes<1||maxChunkBytes>1024**3)
-    fail("invalid_host_checkpoint_request","Exact baseline and bounded private chunk budget are required.");
+      !Number.isSafeInteger(revision)||revision<1||revision===Number.MAX_SAFE_INTEGER)
+    fail("invalid_host_checkpoint_request","Exact baseline is required.");
   return Object.freeze({projectUuid,revision,manifestHash,descriptorHash});
+}
+
+function validateWindowsPrepareInput(input,maxChunkBytes) {
+  const pin=validateWindowsBaselineInput(input);
+  if(!Number.isSafeInteger(maxChunkBytes)||maxChunkBytes<1||maxChunkBytes>1024**3)
+    fail("invalid_host_checkpoint_request","Bounded private chunk budget is required.");
+  return pin;
+}
+
+// A read-only review of an explicitly selected candidate. No directories,
+// leases, chunks or records are created, and no publication is authorized.
+export async function reviewWindowsPrivateHostCheckpoint(input,{runtimeRoot,manifestSha256,slotId,expectedManifestHash,expectedDescriptorHash,signal}={}) {
+  if(process.platform!=="win32") fail("checkpoint_platform_unverified","Packaged Windows private storage is required.");
+  validateWindowsBaselineInput(input);
+  validateWindowsCheckpointSlotId(slotId);
+  signal?.throwIfAborted();
+  const slot=await openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,slotId,create:false});
+  let primary;
+  try {
+    return await reviewWindowsHostCheckpointInSlot(input,{client:slot.client,expectedManifestHash,expectedDescriptorHash,signal});
+  } catch(error) {primary=error;throw error;}
+  finally {
+    try {await slot.client.close();}
+    catch(error) {if(!primary)throw error;}
+  }
+}
+
+export async function reviewWindowsHostCheckpointInSlot(input,{client,expectedManifestHash,expectedDescriptorHash,signal}) {
+  input={...input};
+  const pin=validateWindowsBaselineInput(input);
+  const {projectUuid,revision,manifestHash,descriptorHash}=pin;
+  if(![expectedManifestHash,expectedDescriptorHash].every(v=>typeof v==="string"&&SHA256_PATTERN.test(v)))
+    fail("invalid_host_checkpoint_request","Exact candidate digests are required.");
+  signal?.throwIfAborted();
+  const before=await readPinned(input,pin);
+  const {launch}=before;
+  const approved=await loadStoredPublication({managedRoot:launch.managedRoot,
+    projectId:launch.settings.projectId,projectUuid,manifestHash,descriptorHash,requireApproved:true});
+  if(!matches(approved.descriptor,pin)||approved.descriptor.ownerKeyId!==before.published.ownerKeyId||
+      approved.descriptor.unityVersion!==before.source.descriptor.unityVersion) stale();
+  const limit=2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+  const bad=()=>fail("invalid_checkpoint_record","Private checkpoint record is absent, invalid or changed.");
+  const bytes=await client.readCheckpointRecord("candidate",limit);
+  const intent=await client.readCheckpointRecord("intent",limit);
+  if(!bytes||!intent||!bytes.equals(intent)) bad();
+  let staged;
+  try {staged=JSON.parse(bytes);} catch {bad();}
+  if(!staged||!isDeepStrictEqual(Object.keys(staged).sort(),["descriptor","launchSettingsDigest","manifest","pin","schemaVersion"])||
+      staged.schemaVersion!==1||!isDeepStrictEqual(staged.pin,pin)||
+      staged.launchSettingsDigest!==input.launchSettingsDigest||
+      staged.descriptor?.descriptorHash!==expectedDescriptorHash||
+      staged.descriptor?.baselineRevision!==revision+1||staged.manifest?.baselineRevision!==revision+1||
+      staged.descriptor?.unityVersion!==approved.descriptor.unityVersion||
+      staged.descriptor?.ownerPublicKey!==approved.descriptor.ownerPublicKey||
+      staged.descriptor?.publisherKeyId!==approved.descriptor.ownerKeyId) bad();
+  validateDescriptor(staged.descriptor,{expectedProjectId:launch.settings.projectId,expectedProjectUuid:projectUuid,
+    expectedManifestHash,trustedOwnerKeyId:approved.descriptor.ownerKeyId});
+  validateManifest(staged.manifest,{expectedProjectUuid:projectUuid,expectedManifestHash});
+  assertPublicationMetadataFits({descriptor:staged.descriptor,manifest:staged.manifest});
+  await verifyPrivateCheckpointContent(staged.manifest,createWindowsPrivateCheckpointStore(client),signal);
+  const current=await buildManifest({projectRoot:launch.sourceProjectRoot,projectUuid,baselineRevision:revision+1,
+    chunkSize:approved.manifest.chunkSize,store:{put(){}},checkPublicationBudget:true,signal,retainSourceCheck:true});
+  const after=await readPinned(input,pin);
+  if(!isDeepStrictEqual(after.published,before.published)||after.source.digest!==before.source.digest) stale();
+  if(!(await client.readCheckpointRecord("intent",limit))?.equals(bytes)||
+      !(await client.readCheckpointRecord("candidate",limit))?.equals(bytes)) bad();
+  await current.assertSourceUnchanged(signal);
+  const engine=new ProjectPeerEngine({managedRoot:launch.managedRoot});
+  if(current.manifestHash!==expectedManifestHash) {
+    const {addedCount,changedCount,deletedCount}=engine.summarizePublicationChanges(current.manifest,staged.manifest);
+    fail("checkpoint_source_differs","Saved Project files differ from the private checkpoint.",
+      {fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount}});
+  }
+  signal?.throwIfAborted();
+  const {addedCount,changedCount,deletedCount}=engine.summarizePublicationChanges(staged.manifest,approved.manifest);
+  return {state:"private_review_ready",shared:false,commitPermitted:false,editorResumePermitted:false,
+    baseline:pin,candidate:{revision:revision+1,manifestHash:expectedManifestHash,descriptorHash:expectedDescriptorHash},
+    fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount}};
 }
 
 // Internal algorithm with an already verified, identity-bound storage client.
