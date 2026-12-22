@@ -243,6 +243,7 @@ internal static class WindowsPrivateStorage
     {
         string parent = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
             Environment.SpecialFolderOption.DoNotVerify);
+        if (string.IsNullOrWhiteSpace(parent)) Refuse("local_application_data_unavailable");
         return EnsurePrivateRootUnderOwnedParent(parent);
     }
 

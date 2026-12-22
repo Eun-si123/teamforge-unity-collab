@@ -31,6 +31,31 @@ internal static class WindowsPrivateStorageProtocolTests
         try
         {
             string directory = Path.Combine(AppContext.BaseDirectory, "private-storage-helper");
+            if (manifestPin is not null)
+            {
+                // A private native failure is intentionally generic on the
+                // wire. Diagnose the known-folder prerequisite directly in
+                // this disposable Windows fixture without printing paths or
+                // SIDs. The actual package operation still has to succeed.
+                try
+                {
+                    var direct = WindowsPrivateStorage.EnsureAppPrivateRoot();
+                    Console.WriteLine("NOTE app-root direct known-folder proof " + (direct.Created ? "created" : "reopened"));
+                    if (direct.Created) Directory.Delete(direct.Path, recursive: false);
+                }
+                catch (UnauthorizedAccessException denied)
+                {
+                    var reason = System.Text.RegularExpressions.Regex.Match(denied.Message,
+                        @"^Private Windows storage is not verified \(([a-z_]+)\)\.$");
+                    Console.WriteLine("NOTE app-root direct refusal: " + (reason.Success ? reason.Groups[1].Value : "access_denied"));
+                }
+                catch (IOException error)
+                {
+                    Console.WriteLine("NOTE app-root direct IO refusal: " +
+                        (error.InnerException is System.ComponentModel.Win32Exception native ? native.NativeErrorCode : error.HResult));
+                }
+                catch (ArgumentException) { Console.WriteLine("NOTE app-root direct invalid known-folder path"); }
+            }
             if (publishedHelper is not null)
             {
                 Require(packagedNode is not null && Path.IsPathFullyQualified(packagedNode), "Packaged Node must have an explicit absolute path.");
