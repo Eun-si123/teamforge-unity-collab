@@ -157,6 +157,15 @@ export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new
     head: linked.head,
   };
   const linkedTarget = selectPrAuditTarget(event, linkedExpectation, policy);
+  // Two refusals of a trusted CI completion are not scan failures. A PR
+  // stacked on another PR's branch is outside this observer, which audits
+  // PRs into main; the mainline scan covers its commits once they land there.
+  // GitHub links a run to its PR's current head, so a run for a head that a
+  // newer push replaced is superseded; that push's own run is observed.
+  if (!linkedTarget.ok && linkedTarget.reason === 'not-a-unique-current-pr') {
+    if (linkedTarget.field === 'base-ref') return { status: 'out-of-scope', number };
+    if (linkedTarget.field === 'linked-head-sha') return { status: 'superseded', number };
+  }
   if (!linkedTarget.ok)
     return {...skipped('not-a-trusted-ci-completion'), diagnostic: linkedTarget.reason + '-' + linkedTarget.field};
   // A PR branch that is behind main keeps, in its own metadata, the base its
@@ -244,6 +253,8 @@ export async function scanRepository(target, binary) {
 }
 
 function report(result) {
+  if (result.status === 'out-of-scope')
+    return 'Gitleaks observation: out of scope. PR #' + result.number + ' does not target main; the mainline scan covers its commits there.\n';
   if (result.status === 'superseded')
     return 'Gitleaks observation: superseded. PR #' + result.number + ' has a newer head; its own CI run is observed instead.\n';
   if (result.status === 'not-scanned') return 'Gitleaks observation: not scanned (' + result.reason + (result.diagnostic ? '; ' + result.diagnostic : '') + '). No PR status written.\n';
@@ -264,6 +275,6 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, message);
   // An observer result is not a commit status. Make findings visible in its own run.
   if (outcome.status === 'findings') process.exitCode = 1;
-  else if (outcome.status !== 'pass' && outcome.status !== 'superseded') process.exitCode = 3;
+  else if (!['pass', 'superseded', 'out-of-scope'].includes(outcome.status)) process.exitCode = 3;
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main();

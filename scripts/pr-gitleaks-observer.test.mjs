@@ -56,7 +56,6 @@ for (const [name, mutate] of Object.entries({
   'no linked base': e => { e.workflow_run.pull_requests = []; },
   'ambiguous links': e => { e.workflow_run.pull_requests.push(e.workflow_run.pull_requests[0]); },
   'non-integer number': e => { e.workflow_run.pull_requests[0].number = 1.5; },
-  'nonmatching embedded head': e => { e.workflow_run.pull_requests[0].head.sha = baseSha; },
 })) test(name + ' never fetches or scans', async () => {
   const input = structuredClone(event);
   mutate(input);
@@ -72,7 +71,6 @@ test('a refused CI completion names the check that failed, never a value', async
     path: e => { e.workflow_run.path += '@refs/heads/main'; },
     workflow: e => { e.workflow_run.workflow_id++; },
     'run-repository': e => { e.workflow_run.repository = {...repo, full_name: 'someone/else'}; },
-    'linked-head-sha': e => { e.workflow_run.pull_requests[0].head = {...head, sha: baseSha}; },
     'head-repository': e => { e.workflow_run.head_repository = {id: repo.id + 1}; },
   };
   for (const [field, mutate] of Object.entries(cases)) {
@@ -100,6 +98,22 @@ test('a PR branch behind main is scanned against today\'s main', async () => {
   const {calls, result} = fixture({reads: [pr, {commit: {sha: mainSha}}, pr, {commit: {sha: mainSha}}], scanBase: mainSha});
   assert.deepEqual(await result, {status: 'pass', number: 12, baseSha: mainSha, headSha});
   assert.deepEqual(calls, ['pulls/12', 'branches/main', 'scan', 'pulls/12', 'branches/main']);
+});
+
+test('a run whose linked PR head moved on is superseded without any read', async () => {
+  const input = structuredClone(event);
+  input.workflow_run.pull_requests[0].head.sha = 'c'.repeat(40);
+  const {calls, result} = fixture({input});
+  assert.deepEqual(await result, {status: 'superseded', number: 12});
+  assert.deepEqual(calls, []);
+});
+
+test('a PR stacked on another branch is out of scope without any read', async () => {
+  const input = structuredClone(event);
+  input.workflow_run.pull_requests[0].base.ref = 'agent/lower-pr';
+  const {calls, result} = fixture({input});
+  assert.deepEqual(await result, {status: 'out-of-scope', number: 12});
+  assert.deepEqual(calls, []);
 });
 
 test('a newer push supersedes the run without a scan or a failure', async () => {
