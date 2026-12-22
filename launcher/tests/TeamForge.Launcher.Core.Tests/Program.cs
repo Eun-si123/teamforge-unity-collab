@@ -2,6 +2,12 @@ using System.Text;
 using System.Text.Json;
 using TeamForge.Launcher.Core;
 
+if (args is ["--private-seal-crash-fixture", var sealRoot, var sealStage, var sealPoint])
+{
+    Environment.ExitCode = WindowsPrivateStorageSealTests.RunChild(sealRoot, sealStage, sealPoint);
+    return;
+}
+
 if (args is ["--bridge-fixture", var bridgeMode])
 {
     Environment.ExitCode = await BridgeClientTests.RunChildAsync(bridgeMode);
@@ -17,6 +23,7 @@ if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
 var tests = new List<(string Name, Func<Task> Run)>
 {
     ("Windows private storage checks exclusive owner staging, native reads, links and ACLs", WindowsPrivateStorageReaderTests.RunAsync),
+    ("Windows private checkpoint seal survives real process termination and refuses occupied names", WindowsPrivateStorageSealTests.RunAsync),
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
     ("bridge rejects uncorrelated oversized Guest requests before write", BridgeClientTests.RequestFrameBudgetAsync),
     ("bridge malformed response rejects current and future requests", BridgeClientTests.MalformedAsync),
@@ -116,6 +123,7 @@ var windowsOnly = new HashSet<Func<Task>>
 {
     // Native Windows path and FileShare semantics, not portable fake signals.
     WindowsPrivateStorageReaderTests.RunAsync,
+    WindowsPrivateStorageSealTests.RunAsync,
     TestKnownFoldersAsync,
     TestDestinationPolicyAsync,
     TestRefreshRetirementFailureAsync,

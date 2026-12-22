@@ -9,7 +9,7 @@ using Microsoft.Win32.SafeHandles;
 namespace TeamForge.Launcher.Core;
 
 // Development-only native storage primitives for the eventual M5 Windows backend.
-// It never changes an existing ACL, publishes a staged record or enables the Node M5 gate.
+// It never changes an existing ACL, publishes an approved baseline or enables the Node M5 gate.
 // Validate and read through the same handle, and hold all directory handles
 // without FILE_SHARE_DELETE until the operation finishes.
 [SupportedOSPlatform("windows")]
@@ -19,6 +19,9 @@ internal static class WindowsPrivateStorage
     private const uint ReadAttributes = 0x80;
     private const uint GenericRead = 0x80000000;
     private const uint GenericWrite = 0x40000000;
+    private const uint DeleteAccess = 0x00010000;
+    private const uint FileRenameInfo = 3;
+    private const int FileNotFound = 2;
     private const uint CreateNew = 1;
     private const uint WriteThrough = 0x80000000;
     private const uint OpenExisting = 3;
@@ -36,7 +39,7 @@ internal static class WindowsPrivateStorage
     {
         if (maximumBytes < 1 || maximumBytes > MaxRecordBytes)
             throw new ArgumentOutOfRangeException(nameof(maximumBytes));
-        return WithPrivateParent(privateRoot, filename, (file, owner) =>
+        return WithPrivateParent(privateRoot, filename, (file, owner, _) =>
         {
             using SafeFileHandle handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false);
             var before = Inspect(handle, file, isDirectory: false);
@@ -58,7 +61,7 @@ internal static class WindowsPrivateStorage
     // taken over. The caller supplies an already verified private root.
     internal static void CreateNewPrivateDirectory(string privateRoot, string directory)
     {
-        WithPrivateParent(privateRoot, directory, (target, owner) =>
+        WithPrivateParent(privateRoot, directory, (target, owner, _) =>
         {
             bool created = WithOwnerSecurity(owner, directory: true, attributes =>
                 CreateDirectoryW(target, attributes));
@@ -79,14 +82,9 @@ internal static class WindowsPrivateStorage
         ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length < 1 || bytes.Length > MaxRecordBytes) throw new ArgumentOutOfRangeException(nameof(bytes));
         byte[] snapshot = bytes.ToArray();
-        WithPrivateParent(privateRoot, filename, (file, owner) =>
+        WithPrivateParent(privateRoot, filename, (file, owner, _) =>
         {
-            string name = Path.GetFileName(file);
-            const string prefix = ".candidate-";
-            const string suffix = ".tmp";
-            if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(suffix, StringComparison.Ordinal) ||
-                !Guid.TryParseExact(name[prefix.Length..^suffix.Length], "D", out var attempt) || attempt == Guid.Empty)
-                Refuse("invalid_staging_name");
+            RequireStagingName(file);
 
             using SafeFileHandle handle = WithOwnerSecurity(owner, directory: false, attributes =>
                 CreateFileW(file, GenericRead | GenericWrite | ReadControl, 0, attributes, CreateNew,
@@ -111,7 +109,114 @@ internal static class WindowsPrivateStorage
         });
     }
 
-    private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, T> operation)
+    internal enum SealResult { Sealed, AlreadySealed }
+    internal enum SealBoundary { BeforeRename, AfterRename }
+
+    // Finalize only the private checkpoint record inside the existing slot.
+    // Caller supplies the exact expected bytes from its verified review;
+    // this does not authenticate the review or approve a public Baseline.
+    // The only mutation is an exclusive rename of the very handle read.
+    // A missing staging name can be reconciled only on explicit retry and
+    // only if the protected final record has exactly the requested bytes.
+    internal static SealResult SealCandidateRecord(string privateRoot, string stagingFilename, byte[] expectedBytes,
+        bool recoverAfterInterruption = false, Action<SealBoundary>? observeBoundary = null)
+    {
+        ArgumentNullException.ThrowIfNull(expectedBytes);
+        if (expectedBytes.Length < 1 || expectedBytes.Length > MaxRecordBytes)
+            throw new ArgumentOutOfRangeException(nameof(expectedBytes));
+        byte[] snapshot = expectedBytes.ToArray();
+        return WithPrivateParent(privateRoot, stagingFilename, (file, owner, revalidateParents) =>
+        {
+            RequireStagingName(file);
+            string final = Path.Combine(Path.GetDirectoryName(file)!, "candidate.json");
+            SafeFileHandle handle;
+            try
+            {
+                handle = Open(file, GenericRead | GenericWrite | DeleteAccess | ReadControl, 0,
+                    isDirectory: false, writeThrough: true);
+            }
+            catch (IOException error) when (recoverAfterInterruption &&
+                error.InnerException is Win32Exception native && native.NativeErrorCode == FileNotFound)
+            {
+                // Path-not-found, sharing/permission errors and every other
+                // kind of failure are not equivalent to a missing stage.
+                using var recovered = Open(final, GenericRead | ReadControl, ShareRead, isDirectory: false);
+                using var recoveredStream = new FileStream(recovered, FileAccess.Read);
+                VerifyExactRecord(recovered, recoveredStream, final, owner, snapshot);
+                return SealResult.AlreadySealed;
+            }
+            using (handle)
+            using (var stream = new FileStream(handle, FileAccess.ReadWrite))
+            {
+                var identity = VerifyExactRecord(handle, stream, file, owner, snapshot);
+                observeBoundary?.Invoke(SealBoundary.BeforeRename);
+                revalidateParents();
+                if (VerifyExactRecord(handle, stream, file, owner, snapshot) != identity)
+                    Refuse("staging_identity_changed");
+                RenameExclusive(handle, final);
+                // At this point the private name was committed even if
+                // the process dies before any later acknowledgement.
+                observeBoundary?.Invoke(SealBoundary.AfterRename);
+                if (!FlushFileBuffers(handle))
+                    throw new IOException("Could not flush the sealed private record.", new Win32Exception(Marshal.GetLastWin32Error()));
+                var sealedIdentity = VerifyExactRecord(handle, stream, final, owner, snapshot);
+                if (sealedIdentity.Volume != identity.Volume || sealedIdentity.Index != identity.Index)
+                    Refuse("sealed_identity_changed");
+                return SealResult.Sealed;
+            }
+        });
+    }
+
+    private static void RequireStagingName(string file)
+    {
+        string name = Path.GetFileName(file);
+        const string prefix = ".candidate-";
+        const string suffix = ".tmp";
+        if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(suffix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name[prefix.Length..^suffix.Length], "D", out var attempt) || attempt == Guid.Empty)
+            Refuse("invalid_staging_name");
+    }
+
+    private static FileIdentity VerifyExactRecord(SafeFileHandle handle, FileStream stream, string filename,
+        SecurityIdentifier owner, byte[] expected)
+    {
+        var before = Inspect(handle, filename, isDirectory: false);
+        RequireOwnerAcl(handle, owner, requireProtected: true);
+        if (before.Length != expected.Length) Refuse("record_length_changed");
+        stream.Position = 0;
+        byte[] readback = new byte[expected.Length];
+        stream.ReadExactly(readback);
+        if (!readback.AsSpan().SequenceEqual(expected) || stream.ReadByte() != -1)
+            Refuse("record_bytes_changed");
+        var after = Inspect(handle, filename, isDirectory: false);
+        RequireOwnerAcl(handle, owner, requireProtected: true);
+        if (after != before) Refuse("record_identity_changed");
+        return before;
+    }
+
+    private static void RenameExclusive(SafeFileHandle handle, string filename)
+    {
+        // FILE_RENAME_INFO holds a variable-length UTF-16 name. Use the
+        // native struct's offsets (including x86/x64 alignment) rather than
+        // assuming its fixed header is the same on all architectures.
+        byte[] name = Encoding.Unicode.GetBytes(filename);
+        int nameOffset = checked((int)Marshal.OffsetOf<RenameInformation>(nameof(RenameInformation.FileName)));
+        int lengthOffset = checked((int)Marshal.OffsetOf<RenameInformation>(nameof(RenameInformation.FileNameLength)));
+        int size = checked(Marshal.SizeOf<RenameInformation>() + name.Length);
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            // ReplaceIfExists = false; RootDirectory = NULL (absolute path).
+            Marshal.Copy(new byte[size], 0, buffer, size);
+            Marshal.WriteInt32(buffer, lengthOffset, name.Length);
+            Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
+            if (!SetFileInformationByHandle(handle, FileRenameInfo, buffer, (uint)size))
+                throw new IOException("Could not exclusively seal the private checkpoint record.", new Win32Exception(Marshal.GetLastWin32Error()));
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, Action, T> operation)
     {
         string root = OrdinaryPath(privateRoot);
         string file = OrdinaryPath(filename);
@@ -136,12 +241,16 @@ internal static class WindowsPrivateStorage
                 AddDirectory(directory);
             }
             if (!pinned.Any(pin => pin.Root)) Refuse();
-            T result = operation(file, owner);
-            foreach (var pin in pinned)
+            void Revalidate()
             {
-                Inspect(pin.Handle, pin.Path, isDirectory: true);
-                if (pin.Private) RequireOwnerAcl(pin.Handle, owner, requireProtected: pin.Root);
+                foreach (var pin in pinned)
+                {
+                    Inspect(pin.Handle, pin.Path, isDirectory: true);
+                    if (pin.Private) RequireOwnerAcl(pin.Handle, owner, requireProtected: pin.Root);
+                }
             }
+            T result = operation(file, owner, Revalidate);
+            Revalidate();
             return result;
 
             void AddDirectory(string candidate)
@@ -217,10 +326,10 @@ internal static class WindowsPrivateStorage
         return full;
     }
 
-    private static SafeFileHandle Open(string path, uint desired, uint share, bool isDirectory)
+    private static SafeFileHandle Open(string path, uint desired, uint share, bool isDirectory, bool writeThrough = false)
     {
         SafeFileHandle handle = CreateFileW(path, desired, share, IntPtr.Zero, OpenExisting,
-            OpenReparsePoint | (isDirectory ? BackupSemantics : 0), IntPtr.Zero);
+            OpenReparsePoint | (isDirectory ? BackupSemantics : 0) | (writeThrough ? WriteThrough : 0), IntPtr.Zero);
         if (handle.IsInvalid)
         {
             int error = Marshal.GetLastWin32Error();
@@ -299,6 +408,15 @@ internal static class WindowsPrivateStorage
         internal int InheritHandle;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct RenameInformation
+    {
+        internal uint Flags;
+        internal IntPtr RootDirectory;
+        internal uint FileNameLength;
+        internal char FileName;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct FileInfoByHandle
     {
@@ -313,6 +431,14 @@ internal static class WindowsPrivateStorage
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateDirectoryW(string path, IntPtr securityAttributes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, uint informationClass, IntPtr information, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FlushFileBuffers(SafeFileHandle handle);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
