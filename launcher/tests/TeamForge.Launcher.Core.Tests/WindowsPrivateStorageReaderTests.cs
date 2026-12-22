@@ -72,6 +72,44 @@ internal static class WindowsPrivateStorageReaderTests
                 "Exact private bytes were not read through the validated handle.");
             Refused(() => WindowsPrivateStorage.ReadAllBytes(root, record, bytes.Length - 1));
 
+            // Native first-root creation/reopen uses the same production
+            // primitive on a disposable owned parent; no ACL repair allowed.
+            var firstRoot = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(root);
+            Require(firstRoot.Created && Path.GetFileName(firstRoot.Path) == "TeamForgePrivateCheckpoints" &&
+                WindowsPrivateStorage.InspectPrivateRoot(firstRoot.Path) == firstRoot.Identity,
+                "Private root creation did not return its exact protected identity.");
+            var again = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(root);
+            Require(!again.Created && again.Identity == firstRoot.Identity, "Private root reopen replaced the root.");
+            string suspectParent = Path.Combine(root, "suspect-root-parent");
+            WindowsPrivateStorage.CreateNewPrivateDirectory(root, suspectParent);
+            string suspect = Path.Combine(suspectParent, "TeamForgePrivateCheckpoints");
+            WindowsPrivateStorage.CreateNewPrivateDirectory(root, suspect);
+            var suspectDirectory = new DirectoryInfo(suspect);
+            var suspectAcl = suspectDirectory.GetAccessControl(AccessControlSections.Access);
+            suspectAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+                FileSystemRights.ReadData,AccessControlType.Allow));
+            suspectDirectory.SetAccessControl(suspectAcl);
+            var beforeSuspect = suspectDirectory.GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
+            Refused(() => { _ = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(suspectParent); return Array.Empty<byte>(); });
+            Require(suspectDirectory.GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm().SequenceEqual(beforeSuspect),
+                "An existing unsafe root ACL was changed.");
+
+            string broadParent = Path.Combine(root, "broader-parent");
+            WindowsPrivateStorage.CreateNewPrivateDirectory(root,broadParent);
+            var broad = new DirectoryInfo(broadParent);
+            var broadAcl = broad.GetAccessControl(AccessControlSections.Access);
+            broadAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+                FileSystemRights.WriteData,AccessControlType.Allow));
+            broad.SetAccessControl(broadAcl);
+            Refused(() => { _ = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(broadParent); return Array.Empty<byte>(); });
+            Require(!Directory.Exists(Path.Combine(broadParent,"TeamForgePrivateCheckpoints")),
+                "An untrusted parent was used for a private root.");
+            string linkedParent = Path.Combine(root,"linked-root-parent");
+            WindowsJunction.Create(linkedParent,suspectParent);
+            try { Refused(() => { _ = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(linkedParent); return Array.Empty<byte>(); }); }
+            finally { Directory.Delete(linkedParent); }
+            Console.WriteLine("PASS native private root create/reopen and unsafe ACL/parent/junction refusal");
+
             // Product staging primitives explicitly bind ownership at the
             // instant of creation. No post-create ACL repair is used here.
             string fresh = Path.Combine(root, "fresh");

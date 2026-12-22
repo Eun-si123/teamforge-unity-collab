@@ -55,7 +55,7 @@ export async function resolveBundledWindowsPrivateStorage(runtimeRoot, manifestS
 // This factory is the real private helper process owner. Only a bundled
 // Windows x64 Node runtime may start it, and bind must succeed before
 // returning. No global env, arbitrary executable or shell selection.
-export async function openBundledWindowsPrivateStorage({runtimeRoot, manifestSha256, privateRoot}) {
+async function launchBundledWindowsPrivateStorage({runtimeRoot, manifestSha256}, bind) {
   if(process.platform!=="win32" || process.arch!=="x64") throw unavailable();
   const verified = await resolveBundledWindowsPrivateStorage(runtimeRoot,manifestSha256);
   if(!samePath(path.resolve(process.execPath),verified.node)) throw unavailable();
@@ -71,8 +71,7 @@ export async function openBundledWindowsPrivateStorage({runtimeRoot, manifestSha
     child = spawn(verified.executable,[],{cwd:path.dirname(verified.executable),env,
       shell:false,windowsHide:true,stdio:["pipe","pipe","ignore"]});
     client = new WindowsPrivateStorageClient(child);
-    if(await client.bind(privateRoot)!=="bound") throw unavailable();
-    return client;
+    return await bind(client);
   } catch(error) {
     if(client) await client.close().catch(()=>{});
     else if(child && child.exitCode===null && child.signalCode===null) child.kill();
@@ -80,4 +79,18 @@ export async function openBundledWindowsPrivateStorage({runtimeRoot, manifestSha
       throw Object.assign(new Error(error.code),{code:error.code});
     throw unavailable();
   }
+}
+
+export function openBundledWindowsPrivateStorage({runtimeRoot, manifestSha256, privateRoot}) {
+  return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
+    if(await client.bind(privateRoot)!=="bound") throw unavailable();
+    return client;
+  });
+}
+
+export function openBundledWindowsPrivateStorageForAppRoot({runtimeRoot,manifestSha256}) {
+  return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
+    const appRoot=await client.bindAppRoot();
+    return Object.freeze({client,...appRoot});
+  });
 }

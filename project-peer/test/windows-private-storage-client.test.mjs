@@ -23,6 +23,9 @@ process.stdin.on("data", chunk=>{
    let result;
    switch(q.op){
     case "bind":result={state:"bound"};break;
+    case "bindAppRoot":
+     if(Object.keys(q).length!==3)process.exit(6);
+     result={state:"bound",root:mode==="bad-app-root"?"C:\\private\\..\\TeamForgePrivateCheckpoints":"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:true};break;
     case "createDirectory":result={state:"created"};break;
     case "writeStage":bytes=Buffer.from(q.data,"base64");result={state:"staged"};break;
     case "seal":result={state:sealed?"alreadySealed":"sealed"};sealed=true;break;
@@ -71,4 +74,14 @@ test("private storage pipe refuses noncanonical helper base64", async t => {
   await client.bind("C:\\private");
   await assert.rejects(client.read("x",16),{code:"private_storage_invalid_reply"});
   await assert.rejects(client.createDirectory("future"),{code:"private_storage_unavailable"});
+});
+
+test("app-root binding asks helper to select path; refuses noncanonical reply",async t=>{
+  const ok=child(t,"normal").client;
+  assert.deepEqual(await ok.bindAppRoot(),{root:"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:true});
+  assert.equal(await ok.createDirectory("work"),"created");
+  await assert.rejects(ok.bindAppRoot(),{code:"private_storage_invalid_root"});
+  const bad=child(t,"bad-app-root").client;
+  await assert.rejects(bad.bindAppRoot(),{code:"private_storage_invalid_reply"});
+  await assert.rejects(bad.createDirectory("work"),{code:"private_storage_not_bound"});
 });

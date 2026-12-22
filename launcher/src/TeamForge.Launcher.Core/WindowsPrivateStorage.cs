@@ -22,6 +22,8 @@ internal static class WindowsPrivateStorage
     private const uint DeleteAccess = 0x00010000;
     private const uint FileRenameInfo = 3;
     private const int FileNotFound = 2;
+    private const int AlreadyExists = 183;
+    private const string AppRootName = "TeamForgePrivateCheckpoints";
     private const uint CreateNew = 1;
     private const uint WriteThrough = 0x80000000;
     private const uint OpenExisting = 3;
@@ -230,6 +232,90 @@ internal static class WindowsPrivateStorage
             RequireOwnerAcl(handle, owner, requireProtected: true);
             return new RootIdentity(identity.Volume, identity.Index);
         });
+    }
+
+    internal readonly record struct AppRoot(string Path, RootIdentity Identity, bool Created);
+
+    // The first private checkpoint root is product-owned, not selected by
+    // a bridge request. Only the fixed child of the actual Windows Local
+    // Application Data known folder can be created by the protocol.
+    internal static AppRoot EnsureAppPrivateRoot()
+    {
+        string parent = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        return EnsurePrivateRootUnderOwnedParent(parent);
+    }
+
+    // Shared with the disposable fixture. This is not a protocol path
+    // override: the external operation calls EnsureAppPrivateRoot only.
+    internal static AppRoot EnsurePrivateRootUnderOwnedParent(string existingParent)
+    {
+        string parent = OrdinaryPath(existingParent);
+        string root = Path.Combine(parent, AppRootName);
+        string volume = Path.GetPathRoot(parent)!;
+        var drive = new DriveInfo(volume);
+        if (drive.DriveType != DriveType.Fixed || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+            Refuse("private_root_volume");
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new UnauthorizedAccessException("No current Windows owner.");
+        var ancestors = new List<(string Path, SafeFileHandle Handle, bool Parent)>();
+        try
+        {
+            Add(volume);
+            string directory = volume;
+            foreach (string segment in Path.GetRelativePath(volume, parent).Split(Path.DirectorySeparatorChar))
+            {
+                directory = Path.Combine(directory, segment);
+                Add(directory);
+            }
+
+            // Atomic create with explicit security. Existing protected roots
+            // may be reopened, but no ACL is repaired or directory adopted
+            // on any other native failure.
+            Revalidate();
+            var result = WithOwnerSecurity(owner, directory: true, attributes =>
+            {
+                bool created = CreateDirectoryW(root, attributes);
+                return (Created: created, Error: created ? 0 : Marshal.GetLastWin32Error());
+            });
+            if (!result.Created && result.Error != AlreadyExists)
+                throw new IOException("Could not create or reopen private root.", new Win32Exception(result.Error));
+            using var handle = Open(root, ReadControl | ReadAttributes, ShareRead | ShareWrite, isDirectory: true);
+            var actual = Inspect(handle, root, isDirectory: true);
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            Revalidate();
+            if (Inspect(handle, root, isDirectory: true) != actual) Refuse("private_root_changed");
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            return new AppRoot(root, new RootIdentity(actual.Volume, actual.Index), result.Created);
+
+            void Add(string candidate)
+            {
+                bool isParent = string.Equals(candidate, parent, StringComparison.OrdinalIgnoreCase);
+                var handle = Open(candidate, ReadAttributes | (isParent ? ReadControl : 0),
+                    ShareRead | ShareWrite, isDirectory: true);
+                try
+                {
+                    Inspect(handle, candidate, isDirectory: true);
+                    if (isParent) RequireOwnerAcl(handle, owner, requireProtected: false);
+                    ancestors.Add((candidate, handle, isParent));
+                }
+                catch { handle.Dispose(); throw; }
+            }
+
+            void Revalidate()
+            {
+                if (!ancestors.Any(entry => entry.Parent)) Refuse("private_root_parent_missing");
+                foreach (var entry in ancestors)
+                {
+                    Inspect(entry.Handle, entry.Path, isDirectory: true);
+                    if (entry.Parent) RequireOwnerAcl(entry.Handle, owner, requireProtected: false);
+                }
+            }
+        }
+        finally
+        {
+            for (int i = ancestors.Count - 1; i >= 0; i--) ancestors[i].Handle.Dispose();
+        }
     }
 
     private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, Action, T> operation,

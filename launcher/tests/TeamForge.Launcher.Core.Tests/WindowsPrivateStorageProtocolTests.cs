@@ -140,6 +140,17 @@ internal static class WindowsPrivateStorageProtocolTests
                         "Unsafe request did not return a correlated private refusal.");
                 }
             }
+            // App-root selection accepts no caller path, even before bind.
+            // A refused bind leaves the child available for a valid request.
+            await using (var helper = new Helper())
+            {
+                var invalid = await helper.CallAsync(new { v = 1, id = 1, op = "bindAppRoot", root = moved });
+                Require(!invalid.GetProperty("ok").GetBoolean() &&
+                    invalid.GetProperty("error").GetString() == "private_storage_refused", "App-root bind accepted arbitrary path.");
+                var bound = await helper.CallAsync(new { v = 1, id = 2, op = "bind", root });
+                Require(bound.GetProperty("ok").GetBoolean(), "Rejected app-root argument contaminated helper state.");
+                await helper.FinishAsync(0);
+            }
             // Duplicate JSON keys and a replayed request ID are protocol
             // faults, not executable commands. The child must terminate.
             await using (var helper = new Helper())

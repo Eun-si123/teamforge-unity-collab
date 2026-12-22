@@ -58,6 +58,15 @@ internal static class WindowsPrivateStorageProtocol
                     root = candidate;
                     result = new { state = "bound" };
                 }
+                else if (operation == "bindAppRoot")
+                {
+                    Exact(fields, "v", "id", "op");
+                    if (root is not null) throw new InvalidDataException("Private storage already bound.");
+                    var privateRoot = WindowsPrivateStorage.EnsureAppPrivateRoot();
+                    root = privateRoot.Path;
+                    pin = privateRoot.Identity;
+                    result = new { state = "bound", root, created = privateRoot.Created };
+                }
                 else
                 {
                     if (root is null) throw new InvalidDataException("Private storage not bound.");
