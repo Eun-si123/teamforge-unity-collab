@@ -15,14 +15,14 @@ internal static class WindowsPrivateStorageProtocolTests
         return RunOnWindowsAsync();
     }
 
-    internal static Task RunNodeCrossAsync()
+    internal static Task RunNodeCrossAsync(string? publishedHelper = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        return RunNodeCrossOnWindowsAsync();
+        return RunNodeCrossOnWindowsAsync(publishedHelper);
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task RunNodeCrossOnWindowsAsync()
+    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
@@ -37,8 +37,18 @@ internal static class WindowsPrivateStorageProtocolTests
                 RedirectStandardOutput = true, RedirectStandardError = true,
             };
             info.ArgumentList.Add(Path.Combine(directory, "windows-private-storage-node-cross.mjs"));
-            info.ArgumentList.Add(Path.Combine(directory, "TeamForge.PrivateStorage.exe"));
-            info.ArgumentList.Add(root);
+            if (publishedHelper is not null)
+            {
+                Require(Path.IsPathFullyQualified(publishedHelper), "Published helper must have an explicit absolute path.");
+                info.ArgumentList.Add(publishedHelper);
+                info.ArgumentList.Add(root);
+                info.ArgumentList.Add("--published");
+            }
+            else
+            {
+                info.ArgumentList.Add(Path.Combine(directory, "TeamForge.PrivateStorage.exe"));
+                info.ArgumentList.Add(root);
+            }
             EnvironmentPolicy.Scrub(info.Environment);
             using var process = Process.Start(info) ?? throw new InvalidOperationException("Pinned Node fixture did not start.");
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
