@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
 import { WindowsPrivateStorageClient } from "../src/windows-private-storage-client.mjs";
+import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot } from "../src/windows-private-checkpoint-slot.mjs";
 
 // A disposable real child verifies the transport on any OS. The real
 // Windows helper executable gets an independent cross-runtime test in the
@@ -108,4 +109,20 @@ test("directory identity and verified bind are exact; malformed ID fails closed"
   const bad=child(t,"bad-identity").client;
   await bad.bind("C:\\private");
   await assert.rejects(bad.ensureDirectory("slot"),{code:"private_storage_invalid_reply"});
+});
+
+test("Windows checkpoint root exclusion is case-insensitive and component-aware",async()=>{
+  const root=String.raw`C:\Users\fixture\AppData\Local\TeamForgePrivateCheckpoints`;
+  const source=String.raw`C:\Projects\Game`;
+  const managed=String.raw`D:\Cache`;
+  const launch=String.raw`C:\Projects\launch.json`;
+  assert.doesNotThrow(()=>assertSeparateWindowsCheckpointRoot(root,source,managed,launch));
+  assert.doesNotThrow(()=>assertSeparateWindowsCheckpointRoot(root,root+"-other",managed,launch));
+  const unsafe={code:"invalid_checkpoint_directory"};
+  assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,root.toUpperCase(),managed,launch),unsafe);
+  assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,root+"\\Project",managed,launch),unsafe);
+  assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,source,String.raw`C:\Users\fixture`,launch),unsafe);
+  assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,source,managed,root+"\\launch.json"),unsafe);
+  assert.throws(()=>assertSeparateWindowsCheckpointRoot(root+"\\..\\other",source,managed,launch),unsafe);
+  if(process.platform!=="win32") await assert.rejects(openWindowsHostCheckpointSlot({}),{code:"checkpoint_platform_unverified"});
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile, stat, rm, rmdir, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { readFile, stat, rm, rmdir, writeFile, mkdir } from "node:fs/promises";
+import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { WindowsPrivateStorageClient } from "./windows-private-storage-client.mjs";
@@ -25,7 +25,7 @@ if (mode === "--published") {
   env.DOTNET_ROOT = env.DOTNET_ROOT_X64 = path.join(root, "nonexistent-dotnet");
   env.PATH = path.join(root, "nonexistent-path");
 } else if(mode !== "--bundle") assert.equal(mode, undefined);
-let client,appFactory,bundleFactory,bundleArguments;
+let client,appFactory,bundleFactory,bundleArguments,slotFactory;
 if(mode === "--bundle") {
   assert.match(manifestPin,/^[a-f0-9]{64}$/u);
   const runtimeRoot=executable;
@@ -35,6 +35,8 @@ if(mode === "--bundle") {
     "backend","project-peer","src","windows-private-storage-bundle.mjs")).href);
   const args={runtimeRoot,manifestSha256:manifestPin,privateRoot:root};
   appFactory=openBundledWindowsPrivateStorageForAppRoot;
+  ({openWindowsHostCheckpointSlot:slotFactory}=await import(pathToFileURL(path.join(runtimeRoot,
+    "backend","project-peer","src","windows-private-checkpoint-slot.mjs")).href));
   bundleFactory=openBundledWindowsPrivateStorage;
   bundleArguments={runtimeRoot,manifestSha256:manifestPin};
   await assert.rejects(openBundledWindowsPrivateStorage({...args,manifestSha256:"0".repeat(64)}),
@@ -71,7 +73,8 @@ if(mode==="--bundle") {
   const first=await appFactory(bundleArguments);
   const slot="fixture-"+randomUUID();
   const childPath=path.join(first.root,slot);
-  let createdSlot=false, second, slotClient;
+  let createdSlot=false, second, slotClient, productSlot;
+  const projectUuid=randomUUID(); let createdProductSlot=false;
   try {
     assert.equal(path.basename(first.root),"TeamForgePrivateCheckpoints");
     await assert.rejects(first.client.inspectDirectory(slot),{code:"private_storage_refused"});
@@ -95,11 +98,48 @@ if(mode==="--bundle") {
     assert.deepEqual(await second.client.inspectDirectory(slot),identity);
     assert.deepEqual(await second.client.read(slot+"\\candidate.json",1024),exact);
     console.log("PASS actual packaged helper created/reopened fixed owner-private app root and exact identity-bound slot record");
+    // Actual Host slot resolution uses a pinned settings file, not a
+    // caller-selected slot. A read-only preview cannot create it.
+    const launchPath=path.join(root,"launch-slot-fixture.json");
+    await mkdir(path.join(root,"Source")); await mkdir(path.join(root,"Managed"));
+    const settings=Buffer.from(JSON.stringify({schemaVersion:1,serverAddress:"http://127.0.0.1:1",
+      realtimePath:"ws",projectId:"fixture",sessionId:"fixture",projectUuid,sourceProjectRelativePath:"Source",
+      projectDescriptorRelativePath:"Source/ProjectSettings/TeamForgeProject.json",managedProjectsRelativePath:"Managed",
+      realtimeProtocolVersion:1,transferProtocolVersion:1,manifestSchemaVersion:1,
+      authenticationTokenEnvironmentVariable:"PRIVATE_TEST_CODE",ownerKeyEnvironmentVariable:"PRIVATE_TEST_KEY",allowCurrentProjectAsSeedSource:true}));
+    await writeFile(launchPath,settings);
+    const input={projectUuid,launchSettingsPath:launchPath,launchSettingsDigest:createHash("sha256").update(settings).digest("hex")};
+    await assert.rejects(slotFactory({...input,launchSettingsDigest:"0".repeat(64)},{...bundleArguments,create:true}),{code:"host_checkpoint_stale"});
+    await assert.rejects(slotFactory(input,bundleArguments),{code:"private_storage_refused"});
+    await assert.rejects(second.client.inspectDirectory(projectUuid),{code:"private_storage_refused"});
+    // A disposable existing subdirectory of the protected app root cannot
+    // be used as a Host source or cache, even with a correct settings pin.
+    const overlapUuid=randomUUID(), overlapPath=path.join(childPath,"overlap.json");
+    await mkdir(path.join(childPath,"Source"));await mkdir(path.join(childPath,"Managed"));
+    const overlap=Buffer.from(JSON.stringify({...JSON.parse(settings),projectUuid:overlapUuid}));
+    await writeFile(overlapPath,overlap);
+    await assert.rejects(slotFactory({projectUuid:overlapUuid,launchSettingsPath:overlapPath,
+      launchSettingsDigest:createHash("sha256").update(overlap).digest("hex")},{...bundleArguments,create:true}),{code:"invalid_checkpoint_directory"});
+    await assert.rejects(second.client.inspectDirectory(overlapUuid),{code:"private_storage_refused"});
+    productSlot=await slotFactory(input,{...bundleArguments,create:true}); createdProductSlot=productSlot.created;
+    assert.equal(productSlot.created,true);assert.equal(path.basename(productSlot.root),projectUuid);
+    const productIdentity=productSlot.identity;
+    const productStage=".candidate-"+randomUUID()+".tmp";
+    assert.equal(await productSlot.client.writeStage(productStage,exact),"staged");
+    assert.equal(await productSlot.client.seal(productStage,exact),"sealed");
+    await productSlot.client.close();productSlot=null;
+    productSlot=await slotFactory(input,bundleArguments);
+    assert.equal(productSlot.created,false);assert.deepEqual(productSlot.identity,productIdentity);
+    assert.deepEqual(await productSlot.client.read("candidate.json",1024),exact);
+    await productSlot.client.close();productSlot=null;
+    console.log("PASS real packaged Host UUID slot: stale and read-only missing refusal, create, seal, inspect and exact recovery");
   } finally {
+    if(productSlot)await productSlot.client.close().catch(()=>{});
     if(slotClient)await slotClient.close().catch(()=>{});
     await first.client.close().catch(()=>{});
     if(second) await second.client.close();
     if(createdSlot) await rm(childPath,{recursive:true});
+    if(createdProductSlot) await rm(path.join(first.root,projectUuid),{recursive:true});
     if(first.created) await rmdir(first.root);
   }
 }
