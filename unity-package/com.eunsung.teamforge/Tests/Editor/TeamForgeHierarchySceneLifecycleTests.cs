@@ -1368,6 +1368,104 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
+        public void AlreadyBoundPrefabChecksPlacementSourceOrderOnRejoin(bool reorderSource)
+        {
+            var path = $"Assets/__TeamForgeBoundPrefabOrder_{Guid.NewGuid():N}.prefab";
+            var original = new GameObject("Fixture");
+            new GameObject("Left").transform.SetParent(original.transform, false);
+            new GameObject("Right").transform.SetParent(original.transform, false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(original, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(original); }
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    GameObject Asset() => AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    long FileId(GameObject go)
+                    {
+                        Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(go, out var g, out long id), Is.True);
+                        Assert.That(g, Is.EqualTo(guid));
+                        Assert.That(id, Is.Not.Zero);
+                        return id;
+                    }
+                    var asset = Asset();
+                    var rootFile = FileId(asset);
+                    var left = FileId(asset.transform.GetChild(0).gameObject);
+                    var right = FileId(asset.transform.GetChild(1).gameObject);
+                    Assert.That(left, Is.Not.EqualTo(right));
+                    var order = FormattableString.Invariant($"{guid}:{rootFile}:2\n{guid}:{left}:0\n{guid}:{right}:0\n");
+                    using var sha = System.Security.Cryptography.SHA256.Create();
+                    var witness = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(order)))
+                        .Replace("-", string.Empty).ToLowerInvariant();
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef21";
+                    const string leftId = "tf:abcdefabcdefabcdefabcdefabcdef22";
+                    const string rightId = "tf:abcdefabcdefabcdefabcdefabcdef23";
+                    var index = scenario.FirstRoot.transform.childCount;
+                    TeamForgeHierarchyState Part(string id, string name, int slot) => new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = id, ParentObjectId = rootId, PrefabPart = true,
+                        Name = name, SiblingIndex = slot,
+                    };
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index, PrefabAssetGuid = guid,
+                        PrefabSourceOrderHash = witness,
+                    }, new[] { Part(leftId, "Left", 0), Part(rightId, "Right", 1) });
+                    scenario.Update();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, rootId, out var placed), Is.True);
+                    Assert.That(placed.PrefabSourceOrderHash, Is.EqualTo(witness));
+                    if (reorderSource)
+                    {
+                        // Distinct names allow Unity to preserve file IDs on overwrite.
+                        var contents = PrefabUtility.LoadPrefabContents(path);
+                        try
+                        {
+                            contents.transform.GetChild(1).SetSiblingIndex(0);
+                            Assert.That(PrefabUtility.SaveAsPrefabAsset(contents, path), Is.Not.Null);
+                        }
+                        finally { PrefabUtility.UnloadPrefabContents(contents); }
+                        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    }
+                    Assert.That(FileId(Asset()), Is.EqualTo(rootFile));
+                    Assert.That(FileId(Asset().transform.GetChild(0).gameObject), Is.EqualTo(reorderSource ? right : left));
+                    Assert.That(FileId(Asset().transform.GetChild(1).gameObject), Is.EqualTo(reorderSource ? left : right));
+                    Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(path));
+                    root.name = "Saved local name";
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(root);
+                    Assert.That(EditorSceneManager.SaveScene(root.scene), Is.True);
+                    TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var boundLeft), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var boundRight), Is.True);
+                    Assert.That(FileId(PrefabUtility.GetCorrespondingObjectFromSource(boundLeft)), Is.EqualTo(left));
+                    Assert.That(FileId(PrefabUtility.GetCorrespondingObjectFromSource(boundRight)), Is.EqualTo(right));
+                    var assetBytes = File.ReadAllBytes(path);
+                    var sceneBytes = File.ReadAllBytes(root.scene.path);
+
+                    scenario.ReceiveFirstSnapshot(reorderSource ? "source order of the shared Prefab" : null);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var after), Is.True);
+                    Assert.That(after, Is.SameAs(root));
+                    Assert.That(root.name, Is.EqualTo(reorderSource ? "Saved local name" : "Fixture"));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var afterLeft), Is.True);
+                    Assert.That(afterLeft, Is.SameAs(boundLeft));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var afterRight), Is.True);
+                    Assert.That(afterRight, Is.SameAs(boundRight));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    if (reorderSource)
+                    {
+                        Assert.That(root.scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(root.scene.path), Is.EqualTo(sceneBytes));
+                    }
+                }
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void LocalOnlyParentPreservesMoveAndShiftedSiblingsWithoutBlockingOtherSettings(bool durable)
         {
             using (var scenario = new SceneLifecycleScenario())

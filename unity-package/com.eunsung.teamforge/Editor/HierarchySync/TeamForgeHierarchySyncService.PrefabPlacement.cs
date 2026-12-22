@@ -232,8 +232,26 @@ namespace EunSung.TeamForge
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
             foreach (var root in rows)
             {
-                if (string.IsNullOrEmpty(root.PrefabAssetGuid) ||
-                    TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out _)) continue;
+                if (string.IsNullOrEmpty(root.PrefabAssetGuid)) continue;
+                if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
+                {
+                    // Capability rows retain the placement witness after reconnect.
+                    // Keep legacy rows on their existing path; the separate #1548
+                    // draft further checks their already-bound asset identity.
+                    if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
+                    var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
+                        ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
+                    var existingAsset = string.IsNullOrEmpty(existingPath)
+                        ? null : AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+                    if (existingAsset == null ||
+                        PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash)
+                    {
+                        error = $"The source order of the shared Prefab '{existing.name}' differs in this Project. " +
+                            "Keep a copy of local edits, then restore the matching Prefab before rejoining.";
+                        return false;
+                    }
+                    continue;
+                }
                 if (partsByParent == null)
                 {
                     partsByParent = new Dictionary<string, List<TeamForgeHierarchyState>>(StringComparer.Ordinal);

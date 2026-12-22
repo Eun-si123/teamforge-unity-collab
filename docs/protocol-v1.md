@@ -279,7 +279,7 @@ Session 중 Scene에 놓은 Prefab instance는 optional Hello `supportsPrefabIns
 
 송신 Editor가 `supportsPrefabSourceOrder`를 요청하고 Server가 Prefab 배치와 함께 `prefabSourceOrderEnabled`를 승인하면 자식이 있는 배치에만 `prefabSourceOrderHash`가 필수다. 원본 asset의 GameObject를 root부터 자식 순서대로 전위 순회한다. 각 객체의 GUID, 부호 있는 10진 local file ID, 10진 직계 자식 수를 `GUID:fileID:childCount\n` 형식으로 이어 붙인다. 줄마다 끝에 LF를 넣고 UTF-8 바이트의 SHA-256을 소문자 hex 64자로 쓴다. 이름과 인스턴스의 logical ID는 제외한다. Server는 이 값을 재시도 판정과 root 행, snapshot, checkpoint에 보존한다.
 
-수신 Editor는 이 값이 있는 첫 배치에서 로컬 원본과 비교한다. 다르면 인스턴스를 생성하거나 ID를 연결하기 전에 중단한다. 로컬 변경을 따로 보관하고 같은 버전의 원본으로 복원한 뒤 다시 참가해야 한다. 서명된 Scene 입장만으로 로컬 Prefab의 순서까지 보장되지는 않는다. 이전 송신기나 Server가 만든 값 없는 행에는 기존 구조 검사만 적용되며, 이전 수신기는 새 값을 검사하지 않는다. 이 검사는 원본의 모든 속성이나 이미 연결된 인스턴스를 다시 대조하지 않는다.
+수신 Editor는 이 값이 있는 첫 배치와 이미 연결된 root의 재접속에서 로컬 원본과 비교한다. 다르면 첫 인스턴스 생성 또는 연결 전에, 재접속에서는 live row 적용 전에 중단한다. 로컬 변경을 따로 보관하고 같은 버전의 원본으로 복원한 뒤 다시 참가해야 한다. 서명된 Scene 입장만으로 로컬 Prefab의 순서까지 보장되지는 않는다. 이전 송신기나 Server가 만든 값 없는 행에는 기존 구조 검사만 적용되며, 이전 수신기는 새 값을 검사하지 않는다. 이 검사는 원본의 모든 속성이나 개별 인스턴스의 override까지 대조하지 않는다.
 
 Hierarchy operation은 Transform과 달리 **정확한** `baseRevision == serverRevision`을 요구한다. 승인되면 Session Revision을 1 증가시키고 `hierarchy_applied`를 Hierarchy-capable Client에 방송한다. 응답에는 `changedObjects`, `deletedObjectIds`, 새 `serverRevision`이 포함된다.
 
