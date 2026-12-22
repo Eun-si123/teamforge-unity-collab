@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { lstat, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyPrivateStoragePayload } from "./private-storage-runtime.mjs";
+import { verifyPrivateStoragePayload } from "../project-peer/src/private-storage-runtime-layout.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const releaseContract = JSON.parse(await readFile(path.join(root, "release-contract.json"), "utf8"));

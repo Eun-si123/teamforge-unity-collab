@@ -15,14 +15,14 @@ internal static class WindowsPrivateStorageProtocolTests
         return RunOnWindowsAsync();
     }
 
-    internal static Task RunNodeCrossAsync(string? publishedHelper = null, string? packagedNode = null)
+    internal static Task RunNodeCrossAsync(string? publishedHelper = null, string? packagedNode = null, string? manifestPin = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        return RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode);
+        return RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin);
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper, string? packagedNode)
+    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper, string? packagedNode, string? manifestPin)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
@@ -46,7 +46,8 @@ internal static class WindowsPrivateStorageProtocolTests
                 Require(Path.IsPathFullyQualified(publishedHelper), "Published helper must have an explicit absolute path.");
                 info.ArgumentList.Add(publishedHelper);
                 info.ArgumentList.Add(root);
-                info.ArgumentList.Add("--published");
+                info.ArgumentList.Add(manifestPin is null ? "--published" : "--bundle");
+                if (manifestPin is not null) info.ArgumentList.Add(manifestPin);
             }
             else
             {

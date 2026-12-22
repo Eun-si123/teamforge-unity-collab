@@ -500,6 +500,10 @@ jobs:
           $helper = Join-Path $runtime 'platforms/win-x64/private-storage/TeamForge.PrivateStorage.exe'
           $bundledNode = Join-Path $runtime 'platforms/win-x64/node.exe'
           dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-published $helper $bundledNode
+          $pinSource = Get-Content -LiteralPath 'unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeRuntimeManifest.g.cs' -Raw
+          if ($pinSource -notmatch 'ExpectedSha256 = "([a-f0-9]{64})"') { throw 'Missing compiled Runtime pin.' }
+          $pin = $Matches[1]
+          dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-bundle $runtime $bundledNode $pin
 
       - name: Validate Unity result handling on Windows PowerShell
         shell: powershell

@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyPrivateStoragePayload } from "./private-storage-runtime.mjs";
+import { verifyPrivateStoragePayload } from "../project-peer/src/private-storage-runtime-layout.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const arguments_ = Object.fromEntries(process.argv.slice(2).reduce((items, value, index, all) => {

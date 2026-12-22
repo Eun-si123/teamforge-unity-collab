@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyPrivateStoragePayload, PRIVATE_STORAGE_DIRECTORY, MAX_PRIVATE_STORAGE_FILE_BYTES } from "./private-storage-runtime.mjs";
+import { verifyPrivateStoragePayload, PRIVATE_STORAGE_DIRECTORY, MAX_PRIVATE_STORAGE_FILE_BYTES } from "../project-peer/src/private-storage-runtime-layout.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ignoredDirectories = new Set([

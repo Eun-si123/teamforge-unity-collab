@@ -14,6 +14,12 @@ if (args is ["--private-storage-node-cross-published", var publishedHelper, var 
     return;
 }
 
+if (args is ["--private-storage-node-cross-bundle", var packageRuntime, var bundleNode, var manifestPin])
+{
+    await WindowsPrivateStorageProtocolTests.RunNodeCrossAsync(packageRuntime, bundleNode, manifestPin);
+    return;
+}
+
 if (args is ["--private-seal-crash-fixture", var sealRoot, var sealStage, var sealPoint])
 {
     Environment.ExitCode = WindowsPrivateStorageSealTests.RunChild(sealRoot, sealStage, sealPoint);

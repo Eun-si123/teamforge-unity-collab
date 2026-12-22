@@ -5,7 +5,7 @@ import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { inspectPrivateStoragePayload, verifyPrivateStoragePayload, PRIVATE_STORAGE_DIRECTORY } from "./private-storage-runtime.mjs";
+import { inspectPrivateStoragePayload, verifyPrivateStoragePayload, PRIVATE_STORAGE_DIRECTORY } from "../project-peer/src/private-storage-runtime-layout.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const execFileAsync = promisify(execFile);

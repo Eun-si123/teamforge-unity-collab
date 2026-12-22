@@ -98,8 +98,11 @@ export async function inspectPrivateStoragePayload(runtimeRoot, runtimeVersion) 
 
 export async function verifyPrivateStoragePayload(runtimeRoot, manifest, runtimeVersion) {
   const actual = await inspectPrivateStoragePayload(runtimeRoot, runtimeVersion);
-  const platform = manifest.platforms?.find(item=>item.id==="win-x64");
-  assert.deepEqual(platform?.privateStorage, actual.platform, "Manifest private storage identity differs.");
+  const platforms = manifest.platforms?.filter(item=>item.id==="win-x64");
+  assert.equal(platforms?.length,1,"Manifest Windows platform identity differs.");
+  const platform=platforms[0];
+  assert(platform.os==="win32" && platform.architecture==="x64","Manifest Windows platform identity differs.");
+  assert.deepEqual(platform.privateStorage, actual.platform, "Manifest private storage identity differs.");
   const records = manifest.files.filter(item=>item.path.startsWith(PRIVATE_STORAGE_DIRECTORY + "/"))
     .sort((a,b)=>a.path.localeCompare(b.path));
   assert.deepEqual(records, actual.files, "Private storage manifest inventory differs.");
