@@ -159,17 +159,18 @@ internal static class WindowsPrivateStorageReader
         uint result = GetSecurityInfo(handle, FileObject, OwnerAndDacl, out _, out _, out _, out _, out IntPtr descriptor);
         try
         {
-            if (result != 0 || descriptor == IntPtr.Zero) Refuse();
+            if (result != 0 || descriptor == IntPtr.Zero) Refuse("security_descriptor_unavailable");
             uint size = GetSecurityDescriptorLength(descriptor);
-            if (size == 0 || size > MaxSecurityDescriptorBytes) Refuse();
+            if (size == 0 || size > MaxSecurityDescriptorBytes) Refuse("security_descriptor_size");
             byte[] data = new byte[checked((int)size)];
             Marshal.Copy(descriptor, data, 0, data.Length);
             var security = new RawSecurityDescriptor(data, 0);
             var dacl = security.DiscretionaryAcl;
-            if (!Equals(security.Owner, owner) || dacl is null ||
-                (security.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0 ||
-                (requireProtected && (security.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0))
-                Refuse();
+            if (!Equals(security.Owner, owner)) Refuse("owner_sid_mismatch");
+            if (dacl is null || (security.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0)
+                Refuse("missing_dacl");
+            if (requireProtected && (security.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0)
+                Refuse("unprotected_private_root");
             // SYSTEM/Administrators are the Windows equivalent of a trusted
             // privileged host boundary; ordinary users/groups are not.
             bool ownerAllowed = false;
@@ -178,20 +179,20 @@ internal static class WindowsPrivateStorageReader
             foreach (GenericAce entry in dacl!)
             {
                 if (entry is not CommonAce ace || ace.IsCallback || ace.AceQualifier != AceQualifier.AccessAllowed)
-                    Refuse();
+                    Refuse("unsupported_ace");
                 var allowed = (CommonAce)entry;
                 var sid = allowed.SecurityIdentifier;
-                if (!sid.Equals(owner) && !sid.Equals(system) && !sid.Equals(admins)) Refuse();
+                if (!sid.Equals(owner) && !sid.Equals(system) && !sid.Equals(admins)) Refuse("unexpected_allow_trustee");
                 if (sid.Equals(owner) && allowed.AccessMask != 0 && (allowed.AceFlags & AceFlags.InheritOnly) == 0)
                     ownerAllowed = true;
             }
-            if (!ownerAllowed) Refuse();
+            if (!ownerAllowed) Refuse("no_effective_owner_allow");
         }
         finally { if (descriptor != IntPtr.Zero) _ = LocalFree(descriptor); }
     }
 
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    private static void Refuse() => throw new UnauthorizedAccessException("Private Windows storage ownership, path or file identity is not verified.");
+    private static void Refuse(string reason = "path_or_identity") => throw new UnauthorizedAccessException($"Private Windows storage is not verified ({reason}).");
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileInfoByHandle

@@ -36,6 +36,38 @@ internal static class WindowsPrivateStorageReaderTests
             string record = Path.Combine(subdirectory, "candidate.json");
             byte[] bytes = "signed-candidate-B"u8.ToArray();
             File.WriteAllBytes(record, bytes);
+            // An elevated Windows process can have BUILTIN\\Administrators
+            // as its token default owner. A private fixture must bind the
+            // exact current user SID, not silently broaden the production
+            // owner requirement to accept all Administrators-owned files.
+            // Capture the actual default-owner outcome without printing SIDs.
+            var childInfo = new DirectoryInfo(subdirectory);
+            var recordInfo = new FileInfo(record);
+            var rootSecurity = info.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            var childSecurity = childInfo.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            var recordSecurity = recordInfo.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            Console.WriteLine($"PRIVATE_FIXTURE rootOwner={OwnerMatches(rootSecurity)} rootProtected={rootSecurity.AreAccessRulesProtected} childOwner={OwnerMatches(childSecurity)} fileOwner={OwnerMatches(recordSecurity)}");
+            if (!OwnerMatches(rootSecurity))
+            {
+                rootSecurity.SetOwner(owner);
+                info.SetAccessControl(rootSecurity);
+            }
+            if (!rootSecurity.AreAccessRulesProtected)
+                throw new InvalidOperationException("The fixture's explicit root ACL was not protected.");
+            if (!OwnerMatches(childSecurity))
+            {
+                childSecurity.SetOwner(owner);
+                childInfo.SetAccessControl(childSecurity);
+            }
+            if (!OwnerMatches(recordSecurity))
+            {
+                recordSecurity.SetOwner(owner);
+                recordInfo.SetAccessControl(recordSecurity);
+            }
+            Require(OwnerMatches(info.GetAccessControl(AccessControlSections.Owner)) &&
+                OwnerMatches(childInfo.GetAccessControl(AccessControlSections.Owner)) &&
+                OwnerMatches(recordInfo.GetAccessControl(AccessControlSections.Owner)),
+                "The fixture must bind every private entry to the current user SID.");
             Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
                 "Exact private bytes were not read through the validated handle.");
             Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, bytes.Length - 1));
@@ -117,6 +149,8 @@ internal static class WindowsPrivateStorageReaderTests
             if (junction is not null && Directory.Exists(junction)) Directory.Delete(junction);
             Directory.Delete(root, recursive: true);
         }
+
+        bool OwnerMatches(FileSystemSecurity security) => Equals(security.GetOwner(typeof(SecurityIdentifier)), owner);
     }
 
     private static void Refused(Func<byte[]> operation)
