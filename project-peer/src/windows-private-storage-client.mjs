@@ -16,6 +16,12 @@ function exact(value, keys) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
+function directoryIdentity(value) {
+  if(!value || typeof value.volume!=="string" || typeof value.index!=="string" ||
+      !/^[a-f0-9]{8}$/u.test(value.volume) || !/^[a-f0-9]{16}$/u.test(value.index) ||
+      value.index==="0000000000000000") throw error("private_storage_invalid_identity");
+  return {volume:value.volume,index:value.index};
+}
 function recordBytes(value) {
   if (!(value instanceof Uint8Array) || value.byteLength < 1 || value.byteLength > MAX_RECORD_BYTES)
     throw error("private_storage_invalid_data");
@@ -111,6 +117,16 @@ export class WindowsPrivateStorageClient {
     return result.state;
   }
 
+  // Root identity comes from the inspected/created directory, not from
+  // its pathname alone, and is checked before binding a new child.
+  async bindVerifiedRoot(root, identity) {
+    if(this.#bound || typeof root!=="string" || root.length>32767 || root.includes("\u0000") ||
+       !/^[A-Za-z]:\\/u.test(root)) throw error("private_storage_invalid_root");
+    const result=await this.#call("bindVerifiedRoot",{root,...directoryIdentity(identity)},"bound");
+    this.#bound=true;
+    return result.state;
+  }
+
   // No root path is sent: the native helper owns the fixed app-root
   // selection and validates/creates the protected directory on Windows.
   async bindAppRoot() {
@@ -138,6 +154,18 @@ export class WindowsPrivateStorageClient {
     this.#requireBind();
     const result = await this.#call("createDirectory", { path: relativeTarget(relative) }, "created");
     return result.state;
+  }
+
+  async inspectDirectory(relative) { return this.#directory(relative,false); }
+  async ensureDirectory(relative) { return this.#directory(relative,true); }
+  async #directory(relative,create){
+    this.#requireBind();
+    const result=await this.#call(create?"ensureDirectory":"inspectDirectory",
+      {path:relativeTarget(relative)},"directory",["volume","index","created"]);
+    try {
+      if(typeof result.created!=="boolean" || (!create && result.created)) throw error("private_storage_invalid_reply");
+      return Object.freeze({...directoryIdentity(result),created:result.created});
+    } catch {this.#abort();throw error("private_storage_invalid_reply");}
   }
 
   async writeStage(relative, data) {

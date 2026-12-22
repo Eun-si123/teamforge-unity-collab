@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
@@ -58,6 +59,18 @@ internal static class WindowsPrivateStorageProtocol
                     root = candidate;
                     result = new { state = "bound" };
                 }
+                else if (operation == "bindVerifiedRoot")
+                {
+                    Exact(fields,"v","id","op","root","volume","index");
+                    if (root is not null) throw new InvalidDataException("Private storage already bound.");
+                    string candidate = String(fields,"root",MaximumPathChars);
+                    var expected = ParseRootIdentity(fields);
+                    var actual = WindowsPrivateStorage.InspectPrivateRoot(candidate);
+                    if (actual != expected) throw new InvalidDataException("Verified private root changed.");
+                    pin=actual;
+                    root=candidate;
+                    result=new {state="bound"};
+                }
                 else if (operation == "bindAppRoot")
                 {
                     Exact(fields, "v", "id", "op");
@@ -84,6 +97,14 @@ internal static class WindowsPrivateStorageProtocol
                             Exact(fields, "v", "id", "op", "path");
                             WindowsPrivateStorage.CreateNewPrivateDirectory(root, target, pin);
                             result = new { state = "created" };
+                            break;
+                        case "inspectDirectory":
+                        case "ensureDirectory":
+                            Exact(fields,"v","id","op","path");
+                            var opened = WindowsPrivateStorage.OpenPrivateDirectory(root,target,operation=="ensureDirectory",pin);
+                            result = new {state="directory",created=opened.Created,
+                                volume=opened.Identity.Volume.ToString("x8",CultureInfo.InvariantCulture),
+                                index=opened.Identity.Index.ToString("x16",CultureInfo.InvariantCulture)};
                             break;
                         case "writeStage":
                             Exact(fields, "v", "id", "op", "path", "data");
@@ -112,6 +133,18 @@ internal static class WindowsPrivateStorageProtocol
                 WriteFrame(output, new { v = Version, id, ok = false, error = "private_storage_refused" });
             }
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static WindowsPrivateStorage.RootIdentity ParseRootIdentity(Dictionary<string,JsonElement> fields)
+    {
+        string volume=String(fields,"volume",8),index=String(fields,"index",16);
+        if(volume.Length!=8 || index.Length!=16 ||
+            !uint.TryParse(volume,NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out uint v) ||
+            !ulong.TryParse(index,NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out ulong i) || i==0 ||
+            volume!=v.ToString("x8",CultureInfo.InvariantCulture) || index!=i.ToString("x16",CultureInfo.InvariantCulture))
+            throw new InvalidDataException("Invalid verified private root identity.");
+        return new WindowsPrivateStorage.RootIdentity(v,i);
     }
 
     private static string Target(string root, string relative)

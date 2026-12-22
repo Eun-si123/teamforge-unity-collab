@@ -80,6 +80,16 @@ internal static class WindowsPrivateStorageReaderTests
                 "Private root creation did not return its exact protected identity.");
             var again = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(root);
             Require(!again.Created && again.Identity == firstRoot.Identity, "Private root reopen replaced the root.");
+            string privateSlot=Path.Combine(firstRoot.Path,"slot");
+            Refused(() => { _=WindowsPrivateStorage.OpenPrivateDirectory(firstRoot.Path,privateSlot,false,firstRoot.Identity);return Array.Empty<byte>(); });
+            Require(!Directory.Exists(privateSlot),"Inspect created a missing slot.");
+            var slotCreated=WindowsPrivateStorage.OpenPrivateDirectory(firstRoot.Path,privateSlot,true,firstRoot.Identity);
+            var slotInspected=WindowsPrivateStorage.OpenPrivateDirectory(firstRoot.Path,privateSlot,false,firstRoot.Identity);
+            var slotReopened=WindowsPrivateStorage.OpenPrivateDirectory(firstRoot.Path,privateSlot,true,firstRoot.Identity);
+            Require(slotCreated.Created && !slotInspected.Created && !slotReopened.Created &&
+                slotCreated.Identity==slotInspected.Identity && slotCreated.Identity==slotReopened.Identity &&
+                WindowsPrivateStorage.InspectPrivateRoot(privateSlot)==slotCreated.Identity,
+                "Private slot ensure/inspect did not preserve the protected identity.");
             string suspectParent = Path.Combine(root, "suspect-root-parent");
             WindowsPrivateStorage.CreateNewPrivateDirectory(root, suspectParent);
             string suspect = Path.Combine(suspectParent, "TeamForgePrivateCheckpoints");

@@ -26,6 +26,12 @@ process.stdin.on("data", chunk=>{
     case "bindAppRoot":
      if(Object.keys(q).length!==3)process.exit(6);
      result={state:"bound",root:mode==="bad-app-root"?"C:\\private\\..\\TeamForgePrivateCheckpoints":"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:true};break;
+    case "bindVerifiedRoot":
+     if(q.volume!=="c0ffee00"||q.index!=="0000000000001234") {frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
+     result={state:"bound"};break;
+    case "inspectDirectory":
+    case "ensureDirectory":
+     result={state:"directory",volume:mode==="bad-identity"?12345678:"c0ffee00",index:"0000000000001234",created:q.op==="ensureDirectory"};break;
     case "createDirectory":result={state:"created"};break;
     case "writeStage":bytes=Buffer.from(q.data,"base64");result={state:"staged"};break;
     case "seal":result={state:sealed?"alreadySealed":"sealed"};sealed=true;break;
@@ -84,4 +90,17 @@ test("app-root binding asks helper to select path; refuses noncanonical reply",a
   const bad=child(t,"bad-app-root").client;
   await assert.rejects(bad.bindAppRoot(),{code:"private_storage_invalid_reply"});
   await assert.rejects(bad.createDirectory("work"),{code:"private_storage_not_bound"});
+});
+
+test("directory identity and verified bind are exact; malformed ID fails closed",async t=>{
+  const {client}=child(t,"normal");
+  const expected={volume:"c0ffee00",index:"0000000000001234"};
+  await assert.rejects(client.bindVerifiedRoot("C:\\private",{volume:12345678,index:expected.index}),{code:"private_storage_invalid_identity"});
+  await assert.rejects(client.bindVerifiedRoot("C:\\private",{...expected,index:"0000000000000001"}),{code:"private_storage_refused"});
+  assert.equal(await client.bindVerifiedRoot("C:\\private",expected),"bound");
+  assert.deepEqual(await client.inspectDirectory("slot"),{...expected,created:false});
+  assert.deepEqual(await client.ensureDirectory("slot"),{...expected,created:true});
+  const bad=child(t,"bad-identity").client;
+  await bad.bind("C:\\private");
+  await assert.rejects(bad.ensureDirectory("slot"),{code:"private_storage_invalid_reply"});
 });

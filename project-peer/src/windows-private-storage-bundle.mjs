@@ -81,9 +81,10 @@ async function launchBundledWindowsPrivateStorage({runtimeRoot, manifestSha256},
   }
 }
 
-export function openBundledWindowsPrivateStorage({runtimeRoot, manifestSha256, privateRoot}) {
+export function openBundledWindowsPrivateStorage({runtimeRoot, manifestSha256, privateRoot, expectedRoot}) {
   return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
-    if(await client.bind(privateRoot)!=="bound") throw unavailable();
+    const state=expectedRoot===undefined?await client.bind(privateRoot):await client.bindVerifiedRoot(privateRoot,expectedRoot);
+    if(state!=="bound") throw unavailable();
     return client;
   });
 }

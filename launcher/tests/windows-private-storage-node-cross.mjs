@@ -25,7 +25,7 @@ if (mode === "--published") {
   env.DOTNET_ROOT = env.DOTNET_ROOT_X64 = path.join(root, "nonexistent-dotnet");
   env.PATH = path.join(root, "nonexistent-path");
 } else if(mode !== "--bundle") assert.equal(mode, undefined);
-let client,appFactory,bundleArguments;
+let client,appFactory,bundleFactory,bundleArguments;
 if(mode === "--bundle") {
   assert.match(manifestPin,/^[a-f0-9]{64}$/u);
   const runtimeRoot=executable;
@@ -35,6 +35,7 @@ if(mode === "--bundle") {
     "backend","project-peer","src","windows-private-storage-bundle.mjs")).href);
   const args={runtimeRoot,manifestSha256:manifestPin,privateRoot:root};
   appFactory=openBundledWindowsPrivateStorageForAppRoot;
+  bundleFactory=openBundledWindowsPrivateStorage;
   bundleArguments={runtimeRoot,manifestSha256:manifestPin};
   await assert.rejects(openBundledWindowsPrivateStorage({...args,manifestSha256:"0".repeat(64)}),
     {code:"private_storage_runtime_unverified"});
@@ -70,20 +71,32 @@ if(mode==="--bundle") {
   const first=await appFactory(bundleArguments);
   const slot="fixture-"+randomUUID();
   const childPath=path.join(first.root,slot);
-  let createdSlot=false, second;
+  let createdSlot=false, second, slotClient;
   try {
     assert.equal(path.basename(first.root),"TeamForgePrivateCheckpoints");
-    assert.equal(await first.client.createDirectory(slot),"created"); createdSlot=true;
-    const stage=slot+"\\.candidate-"+randomUUID()+".tmp";
+    await assert.rejects(first.client.inspectDirectory(slot),{code:"private_storage_refused"});
+    const created=await first.client.ensureDirectory(slot); createdSlot=created.created;
+    assert.equal(createdSlot,true);
+    const identity=await first.client.inspectDirectory(slot);
+    assert.deepEqual(identity,{volume:created.volume,index:created.index,created:false});
+    assert.deepEqual(await first.client.ensureDirectory(slot),identity);
+    const wrongIndex=identity.index==="0000000000000001"?"0000000000000002":"0000000000000001";
+    await assert.rejects(bundleFactory({...bundleArguments,privateRoot:childPath,expectedRoot:{...identity,index:wrongIndex}}),
+      {code:"private_storage_refused"});
+    slotClient=await bundleFactory({...bundleArguments,privateRoot:childPath,expectedRoot:identity});
+    const stage=".candidate-"+randomUUID()+".tmp";
     const exact=Buffer.from("app root durable test record");
-    assert.equal(await first.client.writeStage(stage,exact),"staged");
-    assert.equal(await first.client.seal(stage,exact),"sealed");
+    assert.equal(await slotClient.writeStage(stage,exact),"staged");
+    assert.equal(await slotClient.seal(stage,exact),"sealed");
+    await slotClient.close();
     await first.client.close();
     second=await appFactory(bundleArguments);
     assert.equal(second.root,first.root);assert.equal(second.created,false);
+    assert.deepEqual(await second.client.inspectDirectory(slot),identity);
     assert.deepEqual(await second.client.read(slot+"\\candidate.json",1024),exact);
-    console.log("PASS actual packaged helper created/reopened fixed owner-private app root and exact record");
+    console.log("PASS actual packaged helper created/reopened fixed owner-private app root and exact identity-bound slot record");
   } finally {
+    if(slotClient)await slotClient.close().catch(()=>{});
     await first.client.close().catch(()=>{});
     if(second) await second.client.close();
     if(createdSlot) await rm(childPath,{recursive:true});

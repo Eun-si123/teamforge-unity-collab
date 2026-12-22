@@ -76,6 +76,35 @@ internal static class WindowsPrivateStorage
         }, expectedRoot);
     }
 
+    internal readonly record struct PrivateDirectory(RootIdentity Identity, bool Created);
+
+    // A slot directory is either created explicitly with a protected ACL
+    // or reopened as exactly that protected owner directory. Inspect never
+    // creates missing state, and ensure never repairs an existing ACL.
+    internal static PrivateDirectory OpenPrivateDirectory(string privateRoot, string directory,
+        bool create, RootIdentity? expectedRoot = null)
+    {
+        return WithPrivateParent(privateRoot, directory, (target,owner,_) =>
+        {
+            bool created = false;
+            if (create)
+            {
+                var result = WithOwnerSecurity(owner, directory: true, attributes =>
+                {
+                    bool success = CreateDirectoryW(target, attributes);
+                    return (Created: success, Error: success ? 0 : Marshal.GetLastWin32Error());
+                });
+                if (!result.Created && result.Error != AlreadyExists)
+                    throw new IOException("Could not create or reopen private directory.",new Win32Exception(result.Error));
+                created = result.Created;
+            }
+            using var handle = Open(target,ReadControl | ReadAttributes,ShareRead | ShareWrite,isDirectory:true);
+            var info = Inspect(handle,target,isDirectory:true);
+            RequireOwnerAcl(handle,owner,requireProtected:true);
+            return new PrivateDirectory(new RootIdentity(info.Volume,info.Index),created);
+        },expectedRoot);
+    }
+
     // Create only a random-name staging file, not candidate.json or any
     // approved pointer. The explicit owner/DACL is present from CREATE_NEW,
     // even when the token's default owner differs. A failed process may leave
