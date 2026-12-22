@@ -267,6 +267,10 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Clash.unity": unityText(), "Assets/Clash.unity.meta": meta("6"),
         "Assets/MetaChanged.prefab": unityText(), "Assets/MetaChanged.prefab.meta": meta("7"),
       } : {}),
+      ...(semantic==="assembly-cycle" ? Object.fromEntries(["Alpha","Bravo","Charlie"].flatMap((name,i)=>[
+        ["Assets/"+name+"/"+name+".asmdef",JSON.stringify({name,references:i===1?["GUID:"+"3".repeat(32)]:[]})],
+        ["Assets/"+name+"/"+name+".asmdef.meta",meta(String(i+1))]
+      ])):{}),
       ...(["assembly-ref","assembly-def"].includes(semantic) ? {
         ...(semantic === "assembly-def" ? {"Assets/Feature/Feature.asmdef":JSON.stringify({name:"Feature",references:[]})} : {}),
         "Assets/Code/Old.asmdef": '{"name":"Old"}', "Assets/Code/Old.asmdef.meta":"fileFormatVersion: 2\nguid: "+"dc".repeat(16)+"\n",
@@ -473,6 +477,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   } else if (semantic === "build-config") {
     await writeFile(path.join(old.activePath,buildPath),configSettings());
     for(const suffix of ["",".meta"]) await rm(path.join(source,inputPath+suffix));
+  } else if (semantic === "assembly-cycle") {
+    await writeFile(path.join(source,"Assets/Alpha/Alpha.asmdef"),JSON.stringify({name:"Alpha",references:["GUID:"+"2".repeat(32)]}));
+    await writeFile(path.join(old.activePath,"Assets/Charlie/Charlie.asmdef"),JSON.stringify({name:"Charlie",references:["GUID:"+"1".repeat(32)]}));
   } else if (semantic === "assembly-name-collision") {
     for (const [root,side,g] of [[source,"Host","1"],[old.activePath,"Guest","2"]]) {
       const dir=path.join(root,"Assets",side);
@@ -2129,4 +2136,26 @@ test("signed recovery reports two independently added Unity assembly declaration
   assert.ok(expected.every(p=>guide.includes(p)));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   assert.equal(report.requiresUnityReview,true);
+});
+
+test("signed recovery identifies a three-assembly dependency cycle introduced only by combining Host and Guest",async t=>{
+  const d=await fixture(t,false,false,"assembly-cycle");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const r=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const paths=["Alpha","Bravo","Charlie"].map(n=>"Assets/"+n+"/"+n+".asmdef");
+  const refs=async(root,p)=>JSON.parse(await readFile(path.join(root,p),"utf8")).references;
+  for(const [i,p] of paths.entries()){
+    const next=["2","3","1"][i];
+    assert.deepEqual(await refs(path.join(out,"candidate"),p),["GUID:"+next.repeat(32)]);
+    assert.deepEqual(await refs(d.source,p),i===2?[]:["GUID:"+next.repeat(32)]);
+    assert.deepEqual(await refs(d.old.activePath,p),i===0?[]:["GUID:"+next.repeat(32)]);
+  }
+  assert.equal(r.referenceReview.counts.assemblyGuidPresent,3);
+  assert.deepEqual(r.referenceReview.assemblyCycleReview,{groupCount:1,samples:[{definitionCount:3,paths}],omittedSamples:0});
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.ok(guide.includes("CIRCULAR ASSEMBLY REFERENCES")); assert.ok(paths.every(p=>guide.includes(p)));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.equal(r.requiresUnityReview,true);
 });

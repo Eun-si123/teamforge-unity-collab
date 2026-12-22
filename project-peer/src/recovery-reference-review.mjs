@@ -1,5 +1,6 @@
 // Offline evidence over captured candidate bytes, never an AssetDatabase
 // substitute. Imported subassets, packages and binary serialization require Unity.
+import { reviewAssemblyCycles } from "./recovery-assembly-cycles.mjs";
 import { createHash } from "node:crypto";
 import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 
@@ -240,6 +241,9 @@ async function scan(file, store, signal, remaining, modelMeta) {
   return {state:partial?"partial":"scanned",ids,refs};
 }
 
+const projectAssemblyPath = p => p.startsWith("Assets/") && !/^Assets\/StreamingAssets\//iu.test(p) &&
+  !p.split("/").some(part=>part.startsWith(".") || part.endsWith("~") || part.toLowerCase()==="cvs");
+
 export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, identitiesByHash, store, signal}) {
   const paths = new Set(files.map(file => file.path));
   const guidPaths = new Map(), historical = new Map();
@@ -275,9 +279,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   // resolve package activation, platform/define constraints or compiler output.
   const byName=new Map();
   for (const [filePath,result] of scans) {
-    if (!result.assemblyName || !filePath.startsWith("Assets/") ||
-        /^Assets\/StreamingAssets\//iu.test(filePath) ||
-        filePath.split("/").some(part=>part.startsWith(".") || part.endsWith("~") || part.toLowerCase()==="cvs")) continue;
+    if (!result.assemblyName || !projectAssemblyPath(filePath)) continue;
     const name=result.assemblyName;
     const group=byName.get(name) ?? {name,definitionCount:0,paths:[]};
     group.definitionCount++;
@@ -351,6 +353,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
   return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,
     issueSamples,unverifiedSamples,
+    assemblyCycleReview:reviewAssemblyCycles(scans,candidateIdentities,guidPaths,projectAssemblyPath,sampleLimit),
     assemblyNameReview:{duplicateNames,samples:nameSamples,omittedSamples:duplicateNames-nameSamples.length},
     buildScenePathReview:{mismatchCount:buildScenePathMismatch,samples:buildScenePathSamples,
       omittedSamples:buildScenePathMismatch-buildScenePathSamples.length},

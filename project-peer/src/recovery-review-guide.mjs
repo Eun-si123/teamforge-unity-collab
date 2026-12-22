@@ -126,6 +126,14 @@ export function createRecoveryReviewGuide(report, plan, signal) {
     if(names.omittedSamples) add("  Additional duplicate-name groups omitted: "+names.omittedSamples);
     add("  Review assembly names and their references in Unity before compiling. No definition was renamed.");
   }
+  const cycles=report.referenceReview.assemblyCycleReview;
+  if(cycles?.groupCount){
+    section("CIRCULAR ASSEMBLY REFERENCES — candidate GUID-linked groups",cycles.samples,row=>
+      "  "+row.definitionCount+" definition(s): "+row.paths.map(quote).join(", ")+
+      (row.definitionCount>row.paths.length?" (additional paths omitted)":""));
+    if(cycles.omittedSamples) add("  Additional circular groups omitted: "+cycles.omittedSamples);
+    add("Review the listed definitions and platform constraints in Unity. No reference was rewritten.");
+  }
   const pathReview=report.referenceReview.buildScenePathReview;
   if(pathReview?.mismatchCount){
     section("BUILD SCENE PATH ADVISORIES — GUID still resolves",pathReview.samples,row=>

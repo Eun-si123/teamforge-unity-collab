@@ -239,3 +239,26 @@ test("candidate assembly name review counts exact active-looking Assets declarat
   assert.deepEqual(review.samples[0].paths,[0,1,2,3,4].map(i=>"Assets/F"+i+"/Unrelated.asmdef"));
   assert.equal(r.potentialIssues,0);
 });
+
+test("assembly cycles require verified unambiguous local asmdefs, not asmrefs, raw assets, names, or edges leading into a cycle",async()=>{
+  const entries={}, metas=[];
+  function add(path,g,refs){
+    entries[path]=JSON.stringify({name:path.split("/").at(-1),references:refs.map(x=>"GUID:"+guid(x))});
+    metas.push([path+".meta",guid(g)]);
+  }
+  add("Assets/A.asmdef","1",["2","2","3","4","6","7","9"]);
+  add("Assets/B/B.asmdef","2",["1"]);
+  add("Assets/In/In.asmdef","3",["2"]);
+  add("Assets/StreamingAssets/Test.asmdef","4",["1"]);
+  add("Assets/Out/Out.asmdef","5",["1"]);
+  add("Assets/D1/D1.asmdef","6",["1"]); add("Assets/D2/D2.asmdef","6",["1"]);
+  add("Assets/Hidden~/T.asmdef","7",["1"]);
+  add("Assets/Self/S.asmdef","8",["8"]);
+  entries["Assets/Link/L.asmref"]=JSON.stringify({reference:"GUID:"+guid("1")});
+  metas.push(["Assets/Link/L.asmref.meta",guid("9")]);
+  entries["Assets/Out/Out.asmdef"]=JSON.stringify({name:"Out",references:["GUID:"+guid("1"),"By.Name"]});
+  const r=await reviewRecoveryReferences(fixture(entries,metas));
+  assert.equal(r.assemblyCycleReview.groupCount,2);
+  assert.deepEqual(r.assemblyCycleReview.samples.map(x=>x.paths).sort((a,b)=>a[0].localeCompare(b[0])),
+    [["Assets/A.asmdef","Assets/B/B.asmdef","Assets/In/In.asmdef"],["Assets/Self/S.asmdef"]]);
+});
