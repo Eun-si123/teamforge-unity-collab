@@ -16,6 +16,7 @@ if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
 
 var tests = new List<(string Name, Func<Task> Run)>
 {
+    ("Windows private record read checks native owner ACL, file links and junctions", WindowsPrivateStorageReaderTests.RunAsync),
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
     ("bridge rejects uncorrelated oversized Guest requests before write", BridgeClientTests.RequestFrameBudgetAsync),
     ("bridge malformed response rejects current and future requests", BridgeClientTests.MalformedAsync),
@@ -114,6 +115,7 @@ tests.AddRange(AliasVolumeAcceptanceTests.Cases());
 var windowsOnly = new HashSet<Func<Task>>
 {
     // Native Windows path and FileShare semantics, not portable fake signals.
+    WindowsPrivateStorageReaderTests.RunAsync,
     TestKnownFoldersAsync,
     TestDestinationPolicyAsync,
     TestRefreshRetirementFailureAsync,

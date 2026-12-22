@@ -1,0 +1,139 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using TeamForge.Launcher.Core;
+
+internal static class WindowsPrivateStorageReaderTests
+{
+    internal static Task RunAsync()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        RunOnWindows();
+        return Task.CompletedTask;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void RunOnWindows()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
+        string root = Path.Combine(Path.GetTempPath(), "teamforge-private-reader-" + Guid.NewGuid().ToString("N"));
+        var info = new DirectoryInfo(root);
+        var acl = new DirectorySecurity();
+        acl.SetOwner(owner);
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        info.Create(acl);
+        string? junction = null;
+        try
+        {
+            string subdirectory = Path.Combine(root, "private");
+            Directory.CreateDirectory(subdirectory);
+            string record = Path.Combine(subdirectory, "candidate.json");
+            byte[] bytes = "signed-candidate-B"u8.ToArray();
+            File.WriteAllBytes(record, bytes);
+            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+                "Exact private bytes were not read through the validated handle.");
+            Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, bytes.Length - 1));
+
+            // Real additional alias for the exact record, not a mock link count.
+            string alias = Path.Combine(root, "alias.json");
+            if (!CreateHardLinkW(alias, record, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
+                Require(File.ReadAllBytes(alias).SequenceEqual(bytes), "Refused read changed the alias.");
+                Require(File.ReadAllBytes(record).SequenceEqual(bytes), "Refused read changed the original.");
+            }
+            finally { File.Delete(alias); }
+            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+                "Removing the link did not restore ordinary verification.");
+
+            // Explicit actual ACL granting the ordinary Everyone group access.
+            var file = new FileInfo(record);
+            var changed = file.GetAccessControl(AccessControlSections.Access);
+            var original = changed.GetSecurityDescriptorBinaryForm();
+            changed.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.ReadData, AccessControlType.Allow));
+            try
+            {
+                file.SetAccessControl(changed);
+                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
+                Require(File.ReadAllBytes(record).SequenceEqual(bytes), "Refused ACL changed the original.");
+            }
+            finally
+            {
+                var restored = new FileSecurity();
+                restored.SetSecurityDescriptorBinaryForm(original, AccessControlSections.Access);
+                file.SetAccessControl(restored);
+            }
+            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+                "Restored ACL was not accepted.");
+
+            // An active writer cannot be shared with the validated reader.
+            using (var writer = new FileStream(record, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
+            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+                "Write-handle refusal affected the original file.");
+
+            // The private root itself must be protected from inherited ACL
+            // changes, not only the individual record.
+            var rootAcl = info.GetAccessControl(AccessControlSections.Access);
+            var rootOriginal = rootAcl.GetSecurityDescriptorBinaryForm();
+            rootAcl.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+            try
+            {
+                info.SetAccessControl(rootAcl);
+                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
+            }
+            finally
+            {
+                var restored = new DirectorySecurity();
+                restored.SetSecurityDescriptorBinaryForm(rootOriginal, AccessControlSections.Access);
+                info.SetAccessControl(restored);
+            }
+            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+                "Restored protected root was not accepted.");
+
+            Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record + ":alternate", 1024));
+
+            // Junction uses the production existing native directory helper;
+            // the target is still inside this disposable root.
+            junction = Path.Combine(root, "linked-dir");
+            WindowsJunction.Create(junction, subdirectory);
+            Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, Path.Combine(junction, "candidate.json"), 1024));
+            Directory.Delete(junction);
+            junction = null;
+            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+                "Junction refusal affected the original file.");
+        }
+        finally
+        {
+            if (junction is not null && Directory.Exists(junction)) Directory.Delete(junction);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void Refused(Func<byte[]> operation)
+    {
+        try { _ = operation(); }
+        catch (UnauthorizedAccessException) { return; }
+        catch (IOException) { return; }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Unsafe private storage read succeeded.");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string newFileName, string existingFileName, IntPtr securityAttributes);
+}
