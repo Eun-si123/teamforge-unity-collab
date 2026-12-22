@@ -20,7 +20,7 @@ import { writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-import { unityText, objectText, sceneGraphText, colliderScene, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene, colliderPrefab, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
 
 const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText("20","21","B")],["11","21"]);
 const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
@@ -244,6 +244,10 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Target.asset": unityText(), "Assets/Target.asset.meta": meta("2"),
       } : semantic === "oversized-id" ? {
         "Assets/Rig.unity": oversizedIdScene(), "Assets/Rig.unity.meta": meta("7"),
+      } : semantic === "placed-collider" ? {
+        "Assets/Source.prefab":colliderPrefab("Box"), "Assets/Source.prefab.meta":meta("8"),
+        "Assets/Competing.unity":instanceScene([]), "Assets/Competing.unity.meta":meta("6"),
+        "Assets/Instance.unity":instanceScene([]), "Assets/Instance.unity.meta":meta("4"),
       } : semantic === "collider-inspector" ? {
         "Assets/Shape.unity": colliderScene(), "Assets/Shape.unity.meta": meta("7"),
         "Assets/Overlap.unity": colliderScene("Sphere"), "Assets/Overlap.unity.meta": meta("8"),
@@ -509,6 +513,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   } else if (semantic === "oversized-id") {
     await edit(old.activePath,"Rig.unity",oversizedIdScene("3"));
     await edit(source,"Rig.unity",oversizedIdScene("0","4"));
+  } else if (semantic === "placed-collider") {
+    await edit(source,"Competing.unity",instanceScene([overrideRow("12","m_Size.x","9")]));
+    await edit(old.activePath,"Competing.unity",instanceScene([overrideRow("12","m_Size.y","8")]));
+    await edit(source,"Instance.unity",instanceScene([overrideRow("12","m_Size.y","4")]));
+    await edit(old.activePath,"Instance.unity",instanceScene([overrideRow("12","m_Center.x","-1.25")]));
   } else if (semantic === "collider-inspector") {
     await edit(old.activePath,"Shape.unity",colliderScene("Box","-0.25"));
     await edit(source,"Shape.unity",colliderScene("Box","0","8"));
@@ -2183,5 +2192,25 @@ test("signed Guest recovery combines ordinary BoxCollider Inspector edits in a d
   for(const root of [d.source,d.active.activePath]) assert.equal(await read(root,"Shape"),colliderScene("Box","0","8"));
   assert.equal(await read(path.join(output,"candidate"),"Overlap"),colliderScene("Sphere","0","3"));
   assert.equal(await read(path.join(output,"unmerged-local"),"Overlap"),colliderScene("Sphere","0","2"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed Guest draft rescues disjoint native Collider overrides on one placed Prefab only", async t=>{
+  const d=await fixture(t,false,false,"placed-collider");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  assert.equal(frame.result.semanticMerged,1);
+  const candidate=path.join(frame.result.output,"candidate");
+  const report=JSON.parse(await readFile(path.join(frame.result.output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(x=>[x.path,x.kind]),[["Assets/Instance.unity","prefab_overrides"]]);
+  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Competing.unity",reason:"prefab_override_conflict"}]);
+  for(const [root,field,value] of [[candidate,"m_Size.x","9"],[path.join(frame.result.output,"unmerged-local"),"m_Size.y","8"]])
+    assert.equal(await readFile(path.join(root,"Assets/Competing.unity"),"utf8"),instanceScene([overrideRow("12",field,value)]));
+  assert.equal(report.requiresUnityReview,true);
+  const center=overrideRow("12","m_Center.x","-1.25"),size=overrideRow("12","m_Size.y","4");
+  for(const [root,rows] of [[candidate,[size,center]],[d.old.activePath,[center]],[d.active.activePath,[size]],[d.source,[size]]]){
+    assert.equal(await readFile(path.join(root,"Assets/Instance.unity"),"utf8"),instanceScene(rows));
+    assert.equal(await readFile(path.join(root,"Assets/Source.prefab"),"utf8"),colliderPrefab("Box"));
+  }
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });

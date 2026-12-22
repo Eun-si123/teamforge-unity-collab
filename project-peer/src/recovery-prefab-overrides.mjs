@@ -57,7 +57,18 @@ function readInstance(text, sources, localIds) {
   return {head:lines.slice(0,6).join("\n"),tail:tail.join("\n"),rows};
 }
 
+const geometryTarget = row => row.kind === "BoxCollider" || row.kind === "SphereCollider";
+function colliderGroup(row) {
+  if(row.reference !== "{fileID: 0}" || row.value.length>64 || !number.test(row.value) ||
+      !Number.isFinite(Math.fround(Number(row.value)))) return null;
+  if(/^m_Center\.[xyz]$/u.test(row.property)) return "center";
+  if(Number(row.value)>=0 && (row.kind==="BoxCollider" ? /^m_Size\.[xyz]$/u.test(row.property)
+    : row.property==="m_Radius")) return "shape";
+  return null;
+}
+
 function overrideGroup(row, stableTagManager) {
+  if(geometryTarget(row)) return colliderGroup(row);
   if (row.kind === "Transform" && row.reference === "{fileID: 0}" && number.test(row.value)) {
     if (/^m_Local(?:Position|Scale)\.[xyz]$/u.test(row.property)) return row.property;
     if (/^(?:m_LocalRotation\.[xyzw]|m_LocalEulerAnglesHint\.[xyz])$/u.test(row.property)) return "rotation";
@@ -79,10 +90,16 @@ function overrideGroup(row, stableTagManager) {
 
 export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagManager = false,
   tagLayerDonors = {local:stableTagManager,host:stableTagManager}) {
-  const group = row => overrideGroup(row, stableTagManager);
+
   const parsed = [base,local,host].map(text=>readInstance(text,sources,localIds));
   if (parsed.some(row=>!row)) return null;
   const [b,l,h] = parsed;
+  // Do not interpret an axis override in isolation when another row on that
+  // component could override the whole value, even if the other row is unchanged.
+  const opaqueTargets=new Set();
+  for(const frame of parsed) for(const row of frame.rows.values())
+    if(geometryTarget(row) && !colliderGroup(row)) opaqueTargets.add(row.target);
+  const group=row=>opaqueTargets.has(row.target) ? null : overrideGroup(row,stableTagManager);
   if (l.head!==b.head || h.head!==b.head || l.tail!==b.tail || h.tail!==b.tail) return null;
   const keys = new Set([...b.rows.keys(),...l.rows.keys(),...h.rows.keys()]);
   const changed = new Map();

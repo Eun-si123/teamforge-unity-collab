@@ -68,3 +68,6 @@ export function colliderScene(type="Box", center="0", extent="1") {
     (type==="Box"?"  m_Size: {x: "+extent+", y: 2, z: 3}":"  m_Radius: "+extent)+"\n";
   return sceneGraphText([actor,collider],["11"]);
 }
+
+// Direct native Prefab source; a SceneRoots document is not part of the asset.
+export const colliderPrefab = type => colliderScene(type).split("--- !u!1660057539")[0];

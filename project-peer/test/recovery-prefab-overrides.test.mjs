@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { indexPlainPrefabSource, mergeUnityText } from "../src/recovery-unity-text-merge.mjs";
-import { prefabGuid, prefabSource, overrideRow as row, instanceScene as scene, objectText } from "./recovery-unity-text-fixture.mjs";
+import { prefabGuid, prefabSource, colliderPrefab, overrideRow as row, instanceScene as scene, objectText } from "./recovery-unity-text-fixture.mjs";
 
 const schema = indexPlainPrefabSource(Buffer.from(prefabSource()));
 const sources = new Map([[prefabGuid,schema]]);
@@ -173,5 +173,27 @@ test("changed and reverted Prefab tag/layer rows need a matching project-setting
       for(const [l,h,scope] of [[changed,other,options(true,false)],[other,changed,options(false,true)]])
         assert.equal(merge(b,l,h,scope).bytes.toString(),scene([...desired,name]));
     }
+  }
+});
+
+test("instance Collider center and shape are separate atomic Inspector groups, not arbitrary float fields",()=>{
+  for(const type of ["Box","Sphere"]){
+    const source=colliderPrefab(type);
+    const options=src=>({prefabSources:new Map([[prefabGuid,indexPlainPrefabSource(Buffer.from(src))]])});
+    const center=row("12","m_Center.x","-1.25"), size=row("12",type==="Box"?"m_Size.y":"m_Radius","2.5");
+    const attempt=(l,h,src=source,b=[])=>merge(scene(b),scene(l),scene(h),options(src));
+    assert.equal(attempt([center],[size]).bytes?.toString(),scene([size,center]));
+    assert.equal(attempt([size],[center]).bytes?.toString(),scene([center,size]));
+    assert.equal(attempt([],[center,size],source,[center]).bytes?.toString(),scene([size]));
+    for(const bad of [row("12","m_Center.y","1"),row("12","m_Center.x","4"),row("12","m_Enabled","0"),
+      row("12",type==="Box"?"m_Size.y":"m_Radius","-1"),row("12","m_Size.y","1e400"),
+      row("12","m_Size.y","","{fileID: 101}")]){
+      assert.equal(attempt([center],[bad]).state,"prefab_override_conflict");
+    }
+    const opaque=row("12","m_Center","");
+    assert.equal(attempt([opaque,center],[opaque,size],source,[opaque]).state,"prefab_override_conflict");
+    for(const malformed of [source.replace("serializedVersion: 3","serializedVersion: 9"),
+      source.replace(type+"Collider:", "MonoBehaviour:"), source.replace("m_Center: {x: 0","m_Center: {x: 1e999")])
+      assert.equal(attempt([center],[size],malformed).state,"prefab_override_conflict");
   }
 });

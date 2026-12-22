@@ -138,14 +138,17 @@ function independentColliderShape(maps, extent) {
   const left=changes(local),right=changes(host);
   if (left.length!==1 || right.length!==1 ||
       !(left[0]==="m_Center" && right[0]===extent || left[0]===extent && right[0]==="m_Center")) return false;
+  return maps.every(values=>validColliderGeometry(values,extent));
+}
+function validColliderGeometry(values,extent) {
   const finiteScalar=(raw,dimensions)=>raw!==undefined && raw.length<=64 &&
     Number.isFinite(Math.fround(Number(raw))) && (!dimensions || Number(raw)>=0);
-  return maps.every(values=>["m_Center",extent].every(key=>{
+  return ["m_Center",extent].every(key=>{
     const field=values.get(key)??"";
     if(key==="m_Radius") return finiteScalar(radiusLine.exec(field)?.[1],true);
     const vector=numericFlow(field,key);
     return vector!==null && [...vector.values()].every(v=>finiteScalar(v,key===extent));
-  }));
+  });
 }
 
 function mergeDocument(base, local, host, ordinaryCollider) {
@@ -610,8 +613,17 @@ export function indexPlainPrefabSource(bytes) {
   if (!nodes) return null;
   if (parsed.docs.some(isSceneRoots) || [...nodes.values()].filter(({doc,values})=>isTransform(doc) &&
       reference(values,"m_Father")==="0").length!==1) return null;
+  function sourceKind(doc) {
+    if(isGameObject(doc)) return "GameObject";
+    if(classId(doc)==="4" && isTransform(doc)) return "Transform";
+    const extent=colliderExtentKey(doc), values=nodes.get(doc.id).values;
+    if(!extent || values.get("serializedVersion")!=="  serializedVersion: 3" || !plainPrefabBindings(values) ||
+        !validColliderGeometry(values,extent)) return "opaque";
+    const owner=nodes.get(reference(values,"m_GameObject"));
+    return owner && isGameObject(owner.doc) && plainPrefabBindings(owner.values) ? doc.lines[0].slice(0,-1) : "opaque";
+  }
   return new Map(parsed.docs.map(doc=>[doc.id,{
-    kind:isGameObject(doc)?"GameObject":classId(doc)==="4"&&isTransform(doc)?"Transform":"opaque",
+    kind:sourceKind(doc),
     classId:classId(doc), type:doc.lines[0],
     rootTransform:isTransform(doc)&&reference(nodes.get(doc.id).values,"m_Father")==="0",
   }]));
