@@ -53,7 +53,7 @@ function parse(bytes) {
     start = end+1;
     if (line.startsWith("---")) {
       const match = header.exec(line);
-      if (!match || ids.has(match[2])) return null;
+      if (!match || !representableFileId(match[2]) || ids.has(match[2])) return null;
       ids.add(match[2]);
       doc = { id: match[2], header: line, lines: [] };
       docs.push(doc);
@@ -103,13 +103,13 @@ function numericFlow(value, key) {
     if (!match || map.has(match[1])) return null;
     map.set(match[1], match[2]);
   }
-  // Never merge numeric object reference fields or unknown flow maps.
+  // Both mergeable Transform fields are Vector3, never a Vector2 or color.
   const keys = [...map.keys()].join(",");
-  return ["x,y", "x,y,z", "r,g,b,a"].includes(keys) ? map : null;
+  return keys === "x,y,z" ? map : null;
 }
 function mergeFlow(key, base, local, host) {
   const maps = [base, local, host].map(value => numericFlow(value, key));
-  if (maps.some(m => !m) || maps.some(m => [...m.keys()].join(",") !== [...maps[0].keys()].join(","))) return null;
+  if (maps.some(m => !m)) return null;
   const merged = [];
   for (const k of maps[0].keys()) {
     const value = choose(...maps.map(m => m.get(k)));
@@ -270,6 +270,14 @@ function graph(docs) {
 // Unity fileIDs are signed 64-bit values. Never pass them through Number.
 const maxFileId = 9223372036854775807n;
 const minFileId = -9223372036854775808n;
+function representableFileId(id) {
+  // Header syntax already excludes zero/leading zeroes. Avoid expensive
+  // large integer construction and keep legal signed endpoints exact.
+  if (id.length < 19) return true;
+  if (id.length > 20) return false;
+  const numeric = BigInt(id);
+  return numeric >= minFileId && numeric <= maxFileId;
+}
 const localPointer = /^( +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: )(0|-?[1-9][0-9]*)(\})$/u;
 const externalPointer = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (0|-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: [0-9]+\}$/u;
 
@@ -286,11 +294,7 @@ function remapSceneCollisions(base, local, host, sceneGuid) {
   // Guest file and reports the mapping as requiring human/Unity review.
   if (collisions.every(doc => sameDocument(doc,hostDocs.get(doc.id)))) return null;
   const used = new Set([...base.docs,...local.docs,...host.docs].map(objectId));
-  for (const id of used) {
-    if (id.length > 20) return null;
-    const numeric = BigInt(id);
-    if (numeric < minFileId || numeric > maxFileId) return null;
-  }
+  // All three input document tables passed the signed fileID check in parse().
   let next = maxFileId - 1n;
   const mapping = new Map();
   for (const doc of collisions) {
@@ -581,6 +585,18 @@ export function indexPlainPrefabSource(bytes) {
   }]));
 }
 
+// Without a base, no previously agreed object state can justify copying a
+// project-specific tag/layer. Only recognize a plain default object graph;
+// opaque components can carry their own project-relative layer masks.
+export function isSettingsIndependentNewScene(bytes) {
+  const parsed=parse(bytes);
+  if (!parsed || parsed===parseBudget || parsed.docs.some(doc=>
+      !isGameObject(doc) && !isTransform(doc) && !isSceneRoots(doc))) return false;
+  const nodes=graph(parsed.docs);
+  return !!nodes && [...nodes.values()].every(({doc,values})=>!isGameObject(doc) ||
+    (values.get("m_TagString")==="  m_TagString: Untagged" && values.get("m_Layer")==="  m_Layer: 0"));
+}
+
 // A recovered ordinary GameObject's edited Tag or Layer keeps its meaning
 // only when the candidate preserves the settings of a side supplying it.
 // A new object has no previous values to compare, but still has one donor.
@@ -727,7 +743,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
             ancestor=next;
           }
         }
-        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager);
+        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager,tagLayerDonors);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
       } else text=mergeDocument(b,l,h);

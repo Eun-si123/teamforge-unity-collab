@@ -113,7 +113,9 @@ export function createRecoveryReviewGuide(report, plan, signal) {
   if(report.prefabDependencyReview.omittedSamples) add("  Additional dependency samples omitted in JSON: "+report.prefabDependencyReview.omittedSamples);
   section("POSSIBLE REFERENCE ISSUES (sample)",report.referenceReview.issueSamples,row=>
     "  "+quote(row.source)+":"+row.line+" ["+row.status+"; "+(row.kind==="enabledBuildScene"?"enabled build scene":
-      row.kind==="modelMaterialRemap"?"FBX material remap":"fileID "+row.fileId)+"]");
+      row.kind==="assemblyDefinitionReference"?"assembly definition reference":
+      row.kind==="modelMaterialRemap"?(/\.fbx\.meta$/iu.test(row.source)?"FBX":"model")+" material remap":"fileID "+row.fileId)+"]"+
+      (row.status==="knownGuidNotIndexed" && row.priorPaths?.length ? " — previously: "+row.priorPaths.slice(0,5).map(quote).join(", ") : ""));
   if(report.referenceReview.omittedIssueSamples) add("  Additional reference samples omitted in JSON: "+report.referenceReview.omittedIssueSamples);
   add();
   add("Reference coverage: "+JSON.stringify(report.referenceReview.coverage));

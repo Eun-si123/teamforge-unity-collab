@@ -14,9 +14,12 @@ const minId = -9223372036854775808n, maxId = 9223372036854775807n;
 const validId = id => BigInt(id) >= minId && BigInt(id) <= maxId;
 const nativeGuids = new Set(["0000000000000000e000000000000000","0000000000000000f000000000000000"]);
 
-// FBX ModelImporter metadata has no Unity document header. Inspect only the
+// ModelImporter metadata has no Unity document header. Inspect only the
 // canonical material-remap rows, not arbitrary .meta text or imported IDs.
-const isModelMeta = path => /\.fbx\.meta$/iu.test(path);
+// Preserve legacy FBX review and identify other model formats only from the
+// exact verified candidate sidecar bytes, not its extension or an older revision.
+const isModelMeta = (file, identitiesByHash) => /\.fbx\.meta$/iu.test(file.path) ||
+  (file.path.endsWith(".meta") && identitiesByHash?.get(file.fileHash)?.modelImporter === true);
 const modelMetaMaxBytes = 256 * 1024;
 const modelMaterialPointer = /^    second: \{fileID: (-?[1-9][0-9]{0,18}), guid: ([0-9a-fA-F]{32}), type: ([23])\}$/u;
 
@@ -67,14 +70,69 @@ function scanModelMaterialRemaps(text, remaining) {
   return {state:partial||row?"partial":"scanned",ids,refs};
 }
 
-async function scan(file, store, signal, remaining) {
+// Parse only Unity's top-level assembly dependency list. Unity also emits
+// GUID-looking strings in other properties; they are not dependencies. A
+// lexical pass over valid bounded JSON retains line numbers and detects
+// duplicate top-level keys (which JSON.parse alone would silently collapse).
+function scanAssemblyDefinition(text, remaining) {
+  let assembly;
+  try { assembly = JSON.parse(text); } catch { return {state:"unsupported_text"}; }
+  if (!assembly || Array.isArray(assembly) || typeof assembly.name !== "string" ||
+      !assembly.name.trim() || (Object.hasOwn(assembly,"references") &&
+      (!Array.isArray(assembly.references) || !assembly.references.every(x=>typeof x==="string"))))
+    return {state:"unsupported_text"};
+  const keys=new Set(), refs=[], colon=/[ \t\r\n]*:/uy;
+  let depth=0, line=1, key=null, inRefs=false, partial=false;
+  const tokens=/"(?:[^"\\]|\\.)*"|[{}\[\]\n]/gu;
+  for (const {0:value,index} of text.matchAll(tokens)) {
+    if (value==="\n") { line++; continue; }
+    if (value==="{" || value==="[") {
+      if (depth===1) inRefs=key==="references" && value==="[";
+      depth++; continue;
+    }
+    if (value==="}" || value==="]") {
+      depth--; if (depth===1) inRefs=false; continue;
+    }
+    colon.lastIndex=index+value.length;
+    if (depth===1 && colon.test(text)) {
+      key=JSON.parse(value);
+      if (keys.has(key)) return {state:"unsupported_text"};
+      keys.add(key);
+    } else if (depth===2 && inRefs) {
+      const m=/^GUID:([0-9a-fA-F]{32})$/u.exec(JSON.parse(value));
+      if (!m) { partial=true; continue; }
+      refs.push({objectId:null,line,kind:"assemblyDefinitionReference",guid:m[1].toLowerCase()});
+      if (refs.length>remaining) return {state:"index_budget"};
+    }
+  }
+  return {state:partial?"partial":"scanned",hasSerializedAnchors:false,ids:new Set(),refs};
+}
+
+// A serialized Unity PPtr may wrap after either comma in the flow map.
+// Accept only one immediately following, more-indented continuation, and
+// apply exactly the single-line grammar to the reconstructed mapping. Keep
+// the physical source row and leave unrelated YAML syntax unverified.
+function matchPointer(line, text, next) {
+  const whole = pointer.exec(line);
+  if (whole || !line.endsWith(",") || next >= text.length) return whole;
+  const newline = text.indexOf("\n",next);
+  const end = newline < 0 ? text.length : newline;
+  if (end-next > 256*1024) return null;
+  const continuation = text.slice(next,end);
+  const indent = continuation.search(/[^ ]/u);
+  if (indent <= line.search(/[^ ]/u)) return null;
+  return pointer.exec(line+" "+continuation.slice(indent));
+}
+
+async function scan(file, store, signal, remaining, modelMeta) {
   if (!file.chunks.length) return { state: "outside_format" };
-  const modelMeta = isModelMeta(file.path);
-  if (modelMeta && file.size > modelMetaMaxBytes) return {state:"file_budget"};
+  const asmref = /\.asmref$/iu.test(file.path);
+  const asmdef = /\.asmdef$/iu.test(file.path);
+  if ((modelMeta || asmref || asmdef) && file.size > modelMetaMaxBytes) return {state:"file_budget"};
   throwIfDownloadCancelled(signal);
   const first = await store.read(file.chunks[0].hash,file.chunks[0].size);
   const start = first.subarray(0,128).toString("utf8").replace(/^\uFEFF/u,"");
-  if (!modelMeta && !start.startsWith(prefix)) return {state:"outside_format"};
+  if (!modelMeta && !asmref && !asmdef && !start.startsWith(prefix)) return {state:"outside_format"};
   if (file.size > maxBytes) return {state:"file_budget"};
   const buffer = Buffer.alloc(file.size);
   const hash = createHash("sha256");
@@ -92,6 +150,17 @@ async function scan(file, store, signal, remaining) {
   try { text = new TextDecoder("utf-8",{fatal:true}).decode(buffer); }
   catch { return {state:"unsupported_text"}; }
   const normalized = text.replaceAll("\r\n","\n");
+  // Unity's GUID-mode Assembly Definition Reference is a single-field JSON
+  // asset. Do not infer assembly names or accept duplicate/unknown fields.
+  if (asmdef) return scanAssemblyDefinition(normalized,remaining);
+  if (asmref) {
+    const m = /^[\t \n\r]*\{[\t \n\r]*"reference"[\t \n\r]*:[\t \n\r]*"GUID:([a-fA-F0-9]{32})"[\t \n\r]*\}[\t \n\r]*$/u.exec(normalized);
+    if (!m) return {state:"unsupported_text"};
+    if (remaining < 1) return {state:"index_budget"};
+    const line = normalized.slice(0,normalized.indexOf('"GUID:')).split("\n").length;
+    return {state:"scanned",hasSerializedAnchors:false,ids:new Set(),refs:[{objectId:null,line,
+      kind:"assemblyDefinitionReference",guid:m[1].toLowerCase()}]};
+  }
   if (modelMeta) return scanModelMaterialRemaps(normalized,remaining);
   if (!normalized.startsWith(prefix+"\n"+tag+"\n") ||
       /[\u0000-\u0009\u000b-\u001f\u007f]/u.test(normalized))
@@ -141,7 +210,7 @@ async function scan(file, store, signal, remaining) {
       objectId = m[1];
       ids.add(objectId);
     } else if (/\bfileID\s*:/u.test(line)) {
-      const m = pointer.exec(line);
+      const m = matchPointer(line,normalized,startOffset);
       if (!m || !objectId || !validId(m[1])) { partial = true; continue; }
       if (m[1] !== "0") refs.push({objectId,line:i+1,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null});
     }
@@ -152,7 +221,7 @@ async function scan(file, store, signal, remaining) {
   return {state:partial?"partial":"scanned",ids,refs};
 }
 
-export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, store, signal}) {
+export async function reviewRecoveryReferences({files, candidateIdentities, inputSnapshots, identitiesByHash, store, signal}) {
   const paths = new Set(files.map(file => file.path));
   const guidPaths = new Map(), historical = new Map();
   for (const [meta,guid] of candidateIdentities) {
@@ -172,8 +241,9 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   for (const file of files) {
     throwIfDownloadCancelled(signal);
     if (!/^(Assets|Packages|ProjectSettings)\//u.test(file.path)) continue;
-    if (/\.meta$/iu.test(file.path) && !isModelMeta(file.path)) {coverage.metadata_excluded++; continue;}
-    const result = await scan(file,store,signal,maxEntries-entries);
+    const modelMeta = isModelMeta(file,identitiesByHash);
+    if (/\.meta$/iu.test(file.path) && !modelMeta) {coverage.metadata_excluded++; continue;}
+    const result = await scan(file,store,signal,maxEntries-entries,modelMeta);
     coverage[result.state]++;
     if (result.ids) {
       entries += result.ids.size+result.refs.length;
@@ -182,7 +252,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     if (!["scanned","outside_format"].includes(result.state) && coverageSamples.length < sampleLimit)
       coverageSamples.push({path:file.path,state:result.state});
   }
-  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, knownGuidNotIndexed:0,
+  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, assemblyGuidPresent:0, knownGuidNotIndexed:0,
     unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
     localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0 };
   const issueSamples = [], unverifiedSamples = [];
@@ -193,7 +263,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       let status, target;
       if (ref.guid === null) {
         status = result.ids.has(ref.fileId) ? "localAnchorPresent" : "localAnchorAbsent";
-      } else if (nativeGuids.has(ref.guid) || /^0{32}$/u.test(ref.guid) || ref.type === "0") {
+      } else if (ref.kind !== "assemblyDefinitionReference" && (nativeGuids.has(ref.guid) || /^0{32}$/u.test(ref.guid) || ref.type === "0")) {
         status = "builtinOrNonAsset";
       } else {
         const targets = guidPaths.get(ref.guid);
@@ -202,8 +272,9 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
         else {
           target = targets[0];
           if (!paths.has(target)) status = "targetPayloadUnverified";
+          else if (ref.kind === "assemblyDefinitionReference") status = /\.asmdef$/iu.test(target) ? "assemblyGuidPresent" : "targetPayloadUnverified";
           else if (ref.kind === "enabledBuildScene") status = target.endsWith(".unity") ? "buildSceneGuidPresent" : "targetPayloadUnverified";
-          else if (!scans.has(target)) status = "targetFileIdUnverified";
+          else if (!scans.has(target) || scans.get(target).hasSerializedAnchors === false) status = "targetFileIdUnverified";
           else if (scans.get(target).ids.has(ref.fileId)) status = "externalAnchorPresent";
           // Imported artifact IDs (including Prefab main asset IDs) may
           // not be serialized source anchors. Only type 2 directly reads
@@ -212,7 +283,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
         }
       }
       counts[status]++;
-      if (!["localAnchorPresent","externalAnchorPresent","buildSceneGuidPresent","builtinOrNonAsset"].includes(status)) {
+      if (!["localAnchorPresent","externalAnchorPresent","buildSceneGuidPresent","assemblyGuidPresent","builtinOrNonAsset"].includes(status)) {
         const samples = issueStatuses.has(status) ? issueSamples : unverifiedSamples;
         if (samples.length < sampleLimit) samples.push({source,...ref,status,...(target?{target}:{}),
           ...(status==="knownGuidNotIndexed"?{priorPaths:[...historical.get(ref.guid)].slice(0,5)}:{})});

@@ -10,6 +10,22 @@ test("Unity document IDs and independent object properties / vector coordinates 
   assert.equal(result.state, "merged");
   assert.equal(result.bytes.toString(), unityText("3","4","Guest","0"));
 });
+test("Transform axis edits only compose a canonical three-dimensional Unity vector", () => {
+  for (const key of ["m_LocalPosition","m_LocalScale"]) {
+    const scene = (map) => unityText().replace(new RegExp("  "+key+": [^\\n]+"),"  "+key+": "+map);
+    for (const map of [
+      (x,y) => "{x: "+x+", y: "+y+"}",
+      (r,g) => "{r: "+r+", g: "+g+", b: 0, a: 1}",
+    ]) {
+      const base=scene(map(1,1)), guest=scene(map(2,1)), host=scene(map(1,3));
+      for (const [left,right] of [[guest,host],[host,guest]])
+        assert.equal(merge(base,left,right).state,"property_conflict",key+" "+map(1,1));
+    }
+    const xyz=(x,y) => scene("{x: "+x+", y: "+y+", z: 1}");
+    assert.equal(merge(xyz(1,1),xyz(2,1),xyz(1,3)).bytes.toString(),xyz(2,3));
+  }
+});
+
 test("same property conflict, rotation components, hierarchy edits and incomplete object deletion remain unresolved", () => {
   const base = unityText();
   assert.equal(merge(base, unityText("1"), unityText("2")).state, "property_conflict");
@@ -441,5 +457,17 @@ test("new ordinary objects require their own Tag/Layer donor, including remapped
     const safe=mergeUnityText(...collision,{...options,tagLayerDonors:{local:true,host:false}});
     assert.equal(safe.state,"merged");
     assert.equal(safe.remappedFileIds.length,2);
+  }
+});
+
+test("Scene merge and Prefab source indexing share the signed fileID boundaries", () => {
+  for (const [id,valid] of [["9223372036854775807",true],["-9223372036854775808",true],
+    ["9223372036854775808",false],["-9223372036854775809",false],["1".repeat(1000),false]]) {
+    const shape=(...args)=>unityText(...args).replaceAll("9223372036854775807",id);
+    const result = merge(shape(),shape("3"),shape("0","4"));
+    assert.equal(result.state,valid?"merged":"unsupported_text");
+    if (valid) assert.equal(result.bytes.toString(),shape("3","4"));
+    const indexed=indexPlainPrefabSource(Buffer.from(shape()));
+    assert.equal(indexed?.has(id)??false,valid);
   }
 });

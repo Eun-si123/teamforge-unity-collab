@@ -140,3 +140,46 @@ test("reference review scopes importer remaps to canonical FBX material rows and
     ["Assets/Model.FBX.meta","modelMaterialRemap","knownGuidNotIndexed",["Assets/Gone.mat"]]]);
   assert.equal(r.requiresUnityReview,true);
 });
+
+test("scanned asmref is not an imported anchor index, and lookalike JSON does not infer a dependency",async()=>{
+  const text=JSON.stringify({reference:"GUID:"+guid("b")});
+  const r=await reviewRecoveryReferences(fixture({
+    "Assets/Caller.unity":source([["scriptLink",pptr("123",guid("a"),"2")]]),
+    "Assets/Scripts/Test.asmref":text,
+    "Assets/Decoy.json":text,
+    "Assets/Retained.asmdef":'{"name":"Retained"}',
+  },[["Assets/Scripts/Test.asmref.meta",guid("a")],["Assets/Retained.asmdef.meta",guid("b")]]));
+  assert.equal(r.counts.assemblyGuidPresent,1);
+  assert.equal(r.counts.targetFileIdUnverified,1);
+  assert.equal(r.counts.externalAnchorAbsent,0);
+  assert.equal(r.potentialIssues,0);
+});
+
+test("asmdef review ignores nested decoys and duplicate fields; assembly names stay partial",async()=>{
+  const gone=guid("b"), decoy=guid("c");
+  const files={
+    "Assets/A.asmdef":JSON.stringify({name:"A",versionDefines:[{references:["GUID:"+decoy]}],
+      references:["By.Name","GUID:"+gone]},null,2),
+    "Assets/B.asmdef":'{"name":"B","references":["GUID:'+decoy+'"],"refe\\u0072ences":[]}',
+    "Assets/C.asmdef":JSON.stringify({name:"C",references:[{nested:"GUID:"+decoy}]}),
+    "Assets/D.asmdef":'{"name":"D","references":[]',
+  };
+  const r=await reviewRecoveryReferences(fixture(files,[],[["Assets/Gone.asmdef.meta",gone],["Assets/Decoy.asmdef.meta",decoy]]));
+  assert.equal(r.potentialIssues,1);
+  assert.equal(r.counts.knownGuidNotIndexed,1);
+  assert.deepEqual(r.issueSamples.map(x=>[x.source,x.guid,x.priorPaths]),[["Assets/A.asmdef",gone,["Assets/Gone.asmdef"]]]);
+  assert.equal(r.coverage.partial,1); assert.equal(r.coverage.unsupported_text,3);
+});
+
+test("wrapped Unity references require a complete indented continuation, not sibling fields or quoted text",async()=>{
+  const id=guid("b"), g="guid: "+id+", type: 2}", h="guid: "+id+",";
+  const rows=["  refs:","  - {fileID: 17,","    "+g,"  - component: {fileID: 18, "+h,"      type: 2}",
+    "  sibling: {fileID: 19,","  "+g,"  other: {fileID: 20,","    unrelated: 1","    "+g,
+    "  quoted: \"{fileID: 21, "+g+"\"","  junk: {fileID: 22,","    "+g+"suffix",
+    "  oneLine: {fileID: 23, "+g,"  malformed: {fileID: 24,","    guid: "+id+", type: 2"];
+  const text=["%YAML 1.1","%TAG !u! tag:unity3d.com,2011:","--- !u!114 &11400000","MonoBehaviour:",...rows,""].join("\n");
+  const r=await reviewRecoveryReferences(fixture({"Assets/Guest.asset":text},[],[["Assets/Gone.asset.meta",id]]));
+  assert.deepEqual(r.issueSamples.map(x=>[x.fileId,x.line,x.priorPaths]),[
+    ["17",6,["Assets/Gone.asset"]],["18",8,["Assets/Gone.asset"]],["23",18,["Assets/Gone.asset"]]]);
+  assert.equal(r.coverage.partial,1);
+});

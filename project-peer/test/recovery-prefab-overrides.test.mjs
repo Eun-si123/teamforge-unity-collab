@@ -160,3 +160,18 @@ test("many direct instances can share source IDs without sharing instance bindin
   assert.equal(merge(invalid(b),invalid(firstEdited),invalid(secondEdited)).state,"prefab_override_conflict");
   assert.equal(merge(b,l.replace("m_PrefabInstance: {fileID: 698}","m_PrefabInstance: {fileID: 696}"),h).state,"prefab_override_conflict");
 });
+
+test("changed and reverted Prefab tag/layer rows need a matching project-settings donor across targets",()=>{
+  const name=row("20","m_Name","Renamed child");
+  for(const [key,oldValue,newValue] of [["m_Layer","7","8"],["m_TagString","Player","Enemy"]]) {
+    const old=row("10",key,oldValue),next=row("10",key,newValue);
+    const options=(local,host)=>({prefabSources:sources,tagLayerDonors:{local,host}});
+    for(const desired of [[next],[]]) {
+      const b=scene([old]), changed=scene(desired), other=scene([old,name]);
+      assert.equal(merge(b,changed,other,options(false,true)).state,"prefab_override_conflict");
+      assert.equal(merge(b,other,changed,options(true,false)).state,"prefab_override_conflict");
+      for(const [l,h,scope] of [[changed,other,options(true,false)],[other,changed,options(false,true)]])
+        assert.equal(merge(b,l,h,scope).bytes.toString(),scene([...desired,name]));
+    }
+  }
+});

@@ -77,7 +77,8 @@ function overrideGroup(row, stableTagManager) {
   return null;
 }
 
-export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagManager = false) {
+export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagManager = false,
+  tagLayerDonors = {local:stableTagManager,host:stableTagManager}) {
   const group = row => overrideGroup(row, stableTagManager);
   const parsed = [base,local,host].map(text=>readInstance(text,sources,localIds));
   if (parsed.some(row=>!row)) return null;
@@ -94,6 +95,12 @@ export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagM
     if (picked!==null) merged.set(key,entries.find(r=>r?.raw===picked));
     if (left===before && right===before) continue;
     const row = entries.find(Boolean);
+    // An existing numeric layer or tag override can change independently of
+    // an edit on a different target. Its meaning (including a revert to the
+    // source default) must still come from the candidate's project settings.
+    if (picked!==before && row.kind==="GameObject" &&
+        (row.property==="m_TagString" || row.property==="m_Layer") &&
+        !(tagLayerDonors.local && picked===left) && !(tagLayerDonors.host && picked===right)) return null;
     const groups = entries.filter(Boolean).map(group);
     const kind = groups[0] && groups.every(g=>g===groups[0]) ? groups[0] : null;
     if (!changed.has(row.target)) changed.set(row.target,[]);
