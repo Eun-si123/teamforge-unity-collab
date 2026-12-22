@@ -5,6 +5,9 @@ import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 
 const header = /^--- !u![0-9]+ &(-?[1-9][0-9]{0,18})(?: stripped)?$/u;
 const pointer = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (0|-?[1-9][0-9]{0,18})(?:, guid: ([0-9a-fA-F]{32}), type: ([0-9]+))?\}$/u;
+// Package settings can be keyed by qualified names, not serialized C# fields.
+// Only admit direct plain keys of EditorBuildSettings.m_configObjects.
+const configObjectKey = /^    (?=[^:]{1,255}: )([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+): (?=\{fileID: )/u;
 const prefix = "%YAML 1.1";
 const tag = "%TAG !u! tag:unity3d.com,2011:";
 const maxBytes = 32 * 1024 * 1024;
@@ -187,6 +190,7 @@ async function scan(file, store, signal, remaining, modelMeta) {
     if (quote && !(/^"(?:[^"\\]|\\.)*"$/u.test(quote[1]) || /^'(?:[^']|'')*'$/u.test(quote[1])))
       return {state:"unsupported_text"};
     if (buildSettings) {
+      if (buildState === "config" && /^ {0,2}[^ #]/u.test(line)) buildState = "fields";
       if (buildState === "path" || buildState === "guid") {
         if (buildState === "path" && line.startsWith("    path: ")) buildState = "guid";
         else {
@@ -198,6 +202,7 @@ async function scan(file, store, signal, remaining, modelMeta) {
       }
       if (line.startsWith("---")) buildState = /^--- !u!1045 &[1-9][0-9]*$/u.test(line) ? "root" : null;
       else if (buildState === "root") buildState = line === "EditorBuildSettings:" ? "fields" : null;
+      else if ((buildState === "fields" || buildState === "rows") && line === "  m_configObjects:") buildState = "config";
       else if (buildState === "fields" && line === "  m_Scenes:") buildState = "rows";
       else if (buildState === "rows" && /^  - enabled: [01]$/u.test(line)) {
         enabled = line.endsWith("1");
@@ -210,9 +215,11 @@ async function scan(file, store, signal, remaining, modelMeta) {
       objectId = m[1];
       ids.add(objectId);
     } else if (/\bfileID\s*:/u.test(line)) {
-      const m = matchPointer(line,normalized,startOffset);
+      const key = buildState === "config" ? configObjectKey.exec(line) : null;
+      const m = matchPointer(key ? "    setting: "+line.slice(key[0].length) : line,normalized,startOffset);
       if (!m || !objectId || !validId(m[1])) { partial = true; continue; }
-      if (m[1] !== "0") refs.push({objectId,line:i+1,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null});
+      if (m[1] !== "0") refs.push({objectId,line:i+1,fileId:m[1],guid:m[2]?.toLowerCase() ?? null,type:m[3] ?? null,
+        ...(key?{kind:"buildConfigObject",configKey:key[1]}:{})});
     }
     if (ids.size+refs.length > remaining) return {state:"index_budget"};
   }

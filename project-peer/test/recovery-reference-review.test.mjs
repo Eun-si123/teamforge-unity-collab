@@ -183,3 +183,17 @@ test("wrapped Unity references require a complete indented continuation, not sib
     ["17",6,["Assets/Gone.asset"]],["18",8,["Assets/Gone.asset"]],["23",18,["Assets/Gone.asset"]]]);
   assert.equal(r.coverage.partial,1);
 });
+
+test("package config references stay scoped to the exact build settings object and direct dictionary",async()=>{
+  const settings="ProjectSettings/EditorBuildSettings.asset",gone=guid("b"),other=guid("c");
+  const token="Unity.XR.Settings", value=id=>pptr("11400000",id);
+  const rows=["%YAML 1.1","%TAG !u! tag:unity3d.com,2011:","--- !u!1045 &1","EditorBuildSettings:",
+    "  m_configObjects:", "    "+token+": "+value(gone),
+    "    package."+"x".repeat(260)+": "+value(other), "    unrelated:", "      nested.config: "+value(other),"  other:", "    wrong.field: "+value(other),
+    "--- !u!114 &2","MonoBehaviour:", "  m_configObjects:", "    wrong.class: "+value(other),""];
+  const data=fixture({[settings]:rows.join("\n"),"Assets/Decoy.asset":rows.join("\n")},[],
+    [["Assets/Removed.asset.meta",gone],["Assets/Other.asset.meta",other]]);
+  const result=await reviewRecoveryReferences(data);
+  assert.deepEqual(result.issueSamples.map(r=>[r.source,r.line,r.configKey,r.guid]),[[settings,6,token,gone]]);
+  assert.equal(result.potentialIssues,1);
+});

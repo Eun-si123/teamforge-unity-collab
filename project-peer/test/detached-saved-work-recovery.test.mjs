@@ -298,6 +298,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph());
     await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("e"));
   }
+  if (semantic === "build-config") {
+    await writeFile(path.join(source,buildPath),buildSettings());
+    await writeFile(path.join(source,inputPath),'{"name":"Controls","maps":[]}');
+    await writeFile(path.join(source,inputPath+".meta"),"fileFormatVersion: 2\nguid: "+inputGuid+"\n");
+  }
   const first = await engine.preparePublication({ projectRoot: source, projectId: "recovery-fixture", baselineRevision: 1 });
   const projectUuid = first.descriptor.projectUuid;
   const managed = new ManagedProjectStore({ managedRoot, projectUuid, chunkStore: first.store });
@@ -451,6 +456,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
     await rm(path.join(source,"Assets/Playable.unity"));
     await rm(path.join(source,"Assets/Playable.unity.meta"));
+  } else if (semantic === "build-config") {
+    await writeFile(path.join(old.activePath,buildPath),configSettings());
+    for(const suffix of ["",".meta"]) await rm(path.join(source,inputPath+suffix));
   } else if (semantic === "assembly-def") {
     await writeFile(path.join(old.activePath,asmPath), JSON.stringify({name:"Feature",references:["GUID:"+"DC".repeat(16),"GUID:"+"e".repeat(32)],versionDefines:[{name:"GUID:"+"a".repeat(32)}]},null,2));
     for (const suffix of ["",".meta"]) await rm(path.join(source,"Assets/Code/Old.asmdef"+suffix));
@@ -1999,4 +2007,26 @@ test("signed recovery locates a wrapped Unity asset reference removed by the Hos
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   await assert.rejects(access(path.join(d.active.activePath,asset)),{code:"ENOENT"});
   await assert.rejects(access(path.join(out,"candidate/Assets/Gone.asset")),{code:"ENOENT"});
+});
+
+const inputPath="Assets/Player.inputactions", inputKey="com.unity.input.settings.actions", inputGuid="dc".repeat(16);
+const configSettings=()=>buildSettings().replace("  m_configObjects: {}",
+  ["  m_configObjects:", "    "+inputKey+": {fileID: -944628639613478452, guid: "+inputGuid+",","      type: 3}"].join("\n"));
+test("signed recovery identifies a deleted project-wide Input Actions config asset",async t=>{
+  const d=await fixture(t,false,false,"build-config");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const rows=report.referenceReview.issueSamples.filter(r=>r.source===buildPath);
+  assert.deepEqual(rows.map(r=>[r.line,r.kind,r.configKey,r.fileId,r.status,r.priorPaths]),
+    [[9,"buildConfigObject",inputKey,"-944628639613478452","knownGuidNotIndexed",[inputPath]]]);
+  assert.ok((await readFile(path.join(out,"recovery-review.txt"),"utf8")).includes(inputKey));
+  assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),configSettings());
+  assert.equal(await readFile(path.join(d.old.activePath,buildPath),"utf8"),configSettings());
+  assert.equal(await readFile(path.join(d.active.activePath,buildPath),"utf8"),buildSettings());
+  assert.equal(await readFile(path.join(d.old.activePath,inputPath),"utf8"),'{"name":"Controls","maps":[]}');
+  await assert.rejects(access(path.join(out,"candidate",inputPath)),{code:"ENOENT"});
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.equal(report.requiresUnityReview,true);
 });
