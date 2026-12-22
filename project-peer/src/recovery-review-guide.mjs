@@ -116,7 +116,8 @@ export function createRecoveryReviewGuide(report, plan, signal) {
       row.kind==="buildConfigObject"?"build config "+quote(row.configKey):
       row.kind==="assemblyDefinitionReference"?"assembly definition reference":
       row.kind==="modelMaterialRemap"?(/\.fbx\.meta$/iu.test(row.source)?"FBX":"model")+" material remap":"fileID "+row.fileId)+"]"+
-      (row.status==="knownGuidNotIndexed" && row.priorPaths?.length ? " — previously: "+row.priorPaths.slice(0,5).map(quote).join(", ") : ""));
+      (row.status==="buildScenePathMismatch" ? " — saved path: "+quote(row.declaredPath)+"; GUID resolves to: "+quote(row.target) :
+       row.status==="knownGuidNotIndexed" && row.priorPaths?.length ? " — previously: "+row.priorPaths.slice(0,5).map(quote).join(", ") : ""));
   if(report.referenceReview.omittedIssueSamples) add("  Additional reference samples omitted in JSON: "+report.referenceReview.omittedIssueSamples);
   add();
   add("Reference coverage: "+JSON.stringify(report.referenceReview.coverage));

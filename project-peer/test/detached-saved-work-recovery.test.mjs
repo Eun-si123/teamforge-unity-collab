@@ -297,7 +297,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   await writeFile(path.join(source, "Packages/com.eunsung.teamforge/package.json"),
     JSON.stringify({ name: "com.eunsung.teamforge", version: "0.5.1" }));
   const engine = new ProjectPeerEngine({ managedRoot });
-  if (semantic === "build-scene") {
+  if (typeof semantic === "string" && semantic.startsWith("build-scene")) {
     await writeFile(path.join(source,buildPath),buildSettings());
     await writeFile(path.join(source,"Assets/Playable.unity"),originalGraph());
     await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("e"));
@@ -456,6 +456,12 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"ChangedSource.unity",prefabRoom("3","0","9".repeat(32)));
     await edit(source,"ChangedSource.unity",prefabRoom("0","4","9".repeat(32)));
     await edit(source,"Changing.prefab",prefabSource().replace("m_Name: Child","m_Name: Renamed"));
+  } else if (["build-scene-moved","build-scene-same","build-scene-disabled","build-scene-quoted"].includes(semantic)) {
+    const list=semantic==="build-scene-disabled" ? buildSettings(true).replace("enabled: 1","enabled: 0") :
+      semantic==="build-scene-quoted" ? buildSettings(true).replace("path: Assets/Playable.unity",'path: "Assets/Playable.unity"') : buildSettings(true);
+    await writeFile(path.join(old.activePath,buildPath),list);
+    if(semantic!=="build-scene-same") for (const suffix of ["",".meta"])
+      await rename(path.join(source,"Assets/Playable.unity"+suffix),path.join(source,"Assets/Renamed.unity"+suffix));
   } else if (semantic === "build-scene") {
     await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
     await rm(path.join(source,"Assets/Playable.unity"));
@@ -2033,4 +2039,34 @@ test("signed recovery identifies a deleted project-wide Input Actions config ass
   await assert.rejects(access(path.join(out,"candidate",inputPath)),{code:"ENOENT"});
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   assert.equal(report.requiresUnityReview,true);
+});
+
+test("signed offline recovery distinguishes an enabled Scene's former path from the GUID-resolved current path", async t=>{
+  const d=await fixture(t,false,false,"build-scene-moved");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const review=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8")).referenceReview;
+  const rows=review.issueSamples.filter(r=>r.source===buildPath);
+  assert.deepEqual(rows.map(r=>[r.line,r.kind,r.status,r.declaredPath,r.target]),[
+    [10,"enabledBuildScene","buildScenePathMismatch","Assets/Playable.unity","Assets/Renamed.unity"]]);
+  assert.equal(review.counts.buildSceneGuidPresent,0);
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.ok(guide.includes('saved path: "Assets/Playable.unity"; GUID resolves to: "Assets/Renamed.unity"'));
+  assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),buildSettings(true));
+  assert.equal(await readFile(path.join(out,"candidate/Assets/Renamed.unity"),"utf8"),originalGraph());
+  await assert.rejects(access(path.join(out,"candidate/Assets/Playable.unity")),{code:"ENOENT"});
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+for(const variant of ["same","disabled","quoted"]) test("signed build scene path comparison "+variant+" control", async t=>{
+  const d=await fixture(t,false,false,"build-scene-"+variant);
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const report=JSON.parse(await readFile(path.join(frame.result.output,"recovery-review.json"),"utf8"));
+  assert.equal(report.referenceReview.counts.buildScenePathMismatch,0);
+  assert.equal(report.referenceReview.counts.buildSceneGuidPresent,variant==="disabled"?0:1);
+  assert.ok(!report.referenceReview.issueSamples.some(row=>row.source===buildPath));
+  assert.deepEqual(await readFile(path.join(frame.result.output,"candidate",buildPath)),await readFile(path.join(d.old.activePath,buildPath)));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });

@@ -173,7 +173,7 @@ async function scan(file, store, signal, remaining, modelMeta) {
   // EditorBuildSettings uses GUID-only Scene rows, not fileID pointers.
   // Scope this to the canonical class, root and list in the exact settings file.
   const buildSettings = file.path === "ProjectSettings/EditorBuildSettings.asset";
-  let buildState = null, enabled = false;
+  let buildState = null, enabled = false, declaredPath = null;
   // Avoid interpreting quoted or block scalar contents as references. The
   // scanner deliberately declines a file with an ambiguous multiline value.
   let startOffset = prefix.length+tag.length+2;
@@ -192,11 +192,18 @@ async function scan(file, store, signal, remaining, modelMeta) {
     if (buildSettings) {
       if (buildState === "config" && /^ {0,2}[^ #]/u.test(line)) buildState = "fields";
       if (buildState === "path" || buildState === "guid") {
-        if (buildState === "path" && line.startsWith("    path: ")) buildState = "guid";
+        if (buildState === "path" && line.startsWith("    path: ")) {
+          // Compare only an unambiguous plain relative Scene path. Quoted or
+          // escaped YAML still receives its ordinary GUID check, not a guessed path.
+          const value=line.slice("    path: ".length);
+          declaredPath=/^(?:Assets|Packages)\/[^\r\n]*\.unity$/u.test(value) &&
+            !/(?:^|[ \t])#|:[ \t]|\\/u.test(value) ? value : null;
+          buildState = "guid";
+        }
         else {
           const guid = buildState === "guid" && /^    guid: ([0-9a-fA-F]{32})$/u.exec(line);
           if (!guid) partial = true;
-          else if (enabled) refs.push({objectId,line:i+1,kind:"enabledBuildScene",guid:guid[1].toLowerCase()});
+          else if (enabled) refs.push({objectId,line:i+1,kind:"enabledBuildScene",guid:guid[1].toLowerCase(),...(declaredPath?{declaredPath}:{})});
           buildState = "rows";
         }
       }
@@ -205,7 +212,7 @@ async function scan(file, store, signal, remaining, modelMeta) {
       else if ((buildState === "fields" || buildState === "rows") && line === "  m_configObjects:") buildState = "config";
       else if (buildState === "fields" && line === "  m_Scenes:") buildState = "rows";
       else if (buildState === "rows" && /^  - enabled: [01]$/u.test(line)) {
-        enabled = line.endsWith("1");
+        enabled = line.endsWith("1"); declaredPath = null;
         buildState = "path";
       } else if (buildState === "rows" && /^  [a-zA-Z_]/u.test(line)) buildState = "fields";
     }
@@ -259,11 +266,11 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     if (!["scanned","outside_format"].includes(result.state) && coverageSamples.length < sampleLimit)
       coverageSamples.push({path:file.path,state:result.state});
   }
-  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, assemblyGuidPresent:0, knownGuidNotIndexed:0,
+  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, buildScenePathMismatch:0, assemblyGuidPresent:0, knownGuidNotIndexed:0,
     unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
     localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0 };
   const issueSamples = [], unverifiedSamples = [];
-  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent"]);
+  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent","buildScenePathMismatch"]);
   for (const [source,result] of scans) {
     throwIfDownloadCancelled(signal);
     for (const ref of result.refs) {
@@ -280,7 +287,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
           target = targets[0];
           if (!paths.has(target)) status = "targetPayloadUnverified";
           else if (ref.kind === "assemblyDefinitionReference") status = /\.asmdef$/iu.test(target) ? "assemblyGuidPresent" : "targetPayloadUnverified";
-          else if (ref.kind === "enabledBuildScene") status = target.endsWith(".unity") ? "buildSceneGuidPresent" : "targetPayloadUnverified";
+          else if (ref.kind === "enabledBuildScene") status = !target.endsWith(".unity") ? "targetPayloadUnverified" : ref.declaredPath && target !== ref.declaredPath ? "buildScenePathMismatch" : "buildSceneGuidPresent";
           else if (!scans.has(target) || scans.get(target).hasSerializedAnchors === false) status = "targetFileIdUnverified";
           else if (scans.get(target).ids.has(ref.fileId)) status = "externalAnchorPresent";
           // Imported artifact IDs (including Prefab main asset IDs) may
@@ -297,7 +304,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       }
     }
   }
-  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent;
+  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent+counts.buildScenePathMismatch;
   const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
   return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,
     issueSamples,unverifiedSamples,
