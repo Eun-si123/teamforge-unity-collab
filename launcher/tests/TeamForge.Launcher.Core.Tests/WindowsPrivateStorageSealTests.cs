@@ -29,11 +29,17 @@ internal static class WindowsPrivateStorageSealTests
         security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         new DirectoryInfo(root).Create(security);
+        Exception? primary = null;
         try
         {
             string fresh = NewSlot(root, "exact");
             string staged = NewStage(root, fresh, Bytes);
             string final = Path.Combine(fresh, "candidate.json");
+            using (var held = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Refused(() => WindowsPrivateStorage.SealCandidateRecord(root, staged, Bytes, recoverAfterInterruption: true));
+                Require(File.Exists(staged) && !File.Exists(final), "A sharing violation was misinterpreted as a completed seal.");
+            }
             Require(WindowsPrivateStorage.SealCandidateRecord(root, staged, Bytes) == WindowsPrivateStorage.SealResult.Sealed,
                 "Exclusive candidate seal failed.");
             Require(!File.Exists(staged), "Seal left its staging name.");
@@ -79,6 +85,10 @@ internal static class WindowsPrivateStorageSealTests
                 bool renamed = point == WindowsPrivateStorage.SealBoundary.AfterRename;
                 Require(File.Exists(stage) == !renamed && File.Exists(destination) == renamed,
                     "Actual terminated process did not leave the expected boundary state.");
+                // Process termination and filesystem-filter handle release are
+                // distinct on Windows. Wait only for the exact test fixture
+                // record to be exclusively reopenable; never retry a seal.
+                await AwaitReleasedRecordAsync(renamed ? destination : stage, point);
                 var outcome = WindowsPrivateStorage.SealCandidateRecord(root, stage, Bytes, recoverAfterInterruption: true);
                 Require(outcome == (renamed ? WindowsPrivateStorage.SealResult.AlreadySealed : WindowsPrivateStorage.SealResult.Sealed),
                     "Recovery did not distinguish the exact persisted boundary.");
@@ -87,7 +97,60 @@ internal static class WindowsPrivateStorageSealTests
                 Console.WriteLine("PASS Windows private kill boundary " + point);
             }
         }
-        finally { Directory.Delete(root, recursive: true); }
+        catch (Exception error)
+        {
+            primary = error;
+            throw;
+        }
+        finally
+        {
+            try { await RemoveFixtureAsync(root); }
+            catch (Exception cleanup) when (primary is not null)
+            {
+                // Do not replace the actual assertion/native failure with a
+                // subsequent cleanup exception; report both diagnostics.
+                throw new AggregateException("Private seal and fixture cleanup both failed.", primary, cleanup);
+            }
+        }
+    }
+
+    private static bool IsTransientSharing(IOException error) =>
+        (error.HResult & 0xffff) is 32 or 33;
+
+    private static async Task AwaitReleasedRecordAsync(string record, WindowsPrivateStorage.SealBoundary point)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                using var file = new FileStream(record, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                if (deadline.ElapsedMilliseconds >= 50)
+                    Console.WriteLine($"NOTE private fixture {point} handle release {deadline.ElapsedMilliseconds} ms");
+                return;
+            }
+            catch (IOException error) when (IsTransientSharing(error) && deadline.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                await Task.Delay(50);
+            }
+            catch (IOException error)
+            {
+                throw new IOException("Exact killed fixture record did not become exclusively reopenable: " + point, error);
+            }
+        }
+    }
+
+    private static async Task RemoveFixtureAsync(string root)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (true)
+        {
+            try { Directory.Delete(root, recursive: true); return; }
+            catch (IOException error) when (IsTransientSharing(error) && deadline.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                await Task.Delay(50);
+            }
+        }
     }
 
     [SupportedOSPlatform("windows")]
