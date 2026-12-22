@@ -266,11 +266,12 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     if (!["scanned","outside_format"].includes(result.state) && coverageSamples.length < sampleLimit)
       coverageSamples.push({path:file.path,state:result.state});
   }
-  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, buildScenePathMismatch:0, assemblyGuidPresent:0, knownGuidNotIndexed:0,
+  const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, assemblyGuidPresent:0, knownGuidNotIndexed:0,
     unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
     localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0 };
-  const issueSamples = [], unverifiedSamples = [];
-  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent","buildScenePathMismatch"]);
+  const issueSamples = [], unverifiedSamples = [], buildScenePathSamples = [];
+  let buildScenePathMismatch = 0;
+  const issueStatuses = new Set(["knownGuidNotIndexed","duplicateGuid","localAnchorAbsent","externalAnchorAbsent"]);
   for (const [source,result] of scans) {
     throwIfDownloadCancelled(signal);
     for (const ref of result.refs) {
@@ -287,7 +288,16 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
           target = targets[0];
           if (!paths.has(target)) status = "targetPayloadUnverified";
           else if (ref.kind === "assemblyDefinitionReference") status = /\.asmdef$/iu.test(target) ? "assemblyGuidPresent" : "targetPayloadUnverified";
-          else if (ref.kind === "enabledBuildScene") status = !target.endsWith(".unity") ? "targetPayloadUnverified" : ref.declaredPath && target !== ref.declaredPath ? "buildScenePathMismatch" : "buildSceneGuidPresent";
+          else if (ref.kind === "enabledBuildScene") {
+            status = target.endsWith(".unity") ? "buildSceneGuidPresent" : "targetPayloadUnverified";
+            // The GUID still resolves: a serialized path can be stale after
+            // an asset move. Report it separately as an advisory, not a
+            // missing-reference issue or a claim that Unity cannot build.
+            if(status==="buildSceneGuidPresent" && ref.declaredPath && target!==ref.declaredPath){
+              buildScenePathMismatch++;
+              if(buildScenePathSamples.length<sampleLimit) buildScenePathSamples.push({source,...ref,status:"buildScenePathMismatch",target});
+            }
+          }
           else if (!scans.has(target) || scans.get(target).hasSerializedAnchors === false) status = "targetFileIdUnverified";
           else if (scans.get(target).ids.has(ref.fileId)) status = "externalAnchorPresent";
           // Imported artifact IDs (including Prefab main asset IDs) may
@@ -304,10 +314,12 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
       }
     }
   }
-  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent+counts.buildScenePathMismatch;
+  const potentialIssues = counts.knownGuidNotIndexed+counts.duplicateGuid+counts.localAnchorAbsent+counts.externalAnchorAbsent;
   const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
   return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,
     issueSamples,unverifiedSamples,
+    buildScenePathReview:{mismatchCount:buildScenePathMismatch,samples:buildScenePathSamples,
+      omittedSamples:buildScenePathMismatch-buildScenePathSamples.length},
     omittedIssueSamples:potentialIssues-issueSamples.length,
     omittedUnverifiedSamples:unverified-counts.builtinOrNonAsset-unverifiedSamples.length,
     coverageSamples,omittedCoverageSamples:coverage.partial+coverage.unsupported_text+coverage.file_budget+coverage.index_budget-coverageSamples.length,

@@ -2047,10 +2047,12 @@ test("signed offline recovery distinguishes an enabled Scene's former path from 
   assert.equal(frame.event,"complete",JSON.stringify(frame));
   const out=frame.result.output;
   const review=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8")).referenceReview;
-  const rows=review.issueSamples.filter(r=>r.source===buildPath);
+  const rows=review.buildScenePathReview.samples.filter(r=>r.source===buildPath);
   assert.deepEqual(rows.map(r=>[r.line,r.kind,r.status,r.declaredPath,r.target]),[
     [10,"enabledBuildScene","buildScenePathMismatch","Assets/Playable.unity","Assets/Renamed.unity"]]);
-  assert.equal(review.counts.buildSceneGuidPresent,0);
+  assert.equal(review.counts.buildSceneGuidPresent,1);
+  assert.equal(review.potentialIssues,0);
+  assert.equal(review.buildScenePathReview.mismatchCount,1);
   const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
   assert.ok(guide.includes('saved path: "Assets/Playable.unity"; GUID resolves to: "Assets/Renamed.unity"'));
   assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),buildSettings(true));
@@ -2064,7 +2066,7 @@ for(const variant of ["same","disabled","quoted"]) test("signed build scene path
   const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
   assert.equal(frame.event,"complete",JSON.stringify(frame));
   const report=JSON.parse(await readFile(path.join(frame.result.output,"recovery-review.json"),"utf8"));
-  assert.equal(report.referenceReview.counts.buildScenePathMismatch,0);
+  assert.equal(report.referenceReview.buildScenePathReview.mismatchCount,0);
   assert.equal(report.referenceReview.counts.buildSceneGuidPresent,variant==="disabled"?0:1);
   assert.ok(!report.referenceReview.issueSamples.some(row=>row.source===buildPath));
   assert.deepEqual(await readFile(path.join(frame.result.output,"candidate",buildPath)),await readFile(path.join(d.old.activePath,buildPath)));

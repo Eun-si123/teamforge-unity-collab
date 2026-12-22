@@ -106,6 +106,9 @@ test("build Scene GUID review follows moved assets and does not treat arbitrary 
   },[["Assets/Renamed.unity.meta",guid("a")]],old));
   assert.equal(r.counts.buildSceneGuidPresent,1);
   assert.equal(r.potentialIssues,0);
+  assert.deepEqual(r.buildScenePathReview.samples.map(row=>[row.source,row.declaredPath,row.target]),
+    [[settings,"Assets/Moved.unity","Assets/Renamed.unity"]]);
+  assert.equal(r.buildScenePathReview.mismatchCount,1);
   assert.equal(r.unverified,1);
   assert.equal(r.unverifiedSamples[0].guid,guid("c"));
   for(const notSettings of [text.replace("1045","114"),text.replace("EditorBuildSettings:","Other:"),text.replace("m_Scenes:","other:")]){

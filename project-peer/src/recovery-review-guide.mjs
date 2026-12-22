@@ -116,9 +116,15 @@ export function createRecoveryReviewGuide(report, plan, signal) {
       row.kind==="buildConfigObject"?"build config "+quote(row.configKey):
       row.kind==="assemblyDefinitionReference"?"assembly definition reference":
       row.kind==="modelMaterialRemap"?(/\.fbx\.meta$/iu.test(row.source)?"FBX":"model")+" material remap":"fileID "+row.fileId)+"]"+
-      (row.status==="buildScenePathMismatch" ? " — saved path: "+quote(row.declaredPath)+"; GUID resolves to: "+quote(row.target) :
-       row.status==="knownGuidNotIndexed" && row.priorPaths?.length ? " — previously: "+row.priorPaths.slice(0,5).map(quote).join(", ") : ""));
+      (row.status==="knownGuidNotIndexed" && row.priorPaths?.length ? " — previously: "+row.priorPaths.slice(0,5).map(quote).join(", ") : ""));
   if(report.referenceReview.omittedIssueSamples) add("  Additional reference samples omitted in JSON: "+report.referenceReview.omittedIssueSamples);
+  const pathReview=report.referenceReview.buildScenePathReview;
+  if(pathReview?.mismatchCount){
+    section("BUILD SCENE PATH ADVISORIES — GUID still resolves",pathReview.samples,row=>
+      "  "+quote(row.source)+":"+row.line+" — saved path: "+quote(row.declaredPath)+"; GUID resolves to: "+quote(row.target));
+    if(pathReview.omittedSamples) add("  Additional build scene path advisories omitted in JSON: "+pathReview.omittedSamples);
+    add("  Check the Scene list in Unity; this does not establish a missing reference or build failure.");
+  }
   add();
   add("Reference coverage: "+JSON.stringify(report.referenceReview.coverage));
   add("Prefab dependency coverage: "+JSON.stringify(report.prefabDependencyReview.coverage));
