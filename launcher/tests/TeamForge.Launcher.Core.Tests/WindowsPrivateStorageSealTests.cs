@@ -95,6 +95,24 @@ internal static class WindowsPrivateStorageSealTests
                 Require(WindowsPrivateStorage.ReadAllBytes(root, destination, 1024).SequenceEqual(Bytes) && !File.Exists(stage),
                     "Recovered record was not the byte-identical sealed candidate.");
                 Console.WriteLine("PASS Windows private kill boundary " + point);
+                // The immutable chunk goes through the same exclusive rename
+                // primitive, but retry is keyed by content rather than a
+                // remembered staging name. Kill the real independent process.
+                string chunkSlot=NewSlot(root,"chunk-"+point);
+                string hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Bytes)).ToLowerInvariant();
+                string bucket=Path.Combine(chunkSlot,"chunks",hash[..2]);
+                string chunkPath=Path.Combine(bucket,hash);
+                await KillAtBoundaryAsync(chunkSlot,hash,point,chunkMode:true);
+                string[] stages=Directory.GetFiles(bucket,".chunk-*.tmp");
+                Require(File.Exists(chunkPath)==renamed && stages.Length==(renamed?0:1),
+                    "Terminated chunk writer left an unexpected commitment boundary.");
+                await AwaitReleasedRecordAsync(renamed?chunkPath:stages[0],point);
+                var pin=WindowsPrivateStorage.InspectPrivateRoot(chunkSlot);
+                Require(WindowsPrivateStorage.PutChunk(chunkSlot,hash,Bytes,pin)==!renamed &&
+                    WindowsPrivateStorage.ReadChunk(chunkSlot,hash,Bytes.Length,pin).SequenceEqual(Bytes),
+                    "Chunk retry did not recover the exact commitment.");
+                if(!renamed) Require(File.Exists(stages[0]),"Chunk retry deleted an unclaimed abandoned stage.");
+                Console.WriteLine("PASS Windows immutable chunk kill boundary "+point);
             }
         }
         catch (Exception error)
@@ -170,7 +188,7 @@ internal static class WindowsPrivateStorageSealTests
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task KillAtBoundaryAsync(string root, string stage, WindowsPrivateStorage.SealBoundary point)
+    private static async Task KillAtBoundaryAsync(string root, string stage, WindowsPrivateStorage.SealBoundary point, bool chunkMode=false)
     {
         string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Test executable unavailable.");
         var info = new ProcessStartInfo(executable)
@@ -179,7 +197,7 @@ internal static class WindowsPrivateStorageSealTests
         };
         if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             info.ArgumentList.Add(Assembly.GetEntryAssembly()!.Location);
-        info.ArgumentList.Add("--private-seal-crash-fixture");
+        info.ArgumentList.Add(chunkMode ? "--private-chunk-crash-fixture" : "--private-seal-crash-fixture");
         info.ArgumentList.Add(root);
         info.ArgumentList.Add(stage);
         info.ArgumentList.Add(point.ToString());
@@ -213,6 +231,22 @@ internal static class WindowsPrivateStorageSealTests
         {
             if (at != boundary) return;
             Console.WriteLine("BOUNDARY:" + at);
+            Console.Out.Flush();
+            Thread.Sleep(Timeout.Infinite);
+        });
+        return 3;
+    }
+
+    internal static int RunChunkChild(string root,string hash,string point)
+    {
+        if(!OperatingSystem.IsWindows() ||
+           !Enum.TryParse<WindowsPrivateStorage.SealBoundary>(point,out var boundary) ||
+           !Enum.IsDefined(boundary)) return 2;
+        var pin=WindowsPrivateStorage.InspectPrivateRoot(root);
+        WindowsPrivateStorage.PutChunk(root,hash,Bytes,pin,observeBoundary:at=>
+        {
+            if(at!=boundary)return;
+            Console.WriteLine("BOUNDARY:"+at);
             Console.Out.Flush();
             Thread.Sleep(Timeout.Infinite);
         });

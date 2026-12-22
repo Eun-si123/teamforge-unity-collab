@@ -3,6 +3,8 @@
 // this module never selects an executable from PATH or environment. It does
 // not enable the Windows M5 gate, approve a baseline or open a public socket.
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { MAXIMUM_CHUNK_SIZE } from "./constants.mjs";
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const MAX_FRAME_BYTES = 24 * 1024 * 1024;
@@ -166,6 +168,29 @@ export class WindowsPrivateStorageClient {
       if(typeof result.created!=="boolean" || (!create && result.created)) throw error("private_storage_invalid_reply");
       return Object.freeze({...directoryIdentity(result),created:result.created});
     } catch {this.#abort();throw error("private_storage_invalid_reply");}
+  }
+
+  async putChunk(hash,data) {
+    this.#requireBind();
+    if(typeof hash!=="string" || !/^[0-9a-f]{64}$/u.test(hash) || !(data instanceof Uint8Array) ||
+        data.byteLength<1 || data.byteLength>MAXIMUM_CHUNK_SIZE) throw error("private_storage_invalid_data");
+    const bytes=Buffer.from(data);
+    if(createHash("sha256").update(bytes).digest("hex")!==hash) throw error("private_storage_invalid_data");
+    const result=await this.#call("putChunk",{hash,data:bytes.toString("base64")},["stored","alreadyStored"]);
+    return result.state;
+  }
+
+  async readChunk(hash,expectedSize) {
+    this.#requireBind();
+    if(typeof hash!=="string" || !/^[0-9a-f]{64}$/u.test(hash) || !Number.isSafeInteger(expectedSize) ||
+        expectedSize<1 || expectedSize>MAXIMUM_CHUNK_SIZE) throw error("private_storage_invalid_data");
+    const result=await this.#call("readChunk",{hash,expectedSize},"read",["data"]);
+    try {
+      const bytes=decodeData(result.data,expectedSize);
+      if(bytes.length!==expectedSize || createHash("sha256").update(bytes).digest("hex")!==hash)
+        throw error("private_storage_invalid_reply");
+      return bytes;
+    } catch(failure) {this.#abort();throw failure;}
   }
 
   async writeStage(relative, data) {

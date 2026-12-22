@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { WindowsPrivateStorageClient } from "../src/windows-private-storage-client.mjs";
 import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot } from "../src/windows-private-checkpoint-slot.mjs";
@@ -9,7 +10,7 @@ import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot } fr
 // Windows helper executable gets an independent cross-runtime test in the
 // Launcher Windows lane; this fixture is not native storage evidence.
 const fixture = String.raw`
-const mode=process.argv[1]; let pending=Buffer.alloc(0); let bytes=Buffer.from("B"), sealed=false;
+const mode=process.argv[1]; let pending=Buffer.alloc(0); let bytes=Buffer.from("B"), sealed=false, chunks=new Map();
 function frame(value){const body=Buffer.from(JSON.stringify(value));const header=Buffer.alloc(4);header.writeInt32LE(body.length);process.stdout.write(header);process.stdout.write(body);}
 process.stdin.on("data", chunk=>{
  pending=Buffer.concat([pending,chunk]);
@@ -35,6 +36,11 @@ process.stdin.on("data", chunk=>{
     case "ensureDirectory":
      result={state:"directory",volume:mode==="bad-identity"?12345678:"c0ffee00",index:"0000000000001234",created:q.op==="ensureDirectory"};break;
     case "createDirectory":result={state:"created"};break;
+    case "putChunk":{
+      const exists=chunks.has(q.hash);chunks.set(q.hash,q.data);
+      result={state:exists?"alreadyStored":"stored"};break;
+    }
+    case "readChunk":result={state:"read",data:mode==="bad-chunk"?Buffer.from("wrong").toString("base64"):chunks.get(q.hash)};break;
     case "writeStage":bytes=Buffer.from(q.data,"base64");result={state:"staged"};break;
     case "seal":result={state:sealed?"alreadySealed":"sealed"};sealed=true;break;
     case "read":result={state:"read",data:mode==="bad-base64"?"YQ":bytes.toString("base64")};break;
@@ -125,4 +131,21 @@ test("Windows checkpoint root exclusion is case-insensitive and component-aware"
   assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,source,managed,root+"\\launch.json"),unsafe);
   assert.throws(()=>assertSeparateWindowsCheckpointRoot(root+"\\..\\other",source,managed,launch),unsafe);
   if(process.platform!=="win32") await assert.rejects(openWindowsHostCheckpointSlot({}),{code:"checkpoint_platform_unverified"});
+});
+
+test("private chunk pipe checks hash, size, exact bytes and idempotent stored state",async t=>{
+  const {client}=child(t,"normal");
+  const bytes=Buffer.from("exact private chunk");
+  const hash=createHash("sha256").update(bytes).digest("hex");
+  await client.bind("C:\\private");
+  await assert.rejects(client.putChunk("0".repeat(64),bytes),{code:"private_storage_invalid_data"});
+  await assert.rejects(client.readChunk(hash,0),{code:"private_storage_invalid_data"});
+  assert.equal(await client.putChunk(hash,bytes),"stored");
+  assert.equal(await client.putChunk(hash,bytes),"alreadyStored");
+  assert.deepEqual(await client.readChunk(hash,bytes.length),bytes);
+  const tampered=child(t,"bad-chunk").client;
+  await tampered.bind("C:\\private");
+  await tampered.putChunk(hash,bytes);
+  await assert.rejects(tampered.readChunk(hash,bytes.length),{code:"private_storage_invalid_reply"});
+  await assert.rejects(tampered.putChunk(hash,bytes),{code:"private_storage_unavailable"});
 });

@@ -83,8 +83,9 @@ internal static class WindowsPrivateStorageProtocol
                 else
                 {
                     if (root is null) throw new InvalidDataException("Private storage not bound.");
-                    // The path is relative, never an alternate root or drive.
-                    string target = Target(root, String(fields, "path", MaximumPathChars));
+                    // Hash operations derive their own fixed private layout;
+                    // every other operation must name a relative target.
+                    string target = operation is "putChunk" or "readChunk" ? root : Target(root, String(fields, "path", MaximumPathChars));
                     switch (operation)
                     {
                         case "read":
@@ -105,6 +106,17 @@ internal static class WindowsPrivateStorageProtocol
                             result = new {state="directory",created=opened.Created,
                                 volume=opened.Identity.Volume.ToString("x8",CultureInfo.InvariantCulture),
                                 index=opened.Identity.Index.ToString("x16",CultureInfo.InvariantCulture)};
+                            break;
+                        case "putChunk":
+                            Exact(fields, "v", "id", "op", "hash", "data");
+                            bool stored = WindowsPrivateStorage.PutChunk(root, String(fields, "hash", 64), Bytes(fields), pin);
+                            result = new { state = stored ? "stored" : "alreadyStored" };
+                            break;
+                        case "readChunk":
+                            Exact(fields, "v", "id", "op", "hash", "expectedSize");
+                            byte[] chunk = WindowsPrivateStorage.ReadChunk(root, String(fields, "hash", 64),
+                                Integer(fields, "expectedSize", 1, WindowsPrivateStorage.MaxChunkBytes), pin);
+                            result = new { state = "read", data = Convert.ToBase64String(chunk) };
                             break;
                         case "writeStage":
                             Exact(fields, "v", "id", "op", "path", "data");

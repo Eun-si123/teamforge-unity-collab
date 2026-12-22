@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -35,10 +36,11 @@ internal static class WindowsPrivateStorage
     private const uint FileObject = 1;
     private const uint Disk = 1;
     internal const int MaxRecordBytes = 16 * 1024 * 1024;
+    internal const int MaxChunkBytes = 4 * 1024 * 1024;
     internal readonly record struct RootIdentity(uint Volume, ulong Index);
     private const int MaxSecurityDescriptorBytes = 1024 * 1024;
 
-    internal static byte[] ReadAllBytes(string privateRoot, string filename, int maximumBytes, RootIdentity? expectedRoot = null)
+    internal static byte[] ReadAllBytes(string privateRoot, string filename, int maximumBytes, RootIdentity? expectedRoot = null, bool requireProtected = false)
     {
         if (maximumBytes < 1 || maximumBytes > MaxRecordBytes)
             throw new ArgumentOutOfRangeException(nameof(maximumBytes));
@@ -46,7 +48,7 @@ internal static class WindowsPrivateStorage
         {
             using SafeFileHandle handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false);
             var before = Inspect(handle, file, isDirectory: false);
-            RequireOwnerAcl(handle, owner, requireProtected: false);
+            RequireOwnerAcl(handle, owner, requireProtected: requireProtected);
             long length = before.Length;
             if (length < 1 || length > maximumBytes) Refuse();
             using var stream = new FileStream(handle, FileAccess.Read);
@@ -54,7 +56,7 @@ internal static class WindowsPrivateStorage
             stream.ReadExactly(content);
             if (stream.ReadByte() != -1) Refuse();
             var after = Inspect(handle, file, isDirectory: false);
-            RequireOwnerAcl(handle, owner, requireProtected: false);
+            RequireOwnerAcl(handle, owner, requireProtected: requireProtected);
             if (after != before) Refuse();
             return content;
         }, expectedRoot);
@@ -109,14 +111,17 @@ internal static class WindowsPrivateStorage
     // approved pointer. The explicit owner/DACL is present from CREATE_NEW,
     // even when the token's default owner differs. A failed process may leave
     // partial private staging, which is never a published candidate.
-    internal static void WriteNewStagedRecord(string privateRoot, string filename, byte[] bytes, RootIdentity? expectedRoot = null)
+    internal static void WriteNewStagedRecord(string privateRoot, string filename, byte[] bytes, RootIdentity? expectedRoot = null) =>
+        WriteNewStagedFile(privateRoot, filename, bytes, ".candidate-", expectedRoot);
+
+    private static void WriteNewStagedFile(string privateRoot, string filename, byte[] bytes, string prefix, RootIdentity? expectedRoot)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length < 1 || bytes.Length > MaxRecordBytes) throw new ArgumentOutOfRangeException(nameof(bytes));
         byte[] snapshot = bytes.ToArray();
         WithPrivateParent(privateRoot, filename, (file, owner, _) =>
         {
-            RequireStagingName(file);
+            RequireStagingName(file, prefix);
 
             using SafeFileHandle handle = WithOwnerSecurity(owner, directory: false, attributes =>
                 CreateFileW(file, GenericRead | GenericWrite | ReadControl, 0, attributes, CreateNew,
@@ -151,7 +156,12 @@ internal static class WindowsPrivateStorage
     // A missing staging name can be reconciled only on explicit retry and
     // only if the protected final record has exactly the requested bytes.
     internal static SealResult SealCandidateRecord(string privateRoot, string stagingFilename, byte[] expectedBytes,
-        bool recoverAfterInterruption = false, Action<SealBoundary>? observeBoundary = null, RootIdentity? expectedRoot = null)
+        bool recoverAfterInterruption = false, Action<SealBoundary>? observeBoundary = null, RootIdentity? expectedRoot = null) =>
+        SealExactStagedFile(privateRoot, stagingFilename, expectedBytes, "candidate.json", ".candidate-",
+            recoverAfterInterruption, observeBoundary, expectedRoot);
+
+    private static SealResult SealExactStagedFile(string privateRoot, string stagingFilename, byte[] expectedBytes,
+        string finalName, string prefix, bool recoverAfterInterruption, Action<SealBoundary>? observeBoundary, RootIdentity? expectedRoot)
     {
         ArgumentNullException.ThrowIfNull(expectedBytes);
         if (expectedBytes.Length < 1 || expectedBytes.Length > MaxRecordBytes)
@@ -159,8 +169,8 @@ internal static class WindowsPrivateStorage
         byte[] snapshot = expectedBytes.ToArray();
         return WithPrivateParent(privateRoot, stagingFilename, (file, owner, revalidateParents) =>
         {
-            RequireStagingName(file);
-            string final = Path.Combine(Path.GetDirectoryName(file)!, "candidate.json");
+            RequireStagingName(file, prefix);
+            string final = Path.Combine(Path.GetDirectoryName(file)!, finalName);
             SafeFileHandle handle;
             try
             {
@@ -199,10 +209,64 @@ internal static class WindowsPrivateStorage
         }, expectedRoot);
     }
 
-    private static void RequireStagingName(string file)
+    // Content-addressed data is never written directly to its final name.
+    // A completed retry can reuse identical bytes only; invalid data or
+    // a different existing object is refused, never replaced.
+    internal static byte[] ReadChunk(string privateRoot, string hash, int expectedSize, RootIdentity? expectedRoot = null)
+    {
+        if (expectedSize < 1 || expectedSize > MaxChunkBytes)
+            throw new ArgumentOutOfRangeException(nameof(expectedSize));
+        string final = ChunkFilename(privateRoot, hash);
+        byte[] bytes = ReadAllBytes(privateRoot, final, expectedSize, expectedRoot, requireProtected: true);
+        if (bytes.Length != expectedSize || !ChunkHash(bytes).Equals(hash, StringComparison.Ordinal))
+            Refuse("chunk_bytes_changed");
+        return bytes;
+    }
+
+    internal static bool PutChunk(string privateRoot, string hash, byte[] bytes, RootIdentity? expectedRoot = null,
+        Action<SealBoundary>? observeBoundary = null)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        if (bytes.Length < 1 || bytes.Length > MaxChunkBytes)
+            throw new ArgumentOutOfRangeException(nameof(bytes));
+        byte[] snapshot = bytes.ToArray();
+        string final = ChunkFilename(privateRoot, hash);
+        if (!ChunkHash(snapshot).Equals(hash, StringComparison.Ordinal)) Refuse("chunk_hash_mismatch");
+        string chunks = Path.Combine(privateRoot, "chunks");
+        string bucket = Path.GetDirectoryName(final)!;
+        OpenPrivateDirectory(privateRoot, chunks, create: true, expectedRoot);
+        OpenPrivateDirectory(privateRoot, bucket, create: true, expectedRoot);
+        try
+        {
+            byte[] existing = ReadChunk(privateRoot, hash, snapshot.Length, expectedRoot);
+            if (!existing.AsSpan().SequenceEqual(snapshot)) Refuse("chunk_bytes_changed");
+            return false;
+        }
+        catch (IOException error) when (error.InnerException is Win32Exception native && native.NativeErrorCode == FileNotFound)
+        {
+            // Only native FileNotFound is a safe reason to attempt a new
+            // exclusive write. Sharing, ACL and all other failures propagate.
+        }
+        string stage=Path.Combine(bucket, ".chunk-"+Guid.NewGuid().ToString("D")+".tmp");
+        WriteNewStagedFile(privateRoot, stage, snapshot, ".chunk-", expectedRoot);
+        SealExactStagedFile(privateRoot, stage, snapshot, hash, ".chunk-", false, observeBoundary, expectedRoot);
+        // The handle was flushed and rechecked by the exact seal. A lost
+        // acknowledgement is distinguishable by a later exact PutChunk.
+        return true;
+    }
+
+    private static string ChunkHash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static string ChunkFilename(string privateRoot, string hash)
+    {
+        if (hash.Length != 64 || hash.Any(c => !(c is >= '0' and <= '9' or >= 'a' and <= 'f')))
+            Refuse("invalid_chunk_hash");
+        return Path.Combine(privateRoot, "chunks", hash[..2], hash);
+    }
+
+    private static void RequireStagingName(string file, string prefix)
     {
         string name = Path.GetFileName(file);
-        const string prefix = ".candidate-";
         const string suffix = ".tmp";
         if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(suffix, StringComparison.Ordinal) ||
             !Guid.TryParseExact(name[prefix.Length..^suffix.Length], "D", out var attempt) || attempt == Guid.Empty)

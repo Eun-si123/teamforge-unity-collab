@@ -94,6 +94,57 @@ internal static class WindowsPrivateStorageReaderTests
                 slotCreated.Identity==slotInspected.Identity && slotCreated.Identity==slotReopened.Identity &&
                 WindowsPrivateStorage.InspectPrivateRoot(privateSlot)==slotCreated.Identity,
                 "Private slot ensure/inspect did not preserve the protected identity.");
+            // Native immutable content storage: wrong hash cannot create
+            // the chunk tree; same bytes may be reused without replacement.
+            byte[] chunkBytes = System.Text.Encoding.UTF8.GetBytes("protected chunk bytes");
+            string chunkHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(chunkBytes)).ToLowerInvariant();
+            Refused(() => { _=WindowsPrivateStorage.PutChunk(privateSlot,new string('0',64),chunkBytes,slotCreated.Identity);return Array.Empty<byte>(); });
+            Require(!Directory.Exists(Path.Combine(privateSlot,"chunks")),"Wrong hash created chunk directories.");
+            Require(WindowsPrivateStorage.PutChunk(privateSlot,chunkHash,chunkBytes,slotCreated.Identity),
+                "Native chunk was not exclusively stored.");
+            Require(!WindowsPrivateStorage.PutChunk(privateSlot,chunkHash,chunkBytes,slotCreated.Identity),
+                "Exact chunk reuse must not replace the original.");
+            Require(WindowsPrivateStorage.ReadChunk(privateSlot,chunkHash,chunkBytes.Length,slotCreated.Identity).SequenceEqual(chunkBytes),
+                "Native chunk read changed bytes.");
+            Refused(() => WindowsPrivateStorage.ReadChunk(privateSlot,chunkHash,chunkBytes.Length-1,slotCreated.Identity));
+            string corruptPath=Path.Combine(privateSlot,"chunks",chunkHash[..2],chunkHash);
+            byte[] corruptBytes=chunkBytes.ToArray();corruptBytes[0]^=1;
+            File.WriteAllBytes(corruptPath,corruptBytes);
+            Refused(() => WindowsPrivateStorage.ReadChunk(privateSlot,chunkHash,chunkBytes.Length,slotCreated.Identity));
+            Refused(() => { _=WindowsPrivateStorage.PutChunk(privateSlot,chunkHash,chunkBytes,slotCreated.Identity);return Array.Empty<byte>(); });
+            Require(File.ReadAllBytes(corruptPath).SequenceEqual(corruptBytes),"A bad existing chunk was overwritten.");
+            // Force two independent calls to reach the rename boundary with
+            // different exclusive stages for the same absent hash.
+            byte[] raceBytes = System.Text.Encoding.UTF8.GetBytes("same chunk, two independent writers");
+            string raceHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(raceBytes)).ToLowerInvariant();
+            using var raceBarrier = new Barrier(2);
+            (bool Stored, Exception? Failure) RaceWrite()
+            {
+                try
+                {
+                    bool stored=WindowsPrivateStorage.PutChunk(privateSlot,raceHash,raceBytes,slotCreated.Identity,boundary =>
+                    {
+                        if(boundary==WindowsPrivateStorage.SealBoundary.BeforeRename &&
+                           !raceBarrier.SignalAndWait(TimeSpan.FromSeconds(10)))
+                            throw new TimeoutException("Independent chunk writers did not both reach the rename boundary.");
+                    });
+                    return (stored,null);
+                }
+                catch(Exception error) {return (false,error);}
+            }
+            var writerA=Task.Run(RaceWrite);
+            var writerB=Task.Run(RaceWrite);
+            Require(Task.WaitAll([writerA,writerB],TimeSpan.FromSeconds(20)),"Concurrent native chunk write did not finish.");
+            var outcomes=new[]{writerA.Result,writerB.Result};
+            Require(outcomes.Count(x=>x.Stored && x.Failure is null)==1 &&
+                outcomes.Count(x=>!x.Stored && x.Failure is IOException or UnauthorizedAccessException)==1,
+                "Concurrent native chunks require one exact exclusive commit and one refusal.");
+            var freshRoot=WindowsPrivateStorage.InspectPrivateRoot(privateSlot);
+            Require(freshRoot==slotCreated.Identity &&
+                WindowsPrivateStorage.ReadChunk(privateSlot,raceHash,raceBytes.Length,freshRoot).SequenceEqual(raceBytes) &&
+                !WindowsPrivateStorage.PutChunk(privateSlot,raceHash,raceBytes,freshRoot),
+                "Chunk race did not recover the existing identical commitment.");
+            Console.WriteLine("PASS native private immutable chunk, exact retry, corruption refusal and concurrent exclusive commit");
             string suspectParent = Path.Combine(root, "suspect-root-parent");
             WindowsPrivateStorage.CreateNewPrivateDirectory(root, suspectParent);
             string suspect = Path.Combine(suspectParent, "TeamForgePrivateCheckpoints");

@@ -127,10 +127,25 @@ if(mode==="--bundle") {
     const productStage=".candidate-"+randomUUID()+".tmp";
     assert.equal(await productSlot.client.writeStage(productStage,exact),"staged");
     assert.equal(await productSlot.client.seal(productStage,exact),"sealed");
+    const chunk=Buffer.from("private Host asset chunk");
+    const hash=createHash("sha256").update(chunk).digest("hex");
+    assert.equal(await productSlot.client.putChunk(hash,chunk),"stored");
+    assert.equal(await productSlot.client.putChunk(hash,chunk),"alreadyStored");
+    assert.deepEqual(await productSlot.client.readChunk(hash,chunk.length),chunk);
+    await assert.rejects(productSlot.client.readChunk(hash,chunk.length-1),{code:"private_storage_refused"});
+    const maximum=Buffer.alloc(4*1024*1024);
+    for(let i=0;i<maximum.length;i++)maximum[i]=i%251;
+    const maximumHash=createHash("sha256").update(maximum).digest("hex");
+    assert.equal(await productSlot.client.putChunk(maximumHash,maximum),"stored");
+    assert.deepEqual(await productSlot.client.readChunk(maximumHash,maximum.length),maximum);
+    await assert.rejects(productSlot.client.putChunk(hash,Buffer.alloc(maximum.length+1)),{code:"private_storage_invalid_data"});
     await productSlot.client.close();productSlot=null;
     productSlot=await slotFactory(input,bundleArguments);
     assert.equal(productSlot.created,false);assert.deepEqual(productSlot.identity,productIdentity);
     assert.deepEqual(await productSlot.client.read("candidate.json",1024),exact);
+    assert.deepEqual(await productSlot.client.readChunk(hash,chunk.length),chunk);
+    assert.equal(await productSlot.client.putChunk(hash,chunk),"alreadyStored");
+    assert.deepEqual(await productSlot.client.readChunk(maximumHash,maximum.length),maximum);
     await productSlot.client.close();productSlot=null;
     console.log("PASS real packaged Host UUID slot: stale and read-only missing refusal, create, seal, inspect and exact recovery");
   } finally {
