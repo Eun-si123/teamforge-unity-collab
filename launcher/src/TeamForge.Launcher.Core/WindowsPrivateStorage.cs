@@ -8,16 +8,19 @@ using Microsoft.Win32.SafeHandles;
 
 namespace TeamForge.Launcher.Core;
 
-// Development-only native reader for the eventual M5 Windows storage backend.
-// It never changes an ACL, publishes a record or enables the Node M5 gate.
+// Development-only native storage primitives for the eventual M5 Windows backend.
+// It never changes an existing ACL, publishes a staged record or enables the Node M5 gate.
 // Validate and read through the same handle, and hold all directory handles
 // without FILE_SHARE_DELETE until the operation finishes.
 [SupportedOSPlatform("windows")]
-internal static class WindowsPrivateStorageReader
+internal static class WindowsPrivateStorage
 {
     private const uint ReadControl = 0x00020000;
     private const uint ReadAttributes = 0x80;
     private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint CreateNew = 1;
+    private const uint WriteThrough = 0x80000000;
     private const uint OpenExisting = 3;
     private const uint ShareRead = 1;
     private const uint ShareWrite = 2;
@@ -33,6 +36,83 @@ internal static class WindowsPrivateStorageReader
     {
         if (maximumBytes < 1 || maximumBytes > MaxRecordBytes)
             throw new ArgumentOutOfRangeException(nameof(maximumBytes));
+        return WithPrivateParent(privateRoot, filename, (file, owner) =>
+        {
+            using SafeFileHandle handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false);
+            var before = Inspect(handle, file, isDirectory: false);
+            RequireOwnerAcl(handle, owner, requireProtected: false);
+            long length = before.Length;
+            if (length < 1 || length > maximumBytes) Refuse();
+            using var stream = new FileStream(handle, FileAccess.Read);
+            byte[] content = new byte[checked((int)length)];
+            stream.ReadExactly(content);
+            if (stream.ReadByte() != -1) Refuse();
+            var after = Inspect(handle, file, isDirectory: false);
+            RequireOwnerAcl(handle, owner, requireProtected: false);
+            if (after != before) Refuse();
+            return content;
+        });
+    }
+
+    // A new, empty private child only. Existing names and ACLs are never
+    // taken over. The caller supplies an already verified private root.
+    internal static void CreateNewPrivateDirectory(string privateRoot, string directory)
+    {
+        WithPrivateParent(privateRoot, directory, (target, owner) =>
+        {
+            bool created = WithOwnerSecurity(owner, directory: true, attributes =>
+                CreateDirectoryW(target, attributes));
+            if (!created) throw new IOException("Could not exclusively create private directory.");
+            using SafeFileHandle handle = Open(target, ReadControl | ReadAttributes, ShareRead | ShareWrite, isDirectory: true);
+            Inspect(handle, target, isDirectory: true);
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            return true;
+        });
+    }
+
+    // Create only a random-name staging file, not candidate.json or any
+    // approved pointer. The explicit owner/DACL is present from CREATE_NEW,
+    // even when the token's default owner differs. A failed process may leave
+    // partial private staging, which is never a published candidate.
+    internal static void WriteNewStagedRecord(string privateRoot, string filename, byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        if (bytes.Length < 1 || bytes.Length > MaxRecordBytes) throw new ArgumentOutOfRangeException(nameof(bytes));
+        byte[] snapshot = bytes.ToArray();
+        WithPrivateParent(privateRoot, filename, (file, owner) =>
+        {
+            string name = Path.GetFileName(file);
+            const string prefix = ".candidate-";
+            const string suffix = ".tmp";
+            if (!name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(suffix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(name[prefix.Length..^suffix.Length], "D", out var attempt) || attempt == Guid.Empty)
+                Refuse("invalid_staging_name");
+
+            using SafeFileHandle handle = WithOwnerSecurity(owner, directory: false, attributes =>
+                CreateFileW(file, GenericRead | GenericWrite | ReadControl, 0, attributes, CreateNew,
+                    OpenReparsePoint | WriteThrough, IntPtr.Zero));
+            if (handle.IsInvalid) throw new IOException("Could not exclusively create private record staging.");
+            var before = Inspect(handle, file, isDirectory: false);
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            if (before.Length != 0) Refuse("new_staging_not_empty");
+            using var stream = new FileStream(handle, FileAccess.ReadWrite);
+            stream.Write(snapshot);
+            stream.Flush(flushToDisk: true);
+            stream.Position = 0;
+            byte[] readback = new byte[snapshot.Length];
+            stream.ReadExactly(readback);
+            if (!readback.AsSpan().SequenceEqual(snapshot) || stream.ReadByte() != -1)
+                Refuse("staged_bytes_changed");
+            var after = Inspect(handle, file, isDirectory: false);
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            if (before.Volume != after.Volume || before.Index != after.Index ||
+                after.Length != snapshot.Length) Refuse("staging_identity_changed");
+            return true;
+        });
+    }
+
+    private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, T> operation)
+    {
         string root = OrdinaryPath(privateRoot);
         string file = OrdinaryPath(filename);
         PathSafety.RequireContainedBy(file, root, "Private record");
@@ -55,28 +135,14 @@ internal static class WindowsPrivateStorageReader
                 directory = Path.Combine(directory, segment);
                 AddDirectory(directory);
             }
-
-            using SafeFileHandle handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false);
-            var before = Inspect(handle, file, isDirectory: false);
-            RequireOwnerAcl(handle, owner, requireProtected: false);
-            long length = before.Length;
-            if (length < 1 || length > maximumBytes) Refuse();
-            using var stream = new FileStream(handle, FileAccess.Read);
-            byte[] content = new byte[checked((int)length)];
-            stream.ReadExactly(content);
-            if (stream.ReadByte() != -1) Refuse();
-            var after = Inspect(handle, file, isDirectory: false);
-            RequireOwnerAcl(handle, owner, requireProtected: false);
-            if (after != before) Refuse();
-            // Recheck private ancestor ACLs while the same handles are held.
-            // The exact private root must still be present in this chain.
+            if (!pinned.Any(pin => pin.Root)) Refuse();
+            T result = operation(file, owner);
             foreach (var pin in pinned)
             {
                 Inspect(pin.Handle, pin.Path, isDirectory: true);
                 if (pin.Private) RequireOwnerAcl(pin.Handle, owner, requireProtected: pin.Root);
             }
-            if (!pinned.Any(pin => pin.Root)) Refuse();
-            return content;
+            return result;
 
             void AddDirectory(string candidate)
             {
@@ -95,6 +161,37 @@ internal static class WindowsPrivateStorageReader
         finally
         {
             for (int i = pinned.Count - 1; i >= 0; i--) pinned[i].Handle.Dispose();
+        }
+    }
+
+    private static T WithOwnerSecurity<T>(SecurityIdentifier owner, bool directory, Func<IntPtr, T> create)
+    {
+        FileSystemSecurity security = directory ? new DirectorySecurity() : new FileSecurity();
+        security.SetOwner(owner);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        var rule = new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+            directory ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None,
+            PropagationFlags.None, AccessControlType.Allow);
+        if (security is DirectorySecurity directorySecurity) directorySecurity.AddAccessRule(rule);
+        else ((FileSecurity)security).AddAccessRule(rule);
+        byte[] blob = security.GetSecurityDescriptorBinaryForm();
+        GCHandle pinned = GCHandle.Alloc(blob, GCHandleType.Pinned);
+        IntPtr attributes = IntPtr.Zero;
+        try
+        {
+            attributes = Marshal.AllocHGlobal(Marshal.SizeOf<SecurityAttributes>());
+            Marshal.StructureToPtr(new SecurityAttributes
+            {
+                Length = (uint)Marshal.SizeOf<SecurityAttributes>(),
+                Descriptor = pinned.AddrOfPinnedObject(),
+                InheritHandle = 0,
+            }, attributes, false);
+            return create(attributes);
+        }
+        finally
+        {
+            if (attributes != IntPtr.Zero) Marshal.FreeHGlobal(attributes);
+            pinned.Free();
         }
     }
 
@@ -195,6 +292,14 @@ internal static class WindowsPrivateStorageReader
     private static void Refuse(string reason = "path_or_identity") => throw new UnauthorizedAccessException($"Private Windows storage is not verified ({reason}).");
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        internal uint Length;
+        internal IntPtr Descriptor;
+        internal int InheritHandle;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct FileInfoByHandle
     {
         internal uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
@@ -204,6 +309,10 @@ internal static class WindowsPrivateStorageReader
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     private static extern SafeFileHandle CreateFileW(string filename, uint desiredAccess, uint shareMode,
         IntPtr securityAttributes, uint creationDisposition, uint flags, IntPtr templateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectoryW(string path, IntPtr securityAttributes);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -16,7 +16,7 @@ if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
 
 var tests = new List<(string Name, Func<Task> Run)>
 {
-    ("Windows private record read checks native owner ACL, file links and junctions", WindowsPrivateStorageReaderTests.RunAsync),
+    ("Windows private storage checks exclusive owner staging, native reads, links and ACLs", WindowsPrivateStorageReaderTests.RunAsync),
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
     ("bridge rejects uncorrelated oversized Guest requests before write", BridgeClientTests.RequestFrameBudgetAsync),
     ("bridge malformed response rejects current and future requests", BridgeClientTests.MalformedAsync),

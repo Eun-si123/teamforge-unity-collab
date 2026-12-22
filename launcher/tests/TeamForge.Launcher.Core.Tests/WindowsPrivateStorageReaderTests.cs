@@ -68,9 +68,31 @@ internal static class WindowsPrivateStorageReaderTests
                 OwnerMatches(childInfo.GetAccessControl(AccessControlSections.Owner)) &&
                 OwnerMatches(recordInfo.GetAccessControl(AccessControlSections.Owner)),
                 "The fixture must bind every private entry to the current user SID.");
-            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+            Require(WindowsPrivateStorage.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
                 "Exact private bytes were not read through the validated handle.");
-            Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, bytes.Length - 1));
+            Refused(() => WindowsPrivateStorage.ReadAllBytes(root, record, bytes.Length - 1));
+
+            // Product staging primitives explicitly bind ownership at the
+            // instant of creation. No post-create ACL repair is used here.
+            string fresh = Path.Combine(root, "fresh");
+            WindowsPrivateStorage.CreateNewPrivateDirectory(root, fresh);
+            var freshAcl = new DirectoryInfo(fresh).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            Require(OwnerMatches(freshAcl) && freshAcl.AreAccessRulesProtected,
+                "The newly created directory did not have the exact protected owner.");
+            string staged = Path.Combine(fresh, ".candidate-" + Guid.NewGuid().ToString("D") + ".tmp");
+            WindowsPrivateStorage.WriteNewStagedRecord(root, staged, bytes);
+            var stagedAcl = new FileInfo(staged).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            Require(OwnerMatches(stagedAcl) && stagedAcl.AreAccessRulesProtected,
+                "The new staging file did not have the exact protected owner.");
+            Require(WindowsPrivateStorage.ReadAllBytes(root, staged, 1024).SequenceEqual(bytes),
+                "Reopened staged bytes differ.");
+            Refused(() => { WindowsPrivateStorage.CreateNewPrivateDirectory(root, fresh); return Array.Empty<byte>(); });
+            Refused(() => { WindowsPrivateStorage.WriteNewStagedRecord(root, staged, "different"u8.ToArray()); return Array.Empty<byte>(); });
+            Require(WindowsPrivateStorage.ReadAllBytes(root, staged, 1024).SequenceEqual(bytes),
+                "The duplicate-name refusal changed the existing staging file.");
+            string forbiddenFinal = Path.Combine(fresh, "candidate.json");
+            Refused(() => { WindowsPrivateStorage.WriteNewStagedRecord(root, forbiddenFinal, bytes); return Array.Empty<byte>(); });
+            Require(!File.Exists(forbiddenFinal), "Staging unexpectedly created the final record.");
 
             // Real additional alias for the exact record, not a mock link count.
             string alias = Path.Combine(root, "alias.json");
@@ -78,12 +100,12 @@ internal static class WindowsPrivateStorageReaderTests
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             try
             {
-                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
+                Refused(() => WindowsPrivateStorage.ReadAllBytes(root, record, 1024));
                 Require(File.ReadAllBytes(alias).SequenceEqual(bytes), "Refused read changed the alias.");
                 Require(File.ReadAllBytes(record).SequenceEqual(bytes), "Refused read changed the original.");
             }
             finally { File.Delete(alias); }
-            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+            Require(WindowsPrivateStorage.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
                 "Removing the link did not restore ordinary verification.");
 
             // Explicit actual ACL granting the ordinary Everyone group access.
@@ -95,7 +117,7 @@ internal static class WindowsPrivateStorageReaderTests
             try
             {
                 file.SetAccessControl(changed);
-                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
+                Refused(() => WindowsPrivateStorage.ReadAllBytes(root, record, 1024));
                 Require(File.ReadAllBytes(record).SequenceEqual(bytes), "Refused ACL changed the original.");
             }
             finally
@@ -104,13 +126,13 @@ internal static class WindowsPrivateStorageReaderTests
                 restored.SetSecurityDescriptorBinaryForm(original, AccessControlSections.Access);
                 file.SetAccessControl(restored);
             }
-            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+            Require(WindowsPrivateStorage.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
                 "Restored ACL was not accepted.");
 
             // An active writer cannot be shared with the validated reader.
             using (var writer = new FileStream(record, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
-                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
-            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+                Refused(() => WindowsPrivateStorage.ReadAllBytes(root, record, 1024));
+            Require(WindowsPrivateStorage.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
                 "Write-handle refusal affected the original file.");
 
             // The private root itself must be protected from inherited ACL
@@ -121,7 +143,13 @@ internal static class WindowsPrivateStorageReaderTests
             try
             {
                 info.SetAccessControl(rootAcl);
-                Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024));
+                Refused(() => WindowsPrivateStorage.ReadAllBytes(root, record, 1024));
+                string forbiddenDirectory = Path.Combine(root, "refused-directory");
+                string forbiddenStage = Path.Combine(root, ".candidate-" + Guid.NewGuid().ToString("D") + ".tmp");
+                Refused(() => { WindowsPrivateStorage.CreateNewPrivateDirectory(root, forbiddenDirectory); return Array.Empty<byte>(); });
+                Refused(() => { WindowsPrivateStorage.WriteNewStagedRecord(root, forbiddenStage, bytes); return Array.Empty<byte>(); });
+                Require(!Directory.Exists(forbiddenDirectory) && !File.Exists(forbiddenStage),
+                    "An unprotected root allowed a new entry.");
             }
             finally
             {
@@ -129,19 +157,19 @@ internal static class WindowsPrivateStorageReaderTests
                 restored.SetSecurityDescriptorBinaryForm(rootOriginal, AccessControlSections.Access);
                 info.SetAccessControl(restored);
             }
-            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+            Require(WindowsPrivateStorage.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
                 "Restored protected root was not accepted.");
 
-            Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, record + ":alternate", 1024));
+            Refused(() => WindowsPrivateStorage.ReadAllBytes(root, record + ":alternate", 1024));
 
             // Junction uses the production existing native directory helper;
             // the target is still inside this disposable root.
             junction = Path.Combine(root, "linked-dir");
             WindowsJunction.Create(junction, subdirectory);
-            Refused(() => WindowsPrivateStorageReader.ReadAllBytes(root, Path.Combine(junction, "candidate.json"), 1024));
+            Refused(() => WindowsPrivateStorage.ReadAllBytes(root, Path.Combine(junction, "candidate.json"), 1024));
             Directory.Delete(junction);
             junction = null;
-            Require(WindowsPrivateStorageReader.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
+            Require(WindowsPrivateStorage.ReadAllBytes(root, record, 1024).SequenceEqual(bytes),
                 "Junction refusal affected the original file.");
         }
         finally
