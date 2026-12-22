@@ -365,6 +365,8 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
       assert.equal(commands.length, 1);
       [placement] = commands;
       assert.equal(placement.kind, "create_object");
+      assert.deepEqual(placement.localScale, { x: 2, y: 0.5, z: 1.5 });
+      assert.deepEqual(applied.changedObjects.find(row => row.objectId === placement.objectId).localScale, placement.localScale);
       assert.equal(placement.operationId, applied.operationId);
       assert.equal(placement.prefabParts.length, 2);
       assert.equal(placement.prefabAssetGuid, step.guid);

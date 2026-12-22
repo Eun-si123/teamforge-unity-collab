@@ -15,6 +15,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeColliderLiveE2ETests
     {
         private const string InstanceName = "Renamed left";
+        private static readonly Vector3 PlacementScale = new Vector3(2f, 0.5f, 1.5f);
 
         [Serializable]
         private sealed class PlacementReceipt
@@ -125,6 +126,9 @@ namespace EunSung.TeamForge.Tests
                     if (role == "sender")
                     {
                         var instance = (GameObject)PrefabUtility.InstantiatePrefab(Asset(), scene);
+                        Undo.RecordObject(instance.transform, "Scale Prefab root");
+                        instance.transform.localScale = PlacementScale;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
                         var left = instance.transform.GetChild(0).gameObject;
                         Undo.RecordObject(left, "Rename Prefab child");
                         left.name = InstanceName;
@@ -177,11 +181,36 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scene.rootCount, Is.EqualTo(2), Hierarchy.Status);
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
                     Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.True);
+                    Assert.That(root.transform.localScale, Is.EqualTo(PlacementScale));
+                    Assert.That(Asset().transform.localScale, Is.EqualTo(Vector3.one));
                     for (int i = 0; i < 2; i++)
                     {
                         Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ids[i], out var child), Is.True);
                         Assert.That(child.transform.parent, Is.EqualTo(root.transform));
                         CheckChild(child, guid, sources[i], i == 0 ? -1 : 1);
+                    }
+                    if (role == "matching")
+                    {
+                        // Save a copy so the signed Session Scene is untouched.
+                        // Reload it independently of the live hierarchy/ID registry.
+                        var copyPath = path + ".scale-proof.unity";
+                        Assert.That(AssetDatabase.LoadAssetAtPath<SceneAsset>(copyPath), Is.Null);
+                        try
+                        {
+                            Assert.That(EditorSceneManager.SaveScene(scene, copyPath, true), Is.True);
+                            var preview = EditorSceneManager.OpenPreviewScene(copyPath);
+                            try
+                            {
+                                var savedRoot = preview.GetRootGameObjects().Single(PrefabUtility.IsOutermostPrefabInstanceRoot);
+                                Assert.That(savedRoot.transform.localScale, Is.EqualTo(PlacementScale));
+                                Assert.That(SourceId(PrefabUtility.GetCorrespondingObjectFromSource(savedRoot), guid), Is.EqualTo(rootSource));
+                                for (var i = 0; i < 2; i++)
+                                    CheckChild(savedRoot.transform.GetChild(i).gameObject, guid, sources[i], i == 0 ? -1 : 1);
+                            }
+                            finally { EditorSceneManager.ClosePreviewScene(preview); }
+                        }
+                        finally { AssetDatabase.DeleteAsset(copyPath); }
+                        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
                     }
                     Debug.Log("Verified first Prefab placement " + role + " on both logical IDs and original source file IDs.");
                 }

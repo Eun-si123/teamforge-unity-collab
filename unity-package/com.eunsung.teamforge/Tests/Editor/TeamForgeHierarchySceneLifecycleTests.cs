@@ -1202,6 +1202,9 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase("unchanged")]
         [TestCase("child-name")]
+        [TestCase("root-scale")]
+        [TestCase("root-scale-and-name")]
+        [TestCase("root-scale-and-component")]
         [TestCase("mixed-property")]
         [TestCase("added-component")]
         public void ProjectPrefabPlacementSharesOnlySupportedOverrides(string edit)
@@ -1220,7 +1223,15 @@ namespace EunSung.TeamForge.Tests
                     instance.transform.localPosition = new Vector3(2f, 0f, -3f);
                     Assert.That(instance.transform.childCount, Is.EqualTo(1));
                     var part = instance.transform.GetChild(0).gameObject;
-                    if (edit != "unchanged")
+                    var scaled = edit.StartsWith("root-scale", StringComparison.Ordinal);
+                    var scale = new Vector3(2f, 0.5f, 1.5f);
+                    if (scaled)
+                    {
+                        instance.transform.localScale = scale;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
+                    }
+                    if (edit == "child-name" || edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-name")
                     {
                         part.name = "Changed inside the instance";
                         PrefabUtility.RecordPrefabInstancePropertyModifications(part);
@@ -1231,11 +1242,11 @@ namespace EunSung.TeamForge.Tests
                         part.transform.localScale = new Vector3(2f, 1f, 1f);
                         PrefabUtility.RecordPrefabInstancePropertyModifications(part.transform);
                     }
-                    if (edit == "added-component") Undo.AddComponent<BoxCollider>(part);
+                    if (edit == "added-component" || edit == "root-scale-and-component") Undo.AddComponent<BoxCollider>(part);
                     Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
                     scenario.Update();
 
-                    if (edit == "mixed-property" || edit == "added-component")
+                    if (edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-component")
                     {
                         Assert.That(scenario.SentOperations, Is.Empty, "Do not publish a partial instance.");
                         Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Prefab"));
@@ -1246,6 +1257,11 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(sent.kind, Is.EqualTo("create_object"));
                     Assert.That(sent.prefabAssetGuid, Is.EqualTo(AssetDatabase.AssetPathToGUID(path)));
                     Assert.That(sent.localPosition.x, Is.EqualTo(2f));
+                    if (scaled)
+                    {
+                        Assert.That(new Vector3(sent.localScale.x, sent.localScale.y, sent.localScale.z), Is.EqualTo(scale));
+                        Assert.That(prefab.transform.localScale, Is.EqualTo(Vector3.one));
+                    }
                     Assert.That(sent.prefabParts, Has.Length.EqualTo(1));
                     Assert.That(sent.prefabParts[0].parentObjectId, Is.EqualTo(sent.objectId));
                     Assert.That(sent.prefabParts[0].siblingIndex, Is.Zero);

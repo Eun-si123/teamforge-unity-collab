@@ -47,7 +47,7 @@ namespace EunSung.TeamForge
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
                 if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) continue;
                 if (PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) &&
-                    !HasOnlySupportedPlacementNames(instance, assetPath)) continue;
+                    !HasOnlySupportedPlacementOverrides(instance, assetPath)) continue;
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
@@ -64,7 +64,7 @@ namespace EunSung.TeamForge
             return placements;
         }
 
-        private static bool HasOnlySupportedPlacementNames(GameObject instance, string assetPath)
+        private static bool HasOnlySupportedPlacementOverrides(GameObject instance, string assetPath)
         {
             var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
             var modifications = PrefabUtility.GetPropertyModifications(instance);
@@ -79,10 +79,41 @@ namespace EunSung.TeamForge
             var renamed = new Dictionary<GameObject, string>();
             if (!TryCollectOrderedPrefabNames(instance.transform, asset.transform, instance, renamed)) return false;
 
-            if (renamed.Count == 0) return false;
+            // Scale is not a default instance override. The create already sends
+            // the root's local scale, and matching Editors record it on the
+            // instance. Do not admit a difference below their pose tolerance.
+            var scale = instance.transform.localScale;
+            var sourceScale = asset.transform.localScale;
+            var changedAxes = 0;
+            for (var axis = 0; axis < 3; axis++)
+                if (scale[axis] != sourceScale[axis]) changedAxes |= 1 << axis;
+            if (changedAxes != 0)
+            {
+                if (instance.transform is RectTransform || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular)
+                    return false;
+                var pose = TeamForgeTransformState.Capture(instance.transform);
+                if (pose == null || !pose.IsValidPose()) return false;
+                var withoutScale = pose.Clone();
+                withoutScale.LocalScale = sourceScale;
+                if (pose.ApproximatelyEquals(withoutScale)) return false;
+            }
+            if (renamed.Count == 0 && changedAxes == 0) return false;
+            var recordedAxes = 0;
             foreach (var modification in modifications)
             {
                 if (modification == null || modification.target == null) return false;
+                if (changedAxes != 0 && modification.target == asset.transform &&
+                    (modification.propertyPath == "m_LocalScale.x" || modification.propertyPath == "m_LocalScale.y" ||
+                     modification.propertyPath == "m_LocalScale.z"))
+                {
+                    var axis = modification.propertyPath[modification.propertyPath.Length - 1] - 'x';
+                    var bit = 1 << axis;
+                    if ((recordedAxes & bit) != 0 || modification.objectReference != null ||
+                        !float.TryParse(modification.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                        float.IsNaN(value) || float.IsInfinity(value) || value != scale[axis]) return false;
+                    recordedAxes |= bit;
+                    continue;
+                }
                 if ((modification.target == asset || modification.target == asset.transform) &&
                     PrefabUtility.IsDefaultOverride(modification)) continue;
                 if (modification.propertyPath != "m_Name" || modification.objectReference != null ||
@@ -90,7 +121,7 @@ namespace EunSung.TeamForge
                     !string.Equals(modification.value, name, StringComparison.Ordinal)) return false;
                 renamed.Remove(source);
             }
-            return renamed.Count == 0;
+            return renamed.Count == 0 && (recordedAxes & changedAxes) == changedAxes;
         }
 
         private static bool TryCollectOrderedPrefabNames(Transform node, Transform source, GameObject root,
