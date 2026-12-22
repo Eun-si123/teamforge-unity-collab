@@ -166,4 +166,3 @@ export async function inspectWindowsPrivateGuestCandidate(request, { runtimeRoot
     fail("private_storage_runtime_unverified", "Packaged Windows private storage could not be verified.");
   return auditStage(await buildPrivateGuestContext(snapshot),snapshot.stageId);
 }
-
