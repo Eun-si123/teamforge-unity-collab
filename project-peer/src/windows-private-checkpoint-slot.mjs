@@ -38,7 +38,13 @@ async function canonicalDirectory(directory) {
   } catch { unsafe(); }
 }
 
-export async function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create=false}={}) {
+export function validateWindowsCheckpointSlotId(slotId) {
+  if(slotId!==undefined && (typeof slotId!=="string" || !UUID_PATTERN.test(slotId) || slotId!==slotId.toLowerCase()))
+    fail("invalid_host_checkpoint_request","A canonical private candidate slot UUID is required.");
+  return slotId;
+}
+
+export async function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create=false,slotId}={}) {
   if(process.platform!=="win32") fail("checkpoint_platform_unverified","Windows private storage requires the packaged Windows runtime.");
   const {projectUuid,launchSettingsPath,launchSettingsDigest}=input??{};
   if(typeof projectUuid!=="string" || !UUID_PATTERN.test(projectUuid) || projectUuid!==projectUuid.toLowerCase() ||
@@ -54,18 +60,30 @@ export async function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestS
     ]);
     return {source,managed,launchFile:path.join(base,path.basename(launch.filePath))};
   }
+  validateWindowsCheckpointSlotId(slotId);
   const before=await pinned();
   const args={runtimeRoot,manifestSha256};
   const app=await openBundledWindowsPrivateStorageForAppRoot({...args,create});
-  let client;
+  let client,projectClient;
   try {
     const root=await canonicalDirectory(app.root);
     assertSeparateWindowsCheckpointRoot(root,before.source,before.managed,before.launchFile);
-    const identity=create?await app.client.ensureDirectory(projectUuid):await app.client.inspectDirectory(projectUuid);
-    const slot=path.join(root,projectUuid);
+    let identity=create?await app.client.ensureDirectory(projectUuid):await app.client.inspectDirectory(projectUuid);
+    const projectRoot=path.join(root,projectUuid);
+    let slot=projectRoot;
     // The native helper checks this exact identity on bind and every
     // subsequent operation. Never allow a path-only fallback.
-    client=await openBundledWindowsPrivateStorage({...args,privateRoot:slot,expectedRoot:identity});
+    projectClient=await openBundledWindowsPrivateStorage({...args,privateRoot:projectRoot,expectedRoot:identity});
+    if(slotId===undefined) {
+      client=projectClient;projectClient=undefined;
+    } else {
+      const directory=create?"ensureDirectory":"inspectDirectory";
+      await projectClient[directory]("attempts");
+      identity=await projectClient[directory]("attempts\\"+slotId);
+      slot=path.join(projectRoot,"attempts",slotId);
+      client=await openBundledWindowsPrivateStorage({...args,privateRoot:slot,expectedRoot:identity});
+      await projectClient.close();projectClient=undefined;
+    }
     const after=await pinned();
     assertSeparateWindowsCheckpointRoot(root,after.source,after.managed,after.launchFile);
     if(Object.keys(before).some(key=>ordinary(before[key])!==ordinary(after[key])))
@@ -74,6 +92,7 @@ export async function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestS
     return Object.freeze({client,root:slot,identity:Object.freeze({volume:identity.volume,index:identity.index}),created:identity.created});
   } catch(error) {
     await client?.close().catch(()=>{});
+    await projectClient?.close().catch(()=>{});
     await app.client.close().catch(()=>{});
     throw error;
   }

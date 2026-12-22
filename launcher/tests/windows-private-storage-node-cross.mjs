@@ -350,6 +350,36 @@ if(mode==="--bundle") {
     assert.deepEqual(await readFile(approvedPath),aPointer);
     assert.equal(await readFile(changed,"utf8"),"saved B for actual workflow");
     console.log("PASS real packaged Windows Host preparation exact signed B intent, interrupted budget retry, stale source refusal and A preservation");
+    // An explicit separate attempt allows a newer saved candidate without
+    // deleting or overwriting B; project-wide prepare lease still excludes
+    // concurrent preparation before the other attempt can be created.
+    const nextSlotId=randomUUID();
+    await assert.rejects(slotFactory(actualInput,{...bundleArguments,slotId:nextSlotId}),{code:"private_storage_refused"});
+    prepareSlot=await slotFactory(actualInput,bundleArguments);
+    assert.equal(await prepareSlot.client.acquirePrepareLease(),"acquired");
+    await writeFile(changed,"explicit different C attempt");
+    await assert.rejects(prepare(actualInput,{...options,slotId:nextSlotId}),{code:"private_storage_refused"});
+    await assert.rejects(slotFactory(actualInput,{...bundleArguments,slotId:nextSlotId}),{code:"private_storage_refused"});
+    assert.deepEqual(await prepareSlot.client.readCheckpointRecord("candidate",4*1024*1024),intended);
+    await prepareSlot.client.close();prepareSlot=null;
+    const nextPrepared=await prepare(actualInput,{...options,slotId:nextSlotId});
+    assert.equal(nextPrepared.state,"prepared_locally");assert.notEqual(nextPrepared.manifestHash,prepared.manifestHash);
+    const nextRecovered=await prepare(actualInput,{...options,slotId:nextSlotId});
+    assert.deepEqual(nextRecovered,{...nextPrepared,state:"recovered_locally"});
+    prepareSlot=await slotFactory(actualInput,bundleArguments);
+    assert.deepEqual(await prepareSlot.client.readCheckpointRecord("candidate",4*1024*1024),intended);
+    await prepareSlot.client.close();prepareSlot=null;
+    const selected=await slotFactory(actualInput,{...bundleArguments,slotId:nextSlotId});
+    try {
+      assert.equal(path.basename(selected.root),nextSlotId);
+      const nextBytes=await selected.client.readCheckpointRecord("candidate",4*1024*1024);
+      assert.notDeepEqual(nextBytes,intended);
+      assert.equal(JSON.parse(nextBytes).descriptor.manifestHash,nextPrepared.manifestHash);
+    } finally { await selected.client.close(); }
+    assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+    assert.deepEqual(await readFile(approvedPath),aPointer);
+    console.log("PASS actual packaged Windows explicit second attempt preserves B and excludes concurrent project preparation");
+
 
   } finally {
     if(productSlot)await productSlot.client.close().catch(()=>{});

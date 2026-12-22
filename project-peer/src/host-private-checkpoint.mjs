@@ -18,7 +18,7 @@ import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertPublicationMetadataFits } from "./publication-metadata.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
-import { openWindowsHostCheckpointSlot } from "./windows-private-checkpoint-slot.mjs";
+import { openWindowsHostCheckpointSlot, validateWindowsCheckpointSlotId } from "./windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
 
 const sameDirectory = (a, b) => a.isDirectory() && b.isDirectory() && a.dev === b.dev && a.ino === b.ino;
@@ -381,19 +381,32 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
 // Development-only Windows Host preparation. No Bridge routing, publication,
 // Editor launch, B selection or platform gate is changed by this function.
 // This pins the saved/published A, not a realtime Coordinator cut. A new
-// revision or explicit disposal lifecycle is outside this single-slot proof.
-export async function prepareWindowsPrivateHostCheckpoint(input, {runtimeRoot,manifestSha256,maxChunkBytes,signal}={}) {
+// revision may use an explicitly different UUID slot; automatic disposal
+// and activation remain outside this proof.
+export async function prepareWindowsPrivateHostCheckpoint(input, {runtimeRoot,manifestSha256,maxChunkBytes,signal,slotId}={}) {
   if(process.platform!=="win32") fail("checkpoint_platform_unverified","Packaged Windows private storage is required.");
   const pin=validateWindowsPrepareInput(input,maxChunkBytes);
   signal?.throwIfAborted();
+  validateWindowsCheckpointSlotId(slotId);
   await readPinned(input,pin);
-  const slot=await openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create:true});
-  let primary;
-  try { return await prepareWindowsHostCheckpointInSlot(input,{client:slot.client,maxChunkBytes,signal}); }
-  catch(error) { primary=error;throw error; }
+  const projectSlot=await openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create:true});
+  let slot=projectSlot,primary;
+  try {
+    // Each explicitly selected attempt is isolated, but the project-wide
+    // lease still excludes concurrent Host preparation across the attempts.
+    if(slotId!==undefined) {
+      await projectSlot.client.acquirePrepareLease();
+      slot=await openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create:true,slotId});
+    }
+    return await prepareWindowsHostCheckpointInSlot(input,{client:slot.client,maxChunkBytes,signal});
+  } catch(error) { primary=error;throw error; }
   finally {
-    try { await slot.client.close(); }
-    catch(error) { if(!primary) throw error; }
+    let closeFailure;
+    for(const owned of slot===projectSlot?[projectSlot]:[slot,projectSlot]) {
+      try { await owned.client.close(); }
+      catch(error) { closeFailure??=error; }
+    }
+    if(!primary&&closeFailure) throw closeFailure;
   }
 }
 

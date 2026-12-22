@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { WindowsPrivateStorageClient } from "../src/windows-private-storage-client.mjs";
-import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot } from "../src/windows-private-checkpoint-slot.mjs";
+import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot, validateWindowsCheckpointSlotId } from "../src/windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "../src/windows-private-checkpoint-store.mjs";
 import { verifyPrivateCheckpointContent } from "../src/private-checkpoint-content.mjs";
 
@@ -203,4 +203,12 @@ test("private optional record reply distinguishes exact absence from malformed s
   const malformed=child(t,"bad-missing").client;
   await malformed.bind("C:\\private");
   await assert.rejects(malformed.readCheckpointRecord("candidate",1024),{code:"private_storage_invalid_reply"});
+});
+
+test("Windows private attempt slot accepts only an explicit canonical UUID",()=>{
+  assert.equal(validateWindowsCheckpointSlotId(undefined),undefined);
+  const good="7ae50b10-04d9-4a87-a35a-bce362fdbc48";
+  assert.equal(validateWindowsCheckpointSlotId(good),good);
+  for(const bad of [good.toUpperCase(),"..",good+"\\x","attempts/"+good,null])
+    assert.throws(()=>validateWindowsCheckpointSlotId(bad),{code:"invalid_host_checkpoint_request"});
 });
