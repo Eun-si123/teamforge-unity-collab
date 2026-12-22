@@ -94,6 +94,17 @@ internal static class WindowsPrivateStorageReaderTests
             Require(suspectDirectory.GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm().SequenceEqual(beforeSuspect),
                 "An existing unsafe root ACL was changed.");
 
+            string readParent = Path.Combine(root,"read-parent");
+            WindowsPrivateStorage.CreateNewPrivateDirectory(root,readParent);
+            var read = new DirectoryInfo(readParent);
+            var readAcl = read.GetAccessControl(AccessControlSections.Access);
+            readAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+                FileSystemRights.ReadAndExecute,AccessControlType.Allow));
+            read.SetAccessControl(readAcl);
+            var readChild = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(readParent);
+            Require(readChild.Created && WindowsPrivateStorage.InspectPrivateRoot(readChild.Path)==readChild.Identity,
+                "Read/traverse access to the parent leaked into or blocked the protected child.");
+
             string broadParent = Path.Combine(root, "broader-parent");
             WindowsPrivateStorage.CreateNewPrivateDirectory(root,broadParent);
             var broad = new DirectoryInfo(broadParent);

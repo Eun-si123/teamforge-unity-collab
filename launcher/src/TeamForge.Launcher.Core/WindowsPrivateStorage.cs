@@ -297,7 +297,7 @@ internal static class WindowsPrivateStorage
                 try
                 {
                     Inspect(handle, candidate, isDirectory: true);
-                    if (isParent) RequireOwnerAcl(handle, owner, requireProtected: false);
+                    if (isParent) RequireAppRootParentAcl(handle, owner);
                     ancestors.Add((candidate, handle, isParent));
                 }
                 catch { handle.Dispose(); throw; }
@@ -309,7 +309,7 @@ internal static class WindowsPrivateStorage
                 foreach (var entry in ancestors)
                 {
                     Inspect(entry.Handle, entry.Path, isDirectory: true);
-                    if (entry.Parent) RequireOwnerAcl(entry.Handle, owner, requireProtected: false);
+                    if (entry.Parent) RequireAppRootParentAcl(entry.Handle, owner);
                 }
             }
         }
@@ -468,7 +468,7 @@ internal static class WindowsPrivateStorage
 
     private static ulong Combine(uint high, uint low) => ((ulong)high << 32) | low;
 
-    private static void RequireOwnerAcl(SafeFileHandle handle, SecurityIdentifier owner, bool requireProtected)
+    private static RawSecurityDescriptor ReadOwnerAndDacl(SafeFileHandle handle)
     {
         uint result = GetSecurityInfo(handle, FileObject, OwnerAndDacl, out _, out _, out _, out _, out IntPtr descriptor);
         try
@@ -478,31 +478,71 @@ internal static class WindowsPrivateStorage
             if (size == 0 || size > MaxSecurityDescriptorBytes) Refuse("security_descriptor_size");
             byte[] data = new byte[checked((int)size)];
             Marshal.Copy(descriptor, data, 0, data.Length);
-            var security = new RawSecurityDescriptor(data, 0);
-            var dacl = security.DiscretionaryAcl;
-            if (!Equals(security.Owner, owner)) Refuse("owner_sid_mismatch");
-            if (dacl is null || (security.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0)
-                Refuse("missing_dacl");
-            if (requireProtected && (security.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0)
-                Refuse("unprotected_private_root");
-            // SYSTEM/Administrators are the Windows equivalent of a trusted
-            // privileged host boundary; ordinary users/groups are not.
-            bool ownerAllowed = false;
-            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            foreach (GenericAce entry in dacl!)
-            {
-                if (entry is not CommonAce ace || ace.IsCallback || ace.AceQualifier != AceQualifier.AccessAllowed)
-                    Refuse("unsupported_ace");
-                var allowed = (CommonAce)entry;
-                var sid = allowed.SecurityIdentifier;
-                if (!sid.Equals(owner) && !sid.Equals(system) && !sid.Equals(admins)) Refuse("unexpected_allow_trustee");
-                if (sid.Equals(owner) && allowed.AccessMask != 0 && (allowed.AceFlags & AceFlags.InheritOnly) == 0)
-                    ownerAllowed = true;
-            }
-            if (!ownerAllowed) Refuse("no_effective_owner_allow");
+            return new RawSecurityDescriptor(data, 0);
         }
         finally { if (descriptor != IntPtr.Zero) _ = LocalFree(descriptor); }
+    }
+
+    // A product root uses the actual user SID and protected owner-only DACL.
+    // Its *existing known-folder parent* is not the private root: Windows
+    // may assign ownership to the trusted Administrators/SYSTEM boundary.
+    // Permit effective read/traverse-only grants there, since the new root
+    // is explicitly protected and cannot inherit those grants. Never allow
+    // an ordinary trustee to write, delete children, change ACL/owner, or
+    // take over the parent; reject unknown ACE types rather than guess.
+    private static void RequireAppRootParentAcl(SafeFileHandle handle, SecurityIdentifier owner)
+    {
+        var security = ReadOwnerAndDacl(handle);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        bool Trusted(SecurityIdentifier? sid) => sid is not null &&
+            (sid.Equals(owner) || sid.Equals(system) || sid.Equals(admins));
+        if (!Trusted(security.Owner)) Refuse("untrusted_app_root_parent_owner");
+        var dacl = security.DiscretionaryAcl;
+        if (dacl is null || (security.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0)
+            Refuse("missing_app_root_parent_dacl");
+        // FILE_LIST_DIRECTORY | FILE_READ_EA | FILE_TRAVERSE |
+        // FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, plus the
+        // corresponding generic read/execute rights. No generic write/all.
+        const uint parentReadOnly = 0x001200a9u | GenericRead | 0x20000000u;
+        foreach (GenericAce entry in dacl!)
+        {
+            if (entry is not CommonAce ace || ace.IsCallback ||
+                (ace.AceQualifier != AceQualifier.AccessAllowed && ace.AceQualifier != AceQualifier.AccessDenied))
+                Refuse("unsupported_app_root_parent_ace");
+            var common = (CommonAce)entry;
+            if (common.AceQualifier == AceQualifier.AccessDenied || (common.AceFlags & AceFlags.InheritOnly) != 0)
+                continue;
+            if (!Trusted(common.SecurityIdentifier) && (unchecked((uint)common.AccessMask) & ~parentReadOnly) != 0)
+                Refuse("unexpected_app_root_parent_write_trustee");
+        }
+    }
+
+    private static void RequireOwnerAcl(SafeFileHandle handle, SecurityIdentifier owner, bool requireProtected)
+    {
+        var security = ReadOwnerAndDacl(handle);
+        var dacl = security.DiscretionaryAcl;
+        if (!Equals(security.Owner, owner)) Refuse("owner_sid_mismatch");
+        if (dacl is null || (security.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0)
+            Refuse("missing_dacl");
+        if (requireProtected && (security.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0)
+            Refuse("unprotected_private_root");
+        // SYSTEM/Administrators are the Windows equivalent of a trusted
+        // privileged host boundary; ordinary users/groups are not.
+        bool ownerAllowed = false;
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        foreach (GenericAce entry in dacl!)
+        {
+            if (entry is not CommonAce ace || ace.IsCallback || ace.AceQualifier != AceQualifier.AccessAllowed)
+                Refuse("unsupported_ace");
+            var allowed = (CommonAce)entry;
+            var sid = allowed.SecurityIdentifier;
+            if (!sid.Equals(owner) && !sid.Equals(system) && !sid.Equals(admins)) Refuse("unexpected_allow_trustee");
+            if (sid.Equals(owner) && allowed.AccessMask != 0 && (allowed.AceFlags & AceFlags.InheritOnly) == 0)
+                ownerAllowed = true;
+        }
+        if (!ownerAllowed) Refuse("no_effective_owner_allow");
     }
 
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
