@@ -24,8 +24,9 @@ process.stdin.on("data", chunk=>{
    switch(q.op){
     case "bind":result={state:"bound"};break;
     case "bindAppRoot":
+    case "bindExistingAppRoot":
      if(Object.keys(q).length!==3)process.exit(6);
-     result={state:"bound",root:mode==="bad-app-root"?"C:\\private\\..\\TeamForgePrivateCheckpoints":"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:true};break;
+     result={state:"bound",root:mode==="bad-app-root"?"C:\\private\\..\\TeamForgePrivateCheckpoints":"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:q.op==="bindAppRoot"||mode==="bad-inspect"};break;
     case "bindVerifiedRoot":
      if(q.volume!=="c0ffee00"||q.index!=="0000000000001234") {frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
      result={state:"bound"};break;
@@ -87,6 +88,10 @@ test("app-root binding asks helper to select path; refuses noncanonical reply",a
   assert.deepEqual(await ok.bindAppRoot(),{root:"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:true});
   assert.equal(await ok.createDirectory("work"),"created");
   await assert.rejects(ok.bindAppRoot(),{code:"private_storage_invalid_root"});
+  const existing=child(t,"normal").client;
+  assert.deepEqual(await existing.bindAppRoot({create:false}),{root:"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:false});
+  const malformed=child(t,"bad-inspect").client;
+  await assert.rejects(malformed.bindAppRoot({create:false}),{code:"private_storage_invalid_reply"});
   const bad=child(t,"bad-app-root").client;
   await assert.rejects(bad.bindAppRoot(),{code:"private_storage_invalid_reply"});
   await assert.rejects(bad.createDirectory("work"),{code:"private_storage_not_bound"});

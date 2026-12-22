@@ -74,12 +74,16 @@ internal static class WindowsPrivateStorageReaderTests
 
             // Native first-root creation/reopen uses the same production
             // primitive on a disposable owned parent; no ACL repair allowed.
+            Refused(() => { _ = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(root, create: false); return Array.Empty<byte>(); });
+            Require(!Directory.Exists(Path.Combine(root,"TeamForgePrivateCheckpoints")), "Read-only root inspection created a missing directory.");
             var firstRoot = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(root);
             Require(firstRoot.Created && Path.GetFileName(firstRoot.Path) == "TeamForgePrivateCheckpoints" &&
                 WindowsPrivateStorage.InspectPrivateRoot(firstRoot.Path) == firstRoot.Identity,
                 "Private root creation did not return its exact protected identity.");
             var again = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(root);
             Require(!again.Created && again.Identity == firstRoot.Identity, "Private root reopen replaced the root.");
+            var inspected = WindowsPrivateStorage.EnsurePrivateRootUnderOwnedParent(root, create: false);
+            Require(!inspected.Created && inspected.Identity == firstRoot.Identity, "Read-only root inspection replaced the root.");
             string privateSlot=Path.Combine(firstRoot.Path,"slot");
             Refused(() => { _=WindowsPrivateStorage.OpenPrivateDirectory(firstRoot.Path,privateSlot,false,firstRoot.Identity);return Array.Empty<byte>(); });
             Require(!Directory.Exists(privateSlot),"Inspect created a missing slot.");

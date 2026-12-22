@@ -129,12 +129,12 @@ export class WindowsPrivateStorageClient {
 
   // No root path is sent: the native helper owns the fixed app-root
   // selection and validates/creates the protected directory on Windows.
-  async bindAppRoot() {
-    if(this.#bound) throw error("private_storage_invalid_root");
-    const result=await this.#call("bindAppRoot",{},"bound",["root","created"]);
+  async bindAppRoot({create = true} = {}) {
+    if(this.#bound || typeof create!=="boolean") throw error("private_storage_invalid_root");
+    const result=await this.#call(create?"bindAppRoot":"bindExistingAppRoot",{},"bound",["root","created"]);
     if(typeof result.root!=="string" || result.root.length>32767 || result.root.includes("\u0000") ||
         !/^[A-Za-z]:\\/u.test(result.root) || path.win32.normalize(result.root)!==result.root ||
-        path.win32.basename(result.root)!=="TeamForgePrivateCheckpoints" || typeof result.created!=="boolean"){
+        path.win32.basename(result.root)!=="TeamForgePrivateCheckpoints" || typeof result.created!=="boolean" || (!create && result.created)){
       this.#abort();throw error("private_storage_invalid_reply");
     }
     this.#bound=true;

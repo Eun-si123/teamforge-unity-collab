@@ -90,7 +90,7 @@ if(mode==="--bundle") {
     assert.equal(await slotClient.seal(stage,exact),"sealed");
     await slotClient.close();
     await first.client.close();
-    second=await appFactory(bundleArguments);
+    second=await appFactory({...bundleArguments,create:false});
     assert.equal(second.root,first.root);assert.equal(second.created,false);
     assert.deepEqual(await second.client.inspectDirectory(slot),identity);
     assert.deepEqual(await second.client.read(slot+"\\candidate.json",1024),exact);

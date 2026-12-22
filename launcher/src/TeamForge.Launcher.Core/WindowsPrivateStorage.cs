@@ -268,17 +268,17 @@ internal static class WindowsPrivateStorage
     // The first private checkpoint root is product-owned, not selected by
     // a bridge request. Only the fixed child of the actual Windows Local
     // Application Data known folder can be created by the protocol.
-    internal static AppRoot EnsureAppPrivateRoot()
+    internal static AppRoot EnsureAppPrivateRoot(bool create = true)
     {
         string parent = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
             Environment.SpecialFolderOption.DoNotVerify);
         if (string.IsNullOrWhiteSpace(parent)) Refuse("local_application_data_unavailable");
-        return EnsurePrivateRootUnderOwnedParent(parent);
+        return EnsurePrivateRootUnderOwnedParent(parent, create);
     }
 
     // Shared with the disposable fixture. This is not a protocol path
     // override: the external operation calls EnsureAppPrivateRoot only.
-    internal static AppRoot EnsurePrivateRootUnderOwnedParent(string existingParent)
+    internal static AppRoot EnsurePrivateRootUnderOwnedParent(string existingParent, bool create = true)
     {
         string parent = OrdinaryPath(existingParent);
         string root = Path.Combine(parent, AppRootName);
@@ -303,20 +303,26 @@ internal static class WindowsPrivateStorage
             // may be reopened, but no ACL is repaired or directory adopted
             // on any other native failure.
             Revalidate();
-            var result = WithOwnerSecurity(owner, directory: true, attributes =>
+            bool created = false;
+            if (create)
             {
-                bool created = CreateDirectoryW(root, attributes);
-                return (Created: created, Error: created ? 0 : Marshal.GetLastWin32Error());
-            });
-            if (!result.Created && result.Error != AlreadyExists)
-                throw new IOException("Could not create or reopen private root.", new Win32Exception(result.Error));
+                var result = WithOwnerSecurity(owner, directory: true, attributes =>
+                {
+                    bool made = CreateDirectoryW(root, attributes);
+                    return (Created: made, Error: made ? 0 : Marshal.GetLastWin32Error());
+                });
+                if (!result.Created && result.Error != AlreadyExists)
+                    throw new IOException("Could not create or reopen private root.", new Win32Exception(result.Error));
+                created = result.Created;
+            }
+            // Inspection never creates or repairs a root, even when absent.
             using var handle = Open(root, ReadControl | ReadAttributes, ShareRead | ShareWrite, isDirectory: true);
             var actual = Inspect(handle, root, isDirectory: true);
             RequireOwnerAcl(handle, owner, requireProtected: true);
             Revalidate();
             if (Inspect(handle, root, isDirectory: true) != actual) Refuse("private_root_changed");
             RequireOwnerAcl(handle, owner, requireProtected: true);
-            return new AppRoot(root, new RootIdentity(actual.Volume, actual.Index), result.Created);
+            return new AppRoot(root, new RootIdentity(actual.Volume, actual.Index), created);
 
             void Add(string candidate)
             {
