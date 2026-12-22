@@ -525,24 +525,40 @@ function validateBundleOptions(bundleId,maxChunkBytes) {
 
 // Explicit local transport only; the signed envelope omits Host-private
 // launch settings, paths, prior pin, keys and receipts. No network sharing.
-export function exportWindowsPrivateHostCheckpoint(input,{bundleId,maxChunkBytes,...sourceOptions}={}) {
+export async function exportWindowsPrivateHostCheckpoint(input,{bundleId,maxChunkBytes,...sourceOptions}={}) {
   input={...input};
   validateBundleOptions(bundleId,maxChunkBytes);
-  return withWindowsPrivateHostSlot(input,sourceOptions,(pin,source)=>
-    withVerifiedWindowsHostCheckpoint(pin,source,async verified=>{
-      const dest=await openWindowsHostBundleSlot(pin,{runtimeRoot:sourceOptions.runtimeRoot,
-        manifestSha256:sourceOptions.manifestSha256,bundleId,create:true});
-      let primary;
-      try {return await exportVerifiedWindowsBundle(verified,dest.client,bundleId,maxChunkBytes);}
-      catch(error){primary=error;throw error;}
-      finally{try{await dest.client.close();}catch(error){if(!primary)throw error;}}
-    }));
+  let observed;
+  try {
+    return await withWindowsPrivateHostSlot(input,sourceOptions,(pin,source)=>
+      withVerifiedWindowsHostCheckpoint(pin,source,async verified=>{
+        const dest=await openWindowsHostBundleSlot(pin,{runtimeRoot:sourceOptions.runtimeRoot,
+          manifestSha256:sourceOptions.manifestSha256,bundleId,create:true});
+        let primary;
+        try {return observed=await exportVerifiedWindowsBundle(verified,dest.client,bundleId,maxChunkBytes);}
+        catch(error){primary=error;throw error;}
+        finally{try{await dest.client.close();}catch(error){if(!primary)throw error;}}
+      }));
+  }catch(error){if(observed)throw bundleOutcomeUnconfirmed(error,observed);throw error;}
 }
 
-export function exportWindowsHostCheckpointInSlot(input,source,{client,bundleId,maxChunkBytes}) {
+export async function exportWindowsHostCheckpointInSlot(input,source,{client,bundleId,maxChunkBytes}) {
   validateBundleOptions(bundleId,maxChunkBytes);
   if(source.client===client) fail("invalid_checkpoint_directory","A distinct bundle destination is required.");
-  return withVerifiedWindowsHostCheckpoint(input,source,verified=>exportVerifiedWindowsBundle(verified,client,bundleId,maxChunkBytes));
+  let observed;
+  try {
+    return await withVerifiedWindowsHostCheckpoint(input,source,async verified=>
+      observed=await exportVerifiedWindowsBundle(verified,client,bundleId,maxChunkBytes));
+  }catch(error){if(observed)throw bundleOutcomeUnconfirmed(error,observed);throw error;}
+}
+
+// Sealed bytes can exist after a lost acknowledgement or a save at the
+// rename boundary. Treat the bundle as a historical signed candidate only;
+// no current readiness or publication authority is inferred from existence.
+function bundleOutcomeUnconfirmed(error,{bundleId,manifestHash,descriptorHash}) {
+  return Object.assign(new Error("Private bundle seal or final source review needs exact readback.",{cause:error}),{
+    code:"checkpoint_bundle_commit_unconfirmed",recovery:Object.freeze({bundleId,expectedManifestHash:manifestHash,
+      expectedDescriptorHash:descriptorHash})});
 }
 
 async function exportVerifiedWindowsBundle({descriptor,manifest,store,assertFresh,signal},client,bundleId,maxChunkBytes) {
@@ -579,17 +595,23 @@ async function exportVerifiedWindowsBundle({descriptor,manifest,store,assertFres
   await verifyPrivateCheckpointContent(manifest,target,signal);
   await requireExact("intent");
   await assertFresh();
+  const result={state:"private_candidate_exported",shared:false,commitPermitted:false,editorResumePermitted:false,
+    bundleId,bundleFormat:"envelope-v1",revision:descriptor.baselineRevision,manifestHash:descriptor.manifestHash,descriptorHash:descriptor.descriptorHash};
   if(!sealed){
     const stage=".candidate-"+randomUUID()+".tmp";
     await client.writeStage(stage,bytes);
     if(!(await client.read(stage,limit)).equals(bytes))occupied();
     await assertFresh();
-    await client.seal(stage,bytes);
+    try{
+      await client.seal(stage,bytes);
+      await requireExact("candidate");
+      await assertFresh();
+    }catch(error){throw bundleOutcomeUnconfirmed(error,result);}
+  }else{
+    await requireExact("candidate");
+    await assertFresh();
   }
-  await requireExact("candidate");
-  await assertFresh();
-  return {state:"private_candidate_exported",shared:false,commitPermitted:false,editorResumePermitted:false,
-    bundleId,revision:descriptor.baselineRevision,manifestHash:descriptor.manifestHash,descriptorHash:descriptor.descriptorHash};
+  return result;
 }
 
 // Keep private records and native client lifetime inside the verifier. The

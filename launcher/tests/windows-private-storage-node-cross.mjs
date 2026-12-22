@@ -404,7 +404,7 @@ if(mode==="--bundle") {
     assert.deepEqual(await reviewRound(actualInput,cOptions,proof),confirmed);
     console.log("PASS actual packaged Windows authenticated readiness round, exact complete receipts and stale save refusal; no activation");
     const {openWindowsHostBundleSlot:bundleSlot}=await runtimeImport("windows-private-checkpoint-slot.mjs");
-    const bundleId=randomUUID();
+    const bundleId=nextSlotId; // Equal IDs must remain separate in attempts/ and exports/.
     const exportOptions={...cOptions,bundleId,maxChunkBytes:4*1024*1024};
     await assert.rejects(exportBundle(actualInput,{...exportOptions,maxChunkBytes:1}),{code:"checkpoint_storage_budget"});
     const partial=await bundleSlot(actualInput,{...bundleArguments,bundleId});

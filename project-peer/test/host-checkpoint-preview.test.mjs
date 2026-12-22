@@ -1003,5 +1003,16 @@ test("Windows explicit transport contains only signed metadata and verified chun
   await assert.rejects(exportB(),{code:"checkpoint_content_changed"});
   dest.chunks.set(hash,data);
   assert.deepEqual(await exportB(),ready);
+  const late=windowsIntentFixture();
+  late.afterNextSeal(()=>writeFile(changed,"late save after bundle seal"));
+  await assert.rejects(exportB(late),error=>{
+    assert.equal(error.code,"checkpoint_bundle_commit_unconfirmed");
+    assert.deepEqual(error.recovery,{bundleId,expectedManifestHash:prepared.manifestHash,expectedDescriptorHash:prepared.descriptorHash});
+    return true;
+  });
+  assert.deepEqual(late.records.get("candidate"),intent);
+  await assert.rejects(exportB(late),{code:"checkpoint_source_differs"});
+  await writeFile(changed,"exported B");
+  assert.deepEqual(await exportB(late),ready);
   assert.deepEqual(await treeSnapshot(d.root),a);
 });
