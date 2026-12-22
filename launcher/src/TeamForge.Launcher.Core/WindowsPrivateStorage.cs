@@ -78,6 +78,57 @@ internal static class WindowsPrivateStorage
         }, expectedRoot);
     }
 
+    // Hold the exclusive file handle and the original pinned directory handles
+    // for the helper lifetime. An empty protected marker can survive a crash;
+    // the kernel's exclusive handle, not the marker's existence, is the lock.
+    internal sealed class PrepareLease(SafeFileHandle file, List<SafeFileHandle> parents) : IDisposable
+    {
+        public void Dispose()
+        {
+            file.Dispose();
+            for (int i = parents.Count - 1; i >= 0; i--) parents[i].Dispose();
+        }
+    }
+
+    internal static PrepareLease AcquirePrepareLease(string privateRoot, RootIdentity expectedRoot)
+    {
+        var parents = new List<SafeFileHandle>();
+        SafeFileHandle? acquired = null;
+        try
+        {
+            var lease = WithPrivateParent(privateRoot, Path.Combine(privateRoot, ".prepare.windows.lock"), (file, owner, _) =>
+            {
+                const int FileExists = 80;
+                var created = WithOwnerSecurity(owner, directory: false, attributes =>
+                {
+                    var handle = CreateFileW(file, GenericRead | GenericWrite | ReadControl, 0, attributes,
+                        CreateNew, OpenReparsePoint | WriteThrough, IntPtr.Zero);
+                    return (Handle: handle, Error: handle.IsInvalid ? Marshal.GetLastWin32Error() : 0);
+                });
+                acquired = created.Handle;
+                if (acquired.IsInvalid)
+                {
+                    acquired.Dispose();
+                    if (created.Error != FileExists && created.Error != AlreadyExists)
+                        throw new IOException("Could not acquire private prepare lease.", new Win32Exception(created.Error));
+                    acquired = Open(file, GenericRead | GenericWrite | ReadControl, 0, isDirectory: false);
+                }
+                var actual = Inspect(acquired, file, isDirectory: false);
+                RequireOwnerAcl(acquired, owner, requireProtected: true);
+                if (actual.Length != 0) Refuse("prepare_lock_not_empty");
+                return new PrepareLease(acquired, parents);
+            }, expectedRoot, retainParents: parents);
+            acquired = null; // lease owns the handle; parents were transferred only after revalidation.
+            return lease;
+        }
+        catch
+        {
+            acquired?.Dispose();
+            for (int i = parents.Count - 1; i >= 0; i--) parents[i].Dispose();
+            throw;
+        }
+    }
+
     internal readonly record struct PrivateDirectory(RootIdentity Identity, bool Created);
 
     // A slot directory is either created explicitly with a protected ACL
@@ -419,7 +470,7 @@ internal static class WindowsPrivateStorage
     }
 
     private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, Action, T> operation,
-        RootIdentity? expectedRoot = null)
+        RootIdentity? expectedRoot = null, List<SafeFileHandle>? retainParents = null)
     {
         string root = OrdinaryPath(privateRoot);
         string file = OrdinaryPath(filename);
@@ -456,6 +507,11 @@ internal static class WindowsPrivateStorage
             }
             T result = operation(file, owner, Revalidate);
             Revalidate();
+            if (retainParents is not null)
+            {
+                retainParents.AddRange(pinned.Select(pin => pin.Handle));
+                pinned.Clear();
+            }
             return result;
 
             void AddDirectory(string candidate)

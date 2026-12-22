@@ -12,7 +12,7 @@ import { verifyPrivateCheckpointContent } from "../src/private-checkpoint-conten
 // Windows helper executable gets an independent cross-runtime test in the
 // Launcher Windows lane; this fixture is not native storage evidence.
 const fixture = String.raw`
-const mode=process.argv[1]; let pending=Buffer.alloc(0); let bytes=Buffer.from("B"), sealed=false, chunks=new Map();
+const mode=process.argv[1]; let pending=Buffer.alloc(0); let bytes=Buffer.from("B"), sealed=false, locked=false, chunks=new Map();
 function frame(value){const body=Buffer.from(JSON.stringify(value));const header=Buffer.alloc(4);header.writeInt32LE(body.length);process.stdout.write(header);process.stdout.write(body);}
 process.stdin.on("data", chunk=>{
  pending=Buffer.concat([pending,chunk]);
@@ -37,6 +37,10 @@ process.stdin.on("data", chunk=>{
     case "inspectDirectory":
     case "ensureDirectory":
      result={state:"directory",volume:mode==="bad-identity"?12345678:"c0ffee00",index:"0000000000001234",created:q.op==="ensureDirectory"};break;
+    case "acquirePrepareLease":
+     if(Object.keys(q).length!==3)process.exit(6);
+     if(locked){frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
+     locked=true;result={state:"acquired"};break;
     case "createDirectory":result={state:"created"};break;
     case "putChunk":{
       const exists=chunks.has(q.hash);chunks.set(q.hash,q.data);
@@ -170,4 +174,15 @@ test("Windows manifest store accepts only bounded writes and verifies reconstruc
     {code:"checkpoint_content_changed"});
   const abort=new AbortController();abort.abort();
   await assert.rejects(verifyPrivateCheckpointContent(manifest,readOnly,abort.signal),{name:"AbortError"});
+});
+
+
+test("private prepare lease request is fixed to the bound helper and cannot be acquired twice",async t=>{
+  const {client}=child(t,"normal");
+  await assert.rejects(client.acquirePrepareLease(),{code:"private_storage_not_bound"});
+  await client.bind("C:\\private");
+  assert.equal(await client.acquirePrepareLease(),"acquired");
+  await assert.rejects(client.acquirePrepareLease(),{code:"private_storage_refused"});
+  assert.equal(await client.read("candidate.json",16).then(x=>x.toString()),"B");
+  await client.close();
 });

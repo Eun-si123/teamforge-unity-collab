@@ -143,6 +143,14 @@ export class WindowsPrivateStorageClient {
     return Object.freeze({root:result.root,created:result.created});
   }
 
+  // No caller-provided lock path; the native helper owns the fixed slot lease.
+  // The lease is released only when this child exits.
+  async acquirePrepareLease() {
+    this.#requireBind();
+    const result=await this.#call("acquirePrepareLease",{},"acquired");
+    return result.state;
+  }
+
   async read(relative, maximumBytes) {
     this.#requireBind();
     if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > MAX_RECORD_BYTES)

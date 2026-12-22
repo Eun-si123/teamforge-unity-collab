@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFile, stat, rm, rmdir, writeFile, mkdir } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
@@ -73,6 +74,51 @@ try {
   console.log("PASS actual Windows Node to native private storage helper, exact stage/seal/recover"+(mode === "--published" ? " (self-contained runtime)" : mode === "--bundle" ? " (manifest-pinned production factory)" : ""));
 } finally { await client.close(); }
 
+// Actual independent helper processes: an exclusive native lease is
+// kernel-owned, not inferred from PID, a timestamp, or a stale marker.
+if(mode!=="--bundle") {
+  const children=[];
+  async function newBound(directory) {
+    const child=spawn(executable,[],{stdio:["pipe","pipe","ignore"],windowsHide:true,shell:false,env});
+    const client=new WindowsPrivateStorageClient(child);
+    children.push({child,client});
+    await client.bind(directory);
+    return {child,client};
+  }
+  try {
+    const admin=await newBound(root);
+    for(const name of ["lease-one","lease-two","lease-unsafe"]) await admin.client.createDirectory(name);
+    const first=await newBound(path.join(root,"lease-one"));
+    const rival=await newBound(path.join(root,"lease-one"));
+    const separate=await newBound(path.join(root,"lease-two"));
+    assert.equal(await first.client.acquirePrepareLease(),"acquired");
+    await assert.rejects(first.client.acquirePrepareLease(),{code:"private_storage_refused"});
+    await assert.rejects(rival.client.acquirePrepareLease(),{code:"private_storage_refused"});
+    assert.equal(await separate.client.acquirePrepareLease(),"acquired");
+    // A clean close must release the handle.
+    await first.client.close();
+    assert.equal(await rival.client.acquirePrepareLease(),"acquired");
+    const retry=await newBound(path.join(root,"lease-one"));
+    await assert.rejects(retry.client.acquirePrepareLease(),{code:"private_storage_refused"});
+    // Kill the actual native helper; the marker remains, but the OS
+    // must release the handle without deleting or trusting a PID file.
+    const exited=once(rival.child,"exit");
+    rival.child.kill("SIGKILL");
+    await exited;
+    assert.ok(rival.child.exitCode!==0 || rival.child.signalCode!==null);
+    assert.equal(await retry.client.acquirePrepareLease(),"acquired");
+    const unsafe=path.join(root,"lease-unsafe");
+    const marker=path.join(unsafe,".prepare.windows.lock");
+    await writeFile(marker,"unrecognized marker",{flag:"wx"});
+    const bad=await newBound(unsafe);
+    await assert.rejects(bad.client.acquirePrepareLease(),{code:"private_storage_refused"});
+    assert.equal(await readFile(marker,"utf8"),"unrecognized marker");
+    console.log("PASS real Windows prepare lease contention, clean close, killed helper recovery, independent slots and unsafe marker refusal");
+  } finally {
+    for(const entry of children.reverse()) await entry.client.close().catch(()=>{});
+  }
+}
+
 // Hosted Windows bundle fixture only. No caller-supplied app-root path;
 // use a fresh random child and never remove a pre-existing root.
 if(mode==="--bundle") {
@@ -140,6 +186,11 @@ if(mode==="--bundle") {
     productSlot=await slotFactory(input,{...bundleArguments,create:true}); createdProductSlot=productSlot.created;
     assert.equal(productSlot.created,true);assert.equal(path.basename(productSlot.root),projectUuid);
     const productIdentity=productSlot.identity;
+    assert.equal(await productSlot.client.acquirePrepareLease(),"acquired");
+    const contender=await slotFactory(input,bundleArguments);
+    try { await assert.rejects(contender.client.acquirePrepareLease(),{code:"private_storage_refused"}); }
+    finally { await contender.client.close(); }
+
     const productStage=".candidate-"+randomUUID()+".tmp";
     const store=makeStore(productSlot.client,{writeBudgetBytes:4*1024*1024});
     const built=await buildManifest({projectRoot:source,projectUuid,baselineRevision:2,store,
@@ -172,6 +223,8 @@ if(mode==="--bundle") {
     await productSlot.client.close();productSlot=null;
     productSlot=await slotFactory(input,bundleArguments);
     assert.equal(productSlot.created,false);assert.deepEqual(productSlot.identity,productIdentity);
+    assert.equal(await productSlot.client.acquirePrepareLease(),"acquired");
+
     const recoveredBytes=await productSlot.client.read("candidate.json",4*1024*1024);
     assert.deepEqual(recoveredBytes,signedCandidate);
     const recovered=JSON.parse(recoveredBytes);
@@ -186,6 +239,7 @@ if(mode==="--bundle") {
     assert.deepEqual(await productSlot.client.readChunk(maximumHash,maximum.length),maximum);
     await productSlot.client.close();productSlot=null;
     console.log("PASS real packaged Host UUID slot: stale and read-only missing refusal, create, seal, inspect and exact recovery");
+    console.log("PASS real packaged Windows Host UUID slot prepare lease and close/reopen");
     console.log("PASS real Windows Unity-shaped signed candidate: asset chunks, empty file, exact reopened descriptor and manifest content");
   } finally {
     if(productSlot)await productSlot.client.close().catch(()=>{});

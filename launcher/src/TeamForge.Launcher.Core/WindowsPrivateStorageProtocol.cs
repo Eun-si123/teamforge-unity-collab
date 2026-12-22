@@ -31,6 +31,14 @@ internal static class WindowsPrivateStorageProtocol
     [SupportedOSPlatform("windows")]
     private static int RunWindows(Stream input, Stream output)
     {
+        WindowsPrivateStorage.PrepareLease? prepareLease = null;
+        try { return RunWindowsSession(input, output, ref prepareLease); }
+        finally { prepareLease?.Dispose(); }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static int RunWindowsSession(Stream input, Stream output, ref WindowsPrivateStorage.PrepareLease? prepareLease)
+    {
         string? root = null;
         WindowsPrivateStorage.RootIdentity pin = default;
         int lastId = 0;
@@ -85,9 +93,15 @@ internal static class WindowsPrivateStorageProtocol
                     if (root is null) throw new InvalidDataException("Private storage not bound.");
                     // Hash operations derive their own fixed private layout;
                     // every other operation must name a relative target.
-                    string target = operation is "putChunk" or "readChunk" ? root : Target(root, String(fields, "path", MaximumPathChars));
+                    string target = operation is "putChunk" or "readChunk" or "acquirePrepareLease" ? root : Target(root, String(fields, "path", MaximumPathChars));
                     switch (operation)
                     {
+                        case "acquirePrepareLease":
+                            Exact(fields, "v", "id", "op");
+                            if (prepareLease is not null) throw new InvalidDataException("Private prepare lease already held.");
+                            prepareLease = WindowsPrivateStorage.AcquirePrepareLease(root, pin);
+                            result = new { state = "acquired" };
+                            break;
                         case "read":
                             Exact(fields, "v", "id", "op", "path", "maximumBytes");
                             var data = WindowsPrivateStorage.ReadAllBytes(root, target,
