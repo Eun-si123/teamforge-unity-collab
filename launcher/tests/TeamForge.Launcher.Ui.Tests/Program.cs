@@ -161,6 +161,9 @@ internal static class Program
             ("cancelled Editor probe terminates its owned child", () => UnityLaunchTests.CancelledProbeChild(Pump)),
             ("close waits for unused handoff cleanup before finishing", () => UnityLaunchTests.CloseDuringPathPreparation(Pump)),
         };
+        if (args is ["--signed-guest"])
+            tests = [.. tests, ("signed Guest A to B reaches the Windows launch child with exact Scene bytes",
+                () => UnityLaunchTests.SignedGuestLaunch(Pump))];
         var failures = 0;
         try
         {

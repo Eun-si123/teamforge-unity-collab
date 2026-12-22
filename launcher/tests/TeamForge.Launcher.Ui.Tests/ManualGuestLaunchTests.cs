@@ -22,7 +22,40 @@ internal static partial class UnityLaunchTests
         if (Environment.GetEnvironmentVariable(ExpectedDigest) is not { Length: 64 } hash ||
             Environment.GetEnvironmentVariable("TEAMFORGE_GUEST_HANDOFF_SHA256") != hash)
             return 4;
-        return 0;
+        var signed = Environment.GetEnvironmentVariable(ExpectedSignedFiles);
+        return signed is null ? 0 : CheckSignedFiles(project, path, hash, signed);
+    }
+
+    private static void InstallLaunchChild(Fixture f, string activePath, string? approved = null)
+    {
+        PreparedUnityLaunchPath? prepared = null;
+        f.PrepareActive = async (project, _) => prepared = await f.Prepare(project);
+        f.Install(info =>
+        {
+            Require(info.FileName == Environment.ProcessPath && !f.TokenSeen, "Only the unauthenticated UI test child may start.");
+            Require(prepared?.CanonicalActivePath == activePath, "Prepared a different revision.");
+            var refreshed = f.Refreshed ?? throw new InvalidOperationException("Expected the refreshed handoff.");
+            info.Environment[ExpectedProject] = prepared!.UnityVisiblePath;
+            info.Environment[ExpectedFile] = refreshed.HandoffPath;
+            info.Environment[ExpectedDigest] = refreshed.HandoffSha256;
+            if (approved is not null) info.Environment[ExpectedSignedFiles] = approved;
+            var child = Process.Start(info) ?? throw new InvalidOperationException("Guest test child did not start.");
+            try
+            {
+                if (!child.WaitForExit(8000))
+                {
+                    child.Kill(entireProcessTree: true);
+                    throw new TimeoutException("Guest test child did not report its result.");
+                }
+                Require(child.ExitCode == (approved is null ? 0 : SignedFilesVerified), $"Guest test child rejected the launch ({child.ExitCode}).");
+                return child; // Disposed by the normal WPF open handler.
+            }
+            catch
+            {
+                child.Dispose();
+                throw;
+            }
+        });
     }
 
     public static void ManualGuestLaunch(Action pump)
@@ -44,34 +77,7 @@ internal static partial class UnityLaunchTests
             if (++selections == 2) throw new InvalidDataException("Wrong Editor version");
             return Task.FromResult(f.Editor);
         };
-        PreparedUnityLaunchPath? prepared = null;
-        f.PrepareActive = async (project, _) => prepared = await f.Prepare(project);
-        f.Install(info =>
-        {
-            Require(info.FileName == Environment.ProcessPath && !f.TokenSeen, "Only the unauthenticated UI test child may start.");
-            Require(prepared?.CanonicalActivePath == f.Project.ActivePath, "Prepared a different revision.");
-            var refreshed = f.Refreshed ?? throw new InvalidOperationException("Expected the refreshed handoff.");
-            info.Environment[ExpectedProject] = prepared!.UnityVisiblePath;
-            info.Environment[ExpectedFile] = refreshed.HandoffPath;
-            info.Environment[ExpectedDigest] = refreshed.HandoffSha256;
-            var child = Process.Start(info) ?? throw new InvalidOperationException("Guest test child did not start.");
-            try
-            {
-                if (!child.WaitForExit(8000))
-                {
-                    child.Kill(entireProcessTree: true);
-                    throw new TimeoutException("Guest test child did not report its result.");
-                }
-                Require(child.ExitCode == 0, $"Guest test child rejected the launch ({child.ExitCode}).");
-                return child; // Disposed by the normal WPF open handler.
-            }
-            catch
-            {
-                child.Dispose();
-                throw;
-            }
-        });
-
+        InstallLaunchChild(f, f.Project.ActivePath);
         f.Wait(f.CompleteReceive());
         var open = (Button)f.Window.FindName("OpenUnityButton");
         var select = (Button)f.Window.FindName("ReadyChooseUnityButton");

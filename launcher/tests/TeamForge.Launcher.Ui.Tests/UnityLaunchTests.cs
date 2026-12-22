@@ -876,12 +876,14 @@ internal static partial class UnityLaunchTests
             return task;
         }
         public Task OpenActive() => Invoke("TryOpenUnityAsync");
-        public Task CompleteReceive()
+        public string OwnedRoot => _root;
+        public Task CompleteReceive() => CompleteReceive(Project.ProjectsRoot, Result.RootElement);
+        public Task CompleteReceive(string projects, JsonElement result)
         {
             typeof(MainWindow).GetMethod("SetReceiving", Private)!.Invoke(Window, new object[] { true });
             Set(Window, "_readyProject", null);
             Set(Window, "_readyResult", null);
-            return Invoke("CompleteReceiveAsync", Project.ProjectsRoot, Result.RootElement.Clone(), Get(Window, "_receiveEpoch")!);
+            return Invoke("CompleteReceiveAsync", projects, result.Clone(), Get(Window, "_receiveEpoch")!);
         }
         public Task OpenExisting() => Invoke("TryOpenExistingProjectAsync");
         public Task VerifyChosenEditor() => Invoke("VerifyChosenUnityEditorAsync", Editor.ExecutablePath, Version);
