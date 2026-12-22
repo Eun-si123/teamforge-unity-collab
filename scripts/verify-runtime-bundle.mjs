@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { lstat, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyPrivateStoragePayload } from "./private-storage-runtime.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const releaseContract = JSON.parse(await readFile(path.join(root, "release-contract.json"), "utf8"));
@@ -51,6 +52,7 @@ async function collect(directory) {
   return result;
 }
 assert.deepEqual(new Set(await collect(runtimeRoot)), expectedPaths, "Runtime contains missing or unmanifested files.");
+const privateStorage = await verifyPrivateStoragePayload(runtimeRoot, manifest, releaseContract.dotnet.runtimeVersion);
 
 async function canonicalFiles(relativeSource, relativeDestination = relativeSource) {
   const sourceRoot = path.join(root, relativeSource);
@@ -190,5 +192,6 @@ console.log(JSON.stringify({
   verified: true,
   canonicalMode: packagedMode ? "packaged" : "source",
   manifestFiles: manifest.files.length,
+  privateStorageBytes: privateStorage.bytes,
   runtimeExecution: process.platform === "win32" && process.arch === "x64" ? "PASS" : "NOT RUN",
 }, null, 2));

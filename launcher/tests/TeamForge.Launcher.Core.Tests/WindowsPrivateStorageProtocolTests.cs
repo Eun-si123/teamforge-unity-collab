@@ -15,14 +15,14 @@ internal static class WindowsPrivateStorageProtocolTests
         return RunOnWindowsAsync();
     }
 
-    internal static Task RunNodeCrossAsync(string? publishedHelper = null)
+    internal static Task RunNodeCrossAsync(string? publishedHelper = null, string? packagedNode = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        return RunNodeCrossOnWindowsAsync(publishedHelper);
+        return RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode);
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper)
+    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper, string? packagedNode)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
@@ -31,7 +31,11 @@ internal static class WindowsPrivateStorageProtocolTests
         try
         {
             string directory = Path.Combine(AppContext.BaseDirectory, "private-storage-helper");
-            var info = new ProcessStartInfo("node")
+            if (publishedHelper is not null)
+            {
+                Require(packagedNode is not null && Path.IsPathFullyQualified(packagedNode), "Packaged Node must have an explicit absolute path.");
+            }
+            var info = new ProcessStartInfo(packagedNode ?? "node")
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
