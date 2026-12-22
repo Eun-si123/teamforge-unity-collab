@@ -9,6 +9,8 @@ import { createDescriptor, validateDescriptor } from "./descriptor.mjs";
 import { fail } from "./errors.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { loadIdentity } from "./identity.mjs";
+import { summarizeCheckpointReview } from "./host-checkpoint-preview.mjs";
+import { createPrivateReadinessRound, verifyPrivateReadinessSet } from "./private-readiness-proof.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { buildManifest, validateManifest } from "./manifest.mjs";
 import { verifyPrivateCheckpointContent } from "./private-checkpoint-content.mjs";
@@ -428,15 +430,21 @@ function validateWindowsPrepareInput(input,maxChunkBytes) {
 
 // A read-only review of an explicitly selected candidate. No directories,
 // leases, chunks or records are created, and no publication is authorized.
-export async function reviewWindowsPrivateHostCheckpoint(input,{runtimeRoot,manifestSha256,slotId,expectedManifestHash,expectedDescriptorHash,signal}={}) {
+export function reviewWindowsPrivateHostCheckpoint(input,options) {
+  return withWindowsPrivateHostSlot(input,options,reviewWindowsHostCheckpointInSlot);
+}
+
+async function withWindowsPrivateHostSlot(input,{runtimeRoot,manifestSha256,slotId,expectedManifestHash,expectedDescriptorHash,signal}={},use) {
   if(process.platform!=="win32") fail("checkpoint_platform_unverified","Packaged Windows private storage is required.");
+  input={...input};
   validateWindowsBaselineInput(input);
+  validateWindowsReviewDigests(expectedManifestHash,expectedDescriptorHash);
   validateWindowsCheckpointSlotId(slotId);
   signal?.throwIfAborted();
   const slot=await openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,slotId,create:false});
   let primary;
   try {
-    return await reviewWindowsHostCheckpointInSlot(input,{client:slot.client,expectedManifestHash,expectedDescriptorHash,signal});
+    return await use(input,{client:slot.client,expectedManifestHash,expectedDescriptorHash,signal});
   } catch(error) {primary=error;throw error;}
   finally {
     try {await slot.client.close();}
@@ -444,12 +452,77 @@ export async function reviewWindowsPrivateHostCheckpoint(input,{runtimeRoot,mani
   }
 }
 
-export async function reviewWindowsHostCheckpointInSlot(input,{client,expectedManifestHash,expectedDescriptorHash,signal}) {
+function validateWindowsReviewDigests(expectedManifestHash,expectedDescriptorHash) {
+  if(![expectedManifestHash,expectedDescriptorHash].every(v=>typeof v==="string"&&SHA256_PATTERN.test(v)))
+    fail("invalid_host_checkpoint_request","Exact candidate digests are required.");
+}
+
+export function reviewWindowsHostCheckpointInSlot(input,options) {
+  return withVerifiedWindowsHostCheckpoint(input,options,({pin,descriptor,manifest,approved,engine})=>{
+    const {addedCount,changedCount,deletedCount}=engine.summarizePublicationChanges(manifest,approved.manifest);
+    return {state:"private_review_ready",shared:false,commitPermitted:false,editorResumePermitted:false,
+      baseline:pin,candidate:{revision:descriptor.baselineRevision,manifestHash:descriptor.manifestHash,
+        descriptorHash:descriptor.descriptorHash},fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount},
+      ...summarizeCheckpointReview(engine,approved.manifest,manifest)};
+  });
+}
+
+function windowsReadinessContext(pin,descriptor) {
+  return {projectId:descriptor.projectId,projectUuid:descriptor.projectUuid,
+    previousDescriptorHash:pin.descriptorHash,candidateDescriptorHash:descriptor.descriptorHash,
+    candidateManifestHash:descriptor.manifestHash,revision:descriptor.baselineRevision,
+    ownerKeyId:descriptor.ownerKeyId,publisherKeyId:descriptor.publisherKeyId};
+}
+
+// Readiness is a historical observation only. The caller must enroll the
+// exact participant roster independently; neither method allows activation.
+export function createWindowsPrivateHostReadinessRound(input,options,participants) {
+  participants=structuredClone(participants);
+  return withWindowsPrivateHostSlot(input,options,(pin,slot)=>createWindowsHostReadinessRoundInSlot(pin,slot,participants));
+}
+
+export function reviewWindowsPrivateHostReadiness(input,options,proof) {
+  proof=structuredClone(proof);
+  return withWindowsPrivateHostSlot(input,options,(pin,slot)=>reviewWindowsHostReadinessInSlot(pin,slot,proof));
+}
+
+export async function createWindowsHostReadinessRoundInSlot(input,options,participants) {
+  participants=structuredClone(participants);
+  const result=await withVerifiedWindowsHostCheckpoint(input,options,async({pin,descriptor,engine,signal})=>{
+    const owner=await loadIdentity(engine.ownerKeyPath(descriptor.projectUuid));
+    if(owner.keyId!==descriptor.ownerKeyId||owner.publicKey!==descriptor.ownerPublicKey) stale();
+    signal?.throwIfAborted();
+    return createPrivateReadinessRound({context:windowsReadinessContext(pin,descriptor),participants,ownerIdentity:owner});
+  });
+  assertWindowsReadinessFresh(result);
+  return result;
+}
+
+function assertWindowsReadinessFresh(challenge) {
+  const now=Date.now();
+  if(now<challenge.body.issuedAt||now>=challenge.body.expiresAt)
+    fail("private_readiness_invalid","The reviewed inactive candidate or participant receipt is invalid or stale.");
+}
+
+export async function reviewWindowsHostReadinessInSlot(input,options,proof) {
+  const {challenge,expectedRoster,expectedRoundId,receipts}=structuredClone(proof);
+  const result=await withVerifiedWindowsHostCheckpoint(input,options,({pin,descriptor})=>({
+    ...verifyPrivateReadinessSet({challenge,expectedRoster,expectedRoundId,receipts,
+      expectedContext:windowsReadinessContext(pin,descriptor)}),
+    hostSavedCandidateMatches:true
+  }));
+  assertWindowsReadinessFresh(challenge);
+  return result;
+}
+
+// Keep private records and native client lifetime inside the verifier. The
+// consumer never supplies an asserted descriptor or bypasses content review.
+// Recheck the source and exact records after the consumer finishes as well.
+async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestHash,expectedDescriptorHash,signal},use) {
   input={...input};
   const pin=validateWindowsBaselineInput(input);
   const {projectUuid,revision,manifestHash,descriptorHash}=pin;
-  if(![expectedManifestHash,expectedDescriptorHash].every(v=>typeof v==="string"&&SHA256_PATTERN.test(v)))
-    fail("invalid_host_checkpoint_request","Exact candidate digests are required.");
+  validateWindowsReviewDigests(expectedManifestHash,expectedDescriptorHash);
   signal?.throwIfAborted();
   const before=await readPinned(input,pin);
   const {launch}=before;
@@ -479,11 +552,15 @@ export async function reviewWindowsHostCheckpointInSlot(input,{client,expectedMa
   await verifyPrivateCheckpointContent(staged.manifest,createWindowsPrivateCheckpointStore(client),signal);
   const current=await buildManifest({projectRoot:launch.sourceProjectRoot,projectUuid,baselineRevision:revision+1,
     chunkSize:approved.manifest.chunkSize,store:{put(){}},checkPublicationBudget:true,signal,retainSourceCheck:true});
-  const after=await readPinned(input,pin);
-  if(!isDeepStrictEqual(after.published,before.published)||after.source.digest!==before.source.digest) stale();
-  if(!(await client.readCheckpointRecord("intent",limit))?.equals(bytes)||
-      !(await client.readCheckpointRecord("candidate",limit))?.equals(bytes)) bad();
-  await current.assertSourceUnchanged(signal);
+  const assertFresh=async()=>{
+    const after=await readPinned(input,pin);
+    if(!isDeepStrictEqual(after.published,before.published)||after.source.digest!==before.source.digest) stale();
+    if(!(await client.readCheckpointRecord("intent",limit))?.equals(bytes)||
+        !(await client.readCheckpointRecord("candidate",limit))?.equals(bytes)) bad();
+    await current.assertSourceUnchanged(signal);
+    signal?.throwIfAborted();
+  };
+  await assertFresh();
   const engine=new ProjectPeerEngine({managedRoot:launch.managedRoot});
   if(current.manifestHash!==expectedManifestHash) {
     const {addedCount,changedCount,deletedCount}=engine.summarizePublicationChanges(current.manifest,staged.manifest);
@@ -491,10 +568,9 @@ export async function reviewWindowsHostCheckpointInSlot(input,{client,expectedMa
       {fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount}});
   }
   signal?.throwIfAborted();
-  const {addedCount,changedCount,deletedCount}=engine.summarizePublicationChanges(staged.manifest,approved.manifest);
-  return {state:"private_review_ready",shared:false,commitPermitted:false,editorResumePermitted:false,
-    baseline:pin,candidate:{revision:revision+1,manifestHash:expectedManifestHash,descriptorHash:expectedDescriptorHash},
-    fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount}};
+  const result=await use({pin,descriptor:staged.descriptor,manifest:staged.manifest,approved,engine,signal});
+  await assertFresh();
+  return result;
 }
 
 // Internal algorithm with an already verified, identity-bound storage client.

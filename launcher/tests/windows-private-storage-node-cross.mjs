@@ -297,7 +297,7 @@ if(mode==="--bundle") {
     // Exercise the actual internal Host preparation function against a
     // real signed, approved A; the earlier fixture only exercised primitives.
     const runtimeImport=name=>import(pathToFileURL(path.join(executable,"backend","project-peer","src",name)).href);
-    const {prepareWindowsPrivateHostCheckpoint:prepare,reviewWindowsPrivateHostCheckpoint:review}=await runtimeImport("host-private-checkpoint.mjs");
+    const {prepareWindowsPrivateHostCheckpoint:prepare,reviewWindowsPrivateHostCheckpoint:review,createWindowsPrivateHostReadinessRound:createRound,reviewWindowsPrivateHostReadiness:reviewRound}=await runtimeImport("host-private-checkpoint.mjs");
     const {ProjectPeerEngine}=await runtimeImport("project-peer.mjs");
     const {unityProjectDescriptorFromBaseline}=await runtimeImport("unity-project-descriptor.mjs");
     const work=path.join(root,"Workflow");
@@ -376,6 +376,33 @@ if(mode==="--bundle") {
       expectedManifestHash:nextPrepared.manifestHash,expectedDescriptorHash:nextPrepared.descriptorHash});
     assert.deepEqual(reviewedC.candidate,{revision:2,manifestHash:nextPrepared.manifestHash,descriptorHash:nextPrepared.descriptorHash});
     assert.deepEqual([reviewedC.commitPermitted,reviewedC.editorResumePermitted],[false,false]);
+    assert.equal(reviewedC.review.changed,1);assert.ok(reviewedC.assetReview);
+    const {signText:sign}=await runtimeImport("identity.mjs");
+    const guests=[generateIdentity("Readiness test one"),generateIdentity("Readiness test two")];
+    const roster=guests.map((id,i)=>({participantId:"guest-"+i,keyId:id.keyId,publicKey:id.publicKey,stageId:randomUUID()}));
+    const cOptions={...bundleArguments,slotId:nextSlotId,expectedManifestHash:nextPrepared.manifestHash,
+      expectedDescriptorHash:nextPrepared.descriptorHash};
+    const challenge=await createRound(actualInput,cOptions,roster);
+    assert.equal(challenge.body.candidateDescriptorHash,nextPrepared.descriptorHash);
+    // Independent test-only signed receipts. Actual Guest staging and
+    // Editor admission are a separate integration/field criterion.
+    const receipts=roster.map((guest,i)=>{
+      const body={kind:"teamforge-private-readiness-receipt-v1",
+        roundHash:createHash("sha256").update(JSON.stringify(challenge.body)).digest("hex"),
+        participantId:guest.participantId,keyId:guest.keyId,stageId:guest.stageId,savedCandidateMatches:true};
+      return {...body,signature:sign(guests[i],JSON.stringify(body))};
+    });
+    const proof={challenge,expectedRoster:roster,expectedRoundId:challenge.body.roundId,receipts};
+    const confirmed=await reviewRound(actualInput,cOptions,proof);
+    assert.deepEqual([confirmed.participants,confirmed.commitPermitted,confirmed.editorResumePermitted],[2,false,false]);
+    await assert.rejects(reviewRound(actualInput,cOptions,{...proof,receipts:[receipts[0]]}),{code:"private_readiness_invalid"});
+    const newer=await createRound(actualInput,cOptions,roster);
+    await assert.rejects(reviewRound(actualInput,cOptions,{...proof,challenge:newer,expectedRoundId:newer.body.roundId}),{code:"private_readiness_invalid"});
+    await writeFile(changed,"unexpected change after round");
+    await assert.rejects(reviewRound(actualInput,cOptions,proof),{code:"checkpoint_source_differs"});
+    await writeFile(changed,"explicit different C attempt");
+    assert.deepEqual(await reviewRound(actualInput,cOptions,proof),confirmed);
+    console.log("PASS actual packaged Windows authenticated readiness round, exact complete receipts and stale save refusal; no activation");
     const nextRecovered=await prepare(actualInput,{...options,slotId:nextSlotId});
     assert.deepEqual(nextRecovered,{...nextPrepared,state:"recovered_locally"});
     prepareSlot=await slotFactory(actualInput,bundleArguments);

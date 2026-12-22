@@ -10,11 +10,12 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
-import { prepareWindowsHostCheckpointInSlot, reviewWindowsHostCheckpointInSlot } from "../src/host-private-checkpoint.mjs";
+import { prepareWindowsHostCheckpointInSlot, reviewWindowsHostCheckpointInSlot, createWindowsHostReadinessRoundInSlot, reviewWindowsHostReadinessInSlot } from "../src/host-private-checkpoint.mjs";
 import { loadLaunchSettings } from "../src/launch-settings.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { sha256 } from "../src/hash.mjs";
+import { generateIdentity, signText } from "../src/identity.mjs";
 import { unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
@@ -929,4 +930,42 @@ test("Windows read-only review rejects absent, corrupt, stale or wrongly selecte
   await writeFile(d.approvedPath,JSON.stringify({...d.approved,baselineRevision:2}));
   await assert.rejects(review(),{code:"host_checkpoint_stale"});
   assert.equal(f.writes(),writes);
+});
+
+test("Windows Host readiness uses verified candidate, full independent roster and exact signed round without authority",async t=>{
+  const d=await fixture(t),f=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Change.txt");
+  await writeFile(changed,"reviewed candidate B");
+  const candidate=await prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  const options={client:f.client(),expectedManifestHash:candidate.manifestHash,expectedDescriptorHash:candidate.descriptorHash};
+  const ids=[generateIdentity("Test one"),generateIdentity("Test two")];
+  const expectedRoster=ids.map((id,i)=>({participantId:"guest-"+i,keyId:id.keyId,publicKey:id.publicKey,stageId:randomUUID()}));
+  const before=await treeSnapshot(d.root),writes=f.writes();
+  const challenge=await createWindowsHostReadinessRoundInSlot(d.input,options,expectedRoster);
+  assert.equal(challenge.body.candidateDescriptorHash,candidate.descriptorHash);
+  assert.equal(challenge.body.previousDescriptorHash,d.input.descriptorHash);
+  // Test-only independently signed receipt fixtures; not a staged Guest audit.
+  const receipts=expectedRoster.map((p,i)=>{
+    const body={kind:"teamforge-private-readiness-receipt-v1",roundHash:sha256(JSON.stringify(challenge.body)),
+      participantId:p.participantId,keyId:p.keyId,stageId:p.stageId,savedCandidateMatches:true};
+    return {...body,signature:signText(ids[i],JSON.stringify(body))};
+  });
+  const proof={challenge,expectedRoster,expectedRoundId:challenge.body.roundId,receipts};
+  const review=(p=proof)=>reviewWindowsHostReadinessInSlot(d.input,options,p);
+  const result=await review();
+  assert.deepEqual(result,{state:"private_readiness_receipts_match",roundId:challenge.body.roundId,participants:2,
+    commitPermitted:false,editorResumePermitted:false,hostSavedCandidateMatches:true});
+  await assert.rejects(review({...proof,receipts:receipts.slice(0,1)}),{code:"private_readiness_invalid"});
+  await assert.rejects(review({...proof,receipts:[receipts[0],{...receipts[1],stageId:randomUUID()}]}),{code:"private_readiness_invalid"});
+  const newRound=await createWindowsHostReadinessRoundInSlot(d.input,options,expectedRoster);
+  await assert.rejects(review({...proof,challenge:newRound,expectedRoundId:newRound.body.roundId}),{code:"private_readiness_invalid"});
+  await writeFile(changed,"late saved C");
+  await assert.rejects(review(),{code:"checkpoint_source_differs"});
+  await assert.rejects(createWindowsHostReadinessRoundInSlot(d.input,options,expectedRoster),{code:"checkpoint_source_differs"});
+  await writeFile(changed,"reviewed candidate B");
+  assert.deepEqual(await review(),result);
+  const summary=await reviewWindowsHostCheckpointInSlot(d.input,options);
+  assert.equal(summary.review.changed,1);
+  assert.ok(summary.assetReview);
+  assert.deepEqual(await treeSnapshot(d.root),before);assert.equal(f.writes(),writes);
 });
