@@ -236,7 +236,7 @@ export class ProjectPeerEngine {
     });
   }
 
-  async #markPublished(publication, { allowForwardJump = false, descriptorSource, approve } = {}) {
+  async #markPublished(publication, { allowForwardJump = false, descriptorSource, approve, syncPrivateParents = false } = {}) {
     const { project, descriptor } = publication;
     validateDescriptor(descriptor, { expectedProjectId: project.projectId, expectedProjectUuid: project.projectUuid });
     // Released by the OS if this process dies, so a killed publication does
@@ -268,11 +268,50 @@ export class ProjectPeerEngine {
         approvedAtUnixMs: Date.now(),
       };
       if (!alreadyApproved) await writeJsonAtomic(this.publishedPointerPath(project.projectUuid), pointer);
+      const syncParent=async destination=>{
+        const handle=await open(path.dirname(destination),fsConstants.O_RDONLY|fsConstants.O_DIRECTORY|fsConstants.O_NOFOLLOW);
+        try{await handle.sync();}finally{await handle.close();}
+      };
+      if(syncPrivateParents)await syncParent(this.publishedPointerPath(project.projectUuid));
       if (descriptorSource) {
-        await writeUnityProjectDescriptor({ ...descriptorSource, baselineDescriptor: descriptor });
+        const written=await writeUnityProjectDescriptor({ ...descriptorSource, baselineDescriptor: descriptor });
+        if(syncPrivateParents)await syncParent(written.destination);
       }
       return pointer;
     });
+  }
+
+  // Internal, owner-local cutover only. The live fenced child supplies
+  // a revalidation callback under the ordinary published pointer lock.
+  // It does not synthesize a new descriptor or jump revisions.
+  async approvePrivateSuccessorPublication({publication,previous,descriptorSource,authorize}){
+    if(typeof authorize!=="function" || !previous || !descriptorSource ||
+       publication.descriptor.projectUuid!==previous.projectUuid ||
+       publication.descriptor.baselineRevision!==previous.baselineRevision+1 ||
+       publication.descriptor.ownerKeyId!==previous.ownerKeyId)
+      fail("private_successor_conflict","The exact reviewed predecessor and successor are required.");
+    return this.#markPublished(publication,{descriptorSource,syncPrivateParents:true,approve:async()=>{
+      const actual=await this.publishedBaseline(previous.projectUuid);
+      if(actual?.descriptorHash!==previous.descriptorHash || actual.manifestHash!==previous.manifestHash ||
+         actual.baselineRevision!==previous.baselineRevision || actual.ownerKeyId!==previous.ownerKeyId)
+        fail("private_successor_conflict","The approved predecessor changed during the private cutover.");
+      await authorize();
+    }});
+  }
+
+  // Forward-only repair of an already-selected B. The caller validates the
+  // historical signed close, exact source and empty DB while holding stores.
+  async reconcilePrivateSuccessorPublication({publication,descriptorSource,authorize}){
+    if(typeof authorize!=="function"||!descriptorSource)
+      fail("private_successor_conflict","An already approved exact reviewed successor is required.");
+    const descriptor=publication.descriptor;
+    return this.#markPublished(publication,{descriptorSource,syncPrivateParents:true,approve:async()=>{
+      const actual=await this.publishedBaseline(descriptor.projectUuid);
+      if(actual?.descriptorHash!==descriptor.descriptorHash||actual.manifestHash!==descriptor.manifestHash||
+         actual.baselineRevision!==descriptor.baselineRevision||actual.ownerKeyId!==descriptor.ownerKeyId)
+        fail("private_successor_conflict","Recovery refuses to select a new or different Baseline.");
+      await authorize();
+    }});
   }
 
   async findProject(projectId, { projectUuid } = {}) {

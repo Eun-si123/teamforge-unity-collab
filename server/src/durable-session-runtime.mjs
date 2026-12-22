@@ -29,14 +29,14 @@ function publicationRecord(baseline) {
 export class DurableSessionRuntime {
   #parkedProjects = new Set();
 
-  constructor({ filePath, managedRoot, authority, coordinator, components, ownedLegacyStore = false, existingOnly = false, generationDescriptorHash = "" }) {
+  constructor({ filePath, managedRoot, authority, coordinator, components, ownedLegacyStore = false, existingOnly = false, generationDescriptorHash = "", requireEmptyGeneration = false }) {
     this.authority = authority;
     this.coordinator = coordinator;
     this.components = components;
     this.managedRoot = managedRoot;
     this.filePath = filePath;
     this.ownedLegacyStore = ownedLegacyStore;
-    this.store = openDurableSessionStore({ filePath, existingOnly, generationDescriptorHash });
+    this.store = openDurableSessionStore({ filePath, existingOnly, generationDescriptorHash, requireEmptyGeneration });
     this.checkpoints = new Map();
     this.approvedProjects = new Map();
     this.ready = false;
@@ -220,6 +220,38 @@ export class DurableSessionRuntime {
     this.checkpoints.set(key, {scope, revision:saved.revision});
     session.durableRetained = true;
     return saved;
+  }
+
+  // Local, read-only snapshot of already committed rows. This must be called
+  // with the Coordinator admission fence installed and no writers pending.
+  captureOfflineProject(projectId, descriptorHash) {
+    const reject = () => { throw Object.assign(new Error("Retained Project is not an exact durable checkpoint."), {code:"private_pause_checkpoint_mismatch"}); };
+    const descriptor = this.approvedFor(projectId, this.coordinator.projects.get(projectId)?.baseline);
+    if (!this.ready || descriptor?.descriptorHash !== descriptorHash || this.isParkedProject(projectId)) reject();
+    const retained = this.store.loadProject(projectId);
+    if (!retained.length) reject();
+    const keys = new Set();
+    const result = [];
+    for (const {scope, epoch, revision, checksum, checkpoint} of retained) {
+      const key = makeSessionKey(scope.projectId,scope.sessionId);
+      const live = this.authority.sessions.get(key);
+      const prior = this.checkpoints.get(key);
+      if (scope.projectUuid !== descriptor.projectUuid || checkpoint.version !== 1 ||
+          !isDeepStrictEqual(checkpoint.project,descriptor) ||
+          !isDeepStrictEqual(checkpoint.publication,publicationRecord(this.coordinator.projects.get(projectId)?.baseline)) ||
+          !live?.durableRetained || !prior || !isDeepStrictEqual(prior.scope,scope) ||
+          prior.revision !== revision || live.revision !== revision || live.durableEpoch !== epoch ||
+          live.durableLineageId !== checkpoint.lineageId ||
+          !isDeepStrictEqual(captureRealtimeCheckpoint(live),checkpoint.realtime) ||
+          !isDeepStrictEqual(this.components?.captureCheckpoint(live) ?? null,checkpoint.components)) reject();
+      keys.add(key);
+      result.push({scope, epoch, revision, checksum, lineageId:checkpoint.lineageId});
+    }
+    for (const [key,live] of this.authority.sessions)
+      if (JSON.parse(key)[0] === projectId && !keys.has(key) && (live.durableRetained || live.revision !== 0)) reject();
+    for (const key of this.checkpoints.keys())
+      if (JSON.parse(key)[0] === projectId && !keys.has(key)) reject();
+    return result;
   }
 
   close() { this.store.close(); }

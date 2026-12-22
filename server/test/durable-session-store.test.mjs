@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore } from "../src/durable-session-store.mjs";
+import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, verifyEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
 const scope = Object.freeze({
@@ -710,4 +710,99 @@ test("owned generation binds an empty durable store and refuses different or uns
     const resumed = openDurableSessionStore({ filePath,generationDescriptorHash:a,existingOnly:true });
     try { assert.deepEqual(resumed.loadAll(), []); } finally { resumed.close(); }
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test("M5 offline checkpoint read isolates projects and still rejects damaged target rows", async t => {
+  const f=await fixture(t);
+  let connection;
+  const exec=DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype,"exec",function(sql) {
+    const result=Reflect.apply(exec,this,[sql]);
+    if(sql==="BEGIN EXCLUSIVE; COMMIT;") connection=this;
+    return result;
+  });
+  const store=f.open();
+  assert.ok(connection);
+  const sibling={...scope,sessionId:"sibling"};
+  const unrelated={...scope,projectId:"another-project",projectUuid:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"};
+  const one=store.commit(intent(1));
+  store.commit(intent(1,{scope:sibling}));
+  store.commit(intent(1,{scope:unrelated}));
+  assert.deepEqual(store.loadProject(scope.projectId).map(r=>r.scope),[scope,sibling]);
+  assert.deepEqual(store.loadProject("unknown"),[]);
+  assert.deepEqual(store.loadProject("another-project").map(r=>r.scope),[unrelated]);
+  try {
+    const damage=connection.prepare("UPDATE session_checkpoints SET checksum = ? WHERE project_id = ?");
+    damage.run("0".repeat(64),unrelated.projectId);
+    expectStoreError(()=>store.loadAll(),"INTEGRITY_ERROR");
+    assert.equal(store.loadProject(scope.projectId)[0].checksum,one.checksum);
+    expectStoreError(()=>store.loadProject(unrelated.projectId),"INTEGRITY_ERROR");
+    damage.run("f".repeat(64),scope.projectId);
+    expectStoreError(()=>store.loadProject(scope.projectId),"INTEGRITY_ERROR");
+  } finally {store.close();}
+});
+
+test("private successor audit is immutable: exact empty binding only, no sidecar or nonempty mutation", async t => {
+  const generationDescriptorHash="a".repeat(64);
+  const f=await fixture(t,{generationDescriptorHash});
+  const store=f.open();
+  store.close();
+  const initial=await readFile(f.filePath);
+  const before=await stat(f.filePath,{bigint:true});
+  verifyEmptyDurableSessionGeneration(f.filePath,generationDescriptorHash);
+  expectStoreError(()=>verifyEmptyDurableSessionGeneration(f.filePath,"b".repeat(64)),"SCOPE_CONFLICT");
+  assert.deepEqual(await readFile(f.filePath),initial);
+  assert.equal((await stat(f.filePath,{bigint:true})).mtimeNs,before.mtimeNs);
+  for(const suffix of ["-wal","-shm","-journal"]) {
+    const sidecar=f.filePath+suffix;
+    await writeFile(sidecar,"unrecognized sidecar",{mode:0o600});
+    expectStoreError(()=>verifyEmptyDurableSessionGeneration(f.filePath,generationDescriptorHash),"STORAGE_ERROR");
+    assert.equal(await readFile(sidecar,"utf8"),"unrecognized sidecar");
+    assert.deepEqual(await readFile(f.filePath),initial);
+    await rm(sidecar);
+  }
+  const active=f.open({existingOnly:true});
+  active.commit(intent(1));
+  active.close();
+  const retained=await readFile(f.filePath);
+  const retainedStat=await stat(f.filePath,{bigint:true});
+  expectStoreError(()=>verifyEmptyDurableSessionGeneration(f.filePath,generationDescriptorHash),"SCOPE_CONFLICT");
+  assert.deepEqual(await readFile(f.filePath),retained);
+  assert.equal((await stat(f.filePath,{bigint:true})).mtimeNs,retainedStat.mtimeNs);
+  const recovered=f.open({existingOnly:true});
+  assert.equal(recovered.load(scope).revision,1);
+  assert.equal(recovered.findOperation(lookup(1)).operationId,operationId(1));
+});
+
+
+test("private successor opens only an existing bound empty generation without replacing retained rows",async t=>{
+  const descriptorHash="a".repeat(64);
+  const f=await fixture(t,{generationDescriptorHash:descriptorHash});
+  expectStoreError(()=>f.open({requireEmptyGeneration:true}),"INVALID_INPUT");
+  await assert.rejects(stat(f.filePath),{code:"ENOENT"});
+  expectStoreError(()=>f.open({requireEmptyGeneration:true,existingOnly:true}),"STORAGE_ERROR");
+  const empty=f.open();empty.close();
+  f.open({requireEmptyGeneration:true,existingOnly:true}).close();
+  const old=f.open({existingOnly:true});old.commit(intent(1));old.close();
+  const bytes=await readFile(f.filePath);
+  expectStoreError(()=>f.open({requireEmptyGeneration:true,existingOnly:true}),"SCOPE_CONFLICT");
+  assert.deepEqual(await readFile(f.filePath),bytes);
+  const resumed=f.open({existingOnly:true});
+  assert.equal(resumed.load(scope).revision,1);
+  assert.deepEqual(resumed.findOperation(lookup(1)).result,operation(1).result);
+});
+
+
+test("private recovery refuses an orphan SHM even if its size is ordinary",async t=>{
+  const descriptorHash="a".repeat(64);
+  const f=await fixture(t,{generationDescriptorHash:descriptorHash});
+  f.open().close();
+  const exact=await readFile(f.filePath);
+  const shm=f.filePath+"-shm",wal=f.filePath+"-wal";
+  const orphan=Buffer.alloc(32768,0x5a);
+  await writeFile(shm,orphan,{mode:0o600});
+  expectStoreError(()=>recoverPrivateZeroWalGeneration(f.filePath,descriptorHash,{expectedBytes:exact}),"STORAGE_ERROR");
+  assert.deepEqual(await readFile(f.filePath),exact);
+  assert.deepEqual(await readFile(shm),orphan);
+  await assert.rejects(stat(wal),{code:"ENOENT"});
 });

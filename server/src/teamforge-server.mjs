@@ -1,6 +1,7 @@
 import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { performance } from "node:perf_hooks";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
@@ -271,6 +272,8 @@ export function createTeamForgeServer(options = {}) {
   // Explicitly application-only opt-in; no environment variable or
   // package default can silently expose the experimental read-only path.
   const enableComponentRecoveryPreview = options.enableComponentRecoveryPreview === true;
+  // Owner-local development control only. No CLI, network or environment exposure.
+  const enablePrivateOfflinePause = options.enablePrivateOfflinePause === true;
   // Releasing a retained Collider ledger is destructive authority state, so it
   // is also application-only and off unless the operator opts in explicitly.
   const enableComponentLedgerRetirement = options.enableComponentLedgerRetirement === true;
@@ -289,6 +292,8 @@ export function createTeamForgeServer(options = {}) {
   delete config.ownedLegacyStore;
   delete config.resumeOwnedStore;
   delete config.generationDescriptorHash;
+  delete config.privateSuccessorCut;
+  const privateSuccessorBlocked=options.privateSuccessorCut===true;
   const componentProjectManagedRoot = config.componentProjectManagedRoot;
   const durableSessionDatabasePath = config.durableSessionDatabasePath;
   if (durableSessionDatabasePath && (typeof componentProjectManagedRoot !== "string" || !componentProjectManagedRoot.trim()))
@@ -301,6 +306,7 @@ export function createTeamForgeServer(options = {}) {
   delete config.logger;
   delete config.lifecycleInstanceId;
   delete config.enableComponentRecoveryPreview;
+  delete config.enablePrivateOfflinePause;
   delete config.enableComponentLedgerRetirement;
 
   assertEditorReceivableBudgets(config);
@@ -342,6 +348,79 @@ export function createTeamForgeServer(options = {}) {
   let stopPromise = null;
   let durable = null;
   let durableFaulted = false;
+  const pendingProjectRequests = new Map();
+  const privatePauses = new Map();
+
+  function pausedProject(projectId) {
+    const pause = privatePauses.get(projectId);
+    if (pause && performance.now() >= pause.deadline) {
+      privatePauses.delete(projectId);
+      return null;
+    }
+    return pause ?? null;
+  }
+
+  function preparePrivateOfflinePause({projectId, descriptorHash, ttlMilliseconds = 30_000, pauseToken = undefined} = {}) {
+    const refuse = code => { throw Object.assign(new Error(code), {code}); };
+    if (!enablePrivateOfflinePause || !transportReady || !durable?.ready || durableFaulted || stopping)
+      refuse("private_pause_unavailable");
+    if (validateText(projectId, "Project ID", 128) || projectId !== projectId.trim() ||
+        typeof descriptorHash !== "string" || !/^[a-f0-9]{64}$/u.test(descriptorHash) ||
+        !Number.isSafeInteger(ttlMilliseconds) || ttlMilliseconds < 1 || ttlMilliseconds > 300_000 ||
+        (pauseToken !== undefined && (typeof pauseToken !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(pauseToken))))
+      refuse("invalid_private_pause");
+    for (const key of privatePauses.keys()) pausedProject(key);
+    if (pausedProject(projectId)) refuse("private_pause_exists");
+    // Synchronous fence and observation: there is no await between the admission
+    // gate, membership check and SQLite read. Never force-disconnect a member.
+    const pause = { token:pauseToken ?? randomUUID(), descriptorHash, deadline:performance.now() + ttlMilliseconds };
+    privatePauses.set(projectId,pause);
+    try {
+      if ([...clientsByConnectionId.values()].some(({state}) => state.projectId === projectId) ||
+          [...sessions].some(([key,s]) => JSON.parse(key)[0] === projectId && (s.members.size || s.locks.size)) ||
+          [...projectSessions].some(([key,s]) => JSON.parse(key)[0] === projectId && s.members.size) ||
+          pendingProjectRequests.has(projectId) || durableGroup?.connection.projectId === projectId)
+        refuse("private_pause_project_busy");
+      const checkpoints = durable.captureOfflineProject(projectId,descriptorHash);
+      if (pausedProject(projectId) !== pause) refuse("private_pause_expired");
+      pause.checkpoints=structuredClone(checkpoints);
+      return {projectId, descriptorHash, token:pause.token, checkpoints,
+        commitPermitted:false, editorResumePermitted:false};
+    } catch (error) {
+      if (privatePauses.get(projectId) === pause) privatePauses.delete(projectId);
+      throw error;
+    }
+  }
+
+  // Only the exact currently fenced, owned A can be closed this way. The
+  // check, recapture and global stop admission gate occur synchronously.
+  // Never turn a stale/missing cut into a normal shutdown.
+  function stopPrivateOfflinePause({projectId,descriptorHash,token,checkpoints}={}) {
+    const refuse=code=>{throw Object.assign(new Error(code),{code});};
+    if(!enablePrivateOfflinePause || !ownedProjectId || ownedProjectId!==projectId ||
+       descriptorHash!==options.generationDescriptorHash || !transportReady ||
+       !durable?.ready || durableFaulted || stopping) refuse("private_pause_unavailable");
+    const pause=pausedProject(projectId);
+    if(!pause || pause.token!==token || pause.descriptorHash!==descriptorHash)
+      refuse("private_pause_stop_unconfirmed");
+    if(!isDeepStrictEqual(pause.checkpoints,checkpoints)) refuse("private_pause_checkpoint_mismatch");
+    if([...clientsByConnectionId.values()].some(({state})=>state.projectId===projectId) ||
+       [...sessions].some(([key,s])=>JSON.parse(key)[0]===projectId && (s.members.size || s.locks.size)) ||
+       [...projectSessions].some(([key,s])=>JSON.parse(key)[0]===projectId && s.members.size) ||
+       pendingProjectRequests.has(projectId) || durableGroup?.connection.projectId===projectId)
+      refuse("private_pause_project_busy");
+    const current=durable.captureOfflineProject(projectId,descriptorHash);
+    if(!isDeepStrictEqual(current,pause.checkpoints)) refuse("private_pause_checkpoint_mismatch");
+    if(pausedProject(projectId)!==pause) refuse("private_pause_expired");
+    return stop();
+  }
+
+  function cancelPrivateOfflinePause({projectId, token} = {}) {
+    const pause = pausedProject(projectId);
+    if (!pause || pause.token !== token) return false;
+    privatePauses.delete(projectId);
+    return true;
+  }
 
   function faultDurableStorage(error) {
     if (durableFaulted) return;
@@ -398,7 +477,15 @@ export function createTeamForgeServer(options = {}) {
       logger.error(`Ordered durable request failed (${typeof error?.code === "string" ? error.code : "unexpected"}).`);
     });
     connection.durableOrderTail = tail;
-    tail.finally(() => { if (connection.durableOrderTail === tail) connection.durableOrderTail = null; });
+    const projectId = connection.projectId;
+    const pending = pendingProjectRequests.get(projectId) ?? new Set();
+    pendingProjectRequests.set(projectId,pending);
+    pending.add(tail);
+    tail.finally(() => {
+      if (connection.durableOrderTail === tail) connection.durableOrderTail = null;
+      pending.delete(tail);
+      if (!pending.size) pendingProjectRequests.delete(projectId);
+    });
   }
 
   function isLiveRealtimeConnection(socket, connection) {
@@ -463,6 +550,10 @@ export function createTeamForgeServer(options = {}) {
   }
 
   function admitRealtimeRequest(socket, state, message) {
+    if (pausedProject(state.projectId)) {
+      safeSend(socket,errorMessage("private_project_paused","The Host is reviewing a saved Project. Reconnect when the pause ends.",message.requestId ?? ""));
+      return false;
+    }
     if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
         (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
           message.authorityEpoch !== authority.activeSession(state)?.session.durableEpoch)) {
@@ -1115,6 +1206,11 @@ export function createTeamForgeServer(options = {}) {
     }
 
     const requestedProject = message.projectId.trim();
+    if (pausedProject(requestedProject)) {
+      closeWithProtocolError(socket,"private_project_paused",
+        "The Host is reviewing a saved Project. Reconnect when the pause ends.",message.requestId);
+      return;
+    }
     if ((ownedProjectId && requestedProject !== ownedProjectId) ||
         durable?.isParkedProject(requestedProject)) {
       closeWithProtocolError(socket, "project_not_hosted",
@@ -1348,6 +1444,7 @@ export function createTeamForgeServer(options = {}) {
       if (durableFaulted) { writeJson(response,503,{error:"durable_storage_unavailable"}); return; }
       writeJson(response, 200, {
         status: "ok",
+        ...(privateSuccessorBlocked?{privateSuccessorBlocked:true}:{}),
         service: "unity-teamforge-server",
         serverVersion: SERVER_VERSION,
         protocolVersion: PROTOCOL_VERSION,
@@ -1387,7 +1484,7 @@ export function createTeamForgeServer(options = {}) {
   });
 
   httpServer.on("upgrade", (request, socket, head) => {
-    if (!transportReady || stopping) {
+    if (privateSuccessorBlocked || !transportReady || stopping) {
       rejectUpgrade(socket, 503, "Service Unavailable");
       return;
     }
@@ -1648,7 +1745,8 @@ export function createTeamForgeServer(options = {}) {
       try {
         durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
           authority,coordinator,components:componentCollaboration,ownedLegacyStore:options.ownedLegacyStore === true,
-          existingOnly:options.resumeOwnedStore === true, generationDescriptorHash:options.generationDescriptorHash});
+          existingOnly:options.resumeOwnedStore === true, generationDescriptorHash:options.generationDescriptorHash,
+          requireEmptyGeneration:privateSuccessorBlocked});
         const activate = await durable.prepareRestore();
         await bindTransport();
         if (stopping) throw stoppingError();
@@ -1712,6 +1810,7 @@ export function createTeamForgeServer(options = {}) {
   function stop() {
     if (stopPromise) return stopPromise;
     stopping = true;
+    privatePauses.clear();
     stopPromise = stopListening();
     return stopPromise;
   }
@@ -1759,6 +1858,9 @@ export function createTeamForgeServer(options = {}) {
     webSocketServer,
     start,
     stop,
+    preparePrivateOfflinePause,
+    cancelPrivateOfflinePause,
+    stopPrivateOfflinePause,
     get connectionCount() {
       return clients.size;
     },

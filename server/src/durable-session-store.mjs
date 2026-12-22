@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, openSync, closeSync } from 'node:fs';
+import { lstatSync, mkdirSync, openSync, closeSync, readSync, fstatSync, constants } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { types } from 'node:util';
+import { isDeepStrictEqual, types } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 const SCHEMA_VERSION = 1;
@@ -274,12 +274,207 @@ CREATE TABLE generation_binding (
   descriptor_hash TEXT NOT NULL
 ) STRICT;`;
 
+function validateExistingDatabase(db, DatabaseSync, descriptorHash, schema) {
+  const version = db.prepare('PRAGMA user_version').get().user_version;
+  const application = db.prepare('PRAGMA application_id').get().application_id;
+  if (version !== SCHEMA_VERSION || application !== APPLICATION_ID)
+    refuse('SCHEMA_MISMATCH', 'Unsupported durable database schema; the existing file was preserved.');
+  const definitions = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+  const reference = new DatabaseSync(':memory:');
+  let expected;
+  try {
+    reference.exec(schema);
+    expected = reference.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+  } finally { reference.close(); }
+  if (JSON.stringify(definitions) !== JSON.stringify(expected))
+    refuse('SCHEMA_MISMATCH', 'Durable database definitions do not match this schema version.');
+  if (descriptorHash &&
+      db.prepare('SELECT descriptor_hash FROM generation_binding WHERE singleton = 1').get()?.descriptor_hash !== descriptorHash)
+    refuse('SCOPE_CONFLICT', 'The existing Session database belongs to a different Baseline.');
+  if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok')
+    refuse('INTEGRITY_ERROR', 'Durable database integrity validation failed.');
+}
+
+// Private preparation validates only a *closed* successor. Opening the
+// production writable store to check an occupied path could checkpoint its
+// WAL or change SQLite settings before refusing it. Immutable read-only
+// mode is valid here only because all sidecars must be absent.
+function inspectClosedDurableSessionGeneration(filePath, descriptorHash, inspect) {
+  if (typeof descriptorHash !== 'string' || !/^[a-f0-9]{64}$/u.test(descriptorHash))
+    refuse('INVALID_INPUT', 'A Session generation requires a canonical descriptor hash.');
+  checkPath(filePath, true);
+  const before = lstatSync(filePath, { bigint: true });
+  function refuseSidecars() {
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      try { lstatSync(filePath + suffix); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      refuse('STORAGE_ERROR', 'A private Session generation must be closed without sidecars.');
+    }
+  }
+  refuseSidecars();
+  const { DatabaseSync } = require('node:sqlite');
+  const uri = pathToFileURL(filePath);
+  uri.searchParams.set('mode', 'ro');
+  uri.searchParams.set('immutable', '1');
+  const db = new DatabaseSync(uri.href, { readOnly: true });
+  let result;
+  try {
+    db.exec('PRAGMA trusted_schema=OFF;');
+    validateExistingDatabase(db, DatabaseSync, descriptorHash, CREATE_SCHEMA + CREATE_GENERATION_BINDING);
+    result=inspect(db);
+  } finally { db.close(); }
+  refuseSidecars();
+  const after = lstatSync(filePath, { bigint: true });
+  if (!after.isFile() || after.nlink !== 1n || before.dev !== after.dev ||
+      before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs)
+    refuse('STORAGE_ERROR', 'The private Session generation changed during verification.');
+  return result;
+}
+
+export function verifyEmptyDurableSessionGeneration(filePath,descriptorHash) {
+  inspectClosedDurableSessionGeneration(filePath,descriptorHash,db=>{
+    if (db.prepare('SELECT 1 FROM session_checkpoints LIMIT 1').get() ||
+        db.prepare('SELECT 1 FROM operation_results LIMIT 1').get())
+      refuse('SCOPE_CONFLICT', 'A private successor Session generation must be empty.');
+  });
+}
+
+// A confirmed close is checked against the actual old database without
+// creating WAL/journal files or rotating epoch/lineage. B is not selected.
+function inspectExpectedCut(db,descriptorHash,expected) {
+  if(!Array.isArray(expected)||!expected.length||expected.length>128)
+    refuse('INVALID_INPUT','Expected exact closed Session cut.');
+  const ordered=rows=>[...rows].sort((a,b)=>a.scope.sessionId<b.scope.sessionId?-1:a.scope.sessionId>b.scope.sessionId?1:0);
+  const indexes=db.prepare('SELECT project_id,session_id,project_uuid FROM session_checkpoints ORDER BY project_id,session_id LIMIT 129').all();
+  if(indexes.length!==expected.length)refuse('SCOPE_CONFLICT','Closed Session scope set differs.');
+  const query=db.prepare(`SELECT epoch,revision,checksum,
+    CASE WHEN length(CAST(checkpoint_json AS BLOB)) <= ? THEN checkpoint_json END AS checkpoint_json
+    FROM session_checkpoints WHERE project_id=? AND session_id=? AND project_uuid=?`);
+  const actual=indexes.map(index=>{
+    const scope=scopeOf({projectId:index.project_id,sessionId:index.session_id,projectUuid:index.project_uuid});
+    const row=query.get(DEFAULT_MAX_CHECKPOINT_BYTES,...scopeArgs(scope));
+    if(typeof row?.checkpoint_json!=='string')refuse('INTEGRITY_ERROR','Closed checkpoint exceeds its budget.');
+    identity(row.epoch,'stored epoch');integer(row.revision,'stored revision');
+    const checkpoint=JSON.parse(row.checkpoint_json);
+    if(canonical(checkpoint,DEFAULT_MAX_CHECKPOINT_BYTES)!==row.checkpoint_json ||
+       checkpointChecksum(scope,row.epoch,row.revision,row.checkpoint_json)!==row.checksum ||
+       checkpoint.project?.descriptorHash!==descriptorHash || checkpoint.project?.projectUuid!==scope.projectUuid ||
+       checkpoint.realtime?.revision!==row.revision)
+      refuse('INTEGRITY_ERROR','Closed checkpoint identity or checksum differs.');
+    return {scope,epoch:row.epoch,lineageId:identity(checkpoint.lineageId,'stored lineage'),revision:row.revision,checksum:row.checksum};
+  });
+  if(!isDeepStrictEqual(ordered(actual),ordered(expected)))
+    refuse('SCOPE_CONFLICT','Closed Session cut differs.');
+  return ordered(actual);
+}
+
+export function verifyClosedDurableSessionCut(filePath,descriptorHash,expected) {
+  return inspectClosedDurableSessionGeneration(filePath,descriptorHash,db=>inspectExpectedCut(db,descriptorHash,expected));
+}
+
+// Acquire the same SQLite writer exclusion required by ordinary Host startup.
+// Revalidate the exact old cut inside the transaction, with no writes to A.
+export function holdClosedDurableSessionCut(filePath,descriptorHash,expected) {
+  verifyClosedDurableSessionCut(filePath,descriptorHash,expected);
+  const before=lstatSync(filePath,{bigint:true});
+  const {DatabaseSync}=require('node:sqlite');
+  const uri=pathToFileURL(filePath);
+  uri.searchParams.set('mode','rw');
+  let db;
+  try {
+    db=new DatabaseSync(uri.href);
+    db.exec('PRAGMA busy_timeout=100; PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; PRAGMA query_only=ON;');
+    validateExistingDatabase(db,DatabaseSync,descriptorHash,CREATE_SCHEMA+CREATE_GENERATION_BINDING);
+    inspectExpectedCut(db,descriptorHash,expected);
+    const after=lstatSync(filePath,{bigint:true});
+    if(!after.isFile() || after.nlink!==1n || before.dev!==after.dev || before.ino!==after.ino ||
+       before.size!==after.size || before.mtimeNs!==after.mtimeNs)
+      refuse('STORAGE_ERROR','The previous Session generation changed during lease acquisition.');
+  } catch(error) {
+    try { db?.close(); } catch {}
+    if(error instanceof DurableSessionStoreError) throw error;
+    throw new DurableSessionStoreError('STORAGE_ERROR','Unable to hold the previous Session generation.',error);
+  }
+  return Object.freeze({close(){ if(db){ const connection=db;db=null;connection.close(); } }});
+}
+
+// Only the zero-byte WAL aftermath of an interrupted *blocked* successor
+// is eligible for reconciliation. A nonempty WAL may carry committed edits
+// and is never repaired here. SQLite itself owns sidecar cleanup on close;
+// no filesystem removal, replacement, or journal mode switch.
+export function recoverPrivateZeroWalGeneration(filePath,descriptorHash,{expectedCut,expectedBytes}={}) {
+  if ((expectedCut===undefined)===(expectedBytes===undefined) ||
+      (expectedBytes!==undefined && (!Buffer.isBuffer(expectedBytes) || expectedBytes.length>16*1024*1024)))
+    refuse('INVALID_INPUT','An exact previous cut or empty staged database image is required.');
+  if (!/^[a-f0-9]{64}$/u.test(descriptorHash??''))
+    refuse('INVALID_INPUT','An exact Session generation binding is required.');
+  checkPath(filePath,true);
+  const before=lstatSync(filePath,{bigint:true});
+  const same=(a,b)=>a.isFile()&&b.isFile()&&a.nlink===1n&&b.nlink===1n&&a.dev===b.dev&&a.ino===b.ino&&
+    a.size===b.size&&a.mtimeNs===b.mtimeNs;
+  const unsafe=()=>refuse('STORAGE_ERROR','Only an unchanged generation with an empty SQLite WAL can be reconciled.');
+  function checkZeroWal(){
+    let foundWal=false,foundShm=false;
+    for(const suffix of ['-journal','-wal','-shm']){
+      let e;try{e=lstatSync(filePath+suffix,{bigint:true});}catch(error){if(error.code==='ENOENT')continue;throw error;}
+      if(!e.isFile()||e.nlink!==1n||e.uid!==before.uid||suffix==='-journal'||
+         (suffix==='-wal'&&e.size!==0n)||(suffix==='-shm'&&e.size!==32768n))unsafe();
+      if(suffix==='-wal')foundWal=true;
+      if(suffix==='-shm')foundShm=true;
+    }
+    // An orphan shared-memory file is not evidence of an empty WAL.
+    if(foundShm&&!foundWal)unsafe();
+    return foundWal;
+  }
+  // B is compared with the retained exact private DB bytes, not merely an
+  // empty-looking schema. Never read an unbounded or redirected file.
+  function checkExactBytes(){
+    if(!same(before,lstatSync(filePath,{bigint:true})))unsafe();
+    if(expectedBytes===undefined)return;
+    if(before.size!==BigInt(expectedBytes.length))unsafe();
+    const fd=openSync(filePath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try{
+      if(!same(before,fstatSync(fd,{bigint:true})))unsafe();
+      const bytes=Buffer.alloc(expectedBytes.length);
+      let offset=0;
+      while(offset<bytes.length){const n=readSync(fd,bytes,offset,bytes.length-offset,offset);if(!n)break;offset+=n;}
+      if(offset!==bytes.length||!bytes.equals(expectedBytes)||!same(before,fstatSync(fd,{bigint:true})))unsafe();
+    }finally{closeSync(fd);}
+  }
+  checkExactBytes();
+  if(checkZeroWal()){
+    const {DatabaseSync}=require('node:sqlite');
+    const uri=pathToFileURL(filePath);uri.searchParams.set('mode','rw');
+    let db;
+    try{
+      db=new DatabaseSync(uri.href);
+      db.exec('PRAGMA busy_timeout=100; PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE; PRAGMA query_only=ON;');
+      checkZeroWal();
+      // Never open/close a second descriptor for this SQLite file while
+      // holding POSIX process-associated locks.
+      if(!same(before,lstatSync(filePath,{bigint:true})))unsafe();
+      validateExistingDatabase(db,DatabaseSync,descriptorHash,CREATE_SCHEMA+CREATE_GENERATION_BINDING);
+      if(expectedCut!==undefined)inspectExpectedCut(db,descriptorHash,expectedCut);
+      else if(db.prepare('SELECT 1 FROM session_checkpoints LIMIT 1').get()||
+              db.prepare('SELECT 1 FROM operation_results LIMIT 1').get())unsafe();
+    }catch(error){
+      if(error instanceof DurableSessionStoreError)throw error;
+      throw new DurableSessionStoreError('STORAGE_ERROR','Unable to reconcile the interrupted private generation.',error);
+    }finally{db?.close();}
+  }
+  checkExactBytes();
+  if(expectedCut!==undefined)verifyClosedDurableSessionCut(filePath,descriptorHash,expectedCut);
+  else verifyEmptyDurableSessionGeneration(filePath,descriptorHash);
+}
+
 /** Synchronous SQLite owner. Open only when durable mode is enabled by the caller. */
 export function openDurableSessionStore(options = {}) {
   const filePath = options.filePath;
   const descriptorHash = options.generationDescriptorHash ?? '';
   if (typeof descriptorHash !== 'string' || (descriptorHash && !/^[a-f0-9]{64}$/u.test(descriptorHash)))
     refuse('INVALID_INPUT', 'A Session generation requires a canonical descriptor hash.');
+  if(options.requireEmptyGeneration===true && (options.existingOnly!==true || !descriptorHash))
+    refuse('INVALID_INPUT','An empty successor requires an existing, descriptor-bound generation.');
   const schema = CREATE_SCHEMA + (descriptorHash ? CREATE_GENERATION_BINDING : '');
   const maxCheckpointBytes = integer(options.maxCheckpointBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES,
     'checkpoint byte limit', 128, 64 * 1024 * 1024);
@@ -315,24 +510,7 @@ export function openDurableSessionStore(options = {}) {
         db.prepare('INSERT INTO generation_binding VALUES (1, ?)').run(descriptorHash);
       db.exec('COMMIT;');
     } else {
-      const version = db.prepare('PRAGMA user_version').get().user_version;
-      const application = db.prepare('PRAGMA application_id').get().application_id;
-      if (version !== SCHEMA_VERSION || application !== APPLICATION_ID)
-        refuse('SCHEMA_MISMATCH', 'Unsupported durable database schema; the existing file was preserved.');
-      const definitions = db.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
-      const reference = new DatabaseSync(':memory:');
-      let expected;
-      try {
-        reference.exec(schema);
-        expected = reference.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
-      } finally { reference.close(); }
-      if (JSON.stringify(definitions) !== JSON.stringify(expected))
-        refuse('SCHEMA_MISMATCH', 'Durable database definitions do not match this schema version.');
-      if (descriptorHash &&
-          db.prepare('SELECT descriptor_hash FROM generation_binding WHERE singleton = 1').get()?.descriptor_hash !== descriptorHash)
-        refuse('SCOPE_CONFLICT', 'The existing Session database belongs to a different Baseline.');
-      if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok')
-        refuse('INTEGRITY_ERROR', 'Durable database integrity validation failed.');
+      validateExistingDatabase(db, DatabaseSync, descriptorHash, schema);
     }
     // One process owns a durable authority. SQLite releases this lock after a crash.
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256;');
@@ -341,6 +519,9 @@ export function openDurableSessionStore(options = {}) {
     if (db.prepare(`PRAGMA max_page_count=${pageLimit}`).get().max_page_count > pageLimit)
       refuse('STORAGE_ERROR', 'The durable database exceeds the configured page budget.');
     db.exec('BEGIN EXCLUSIVE; COMMIT;');
+    if(options.requireEmptyGeneration===true && (db.prepare('SELECT 1 FROM session_checkpoints LIMIT 1').get() ||
+        db.prepare('SELECT 1 FROM operation_results LIMIT 1').get()))
+      refuse('SCOPE_CONFLICT','The paused successor Session generation must be existing and empty.');
   } catch (error) {
     try { db?.close(); } catch { /* Preserve the original opening failure. */ }
     if (error instanceof DurableSessionStoreError) throw error;
@@ -455,6 +636,16 @@ export function openDurableSessionStore(options = {}) {
         if (scopes.length > maxSessions) refuse('INTEGRITY_ERROR', 'Stored sessions exceed their configured limit.');
         return scopes.map(row => decodeCheckpoint(checkpointRow({ projectId: row.project_id,
           sessionId: row.session_id, projectUuid: row.project_uuid })));
+      });
+    },
+    // A development-only offline cut must not read unrelated Projects' bytes.
+    loadProject(projectId) {
+      return storageCall(() => {
+        identity(projectId, "project ID");
+        const scopes = db.prepare('SELECT project_id, session_id, project_uuid FROM session_checkpoints WHERE project_id = ? ORDER BY session_id LIMIT ?').all(projectId,maxSessions + 1);
+        if (scopes.length > maxSessions) refuse('INTEGRITY_ERROR', 'Stored sessions exceed their configured limit.');
+        return scopes.map(row => decodeCheckpoint(checkpointRow({projectId:row.project_id,
+          sessionId:row.session_id, projectUuid:row.project_uuid})));
       });
     },
     // Startup only: retire the exact previously loaded epochs as a group.

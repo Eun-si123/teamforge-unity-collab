@@ -1,6 +1,5 @@
-import { constants } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, opendir, rename, rm, rmdir, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, opendir, rename, rm, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ChunkStore } from "./content-store.mjs";
@@ -8,15 +7,21 @@ import { SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN }
 import { createDescriptor, validateDescriptor } from "./descriptor.mjs";
 import { fail } from "./errors.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
-import { loadIdentity } from "./identity.mjs";
+import { summarizeCheckpointReview } from "./host-checkpoint-preview.mjs";
+import { loadIdentity, signText, verifyText } from "./identity.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
+import { ManagedProjectStore } from "./managed-project.mjs";
 import { buildManifest, validateManifest } from "./manifest.mjs";
 import { replacePrivateCheckpointRecord } from "./private-checkpoint-record.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
-import { assertPublicationMetadataFits } from "./publication-metadata.mjs";
+import { assertPublicationMetadataFits, writePublicationMetadata } from "./publication-metadata.mjs";
+import { assertPrivateTransitionMetadata } from "./private-transition-bundle.mjs";
+import { createPrivateReadinessRound, verifyPrivateReadinessSet } from "./private-readiness.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
+import { requireLinuxPrivateStorage, isOwnedStorageEntry, isOwnerStorageDirectory, isOwnerStorageFile,
+  openPrivateStorageRead, PrivateCheckpointChunkStore, syncPrivateStorageDirectory as syncDirectory } from "./private-storage-policy.mjs";
 
 const sameDirectory = (a, b) => a.isDirectory() && b.isDirectory() && a.dev === b.dev && a.ino === b.ino;
 
@@ -42,17 +47,24 @@ async function readPinned(input, pin) {
     if (!matches(source.descriptor, pin) || !matches(published, pin)) stale();
     return { launch, source, published };
   }
-function requireLinuxPrivateStorage() {
-  if (process.platform !== "linux") {
-    fail("checkpoint_platform_unverified", "Private checkpoint storage is currently verified only on Linux.");
-  }
+async function readPinnedCommitted(input,pin,{expectedManifestHash,expectedDescriptorHash}){
+  const {launchSettingsPath,launchSettingsDigest,projectUuid}=input;
+  const launch=await loadLaunchSettings(launchSettingsPath,{requireSeedSource:true});
+  if(launch.digest!==launchSettingsDigest||launch.settings.projectUuid!==projectUuid)stale();
+  const [source,published]=await Promise.all([
+    readUnityProjectDescriptor(launch.sourceProjectRoot,{explicitPath:launch.projectDescriptorPath,expectedProjectUuid:projectUuid,required:true}),
+    readPublishedBaseline({managedRoot:launch.managedRoot,projectUuid}),
+  ]);
+  const successor={projectUuid,revision:pin.revision+1,manifestHash:expectedManifestHash,descriptorHash:expectedDescriptorHash};
+  if(!matches(published,successor)||(!matches(source.descriptor,pin)&&!matches(source.descriptor,successor)))stale();
+  return {launch,source,published};
 }
 async function inspectPrivateRoot(directory, launch) {
   const root = await assertNoRedirectedDirectorySegments(directory);
   const hostRoots = await Promise.all([launch.managedRoot, launch.sourceProjectRoot]
     .map(p => assertNoRedirectedDirectorySegments(p)));
   const info = await lstat(root);
-  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0 ||
+  if (!isOwnerStorageDirectory(info) ||
       hostRoots.some(p => contains(p, root) || contains(root, p)) ||
       contains(root, launch.filePath)) {
     fail("invalid_checkpoint_directory", "Checkpoint requires its own private directory outside the Host project and cache.");
@@ -72,11 +84,9 @@ async function entryOrMissing(filename) {
 async function retireStagedChunks(chunkRoot, identity, refuse) {
   const buckets = [];
   let count = 0;
-  const uid = BigInt(process.getuid());
-  const owned = info => info.uid === uid && info.dev === identity.dev;
+  const owned = info => isOwnedStorageEntry(info) && info.dev === identity.dev;
   function safeFile(info, expected) {
-    return info.isFile() && owned(info) && (info.mode & 0o077n) === 0n &&
-      info.nlink === 1n && (!expected || (info.ino === expected.ino && info.dev === expected.dev));
+    return isOwnerStorageFile(info) && owned(info) && (!expected || (info.ino === expected.ino && info.dev === expected.dev));
   }
   async function unchangedDirectory(target, expected) {
     const current = await lstat(target, { bigint: true });
@@ -87,7 +97,7 @@ async function retireStagedChunks(chunkRoot, identity, refuse) {
     if (!/^[a-f0-9]{2}$/.test(entry.name) || !entry.isDirectory()) refuse();
     const full = path.join(chunkRoot, entry.name);
     const info = await lstat(full, { bigint: true });
-    if (!info.isDirectory() || !owned(info) || (info.mode & 0o077n) !== 0n) refuse();
+    if (!isOwnerStorageDirectory(info) || !owned(info)) refuse();
     const files = [];
     for await (const child of await opendir(full)) {
       const validName = /^[a-f0-9]{64}(?:\.[1-9][0-9]*\.[a-f0-9-]{36}\.tmp)?$/.test(child.name) &&
@@ -123,10 +133,9 @@ async function reserveChunkAttempt(root, info, pin, launchSettingsDigest) {
   const marker = await entryOrMissing(markerPath);
   const chunks = await entryOrMissing(chunkRoot);
   if (marker) {
-    const regularOwner = entry => entry?.isFile() && entry.uid === BigInt(process.getuid()) &&
-      (entry.mode & 0o077n) === 0n && entry.nlink === 1n && entry.size === BigInt(bytes.length);
+    const regularOwner = entry => isOwnerStorageFile(entry) && entry.size === BigInt(bytes.length);
     if (!regularOwner(marker)) uncertain();
-    const handle = await open(markerPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const handle = await openPrivateStorageRead(markerPath);
     try {
       const opened = await handle.stat({ bigint: true });
       const buffer = Buffer.alloc(bytes.length + 1);
@@ -137,8 +146,7 @@ async function reserveChunkAttempt(root, info, pin, launchSettingsDigest) {
     if (chunks) {
       await assertNoRedirectedDirectorySegments(chunkRoot);
       const current = await entryOrMissing(chunkRoot);
-      if (!current || !sameDirectory(chunks, current) || current.uid !== BigInt(process.getuid()) ||
-          (current.mode & 0o077n) !== 0n || await entryOrMissing(path.join(root, "candidate.json")))
+      if (!current || !sameDirectory(chunks, current) || !isOwnerStorageDirectory(current) || await entryOrMissing(path.join(root, "candidate.json")))
         uncertain();
       // No candidate record exists and this exact reservation is ours. The
       // process-bound lock excludes a live writer; only discard its staging.
@@ -195,8 +203,9 @@ export async function preparePrivateHostCheckpoint(input, { directory, maxChunkB
         fail("checkpoint_directory_changed", "Private checkpoint directory changed during preparation.");
       }
     }
-    const store = new ChunkStore(chunkRoot);
+    const store = new PrivateCheckpointChunkStore(chunkRoot);
     let written = 0;
+    const countedChunks = new Set();
     let committing = false;
     let recovery;
     try {
@@ -205,8 +214,14 @@ export async function preparePrivateHostCheckpoint(input, { directory, maxChunkB
         baselineRevision: revision + 1, chunkSize: approved.manifest.chunkSize, store,
         checkPublicationBudget: true, signal, retainSourceCheck: true });
       const candidate = await scan({ async put(bytes, hash) {
-        written += bytes.length;
-        if (written > maxChunkBytes) fail("checkpoint_storage_budget", "Private checkpoint exceeds the local chunk budget.");
+        // The private content-addressed store writes identical chunks once.
+        // Count unique payload bytes, not the sum of file references. Keep
+        // ChunkStore.put's full hash verification on every reference.
+        if (!countedChunks.has(hash)) {
+          written += bytes.length;
+          if (written > maxChunkBytes) fail("checkpoint_storage_budget", "Private checkpoint exceeds the local chunk budget.");
+          countedChunks.add(hash);
+        }
         // ChunkStore's general-use bucket creation uses the process umask.
         // Give private staging buckets an explicit restrictive mode instead.
         await mkdir(path.dirname(store.pathForHash(hash)), { recursive: true, mode: 0o700 });
@@ -293,10 +308,54 @@ export function checkPrivateHostCheckpoint(input, options) {
   return readCandidate(input, options, "check-current");
 }
 
+// Review the persisted, verified successor only if it still matches the saved
+// source. This is not a reservation, publication approval or active-session cut.
+export function reviewPrivateHostCheckpoint(input, options) {
+  return readCandidate(input, options, "review");
+}
+
+function readinessContext(input, descriptor) {
+  return {projectId:descriptor.projectId,projectUuid:descriptor.projectUuid,
+    previousDescriptorHash:input.descriptorHash,candidateDescriptorHash:descriptor.descriptorHash,
+    candidateManifestHash:descriptor.manifestHash,revision:descriptor.baselineRevision,
+    ownerKeyId:descriptor.ownerKeyId,publisherKeyId:descriptor.publisherKeyId};
+}
+
+// Only issue a new round from the actual saved, signed successor. The
+// participant keys and stage IDs must have been separately enrolled by the
+// Owner; no network discovery or activation occurs.
+export async function createPrivateHostReadinessRound(input, options, participants) {
+  input={...input};
+  options={...options};
+  participants=structuredClone(participants);
+  const {descriptor,launch}=await readCandidate(input,options,"readiness");
+  const owner=await loadIdentity(new ProjectPeerEngine({managedRoot:launch.managedRoot}).ownerKeyPath(descriptor.projectUuid));
+  if (owner.keyId !== descriptor.ownerKeyId || owner.publicKey !== descriptor.ownerPublicKey) stale();
+  options.signal?.throwIfAborted();
+  return createPrivateReadinessRound({context:readinessContext(input,descriptor),participants,ownerIdentity:owner});
+}
+
+// Host rechecks its exact reviewed source, then verifies the complete Owner
+// round against a locally retained roster and round ID. Even complete matching
+// observations do not freeze the Editors or establish a durable server cut.
+export async function reviewPrivateHostReadiness(input, options, proof) {
+  const { expectedRoster, expectedRoundId, challenge, receipts } = structuredClone(proof);
+  input={...input};
+  options={...options};
+  const {descriptor}=await readCandidate(input,options,"readiness");
+  options.signal?.throwIfAborted();
+  const result=verifyPrivateReadinessSet({challenge,expectedRoster,expectedRoundId,receipts,
+    expectedContext:readinessContext(input,descriptor)});
+  return {...result,hostSavedCandidateMatches:true};
+}
+
 async function readCandidate(input, { directory, expectedManifestHash, expectedDescriptorHash, signal }, mode) {
   requireLinuxPrivateStorage();
   const recover = mode === "recover";
-  const checkCurrent = mode === "check-current";
+  const review = mode === "review";
+  const committed=mode==="committed";
+  const exportBundle = mode === "export" || committed;
+  const checkCurrent = review || exportBundle || mode === "check-current" || mode === "readiness";
   const { projectUuid, launchSettingsDigest, revision, manifestHash, descriptorHash } = input;
   const pin = { projectUuid, revision, manifestHash, descriptorHash };
   const supplied = [launchSettingsDigest, manifestHash, descriptorHash];
@@ -307,27 +366,28 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
     fail("invalid_host_checkpoint_request", "Exact baseline and candidate digests are required.");
   }
   signal?.throwIfAborted();
-  const before = await readPinned(input, pin);
+  const pinned=()=>committed?readPinnedCommitted(input,pin,{expectedManifestHash,expectedDescriptorHash}):readPinned(input,pin);
+  const before = await pinned();
   const { launch } = before;
   const { root, info } = await inspectPrivateRoot(directory, launch);
   const approved = await loadStoredPublication({ managedRoot: launch.managedRoot,
-    projectId: launch.settings.projectId, projectUuid, manifestHash, requireApproved: true });
+    projectId: launch.settings.projectId, projectUuid, manifestHash, descriptorHash, requireApproved: !committed });
   if (!matches(approved.descriptor, pin) || approved.descriptor.ownerKeyId !== before.published.ownerKeyId ||
       approved.descriptor.unityVersion !== before.source.descriptor.unityVersion) stale();
 
   const filePath = path.join(root, "candidate.json");
   const chunkPath = await assertNoRedirectedDirectorySegments(path.join(root, "chunks"));
   const chunks = await lstat(chunkPath);
-  if (!chunks.isDirectory() || chunks.uid !== process.getuid() || (chunks.mode & 0o077) !== 0)
+  if (!isOwnerStorageDirectory(chunks))
     fail("invalid_checkpoint_directory", "Unsafe private checkpoint chunk directory.");
-  const sameFile = (a, b) => a.isFile() && b.isFile() && a.dev === b.dev && a.ino === b.ino &&
+  const sameFile = (a, b) => isOwnerStorageFile(a) && isOwnerStorageFile(b) && a.dev === b.dev && a.ino === b.ino &&
     a.size === b.size && a.uid === b.uid && a.mode === b.mode;
   const bad = () => fail("invalid_checkpoint_record", "Private checkpoint record is invalid or changed.");
   const limit = 2 * SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
   const initial = await lstat(filePath);
-  if (!initial.isFile() || initial.uid !== process.getuid() || (initial.mode & 0o077) !== 0 ||
+  if (!isOwnerStorageFile(initial) ||
       initial.size < 1 || initial.size > limit) bad();
-  const handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const handle = await openPrivateStorageRead(filePath);
   try {
     const read = async () => {
       if (!sameFile(initial, await handle.stat())) bad();
@@ -356,7 +416,7 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
       expectedProjectUuid: projectUuid, trustedOwnerKeyId: approved.descriptor.ownerKeyId,
       expectedManifestHash: verifiedManifestHash });
     validateManifest(staged.manifest, { expectedProjectUuid: projectUuid, expectedManifestHash: verifiedManifestHash });
-    const store = new ChunkStore(chunkPath);
+    const store = new PrivateCheckpointChunkStore(chunkPath);
     for (const file of staged.manifest.files) {
       signal?.throwIfAborted();
       let size = 0;
@@ -375,7 +435,11 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
         baselineRevision: revision + 1, chunkSize: approved.manifest.chunkSize,
         store: { put() {} }, checkPublicationBudget: true, signal, retainSourceCheck: true })
       : null;
-    const after = await readPinned(input, pin);
+    const summary = review && current.manifestHash === verifiedManifestHash
+      ? summarizeCheckpointReview(new ProjectPeerEngine({ managedRoot: launch.managedRoot }),
+        approved.manifest, staged.manifest)
+      : null;
+    const after = await pinned();
     if (!isDeepStrictEqual(after.published, before.published) || after.source.digest !== before.source.digest) stale();
     await assertNoRedirectedDirectorySegments(chunkPath);
     if (!sameDirectory(info, await lstat(root)) || !sameDirectory(chunks, await lstat(chunkPath)) ||
@@ -393,8 +457,585 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
         fail("checkpoint_source_differs", "Saved Project files differ from the private checkpoint.", { fileDelta });
     }
     signal?.throwIfAborted();
+    if (exportBundle) return { descriptor: staged.descriptor, manifest: staged.manifest, store, root, launch, source:before.source, published:before.published };
+    if (mode === "readiness") return {descriptor:staged.descriptor,launch};
+    if (review) {
+      return { state: "private_review_ready", shared: false, baseline: pin,
+        candidate: { revision: revision + 1, manifestHash: verifiedManifestHash,
+          descriptorHash: staged.descriptor.descriptorHash }, ...summary };
+    }
     return { state: checkCurrent ? "source_matches_candidate" : recover ? "recovered_locally" : "prepared_locally",
       shared: false, revision: revision + 1,
       manifestHash: verifiedManifestHash, descriptorHash: staged.descriptor.descriptorHash };
   } finally { await handle.close(); }
 }
+
+// A local, explicitly chosen hand-carried bundle only: neither Seed nor
+// Guest active-pointer selection is authorized by this operation.
+export async function exportPrivateHostCheckpoint(input, { bundleRoot, ...options }) {
+  const { descriptor, manifest, store, root, launch } = await readCandidate(input, options, "export");
+  const chunks = assertPrivateTransitionMetadata(descriptor, manifest);
+  if (typeof bundleRoot !== "string" || !path.isAbsolute(bundleRoot) ||
+      path.resolve(bundleRoot) !== bundleRoot || [root, launch.managedRoot, launch.sourceProjectRoot, launch.filePath]
+        .some(other => contains(other, bundleRoot) || contains(bundleRoot, other))) {
+    fail("invalid_checkpoint_directory", "Use a distinct private bundle folder outside Host source, cache and checkpoint.");
+  }
+  const parent = await assertNoRedirectedDirectorySegments(path.dirname(bundleRoot));
+  const parentInfo = await lstat(parent);
+  if (!isOwnerStorageDirectory(parentInfo))
+    fail("invalid_checkpoint_directory", "Bundle parent must be an existing owner-private directory.");
+  options.signal?.throwIfAborted();
+  try { await mkdir(bundleRoot, { mode: 0o700 }); }
+  catch (error) {
+    if (error.code === "EEXIST") fail("checkpoint_bundle_occupied", "The bundle directory already exists.");
+    throw error;
+  }
+  const bundleInfo = await lstat(bundleRoot);
+  const chunkRoot = path.join(bundleRoot, "chunks");
+  await mkdir(chunkRoot, { mode: 0o700 });
+  const chunkInfo = await lstat(chunkRoot);
+  const verifyDestination = async () => {
+    await assertNoRedirectedDirectorySegments(chunkRoot);
+    if (!sameDirectory(parentInfo, await lstat(parent)) ||
+        !sameDirectory(bundleInfo, await lstat(bundleRoot)) ||
+        !sameDirectory(chunkInfo, await lstat(chunkRoot)))
+      fail("checkpoint_directory_changed", "Bundle path changed during export.");
+    options.signal?.throwIfAborted();
+  };
+  const target = new PrivateCheckpointChunkStore(chunkRoot);
+  for (const { hash, size } of chunks) {
+    await verifyDestination();
+    await mkdir(path.dirname(target.pathForHash(hash)), { recursive: true, mode: 0o700 });
+    await target.put(await store.read(hash, size), hash);
+  }
+  // Verify exported file hashes, not just individual chunk digests.
+  for (const file of manifest.files) {
+    let size = 0;
+    const hash = createHash("sha256");
+    for (const chunk of file.chunks) {
+      await verifyDestination();
+      const bytes = await target.read(chunk.hash, chunk.size);
+      size += bytes.length;
+      hash.update(bytes);
+    }
+    if (size !== file.size || hash.digest("hex") !== file.fileHash)
+      fail("checkpoint_content_changed", "Exported file content failed verification.");
+  }
+  await verifyDestination();
+  await writePublicationMetadata(path.join(bundleRoot, "manifest.json"), manifest);
+  // Fresh exact source and A pin after all bytes were copied. If anything
+  // changed, leave the incomplete private bundle without a descriptor.
+  const rechecked = await readCandidate(input, options, "export");
+  if (!isDeepStrictEqual(rechecked.descriptor, descriptor) || !isDeepStrictEqual(rechecked.manifest, manifest)) stale();
+  await verifyDestination();
+  await writePublicationMetadata(path.join(bundleRoot, "descriptor.json"), descriptor);
+  await syncDirectory(bundleRoot);
+  return { state: "private_candidate_exported", shared: false, editorResumePermitted: false,
+    revision: descriptor.baselineRevision, manifestHash: descriptor.manifestHash, descriptorHash: descriptor.descriptorHash };
+}
+
+// A durable intent is a historical observation only. It is stored beside
+// (not inside) the candidate payload, with no shared pointer or B route.
+// The next transition must acquire a new offline fence and validate A again.
+const transitionLimit = 256 * 1024;
+const transitionKind = "teamforge-private-offline-transition-intent-v1";
+const intentFailure = () => fail("private_transition_intent_conflict",
+  "The private transition intent is invalid, occupied or differs from this exact review.");
+const intentText = body => JSON.stringify(body);
+const boundedIdentity = v => typeof v === "string" && v.length > 0 && v.length <= 256 && v.isWellFormed();
+function normalizeCut(descriptor, cut) {
+  if (!Array.isArray(cut) || !cut.length || cut.length > 1024) intentFailure();
+  const seen = new Set();
+  const rows = cut.map(row => {
+    const {scope,epoch,lineageId,revision,checksum} = row ?? {};
+    if (scope?.projectUuid !== descriptor.projectUuid || scope?.projectId !== descriptor.projectId ||
+        !boundedIdentity(scope.sessionId) || !boundedIdentity(epoch) || !boundedIdentity(lineageId) ||
+        !Number.isSafeInteger(revision) || revision < 0 || typeof checksum !== "string" ||
+        !SHA256_PATTERN.test(checksum) || seen.has(scope.sessionId)) intentFailure();
+    seen.add(scope.sessionId);
+    return {scope:{projectId:scope.projectId,sessionId:scope.sessionId,projectUuid:scope.projectUuid},
+      epoch,lineageId,revision,checksum};
+  });
+  return rows.sort((a,b) => a.scope.sessionId < b.scope.sessionId ? -1 : a.scope.sessionId > b.scope.sessionId ? 1 : 0);
+}
+async function intentDirectory(root, create) {
+  const directory = path.join(root, ".offline-transition");
+  if (create) await mkdir(directory, {mode:0o700}).catch(error => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  await assertNoRedirectedDirectorySegments(directory);
+  const info = await lstat(directory);
+  if (!isOwnerStorageDirectory(info)) intentFailure();
+  return {directory,info};
+}
+async function readPrivateTransitionRecord(filename) {
+  const initial = await entryOrMissing(filename);
+  if (!initial) return null;
+  if (!isOwnerStorageFile(initial) || initial.size < 1n || initial.size > BigInt(transitionLimit)) intentFailure();
+  const handle = await openPrivateStorageRead(filename);
+  let record;
+  try {
+    const opened = await handle.stat({bigint:true});
+    if (!isOwnerStorageFile(opened) || opened.dev !== initial.dev || opened.ino !== initial.ino || opened.size !== initial.size) intentFailure();
+    const buffer=Buffer.alloc(Number(initial.size)+1);
+    let offset=0;
+    while(offset<buffer.length) {
+      const {bytesRead}=await handle.read(buffer,offset,buffer.length-offset,offset);
+      if(!bytesRead) break;
+      offset+=bytesRead;
+    }
+    const after=await entryOrMissing(filename);
+    if(offset!==Number(initial.size) || !isOwnerStorageFile(after) || after.dev!==initial.dev || after.ino!==initial.ino ||
+        after.size!==initial.size) intentFailure();
+    try { record=JSON.parse(buffer.subarray(0,offset)); } catch { intentFailure(); }
+  } finally { await handle.close(); }
+  return record;
+}
+
+async function readIntentRecord(directory, descriptor, input) {
+  const record=await readPrivateTransitionRecord(path.join(directory,"candidate.json"));
+  if(!record)return null;
+  const {body,signature}=record ?? {};
+  if (body?.kind!==transitionKind || !verifyText(descriptor.ownerPublicKey,intentText(body),signature) ||
+      body.previousDescriptorHash!==input.descriptorHash || body.previousManifestHash!==input.manifestHash ||
+      body.launchSettingsDigest!==input.launchSettingsDigest || body.projectUuid!==descriptor.projectUuid ||
+      body.projectId!==descriptor.projectId || body.candidateDescriptorHash!==descriptor.descriptorHash ||
+      body.candidateManifestHash!==descriptor.manifestHash || body.revision!==descriptor.baselineRevision ||
+      body.phase!=="historical_offline_preparation" ||
+      !Number.isSafeInteger(body.observedAt) || body.observedAt<=0 ||
+      !isDeepStrictEqual(body.checkpoints,normalizeCut(descriptor,body.checkpoints))) intentFailure();
+  // A signed past round is inspected at its observation time, never accepted
+  // as a currently fresh readiness challenge or permission to activate.
+  verifyPrivateReadinessSet({...body.proof,expectedContext:readinessContext(input,descriptor),now:body.observedAt});
+  return body;
+}
+function historicalIntent(body) {
+  return {state:"private_transition_prepared",roundId:body.proof.expectedRoundId,
+    previousDescriptorHash:body.previousDescriptorHash,candidateDescriptorHash:body.candidateDescriptorHash,
+    candidateManifestHash:body.candidateManifestHash,checkpoints:body.checkpoints,
+    historicalOnly:true,freshOfflineCutRequired:true,commitPermitted:false,editorResumePermitted:false};
+}
+
+// Called only from the owner-local Host's verified fenced observation. It
+// never creates a B Session database, publishes anything or authorizes resume.
+export async function persistPrivateOfflineTransition(input, options, proof, checkpoints) {
+  input={...input}; options={...options}; proof=structuredClone(proof); checkpoints=structuredClone(checkpoints);
+  const {descriptor,launch,root}=await readCandidate(input,options,"export");
+  const rootInfo=await lstat(root);
+  const owner=await loadIdentity(new ProjectPeerEngine({managedRoot:launch.managedRoot}).ownerKeyPath(descriptor.projectUuid));
+  if(owner.keyId!==descriptor.ownerKeyId || owner.publicKey!==descriptor.ownerPublicKey) stale();
+  const observedAt=Date.now();
+  verifyPrivateReadinessSet({...proof,expectedContext:readinessContext(input,descriptor),now:observedAt});
+  const body={kind:transitionKind,phase:"historical_offline_preparation",projectId:descriptor.projectId,
+    projectUuid:descriptor.projectUuid,previousDescriptorHash:input.descriptorHash,previousManifestHash:input.manifestHash,
+    launchSettingsDigest:input.launchSettingsDigest,candidateDescriptorHash:descriptor.descriptorHash,
+    candidateManifestHash:descriptor.manifestHash,revision:descriptor.baselineRevision,observedAt,
+    proof:{challenge:proof.challenge,expectedRoster:[...proof.expectedRoster].sort((a,b)=>a.participantId<b.participantId?-1:a.participantId>b.participantId?1:0),
+      expectedRoundId:proof.expectedRoundId,receipts:[...proof.receipts].sort((a,b)=>a.participantId<b.participantId?-1:a.participantId>b.participantId?1:0)},
+    checkpoints:normalizeCut(descriptor,checkpoints)};
+  const {directory,info}=await intentDirectory(root,true);
+  const checkDirectory=async()=>{
+    await assertNoRedirectedDirectorySegments(directory);
+    if(!sameDirectory(info,await lstat(directory)) || !sameDirectory(rootInfo,await lstat(root))) intentFailure();
+  };
+  return withProcessBoundLock(path.join(directory,".intent.lock"),async()=>{
+    await checkDirectory();
+    const current=await readIntentRecord(directory,descriptor,input);
+    if(current) {
+      // Retry exactly the same round/cut, preserving the prior signed bytes.
+      if(!isDeepStrictEqual({...body,observedAt:current.observedAt},current)) intentFailure();
+    } else {
+      const bytes=Buffer.from(JSON.stringify({body,signature:signText(owner,intentText(body))}));
+      await replacePrivateCheckpointRecord(directory,bytes,{maxBytes:transitionLimit,signal:options.signal,
+        async verify(saved) {
+          if(!saved.equals(bytes)) intentFailure();
+          await checkDirectory();
+          const checked=await readCandidate(input,options,"export");
+          if(!isDeepStrictEqual(checked.descriptor,descriptor) || checked.root!==root) stale();
+          await checkDirectory();
+          verifyPrivateReadinessSet({...proof,expectedContext:readinessContext(input,descriptor),now:Date.now()});
+        }});
+    }
+    // Existing helper syncs file data before rename. Flush both directory
+    // entries; a process crash after rename may be safely retried.
+    await syncDirectory(directory);
+    await syncDirectory(root);
+    await checkDirectory();
+    const retained=await readIntentRecord(directory,descriptor,input);
+    if(!retained || !isDeepStrictEqual({...body,observedAt:retained.observedAt},retained)) intentFailure();
+    return historicalIntent(retained);
+  },{busyCode:"checkpoint_busy",busyMessage:"Another private transition preparation is active."});
+}
+
+export async function readPrivateOfflineTransition(input,options) {
+  const {descriptor,root}=await readCandidate(input,options,"export");
+  const {directory,info}=await intentDirectory(root,false);
+  const body=await readIntentRecord(directory,descriptor,input);
+  await assertNoRedirectedDirectorySegments(directory);
+  if(!body || !sameDirectory(info,await lstat(directory))) intentFailure();
+  return historicalIntent(body);
+}
+
+// Build the actual empty B generation in owner-private storage using the
+// same SQLite schema/binding as the Coordinator. Never create a managed
+// generation route or start a writer here. The directory becomes visible
+// only after the store is closed, verified and synced.
+export async function preparePrivateOfflineGeneration(input,options) {
+  input={...input}; options={...options};
+  const {descriptor,root}=await readCandidate(input,options,"export");
+  const {directory,info}=await intentDirectory(root,false);
+  const databaseName="durable-sessions.sqlite";
+  const generation=path.join(directory,"generation");
+  const {openDurableSessionStore,verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
+  const reject=()=>fail("private_generation_conflict","The private successor Session generation is unavailable or not empty.");
+  async function checkParent() {
+    await assertNoRedirectedDirectorySegments(directory);
+    if(!sameDirectory(info,await lstat(directory))) reject();
+    const current=await readIntentRecord(directory,descriptor,input);
+    if(!current) reject();
+    return current;
+  }
+  async function verifyGeneration(target) {
+    await assertNoRedirectedDirectorySegments(target);
+    const dir=await lstat(target);
+    if(!isOwnerStorageDirectory(dir)) reject();
+    // The only expected entry is the closed, unaliased database. A WAL,
+    // temporary file or foreign entry in the final directory is ambiguous.
+    let count=0;
+    for await(const entry of await opendir(target)) {
+      if(entry.name!==databaseName || !entry.isFile() || ++count!==1) reject();
+    }
+    if(count!==1) reject();
+    const database=path.join(target,databaseName);
+    const prior=await lstat(database,{bigint:true});
+    if(!isOwnerStorageFile(prior) || prior.size<=0n) reject();
+    try { verifyEmptyDurableSessionGeneration(database,descriptor.descriptorHash); }
+    catch { reject(); }
+    const after=await lstat(database,{bigint:true});
+    if(prior.dev!==after.dev || prior.ino!==after.ino || !sameDirectory(dir,await lstat(target))) reject();
+    const handle=await openPrivateStorageRead(database,{nonBlocking:false});
+    try { await handle.sync(); } finally { await handle.close(); }
+    await syncDirectory(target);
+  }
+  return withProcessBoundLock(path.join(directory,".generation.lock"),async()=>{
+    const initial=await checkParent();
+    const existing=await entryOrMissing(generation);
+    if(!existing) {
+      const staging=path.join(directory,`.generation-${randomUUID()}.tmp`);
+      await mkdir(staging,{mode:0o700});
+      const database=path.join(staging,databaseName);
+      const store=openDurableSessionStore({filePath:database,
+        generationDescriptorHash:descriptor.descriptorHash});
+      try { if(store.loadAll().length!==0) reject(); }
+      finally { store.close(); }
+      await verifyGeneration(staging);
+      // A failed attempt leaves only its private, random staging directory.
+      // The process lock and last existence check protect cooperating writers.
+      // Linux rename cannot replace a nonempty directory; an unrelated local
+      // same-UID process racing an empty directory is outside this lock.
+      const rechecked=await readCandidate(input,options,"export");
+      if(!isDeepStrictEqual(rechecked.descriptor,descriptor) ||
+          !isDeepStrictEqual(await checkParent(),initial) ||
+          await entryOrMissing(generation)) reject();
+      options.signal?.throwIfAborted();
+      await rename(staging,generation);
+    }
+    await verifyGeneration(generation);
+    await syncDirectory(directory);
+    if(!isDeepStrictEqual(await checkParent(),initial)) reject();
+    return {...historicalIntent(initial),generationPrepared:true,
+      generationDescriptorHash:descriptor.descriptorHash};
+  },{busyCode:"checkpoint_busy",busyMessage:"Another private Session generation preparation is active."});
+}
+
+// Stage the exact signed B in the managed cache after the offline observation.
+// This operation does not select, approve, seed or activate B. A historical
+// observation is only provenance; a subsequent cutover needs fresh authority.
+export async function stagePrivateManagedDraft(input, options, {recoverZeroWal=false}={}) {
+  input={...input}; options={...options};
+  const {descriptor,manifest,store,root,launch}=await readCandidate(input,options,"export");
+  const {directory:intent,info:intentInfo}=await intentDirectory(root,false);
+  const initialIntent=await readIntentRecord(intent,descriptor,input);
+  if(!initialIntent) intentFailure();
+  const initial=await readPinned(input,input);
+  const metadata=new ProjectPeerEngine({managedRoot:launch.managedRoot}).metadataRoot(descriptor.projectUuid);
+  const target=new ChunkStore(path.join(metadata,"chunks"));
+  const managed=new ManagedProjectStore({managedRoot:launch.managedRoot,projectUuid:descriptor.projectUuid,chunkStore:target});
+  const chunks=assertPrivateTransitionMetadata(descriptor,manifest);
+  const folders=[metadata,target.root,path.join(metadata,"manifests"),path.join(metadata,"descriptors")];
+  const conflict=()=>fail("private_managed_draft_conflict","Managed candidate storage differs from the exact reviewed draft.");
+  const identities=await Promise.all(folders.map(async folder=>{
+    await assertNoRedirectedDirectorySegments(folder);
+    const information=await lstat(folder);
+    if(!isOwnerStorageDirectory(information,{forbiddenMode:0o002})) conflict();
+    return information;
+  }));
+  const checkDirectories=async()=>{
+    for(const [index,folder] of folders.entries()){
+      await assertNoRedirectedDirectorySegments(folder);
+      if(!sameDirectory(identities[index],await lstat(folder))) conflict();
+    }
+    options.signal?.throwIfAborted();
+  };
+  const lockOptions={busyCode:"published_pointer_busy",busyMessage:"Another approved Baseline pointer update is in progress."};
+  await checkDirectories();
+  for(const lock of [path.join(metadata,"published.lock"),managed.activationLockPath]){
+    const entry=await entryOrMissing(lock);
+    if(entry && (!isOwnerStorageFile(entry,{forbiddenMode:0,requireSingleLink:false}) || entry.size>4096n)) conflict();
+  }
+  return withProcessBoundLock(path.join(metadata,"published.lock"),()=>withProcessBoundLock(managed.activationLockPath,async()=>{
+    await checkDirectories();
+    const active=await managed.current();
+    if(active && !matches(active,input)) conflict();
+    const recheck=async()=>{
+      const after=await readPinned(input,input);
+      if(!isDeepStrictEqual(initial.published,after.published) || initial.source.digest!==after.source.digest ||
+         !isDeepStrictEqual(active,await managed.current())) stale();
+      await assertNoRedirectedDirectorySegments(intent);
+      if(!sameDirectory(intentInfo,await lstat(intent)) ||
+         !isDeepStrictEqual(initialIntent,await readIntentRecord(intent,descriptor,input))) intentFailure();
+      await checkDirectories();
+    };
+    await recheck();
+    // Never repair or replace a pre-existing managed chunk here. Write a
+    // new inode and link without replacement, then read through ChunkStore.
+    const buckets=new Set();
+    for(const {hash,size} of chunks){
+      await checkDirectories();
+      const destination=target.pathForHash(hash),bucket=path.dirname(destination);
+      await assertNoRedirectedDirectorySegments(bucket);
+      await mkdir(bucket,{recursive:true,mode:0o700});
+      await assertNoRedirectedDirectorySegments(bucket);
+      if(!await entryOrMissing(destination)){
+        const bytes=await store.read(hash,size);
+        const temporary=path.join(bucket,`.draft-${randomUUID()}.tmp`);
+        const handle=await open(temporary,"wx",0o600);
+        try{
+          try{await handle.writeFile(bytes);await handle.sync();}finally{await handle.close();}
+          await checkDirectories();
+          await assertNoRedirectedDirectorySegments(bucket);
+          await link(temporary,destination).catch(error=>{if(error.code!=="EEXIST")throw error;});
+        } finally{await unlink(temporary);}
+      }
+      await target.read(hash,size);
+      buckets.add(bucket);
+    }
+    for(const bucket of buckets) await syncDirectory(bucket);
+    await syncDirectory(target.root);
+    // A full-file hash catches inconsistent manifest references even when
+    // all independently content-addressed chunks were already present.
+    for(const file of manifest.files){
+      let size=0; const digest=createHash("sha256");
+      for(const chunk of file.chunks){
+        await checkDirectories();
+        const bytes=await target.read(chunk.hash,chunk.size);
+        size+=bytes.length;digest.update(bytes);
+      }
+      if(size!==file.size || digest.digest("hex")!==file.fileHash) conflict();
+    }
+    await recheck();
+    const manifestPath=path.join(metadata,"manifests",manifest.manifestHash+".json");
+    const descriptorPath=path.join(metadata,"descriptors",descriptor.descriptorHash+".json");
+    await writePublicationMetadata(manifestPath,manifest);
+    await syncDirectory(path.dirname(manifestPath));
+    const verified=await readCandidate(input,options,"export");
+    if(!isDeepStrictEqual(verified.descriptor,descriptor) || !isDeepStrictEqual(verified.manifest,manifest) || verified.root!==root) stale();
+    await recheck();
+    await writePublicationMetadata(descriptorPath,descriptor);
+    await syncDirectory(path.dirname(descriptorPath));
+    await syncDirectory(metadata);
+    const staged=await loadStoredPublication({managedRoot:launch.managedRoot,projectId:descriptor.projectId,
+      projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:false});
+    if(!isDeepStrictEqual(staged.descriptor,descriptor) || !isDeepStrictEqual(staged.manifest,manifest)) conflict();
+    await recheck();
+    await installUnroutedManagedGeneration({root,launch,descriptor,recheck,signal:options.signal,recoverZeroWal});
+    return {managedDraftPrepared:true,managedDraftDescriptorHash:descriptor.descriptorHash,
+      managedDraftManifestHash:manifest.manifestHash,managedGenerationPrepared:true,
+      shared:false,commitPermitted:false,editorResumePermitted:false};
+  },{busyCode:"activation_busy",busyMessage:"Another Project activation is already in progress."}),lockOptions);
+}
+
+// Copy the verified closed B store into the descriptor-addressed Host
+// generation location, while deliberately leaving the route absent. The
+// published/activation locks are held by the caller; no B writer is started.
+async function installUnroutedManagedGeneration({root,launch,descriptor,recheck,signal,recoverZeroWal}){
+  const {verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
+  const databaseName="durable-sessions.sqlite";
+  const privateDirectory=path.join(root,".offline-transition","generation");
+  const coordinatorRoot=path.join(launch.managedRoot,".teamforge-coordinator");
+  const namespace=path.join(coordinatorRoot,"generations");
+  const generation=path.join(namespace,descriptor.descriptorHash);
+  const route=path.join(coordinatorRoot,"generation-routes",descriptor.projectUuid,descriptor.descriptorHash);
+  const reject=()=>fail("private_managed_generation_conflict","Managed Session generation differs from the exact empty staged B or has a route.");
+  await assertNoRedirectedDirectorySegments(namespace);
+  const namespaceInfo=await lstat(namespace),coordInfo=await lstat(coordinatorRoot);
+  if([namespaceInfo,coordInfo].some(info=>!isOwnerStorageDirectory(info))) reject();
+  async function routeAbsent(){
+    await assertNoRedirectedDirectorySegments(path.dirname(route));
+    if(await entryOrMissing(route)) reject();
+    await assertNoRedirectedDirectorySegments(namespace);
+    if(!sameDirectory(namespaceInfo,await lstat(namespace)) ||
+       !sameDirectory(coordInfo,await lstat(coordinatorRoot))) reject();
+    await recheck();
+    signal?.throwIfAborted();
+  }
+  async function verifiedBytes(folder){
+    await assertNoRedirectedDirectorySegments(folder);
+    const dir=await lstat(folder);
+    if(!isOwnerStorageDirectory(dir)) reject();
+    let count=0;
+    for await(const entry of await opendir(folder)){
+      if(entry.name!==databaseName || !entry.isFile() || ++count!==1) reject();
+    }
+    if(count!==1) reject();
+    const database=path.join(folder,databaseName);
+    const prior=await lstat(database,{bigint:true});
+    if(!isOwnerStorageFile(prior) || prior.size<1n || prior.size>16n*1024n*1024n) reject();
+    const same=(a,b)=>a.isFile() && b.isFile() && a.dev===b.dev && a.ino===b.ino &&
+      a.size===b.size && a.mtimeNs===b.mtimeNs && a.mode===b.mode;
+    const handle=await openPrivateStorageRead(database);
+    try{
+      if(!same(prior,await handle.stat({bigint:true}))) reject();
+      const bytes=Buffer.alloc(Number(prior.size)+1);
+      let offset=0;
+      while(offset<bytes.length){
+        const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset);
+        if(!bytesRead)break;
+        offset+=bytesRead;
+      }
+      if(offset!==Number(prior.size))reject();
+      try{verifyEmptyDurableSessionGeneration(database,descriptor.descriptorHash);}catch{reject();}
+      if(!same(prior,await handle.stat({bigint:true})) ||
+         !same(prior,await lstat(database,{bigint:true})) || !sameDirectory(dir,await lstat(folder))) reject();
+      await handle.sync();
+      await syncDirectory(folder);
+      return bytes.subarray(0,offset);
+    } finally{await handle.close();}
+  }
+  await routeAbsent();
+  const source=await verifiedBytes(privateDirectory);
+  if(recoverZeroWal && await entryOrMissing(generation)){
+    await routeAbsent();
+    await assertNoRedirectedDirectorySegments(generation);
+    const info=await lstat(generation);
+    if(!isOwnerStorageDirectory(info))reject();
+    for await(const entry of await opendir(generation)){
+      if(!entry.isFile() || ![databaseName,databaseName+"-wal",databaseName+"-shm"].includes(entry.name))reject();
+    }
+    const {recoverPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
+    try{recoverPrivateZeroWalGeneration(path.join(generation,databaseName),descriptor.descriptorHash,{expectedBytes:source});}
+    catch{reject();}
+    if(!sameDirectory(info,await lstat(generation)))reject();
+    await routeAbsent();
+  }
+  if(!await entryOrMissing(generation)){
+    const staging=path.join(namespace,`.private-generation-${randomUUID()}.tmp`);
+    await mkdir(staging,{mode:0o700});
+    const destination=await open(path.join(staging,databaseName),"wx",0o600);
+    try{await destination.writeFile(source);await destination.sync();}finally{await destination.close();}
+    if(!source.equals(await verifiedBytes(staging))) reject();
+    await routeAbsent();
+    if(!source.equals(await verifiedBytes(privateDirectory)) || await entryOrMissing(generation)) reject();
+    // Same-filesystem staged rename, no route marker. As with the private
+    // generation, non-cooperating same-account directory races are not a
+    // supported threat model. Interrupted random staging folders are retained.
+    await rename(staging,generation);
+  }
+  if(!source.equals(await verifiedBytes(generation)) ||
+      !source.equals(await verifiedBytes(privateDirectory))) reject();
+  await syncDirectory(namespace);
+  await routeAbsent();
+}
+
+// Historical receipt is written only after the authenticated close reply and
+// clean process exit observed by the owning Host. It is never authority to
+// publish or to infer that another Host has not restarted A since then.
+export async function persistPrivateClosedA(input,options,checkpoints){
+  const {descriptor,root,launch}=await readCandidate(input,options,"export");
+  const {directory,info}=await intentDirectory(root,false);
+  const cut=normalizeCut(descriptor,checkpoints);
+  const intent=await readIntentRecord(directory,descriptor,input);
+  if(!intent || !isDeepStrictEqual(intent.checkpoints,cut))intentFailure();
+  const owner=await loadIdentity(new ProjectPeerEngine({managedRoot:launch.managedRoot}).ownerKeyPath(descriptor.projectUuid));
+  if(owner.keyId!==descriptor.ownerKeyId || owner.publicKey!==descriptor.ownerPublicKey)stale();
+  const dbPath=path.join(launch.managedRoot,".teamforge-coordinator","generations",input.descriptorHash,"durable-sessions.sqlite");
+  const {verifyClosedDurableSessionCut}=await import("../../server/src/durable-session-store.mjs");
+  const observedAt=Date.now();
+  const body={kind:"teamforge-private-closed-a-v1",previousDescriptorHash:input.descriptorHash,
+    candidateDescriptorHash:descriptor.descriptorHash,projectUuid:descriptor.projectUuid,
+    roundId:intent.proof.expectedRoundId,checkpoints:cut,observedAt,commitPermitted:false,editorResumePermitted:false};
+  const receipt=path.join(directory,"closed-a.json");
+  const reject=()=>fail("private_closed_a_conflict","Closed A receipt or database differs from the verified cut.");
+  return withProcessBoundLock(path.join(directory,".closed-a.lock"),async()=>{
+    const recheck=async()=>{
+      await assertNoRedirectedDirectorySegments(directory);
+      if(!sameDirectory(info,await lstat(directory))) reject();
+      if(!isDeepStrictEqual(await readIntentRecord(directory,descriptor,input),intent)) reject();
+      const checked=await readCandidate(input,options,"export");
+      if(checked.root!==root||!isDeepStrictEqual(checked.descriptor,descriptor))stale();
+      try{verifyClosedDurableSessionCut(dbPath,input.descriptorHash,cut);}catch{reject();}
+    };
+    await recheck();
+    // Never replace existing receipt or assume an unconfirmed exit was
+    // successful. Repeated receipt generation is intentionally refused.
+    if(await entryOrMissing(receipt))reject();
+    const value=Buffer.from(JSON.stringify({body,signature:signText(owner,intentText(body))}));
+    const temp=path.join(directory,`.closed-a-${randomUUID()}.tmp`);
+    const file=await open(temp,"wx",0o600);
+    try{
+      try{await file.writeFile(value);await file.sync();}finally{await file.close();}
+      await recheck();
+      await link(temp,receipt);
+      await syncDirectory(directory);
+    }finally{await unlink(temp);}
+    return {closedReceiptRecorded:true,closedReceiptHash:createHash("sha256").update(value).digest("hex"),
+      historicalOnly:true,commitPermitted:false,editorResumePermitted:false};
+  },{busyCode:"checkpoint_busy",busyMessage:"Another closed A receipt is active."});
+}
+
+
+// Historical receipt validation and exact staged input for a fenced startup.
+// It does not itself reserve A or grant B publication/admission.
+async function readClosedPrivateSuccessor(input,options,{committed=false}={}){
+  const {descriptor,manifest,root,launch,source,published}=await readCandidate(input,options,committed?"committed":"export");
+  const {directory,info}=await intentDirectory(root,false);
+  const intent=await readIntentRecord(directory,descriptor,input);
+  const record=await readPrivateTransitionRecord(path.join(directory,"closed-a.json"));
+  const body=record?.body;
+  if(!intent || !body || body.kind!=="teamforge-private-closed-a-v1" ||
+     !verifyText(descriptor.ownerPublicKey,intentText(body),record.signature) ||
+     body.previousDescriptorHash!==input.descriptorHash || body.candidateDescriptorHash!==descriptor.descriptorHash ||
+     body.projectUuid!==descriptor.projectUuid || body.roundId!==intent.proof.expectedRoundId ||
+     !Number.isSafeInteger(body.observedAt) || body.observedAt<intent.observedAt ||
+     body.commitPermitted!==false || body.editorResumePermitted!==false ||
+     !isDeepStrictEqual(body.checkpoints,intent.checkpoints))
+    fail("private_closed_a_conflict","The exact signed historical closed A receipt is missing or invalid.");
+  await assertNoRedirectedDirectorySegments(directory);
+  if(!sameDirectory(info,await lstat(directory)))intentFailure();
+  return {descriptor,manifest,root,launch,source,published,directory,record,body};
+}
+
+export async function verifyPrivateSuccessorStart(input,options,{recoverZeroWal=false}={}){
+  const {descriptor,manifest,root,launch,directory,record,body}=await readClosedPrivateSuccessor(input,options);
+  const {verifyClosedDurableSessionCut,recoverPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
+  const rootPath=await assertNoRedirectedDirectorySegments(launch.managedRoot);
+  const generations=path.join(rootPath,".teamforge-coordinator","generations");
+  const prior=path.join(generations,input.descriptorHash,"durable-sessions.sqlite");
+  if(recoverZeroWal)recoverPrivateZeroWalGeneration(prior,input.descriptorHash,{expectedCut:body.checkpoints});
+  else verifyClosedDurableSessionCut(prior,input.descriptorHash,body.checkpoints);
+  // Idempotent readback of the exact detached metadata, chunks and empty B
+  // store; existing approved pointer A and source descriptor must still match.
+  await stagePrivateManagedDraft(input,options,{recoverZeroWal});
+  const current=await readCandidate(input,options,"export");
+  if(!isDeepStrictEqual(current.descriptor,descriptor)||!isDeepStrictEqual(current.manifest,manifest))stale();
+  const after=await readPrivateTransitionRecord(path.join(directory,"closed-a.json"));
+  if(!isDeepStrictEqual(record,after))intentFailure();
+  verifyClosedDurableSessionCut(prior,input.descriptorHash,body.checkpoints);
+  return {launch,descriptor,database:path.join(generations,descriptor.descriptorHash,"durable-sessions.sqlite"),
+    cut:{projectId:descriptor.projectId,previousDescriptorHash:input.descriptorHash,
+      candidateDescriptorHash:descriptor.descriptorHash,checkpoints:body.checkpoints}};
+}
+
+// Internal shared definitions for the separately owned successor commit.
+export {readClosedPrivateSuccessor, matches as matchesPrivateBaselinePin,
+  entryOrMissing as inspectPrivatePathEntry, syncDirectory as syncPrivateDirectory};

@@ -15,6 +15,8 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
+import { persistPrivateClosedA, persistPrivateOfflineTransition, preparePrivateOfflineGeneration, reviewPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
+import { reconcilePrivateCommittedSuccessor } from "./private-successor-publication.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
 import { assertUnityProjectDescriptorUnchanged } from "./unity-project-descriptor.mjs";
@@ -569,11 +571,15 @@ async function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publicati
 export class TeamForgeHostOrchestrator {
   #transition = null;
   #requiresStop = false;
+  #privateOfflinePauseEnabled = false;
 
-  constructor({ workspaceRoot, lifecycleManager = undefined } = {}) {
+  constructor({ workspaceRoot, lifecycleManager = undefined, enablePrivateOfflinePause = false } = {}) {
     if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) {
       throw new TeamForgePeerError("invalid_lifecycle_config", "Host orchestrator requires an absolute workspace root.");
     }
+    if (typeof enablePrivateOfflinePause !== "boolean")
+      throw new TeamForgePeerError("invalid_lifecycle_config","Private offline pause must be an explicit boolean.");
+    this.#privateOfflinePauseEnabled=enablePrivateOfflinePause;
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.lifecycle = lifecycleManager ?? new TeamForgeProcessLifecycleManager({ workspaceRoot: this.workspaceRoot });
     this.plans = new Map();
@@ -735,6 +741,8 @@ export class TeamForgeHostOrchestrator {
       }
       const generationPath = coordinatorEnvironment.hostOwnedDatabase
         ? await plannedGenerationPath(plan) : null;
+      if (this.#privateOfflinePauseEnabled && !generationPath)
+        throw new TeamForgePeerError("private_pause_unavailable","Private pause needs an owned Project generation.");
       if (generationPath) coordinatorEnvironment.variables.TEAMFORGE_DURABLE_SESSION_DB = generationPath;
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
@@ -746,6 +754,7 @@ export class TeamForgeHostOrchestrator {
         ownedProjectId: generationPath ? settings.projectId : "",
         generationDescriptorHash: generationPath ? plan.publication.descriptor.descriptorHash : "",
         resumeOwnedStore: Boolean(generationPath && plan.mode === "existing_baseline"),
+        enablePrivateOfflinePause:this.#privateOfflinePauseEnabled,
       });
       stage = "read_coordinator_baseline";
       let coordinatorBaseline = await inspectCoordinatorBaseline(
@@ -928,6 +937,11 @@ export class TeamForgeHostOrchestrator {
         descriptor: plan.publication.descriptor,
         expectedIdentity: Object.freeze({ ...expectedIdentity }),
         chunkStore: plan.publication.store,
+        ...(this.#privateOfflinePauseEnabled ? {
+          privatePin:Object.freeze({...plan.publication.descriptor, revision:expectedIdentity.baselineRevision,
+            launchSettingsPath:plan.launch.filePath, launchSettingsDigest:plan.launch.digest}),
+          restartSavedSeed:()=>startExistingSeed(expectedIdentity.manifestHash,expectedIdentity),
+        } : {}),
         requiredChunks: Object.freeze(uniqueManifestChunks(plan.publication.manifest)
           .map((chunk) => Object.freeze({ hash: chunk.hash, size: chunk.size }))),
       });
@@ -963,6 +977,199 @@ export class TeamForgeHostOrchestrator {
     } finally {
       this.#transition = null;
     }
+  }
+
+  // Owner-local development-only one-shot observation. It is deliberately
+  // not a Host Bridge or CLI action, online pause protocol, or activation.
+  // Even an exact readiness set is historical evidence, not proof of saves;
+  // the explicit offline confirmation does not force an Editor to disconnect.
+  async observePrivateOfflineCut(request = {}) {
+    return this.#observePrivateOfflineCut(request,false);
+  }
+
+  // Owner-local only. The Bridge is never able to invoke this method; the
+  // constructor opt-in and explicit offline confirmation remain mandatory.
+  async preparePrivateOfflineTransition(request = {}) {
+    return this.#observePrivateOfflineCut(request,true);
+  }
+
+  // Development-only, separate explicit intent to STOP A. The B draft
+  // remains unapproved and no Editor resume or publication is authorized.
+  async closePrivateOfflineTransition(request = {}) {
+    return this.#observePrivateOfflineCut(request,false,true);
+  }
+
+  // Internal development-only stage. Start the exact B process with all
+  // websocket admission closed. No Seed, publish, route or Editor may open.
+  async startPrivateOfflineSuccessor({confirmation,pin,options}={}){
+    const operation="startPrivateOfflineSuccessor",operationId=randomUUID();
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if(blocked)return blocked;
+    if(!this.#privateOfflinePauseEnabled || !["START_REVIEWED_B_BLOCKED","RECOVER_REVIEWED_B_BLOCKED"].includes(confirmation) ||
+       this.ready || this.healthContext || this.coordinatorHandle || this.seedHandle || this.rearmSeedHandle)
+      return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"A closed private review and a separate explicit successor start are required."});
+    this.#transition=operation;
+    this.#requiresStop=true;
+    try{
+      const selected=await verifyPrivateSuccessorStart(structuredClone(pin),structuredClone(options),{recoverZeroWal:confirmation==="RECOVER_REVIEWED_B_BLOCKED"});
+      const settings=selected.launch.settings;
+      const authToken=String(process.env[settings.authenticationTokenEnvironmentVariable]??"");
+      const endpoint=resolveCoordinatorEndpoint(settings,authToken);
+      const environment=await hostCoordinatorEnvironment({managedRoot:selected.launch.managedRoot});
+      if(!environment.hostOwnedDatabase)throw new TeamForgePeerError("private_successor_unavailable","An owned successor store is required.");
+      environment.variables.TEAMFORGE_DURABLE_SESSION_DB=selected.database;
+      this.coordinatorHandle=await this.lifecycle.ensureCoordinator({...endpoint,authToken,
+        environment:environment.variables,requireOwnedStore:true,
+        ownedProjectId:settings.projectId,generationDescriptorHash:selected.descriptor.descriptorHash,
+        resumeOwnedStore:true,enablePrivateOfflinePause:true,privateSuccessorCut:selected.cut});
+      if(!this.coordinatorHandle.owned)throw new TeamForgePeerError("private_successor_unavailable","The successor must be an exact owned process.");
+      return Object.freeze({apiVersion:ORCHESTRATOR_API_VERSION,operationId,operation,state:"private_successor_started_blocked",
+        candidateDescriptorHash:selected.descriptor.descriptorHash,admissionBlocked:true,commitPermitted:false,editorResumePermitted:false});
+    }catch(error){
+      await this.#stopOwnedChildren();
+      return failureResult(operationId,operation,error);
+    }finally{this.#transition=null;}
+  }
+
+  // Keep B blocked while the very process that owns A's exclusion commits
+  // the exact reviewed publication. No remote Editor or Seed is authorized
+  // by this result; the ordinary Host can resume only after explicit Stop.
+  async commitPrivateOfflineSuccessor({confirmation,pin,options}={}){
+    const operation="commitPrivateOfflineSuccessor",operationId=randomUUID();
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if(blocked)return blocked;
+    if(!this.#privateOfflinePauseEnabled||confirmation!=="COMMIT_REVIEWED_B"||
+       !this.coordinatorHandle?.owned||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext)
+      return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"A live blocked successor and explicit reviewed commit are required."});
+    this.#transition=operation;this.#requiresStop=true;
+    try{
+      const published=await this.lifecycle.commitCoordinatorPrivateSuccessor(this.coordinatorHandle,{confirmation,pin,options});
+      return Object.freeze({...published,operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,
+        state:"private_successor_committed_blocked",commitPermitted:false,editorResumePermitted:false});
+    }catch(error){return Object.freeze({...failureResult(operationId,operation,error),commitOutcomeUnconfirmed:true,editorResumePermitted:false});}
+    finally{this.#transition=null;}
+  }
+
+  async reconcilePrivateOfflineSuccessor({confirmation,pin,options}={}){
+    const operation="reconcilePrivateOfflineSuccessor",operationId=randomUUID();
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if(blocked)return blocked;
+    if(!this.#privateOfflinePauseEnabled||confirmation!=="RECONCILE_COMMITTED_B"||
+       this.coordinatorHandle||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext||
+       [...(this.lifecycle.records?.values()??[])].some(record=>record.owned))
+      return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"Stop the owned Host before explicitly reconciling committed B."});
+    this.#transition=operation;this.#requiresStop=true;
+    try{
+      const repaired=await reconcilePrivateCommittedSuccessor(structuredClone(pin),structuredClone(options));
+      this.#requiresStop=false;
+      return Object.freeze({...repaired,operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,
+        state:"private_successor_reconciled",commitPermitted:false,editorResumePermitted:false});
+    }catch(error){return failureResult(operationId,operation,error);}
+    finally{this.#transition=null;}
+  }
+
+  async #observePrivateOfflineCut({confirmation, options, proof}, persist, closeA=false) {
+    const operationId=randomUUID(), operation=closeA?"closePrivateOfflineTransition":"observePrivateOfflineCut";
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if (blocked) return blocked;
+    const context=this.healthContext, savedReady=this.ready;
+    if (confirmation!==(closeA?"CLOSE_REVIEWED_A":"ALL_PARTICIPANTS_SAVED_AND_LEFT") || !savedReady || !context?.privatePin ||
+        !this.coordinatorHandle?.owned || !this.seedHandle?.owned || this.rearmSeedHandle)
+      return failureResult(operationId,operation,{code:"private_pause_unavailable",
+        message:"An exact Owner-confirmed offline review and live owned Host are required."});
+    this.#transition=operation;
+    const coordinator=this.coordinatorHandle;
+    const identity={projectId:context.settings.projectId,descriptorHash:context.descriptor.descriptorHash};
+    let cut, observation, problem, reviewedOptions, seedStopped=false, seedStopAttempted=false, stopRequested=false;
+    try {
+      // Clone the review once; untrusted JS callers cannot swap roster or
+      // candidate after validation. AbortSignal is not needed in this helper.
+      reviewedOptions=structuredClone({directory:options?.directory,
+        expectedManifestHash:options?.expectedManifestHash,expectedDescriptorHash:options?.expectedDescriptorHash});
+      const reviewedProof=structuredClone(proof);
+      const before=await reviewPrivateHostReadiness(context.privatePin,reviewedOptions,reviewedProof);
+      if(closeA) await stagePrivateManagedDraft(context.privatePin,reviewedOptions);
+      // During an owned Seed stop or pause never report the old Ready invite
+      // as a live transfer service.
+      this.ready=null;
+      seedStopAttempted=true;
+      const stopped=await this.lifecycle.stopSeed(this.seedHandle);
+      if (stopped?.stopped!==true || stopped?.owned!==true)
+        throw new TeamForgePeerError("private_pause_seed_stop_failed","The owned A Seed has not confirmed exit.");
+      seedStopped=true;
+      this.seedHandle=null;
+      cut=await this.lifecycle.prepareCoordinatorOfflinePause(coordinator,{...identity,ttlMilliseconds:30_000});
+      const after=await reviewPrivateHostReadiness(context.privatePin,reviewedOptions,reviewedProof);
+      if (after.roundId!==before.roundId || after.participants!==before.participants)
+        throw new TeamForgePeerError("private_pause_checkpoint_mismatch","The exact saved candidate review changed.");
+      observation={state:"private_offline_cut_observed",projectId:identity.projectId,
+        previousDescriptorHash:identity.descriptorHash,candidateDescriptorHash:reviewedOptions.expectedDescriptorHash,
+        candidateManifestHash:reviewedOptions.expectedManifestHash,roundId:after.roundId,
+        participants:after.participants,checkpoints:cut.checkpoints,
+        commitPermitted:false,editorResumePermitted:false};
+      if(closeA){
+        const retained=await persistPrivateOfflineTransition(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
+        stopRequested=true;
+        // After sending this request neither an error nor a lost reply proves
+        // A is still live. Do not automatically cancel or restart its Seed.
+        const stopped=await this.lifecycle.stopCoordinatorOfflinePause(coordinator,{...identity,
+          token:cut.token,checkpoints:cut.checkpoints});
+        if(stopped?.stopped!==true || stopped.owned!==true || stopped.graceful!==true || stopped.exitCode!==0)
+          throw new TeamForgePeerError("private_pause_stop_unconfirmed","A's exact controlled shutdown is unconfirmed.");
+        this.coordinatorHandle=null;
+        this.healthContext=null;
+        this.plans.clear();
+        this.#requiresStop=true;
+        const receipt=await persistPrivateClosedA(context.privatePin,reviewedOptions,cut.checkpoints);
+        this.#transition=null;
+        return Object.freeze({...retained,...receipt,state:"private_transition_a_closed",aStopped:true,
+          operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,commitPermitted:false,editorResumePermitted:false});
+      }
+      if(persist) {
+        await persistPrivateOfflineTransition(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
+        const preparation=await preparePrivateOfflineGeneration(context.privatePin,reviewedOptions);
+        observation={...observation,...preparation};
+      }
+    } catch(error) { problem=error; }
+    if(stopRequested){
+      this.ready=null;
+      this.#requiresStop=true;
+      this.#transition=null;
+      return failureResult(operationId,operation,problem??new TeamForgePeerError("private_pause_stop_unconfirmed","A shutdown is unconfirmed."));
+    }
+    if (cut) {
+      try {
+        if (await this.lifecycle.cancelCoordinatorOfflinePause(coordinator,{...identity,token:cut.token})!==true)
+          throw new TeamForgePeerError("private_pause_cancel_unconfirmed","The offline cut expired or cancellation could not be confirmed.");
+      } catch(error) { problem=error; }
+    }
+    try {
+      // Even an expired or unconfirmed cancellation must try to restore A's
+      // Seed normally. The Coordinator continues to refuse while fenced.
+      if (seedStopped) this.seedHandle=await context.restartSavedSeed();
+      if (seedStopAttempted) {
+        // Do not read the new source tree as an approved Seed; serve exact A
+        // from the already approved managed chunks and verify its registration.
+        this.ready=Object.freeze({...savedReady,seed:Object.freeze({...savedReady.seed,port:this.seedHandle.endpoint.port})});
+        const health=await this.#healthReady(true);
+        if (health.state!=="host_ready")
+          throw new TeamForgePeerError("private_pause_seed_recovery_failed","The exact A Seed could not be verified after review.");
+      }
+    } catch(error) {
+      this.ready=null;
+      this.#requiresStop=true;
+      problem=error;
+    }
+    // Large content staging must not consume the Coordinator pause TTL.
+    // A has already resumed. The retained observation cannot authorize B.
+    try {
+      if(persist && !problem)
+        observation={...observation,...await stagePrivateManagedDraft(context.privatePin,reviewedOptions)};
+    } catch(error){ problem=error; }
+    finally { this.#transition=null; }
+    if (problem) return failureResult(operationId,operation,problem);
+    return Object.freeze({...observation,operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,
+      aResumed:true});
   }
 
   // Stops every owned child, including failed-startup records the lifecycle
@@ -1057,7 +1264,7 @@ export class TeamForgeHostOrchestrator {
   // published; it never re-plans, re-publishes or re-arms owned children.
   async snapshot() {
     const operationId = randomUUID();
-    if (!this.ready) {
+    if (!this.ready || this.#transition==="observePrivateOfflineCut") {
       return failureResult(operationId, "snapshot", {
         code: "host_direct_peer_unavailable",
         message: "Host collaboration is not currently in a proven Ready state.",
@@ -1067,15 +1274,22 @@ export class TeamForgeHostOrchestrator {
   }
 
   async health() {
+    if (this.#transition==="observePrivateOfflineCut")
+      return failureResult(randomUUID(),"health",{code:"host_transition_busy",message:"Private Host review in progress."});
+    return this.#healthReady();
+  }
+
+  async #healthReady(internalPrivateReview=false) {
     const operationId = randomUUID();
+    const ready=this.ready, seed=this.seedHandle, coordinator=this.coordinatorHandle, context=this.healthContext;
     try {
-      if (!this.ready || !this.seedHandle || !this.coordinatorHandle || !this.healthContext) {
+      if (!ready || !seed || !coordinator || !context) {
         throw new TeamForgePeerError(
           "host_direct_peer_unavailable",
           "Host collaboration is not currently in a proven Ready state.",
         );
       }
-      const seedStatus = await this.lifecycle.seedStatus(this.seedHandle, { timeoutMilliseconds: 5_000 });
+      const seedStatus = await this.lifecycle.seedStatus(seed, { timeoutMilliseconds: 5_000 });
       if (!seedStatus?.identity || seedStatus.coordinatorConnected !== true) {
         throw new TeamForgePeerError(
           "host_direct_peer_unavailable",
@@ -1083,7 +1297,7 @@ export class TeamForgeHostOrchestrator {
         );
       }
       const { seedAvailability } = seedStatus;
-      const { requiredChunks, chunkStore } = this.healthContext;
+      const { requiredChunks, chunkStore } = context;
       if (seedAvailability !== undefined) {
         if (seedAvailability?.totalChunkCount !== requiredChunks.length ||
             seedAvailability.availableChunkCount !== requiredChunks.length) {
@@ -1102,26 +1316,24 @@ export class TeamForgeHostOrchestrator {
         }
       }
       await assertExactDirectPeerRegistered(
-        this.healthContext.settings,
-        this.healthContext.authToken,
-        this.healthContext.descriptor,
-        this.healthContext.expectedIdentity,
-        this.seedHandle,
-        this.healthContext.controlAddress,
+        context.settings,context.authToken,context.descriptor,context.expectedIdentity,seed,context.controlAddress,
       );
+      if (this.ready!==ready || this.seedHandle!==seed || this.coordinatorHandle!==coordinator ||
+          this.healthContext!==context || (!internalPrivateReview && this.#transition==="observePrivateOfflineCut"))
+        throw new TeamForgePeerError("host_transition_busy","Host identity changed during the health check.");
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
         operationId,
         operation: "health",
         state: "host_ready",
-        server: Object.freeze({ ready: true, owned: this.coordinatorHandle.owned }),
+        server: Object.freeze({ ready: true, owned: coordinator.owned }),
         seed: Object.freeze({
           ready: true,
           owned: true,
-          port: this.seedHandle.endpoint.port,
+          port: seed.endpoint.port,
           reconnectAttempts: Number(seedStatus.reconnectAttempts ?? 0),
         }),
-        baseline: Object.freeze({ revision: this.healthContext.expectedIdentity.baselineRevision }),
+        baseline: Object.freeze({ revision: context.expectedIdentity.baselineRevision }),
       });
     } catch (error) {
       return failureResult(operationId, "health", error);

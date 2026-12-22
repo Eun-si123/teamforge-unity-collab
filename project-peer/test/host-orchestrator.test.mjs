@@ -3076,3 +3076,1065 @@ test("same signed Host generation takes over another endpoint after its owner st
   assert.deepEqual(returnedSnapshot.objects[0].localPosition,finalPosition);
 
 });
+
+// Cross the normal Host publish, real Coordinator/Seed, Guest update review and
+// Core activation boundary. The child is an argument probe, not Unity itself.
+test("real Host generations, reviewed Guest update and Core preserve both A histories",
+  { timeout: 90000, skip: !process.env.TF_CROSSOVER_PROBE }, async () => {
+    const root = await temporaryRoot("teamforge-real-generation-cross-");
+    const previousDatabase = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    const host = new TeamForgeHostOrchestrator({ workspaceRoot });
+    let editor, nextEditor, proc;
+    try {
+      const fixture = await hostFixture(root);
+      const packages=path.join(fixture.projectRoot,"Packages");
+      const packageRoot=path.join(packages,"com.eunsung.teamforge");
+      await mkdir(packageRoot,{recursive:true});
+      await writeFile(path.join(packages,"manifest.json"),JSON.stringify({
+        dependencies:{"com.eunsung.teamforge":"file:com.eunsung.teamforge"},
+      }));
+      await writeFile(path.join(packageRoot,"package.json"),JSON.stringify({
+        name:"com.eunsung.teamforge",version:"0.5.1",
+      }));
+      const source = path.join(fixture.projectRoot,"Assets/Guest.txt");
+      await writeFile(source,"A host signed\n");
+      const commit = async () => {
+        const plan = await host.planHost({ launchSettingsPath:fixture.launchPath });
+        assert.equal(plan.state,"awaiting_publish_confirmation",JSON.stringify(plan.failure));
+        const result = await host.commitHost({ planId:plan.planId,reviewFingerprint:plan.reviewFingerprint,
+          confirmation:"PUBLISH",realtimeJoinCode:sessionJoinCode(fixture),requireRealtimeBootstrap:true });
+        assert.equal(result.state,"host_ready",JSON.stringify(result.failure));
+        return result;
+      };
+      const managedRoot=path.join(root,"GuestManaged"),stateRoot=path.join(root,"LauncherState");
+      const { TeamForgeGuestOrchestrator }=await import("../src/guest-orchestrator.mjs");
+      const receive = async (ready,{review=false,approved=true}={}) => {
+        const guest=new TeamForgeGuestOrchestrator();
+        const reviews=[];
+        guest.on("guestEvent",event=>{
+          if(event.event==="trust")guest.trust({challengeId:event.challengeId,approved:true});
+          if(event.event==="project_update_review"){
+            reviews.push(event);
+            assert.equal(event.currentRevision,1);
+            assert.equal(event.proposedRevision,2);
+            assert.ok(event.changes.some(change=>change.path==="Assets/Guest.txt"&&change.kind==="modified"),JSON.stringify(event.changes));
+            assert.deepEqual(guest.reviewProjectUpdate({challengeId:event.challengeId,approved}),{accepted:true,approved});
+          }
+        });
+        const task=guest.start({invite:ready.bootstrapInvite,managedRoot,stateRoot,reviewProjectUpdate:review});
+        if(!approved){
+          await assert.rejects(task,{code:"project_update_declined"});
+          assert.equal(reviews.length,1,"Must refuse only after an actual update review");
+          return null;
+        }
+        const result=await task;
+        if(review)assert.equal(reviews.length,1,"Second signed baseline required explicit review");
+        return result;
+      };
+      const first=await commit(); assert.equal(first.baseline.revision,1);
+      const a=await receive(first); assert.equal(a.baselineRevision,1);
+      const marker=path.join(a.activePath,"Assets/Guest.txt");
+      assert.equal(await readFile(marker,"utf8"),"A host signed\n");
+      await writeFile(marker,"A guest unsent\n");
+      editor=await durableEditor(fixture);
+      assert.equal(editor.ack.type,"hello_ack");
+      const kept=await confirmUnsavedHostMove(editor);
+      const aLineage=editor.ack.durableSessionId;
+      editor.socket.close();
+      assert.equal((await host.stop()).state,"idle");
+      const storeRoot=path.join(fixture.projectRoot,"TeamForgeProjects",".teamforge-coordinator","generations");
+      const adb=path.join(storeRoot,first.baseline.descriptorHash,"durable-sessions.sqlite");
+      const aDbBytes=await readFile(adb);
+      const { DatabaseSync }=await import("node:sqlite");
+      function receipt(database,epoch) {
+        const db=new DatabaseSync(database,{readOnly:true});
+        try { return JSON.parse(db.prepare("SELECT result_json FROM operation_results WHERE project_id=? AND session_id=? AND epoch=? AND operation_id=?")
+            .get(fixture.projectId,fixture.sessionId,epoch,"kept-move").result_json); }
+        finally {db.close();}
+      }
+      assert.deepEqual(receipt(adb,editor.ack.authorityEpoch).localPosition,kept.localPosition);
+      const aPointer=path.join(managedRoot,fixture.projectUuid,"metadata","current.json");
+      const pointerBefore=await readFile(aPointer);
+      proc=spawn(process.env.TF_CROSSOVER_PROBE,["--signed-activation-cross",managedRoot,stateRoot],
+        {stdio:["pipe","pipe","pipe"]});
+      const lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]();
+      const exit=new Promise((resolve,reject)=>{proc.on("error",reject);proc.on("exit",resolve);});
+      let errors=""; proc.stderr.on("data",chunk=>{errors+=chunk;});
+      proc.stdin.write(JSON.stringify(a)+"\n");
+      assert.equal((await lines.next()).value,"A_REFRESHED",errors);
+      await writeFile(source,"B host signed\n");
+      const second=await commit(); assert.equal(second.baseline.revision,2);
+      assert.notEqual(second.baseline.descriptorHash,first.baseline.descriptorHash);
+      await receive(second,{review:true,approved:false});
+      assert.deepEqual(await readFile(aPointer),pointerBefore);
+      assert.equal(await readFile(marker,"utf8"),"A guest unsent\n");
+      const b=await receive(second,{review:true});
+      assert.equal(b.baselineRevision,2);
+      assert.equal(await readFile(path.join(b.activePath,"Assets/Guest.txt"),"utf8"),"B host signed\n");
+      proc.stdin.end(JSON.stringify(b)+"\n");
+      assert.equal((await lines.next()).value,"A_SUPERSEDED",errors);
+      assert.equal((await lines.next()).value,"B_STARTED_ONCE_A_OFFLINE_PRESERVED",errors);
+      assert.equal(await exit,0,errors);
+      nextEditor=await durableEditor(fixture);
+      assert.equal(nextEditor.ack.type,"hello_ack");
+      assert.notEqual(nextEditor.ack.durableSessionId,aLineage);
+      assert.equal((await nextEditor.snapshot("project_registry_snapshot")).baseline.descriptorHash,second.baseline.descriptorHash);
+      assert.equal((await nextEditor.snapshot("hierarchy_snapshot")).serverRevision,0);
+      const newer=await confirmUnsavedHostMove(nextEditor,{x:10,y:11,z:12});
+      const bEpoch=nextEditor.ack.authorityEpoch;
+      nextEditor.socket.close();
+      assert.equal((await host.stop()).state,"idle");
+      const bdb=path.join(storeRoot,second.baseline.descriptorHash,"durable-sessions.sqlite");
+      assert.deepEqual(receipt(bdb,bEpoch).localPosition,newer.localPosition);
+      assert.deepEqual(await readFile(adb),aDbBytes);
+      assert.equal(await readFile(marker,"utf8"),"A guest unsent\n");
+      console.log("REAL_GENERATION_CROSS: A reviewed decline preserved pointer; B received; Core A blocked; A/B durable receipts independent");
+    }finally{
+      if(proc&&proc.exitCode===null)proc.kill();
+      editor?.socket.close();nextEditor?.socket.close();
+      await host.stop().catch(()=>{});
+      if(previousDatabase===undefined)delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+      else process.env.TEAMFORGE_DURABLE_SESSION_DB=previousDatabase;
+      await cleanup(root);
+    }
+  });
+
+// M5 prerequisite: staging a signed candidate while A is live must not
+// publish it, revoke existing authority, or make later saves go unnoticed.
+for (const finalAction of ["observe","close","lost-close","expired-close","commit-pointer-kill","commit-source-kill","commit-route-kill"]) test("live Host privately stages B while A continues editing; stale B is refused: "+finalAction,
+  {timeout:90000, skip:process.platform !== "linux"}, async t => {
+    const root=await temporaryRoot("teamforge-live-private-checkpoint-");
+    const previousDatabase=process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    const host=new TeamForgeHostOrchestrator({workspaceRoot,enablePrivateOfflinePause:true});
+    let editor, witness, publisher;
+    try {
+      const f=await hostFixture(root);
+      const packages=path.join(f.projectRoot,"Packages");
+      const packageRoot=path.join(packages,"com.eunsung.teamforge");
+      await mkdir(packageRoot,{recursive:true});
+      await writeFile(path.join(packages,"manifest.json"),JSON.stringify({
+        dependencies:{"com.eunsung.teamforge":"file:com.eunsung.teamforge"},
+      }));
+      await writeFile(path.join(packageRoot,"package.json"),JSON.stringify({
+        name:"com.eunsung.teamforge",version:"0.5.1",
+      }));
+      const plan=await host.planHost({launchSettingsPath:f.launchPath});
+      const first=await host.commitHost({planId:plan.planId, reviewFingerprint:plan.reviewFingerprint,confirmation:"PUBLISH",realtimeJoinCode:sessionJoinCode(f),requireRealtimeBootstrap:true});
+      assert.equal(first.state,"host_ready",JSON.stringify(first.failure));
+      const guestRoot=path.join(root,"GuestManaged"), stateRoot=path.join(root,"LauncherState");
+      const {TeamForgeGuestOrchestrator}=await import("../src/guest-orchestrator.mjs");
+      const guest=new TeamForgeGuestOrchestrator();
+      guest.on("guestEvent",event=>{
+        if(event.event==="trust")guest.trust({challengeId:event.challengeId,approved:true});
+      });
+      const a=await guest.start({invite:first.bootstrapInvite,managedRoot:guestRoot,stateRoot});
+      assert.equal(a.baselineRevision,1);
+      const guestEdit=path.join(a.activePath,"Assets","Host.txt");
+      await writeFile(guestEdit,"Guest unpublished A");
+      const guestPointer=path.join(guestRoot,f.projectUuid,"metadata","current.json");
+      const guestPointerBefore=await readFile(guestPointer);
+      editor=await durableEditor(f);
+      const firstMove=await confirmUnsavedHostMove(editor);
+      const pin={...first.baseline,launchSettingsPath:f.launchPath};
+      const publicPath=path.join(f.projectRoot,"TeamForgeProjects",f.projectUuid,"metadata","published.json");
+      const sourceDescriptor=path.join(f.projectRoot,"ProjectSettings","TeamForgeProject.json");
+      const approved=await readFile(publicPath), localDescriptor=await readFile(sourceDescriptor);
+      const directory=path.join(root,"PrivateB");
+      await mkdir(directory,{mode:0o700});
+      const source=path.join(f.projectRoot,"Assets","Host.txt");
+      await writeFile(source,"B saved content\n");
+      const {preparePrivateHostCheckpoint,readPrivateHostCheckpoint,checkPrivateHostCheckpoint,reviewPrivateHostCheckpoint,exportPrivateHostCheckpoint}=await import("../src/host-private-checkpoint.mjs");
+      const prepared=await preparePrivateHostCheckpoint(pin,{directory,maxChunkBytes:1000000});
+      assert.equal(prepared.shared,false);
+      assert.equal(prepared.revision,2);
+      const options={directory,expectedManifestHash:prepared.manifestHash,expectedDescriptorHash:prepared.descriptorHash};
+      assert.equal((await checkPrivateHostCheckpoint(pin,options)).state,"source_matches_candidate");
+      const review=await reviewPrivateHostCheckpoint(pin,options);
+      assert.equal(review.state,"private_review_ready");
+      assert.equal(review.shared,false);
+      assert.equal(review.baseline.descriptorHash,first.baseline.descriptorHash);
+      assert.equal(review.candidate.descriptorHash,prepared.descriptorHash);
+      assert.deepEqual(review.review.changedPreview,["Assets/Host.txt"]);
+      assert.equal(review.review.changed,1);
+      assert.deepEqual(await readFile(publicPath),approved);
+      assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+      assert.equal((await host.health()).baseline.revision,1);
+
+      const bundleRoot=path.join(root,"HandoverB");
+      const exported=await exportPrivateHostCheckpoint(pin,{...options,bundleRoot});
+      assert.equal(exported.state,"private_candidate_exported");
+      const {stagePrivateGuestCandidate,inspectPrivateGuestCandidate}=await import("../src/private-transition-bundle.mjs");
+      const stagingRequest={managedRoot:guestRoot,stateRoot,bundleRoot,
+        previousDescriptorHash:first.baseline.descriptorHash,candidateManifestHash:prepared.manifestHash,
+        candidateDescriptorHash:prepared.descriptorHash};
+      const staged=await stagePrivateGuestCandidate(stagingRequest);
+      const recheck=await inspectPrivateGuestCandidate({...stagingRequest,projectId:f.projectId,projectUuid:f.projectUuid,stageId:staged.stageId});
+      assert.equal(recheck.savedCandidateMatches,true);
+      assert.equal(recheck.commitPermitted,false);
+      assert.equal(staged.state,"private_candidate_staged");
+      assert.equal(staged.editorResumePermitted,false);
+      const stagedAsset=path.join(staged.stagingPath,"project","Assets","Host.txt");
+      assert.equal(await readFile(stagedAsset,"utf8"),"B saved content\n");
+      assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+      assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+      const {loadStoredPublication}=await import("../src/stored-publication.mjs");
+      await assert.rejects(loadStoredPublication({managedRoot:guestRoot,projectId:f.projectId,projectUuid:f.projectUuid,
+        manifestHash:prepared.manifestHash,descriptorHash:prepared.descriptorHash,requireApproved:true}),
+        {code:"baseline_not_approved"});
+      const candidate=JSON.parse(await readFile(path.join(directory,"candidate.json"),"utf8"));
+      // A second actual Guest receives A using the normal invite and keeps
+      // independent local work. A readiness set cannot omit either Guest.
+      const guest2Root=path.join(root,"Guest2Managed"), state2Root=path.join(root,"Launcher2");
+      const guest2=new TeamForgeGuestOrchestrator();
+      guest2.on("guestEvent",event=>{
+        if(event.event==="trust")guest2.trust({challengeId:event.challengeId,approved:true});
+      });
+      const a2=await guest2.start({invite:first.bootstrapInvite,managedRoot:guest2Root,stateRoot:state2Root});
+      assert.equal(a2.baselineRevision,1);
+      const edit2=path.join(a2.activePath,"Assets","Host.txt");
+      await writeFile(edit2,"Different Guest A edit");
+      const stage2Request={...stagingRequest,managedRoot:guest2Root,stateRoot:state2Root};
+      const staged2=await stagePrivateGuestCandidate(stage2Request);
+      const exact1={...stagingRequest,projectId:f.projectId,projectUuid:f.projectUuid,stageId:staged.stageId};
+      const exact2={...stage2Request,projectId:f.projectId,projectUuid:f.projectUuid,stageId:staged2.stageId};
+      const {generateIdentity,loadIdentity}=await import("../src/identity.mjs");
+      const {createPrivateReadinessRound,signPrivateReadiness,verifyPrivateReadinessSet}=await import("../src/private-readiness.mjs");
+      const owner=await loadIdentity(new ProjectPeerEngine({managedRoot:path.join(f.projectRoot,"TeamForgeProjects")}).ownerKeyPath(f.projectUuid));
+      const id1=generateIdentity("Synthetic Guest 1"),id2=generateIdentity("Synthetic Guest 2");
+      const expectedContext={projectId:f.projectId,projectUuid:f.projectUuid,
+        previousDescriptorHash:first.baseline.descriptorHash,candidateDescriptorHash:prepared.descriptorHash,
+        candidateManifestHash:prepared.manifestHash,revision:2,ownerKeyId:candidate.descriptor.ownerKeyId,
+        publisherKeyId:candidate.descriptor.publisherKeyId};
+      const expectedRoster=[
+        {participantId:"guest-one",keyId:id1.keyId,publicKey:id1.publicKey,stageId:staged.stageId},
+        {participantId:"guest-two",keyId:id2.keyId,publicKey:id2.publicKey,stageId:staged2.stageId}];
+      const {createPrivateHostReadinessRound,reviewPrivateHostReadiness}=await import("../src/host-private-checkpoint.mjs");
+      const challenge=await createPrivateHostReadinessRound(pin,options,expectedRoster);
+      assert.equal(challenge.body.candidateDescriptorHash,prepared.descriptorHash);
+      assert.equal(challenge.body.previousDescriptorHash,first.baseline.descriptorHash);
+      const optionsFor=(request,identity,participantId)=>({challenge,request,identity,participantId});
+      const aReceipt=await signPrivateReadiness(optionsFor(exact1,id1,"guest-one"));
+      await assert.rejects(signPrivateReadiness(optionsFor(exact1,id2,"guest-one")),{code:"private_readiness_invalid"});
+      await assert.rejects(signPrivateReadiness(optionsFor(exact2,id1,"guest-one")),{code:"private_readiness_invalid"});
+      const staged2Asset=path.join(staged2.stagingPath,"project","Assets","Host.txt");
+      await writeFile(staged2Asset,"changed candidate");
+      await assert.rejects(signPrivateReadiness(optionsFor(exact2,id2,"guest-two")),{code:"active_revision_exists"});
+      await writeFile(staged2Asset,"B saved content\n");
+      const bReceipt=await signPrivateReadiness(optionsFor(exact2,id2,"guest-two"));
+      const verification={challenge,expectedContext,expectedRoster,expectedRoundId:challenge.body.roundId};
+      const match=verifyPrivateReadinessSet({...verification,receipts:[bReceipt,aReceipt]});
+      const hostProof={challenge,expectedRoster,expectedRoundId:challenge.body.roundId,receipts:[bReceipt,aReceipt]};
+      const hostReview=await reviewPrivateHostReadiness(pin,options,hostProof);
+      assert.equal(hostReview.hostSavedCandidateMatches,true);
+      assert.equal(hostReview.commitPermitted,false);
+      assert.equal(hostReview.editorResumePermitted,false);
+      assert.deepEqual(match,{state:"private_readiness_receipts_match",roundId:challenge.body.roundId,
+        participants:2,commitPermitted:false,editorResumePermitted:false});
+      const bad={code:"private_readiness_invalid"};
+      for(const receipts of [[aReceipt],[aReceipt,aReceipt],[aReceipt,{...bReceipt,stageId:staged.stageId}],
+          [aReceipt,{...bReceipt,savedCandidateMatches:false}],[aReceipt,{...bReceipt,signature:aReceipt.signature}]])
+        assert.throws(()=>verifyPrivateReadinessSet({...verification,receipts}),bad);
+      assert.throws(()=>verifyPrivateReadinessSet({...verification,expectedRoster:[expectedRoster[0]],receipts:[aReceipt]}),bad);
+      assert.throws(()=>verifyPrivateReadinessSet({...verification,now:challenge.body.expiresAt,receipts:[aReceipt,bReceipt]}),bad);
+      const next=createPrivateReadinessRound({context:expectedContext,participants:expectedRoster,ownerIdentity:owner});
+      assert.throws(()=>verifyPrivateReadinessSet({...verification,challenge:next,receipts:[aReceipt,bReceipt]}),bad);
+      assert.throws(()=>verifyPrivateReadinessSet({...verification,challenge:next,expectedRoundId:next.body.roundId,receipts:[aReceipt,bReceipt]}),bad);
+      assert.throws(()=>createPrivateReadinessRound({context:expectedContext,
+        participants:[expectedRoster[0],{...expectedRoster[1],stageId:staged.stageId}],ownerIdentity:owner}),bad);
+      assert.throws(()=>verifyPrivateReadinessSet({...verification,expectedContext:{...expectedContext,revision:3},receipts:[aReceipt,bReceipt]}),bad);
+      assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+      assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+      console.log("PRIVATE_READINESS_SET: two actual staged Guests, full signed round, tampering/omission/replay refused; activation remains forbidden");
+      publisher=new CoordinatorClient({serverAddress:`http://127.0.0.1:${f.serverPort}`,
+        projectId:f.projectId,sessionId:f.sessionId,userId:"candidate-publisher",userName:"Candidate publisher",
+        authenticationToken:String(process.env.TEAMFORGE_AUTH_TOKEN??"")});
+      assert.equal((await publisher.connect()).baseline.descriptorHash,first.baseline.descriptorHash);
+      await assert.rejects(publisher.publishBaseline(candidate.descriptor),{code:"durable_checkpoint_required"});
+      publisher.close();
+      assert.equal((await host.health()).baseline.revision,1);
+
+      const target={userId:"host-editor",sceneId:FIXTURE_SCENE_GUID,authorityEpoch:editor.ack.authorityEpoch,
+        objectId:`GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`};
+      const moved=await editor.request("transform_update",{...target,operationId:"after-private-candidate",
+        baseRevision:firstMove.serverRevision,localPosition:{x:21,y:22,z:23},
+        localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}});
+      assert.equal(moved.type,"transform_applied",JSON.stringify(moved));
+      assert.equal(moved.serverRevision,firstMove.serverRevision+1);
+      // Host-level offline cut is an explicitly opted-in, one-shot observation.
+      // Missing confirmation / wrong proof cannot stop the current owned Seed.
+      const request={confirmation:"ALL_PARTICIPANTS_SAVED_AND_LEFT",options,proof:hostProof};
+      const originalSeed=host.seedHandle.handleId;
+      const originalCoordinator=host.coordinatorHandle.handleId;
+      const missing=await host.observePrivateOfflineCut({...request,confirmation:""});
+      assert.equal(missing.state,"needs_action");
+      const incomplete=await host.observePrivateOfflineCut({...request,proof:{...hostProof,receipts:[aReceipt]}});
+      assert.equal(incomplete.state,"needs_action");
+      assert.equal(host.seedHandle.handleId,originalSeed);
+      const busy=await host.observePrivateOfflineCut(request);
+      assert.equal(busy.state,"needs_action");
+      assert.equal(busy.failure.rawCode,"private_pause_project_busy");
+      assert.equal((await host.health()).state,"host_ready",JSON.stringify(busy.failure));
+      assert.equal(host.coordinatorHandle.handleId,originalCoordinator);
+      assert.notEqual(host.seedHandle.handleId,originalSeed);
+      assert.equal(editor.socket.readyState,1,"busy observation must never disconnect an Editor");
+      const heldSeed=host.seedHandle.handleId;
+      const priorEpoch=editor.ack.authorityEpoch, priorLineage=editor.ack.durableSessionId;
+      await new Promise(resolve=>{editor.socket.once("close",resolve);editor.socket.close();});
+      // Actual owned lifecycle handle rejects forged and mismatched scopes.
+      const identity={projectId:f.projectId,descriptorHash:first.baseline.descriptorHash};
+      await assert.rejects(host.lifecycle.prepareCoordinatorOfflinePause({...host.coordinatorHandle,handleId:"forged"},identity),
+        {code:"private_pause_unavailable"});
+      await assert.rejects(host.lifecycle.prepareCoordinatorOfflinePause(host.coordinatorHandle,{...identity,descriptorHash:"f".repeat(64)}),
+        {code:"private_pause_unavailable"});
+      const actualPrepare=host.lifecycle.prepareCoordinatorOfflinePause.bind(host.lifecycle);
+      const intercept=t.mock.method(host.lifecycle,"prepareCoordinatorOfflinePause",async (...args)=>{
+        const cut=await actualPrepare(...args);
+        assert.equal((await host.snapshot()).state,"needs_action");
+        assert.equal((await host.health()).state,"needs_action");
+        assert.equal(await host.lifecycle.cancelCoordinatorOfflinePause(host.coordinatorHandle,{...identity,token:randomUUID()}),false);
+        const refused=await durableEditor(f,"fresh-During-cut");
+        assert.equal(refused.ack.code,"private_project_paused");
+        refused.socket.close();
+        return cut;
+      });
+      const cut=await host.observePrivateOfflineCut(request);
+      intercept.mock.restore();
+      assert.equal(cut.state,"private_offline_cut_observed",JSON.stringify(cut.failure));
+      assert.equal(cut.aResumed,true);
+      assert.equal(cut.commitPermitted,false);
+      assert.equal(cut.editorResumePermitted,false);
+      assert.equal(cut.checkpoints.length,1);
+      assert.equal(cut.checkpoints[0].revision,moved.serverRevision);
+      assert.equal(cut.checkpoints[0].epoch,priorEpoch);
+      assert.equal(cut.checkpoints[0].lineageId,priorLineage);
+      assert.match(cut.checkpoints[0].checksum,/^[a-f0-9]{64}$/);
+      assert.equal(cut.candidateDescriptorHash,prepared.descriptorHash);
+      assert.equal(cut.roundId,challenge.body.roundId);
+      assert.equal(host.coordinatorHandle.handleId,originalCoordinator);
+      assert.notEqual(host.seedHandle.handleId,heldSeed);
+      assert.equal((await host.health()).state,"host_ready");
+      // Real process interruption on both sides of the private intent's
+      // rename. Use the actual previously fenced Host cut from this fixture;
+      // the new process never receives any private key through its stdin.
+      const {readPrivateOfflineTransition}=await import("../src/host-private-checkpoint.mjs");
+      const intentPath=path.join(directory,".offline-transition","candidate.json");
+      const writerCode=`
+        import fs from "node:fs/promises";
+        import {syncBuiltinESMExports} from "node:module";
+        const original=fs.rename;
+        fs.rename=async (from,to)=>{
+          if(to.endsWith("/.offline-transition/candidate.json")){
+            if(process.argv[1]==="before") process.kill(process.pid,"SIGKILL");
+            await original(from,to);
+            process.kill(process.pid,"SIGKILL");
+          }
+          return original(from,to);
+        };
+        syncBuiltinESMExports();
+        let json="";for await(const chunk of process.stdin)json+=chunk;
+        const {pin,options,proof,checkpoints}=JSON.parse(json);
+        const {persistPrivateOfflineTransition}=await import("./src/host-private-checkpoint.mjs");
+        await persistPrivateOfflineTransition(pin,options,proof,checkpoints);
+      `;
+      async function interruptIntent(when) {
+        const child=spawn(process.execPath,["--input-type=module","-e",writerCode,when],
+          {cwd:path.join(workspaceRoot,"project-peer"),stdio:["pipe","pipe","pipe"]});
+        let errors="";child.stderr.on("data",chunk=>{errors+=chunk;});
+        const exited=once(child,"exit");
+        child.stdin.end(JSON.stringify({pin,options,proof:hostProof,checkpoints:cut.checkpoints}));
+        assert.deepEqual(await exited,[null,"SIGKILL"],errors);
+      }
+      await interruptIntent("before");
+      await assert.rejects(readFile(intentPath),{code:"ENOENT"});
+      await interruptIntent("after");
+      const retained=await readFile(intentPath);
+      const reader=spawn(process.execPath,["--input-type=module","-e",`
+        import {readPrivateOfflineTransition} from "./src/host-private-checkpoint.mjs";
+        let json="";for await(const chunk of process.stdin)json+=chunk;
+        const {pin,options}=JSON.parse(json);
+        console.log(JSON.stringify(await readPrivateOfflineTransition(pin,options)));
+      `],{cwd:path.join(workspaceRoot,"project-peer"),stdio:["pipe","pipe","pipe"]});
+      const readerDone=once(reader,"exit");
+      let readerOutput="",readerError="";
+      reader.stdout.on("data",chunk=>{readerOutput+=chunk;});
+      reader.stderr.on("data",chunk=>{readerError+=chunk;});
+      reader.stdin.end(JSON.stringify({pin,options}));
+      assert.deepEqual(await readerDone,[0,null],readerError);
+      const persisted=await readPrivateOfflineTransition(pin,options);
+      assert.deepEqual(JSON.parse(readerOutput),persisted);
+      assert.equal(persisted.state,"private_transition_prepared");
+      assert.equal(persisted.historicalOnly,true);
+      assert.equal(persisted.freshOfflineCutRequired,true);
+      assert.equal(persisted.commitPermitted,false);
+      assert.deepEqual(persisted.checkpoints,cut.checkpoints);
+      // The same private preparation also builds a *real* B SQLite
+      // generation with the Coordinator schema. Kill the writer around the
+      // final directory publication and recover only that exact B.
+      const generationDirectory=path.join(directory,".offline-transition","generation");
+      const generationDb=path.join(generationDirectory,"durable-sessions.sqlite");
+      const generationWriter=`
+        import fs from "node:fs/promises";
+        import {syncBuiltinESMExports} from "node:module";
+        const original=fs.rename;
+        fs.rename=async(from,to)=>{
+          if(to.endsWith("/.offline-transition/generation")){
+            if(process.argv[1]==="before") process.kill(process.pid,"SIGKILL");
+            await original(from,to);
+            process.kill(process.pid,"SIGKILL");
+          }
+          return original(from,to);
+        };
+        syncBuiltinESMExports();
+        let json="";for await(const chunk of process.stdin)json+=chunk;
+        const {pin,options}=JSON.parse(json);
+        const {preparePrivateOfflineGeneration}=await import("./src/host-private-checkpoint.mjs");
+        await preparePrivateOfflineGeneration(pin,options);
+      `;
+      async function interruptGeneration(when) {
+        const child=spawn(process.execPath,["--input-type=module","-e",generationWriter,when],
+          {cwd:path.join(workspaceRoot,"project-peer"),stdio:["pipe","pipe","pipe"]});
+        let errors="";child.stderr.on("data",chunk=>{errors+=chunk;});
+        const exited=once(child,"exit");
+        child.stdin.end(JSON.stringify({pin,options}));
+        assert.deepEqual(await exited,[null,"SIGKILL"],errors);
+      }
+      await interruptGeneration("before");
+      await assert.rejects(fs.lstat(generationDirectory),{code:"ENOENT"});
+      await interruptGeneration("after");
+      const beforeGeneration=await fs.lstat(generationDb);
+      const {openDurableSessionStore}=await import("../../server/src/durable-session-store.mjs");
+      const checkB=openDurableSessionStore({filePath:generationDb,existingOnly:true,generationDescriptorHash:prepared.descriptorHash});
+      try{assert.deepEqual(checkB.loadAll(),[]);}finally{checkB.close();}
+      // Managed draft ingestion is exact-byte and unapproved. Force real
+      // process death between each visibility boundary; no A selection or
+      // B route may change. Retrying never regenerates the signed descriptor.
+      const managedRoot=path.join(f.projectRoot,"TeamForgeProjects");
+      const metadata=path.join(managedRoot,f.projectUuid,"metadata");
+      const manifestPath=path.join(metadata,"manifests",prepared.manifestHash+".json");
+      const descriptorPath=path.join(metadata,"descriptors",prepared.descriptorHash+".json");
+      const changedChunk=candidate.manifest.files.find(file=>file.path==="Assets/Host.txt").chunks[0];
+      const chunkPath=path.join(metadata,"chunks",changedChunk.hash.slice(0,2),changedChunk.hash);
+      const stageWriter=`
+        import fs from "node:fs/promises";
+        import {syncBuiltinESMExports} from "node:module";
+        for(const method of ["link","rename"]){
+          const original=fs[method];
+          fs[method]=async(from,to)=>{
+            if(to===process.argv[1]){
+              if(process.argv[2]==="before")process.kill(process.pid,"SIGKILL");
+              await original(from,to);process.kill(process.pid,"SIGKILL");
+            }
+            return original(from,to);
+          };
+        }
+        syncBuiltinESMExports();
+        let json="";for await(const chunk of process.stdin)json+=chunk;
+        const {pin,options}=JSON.parse(json);
+        const {stagePrivateManagedDraft}=await import("./src/host-private-checkpoint.mjs");
+        await stagePrivateManagedDraft(pin,options);
+      `;
+      async function interruptStage(destination,when){
+        const child=spawn(process.execPath,["--input-type=module","-e",stageWriter,destination,when],
+          {cwd:path.join(workspaceRoot,"project-peer"),stdio:["pipe","pipe","pipe"]});
+        let errors="";child.stderr.on("data",chunk=>{errors+=chunk;});
+        const exited=once(child,"exit");child.stdin.end(JSON.stringify({pin,options}));
+        assert.deepEqual(await exited,[null,"SIGKILL"],errors);
+        assert.deepEqual(await readFile(publicPath),approved);
+        assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+        assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+      }
+      const {stagePrivateManagedDraft}=await import("../src/host-private-checkpoint.mjs");
+      const select={managedRoot,projectId:f.projectId,projectUuid:f.projectUuid,
+        manifestHash:prepared.manifestHash,descriptorHash:prepared.descriptorHash};
+      await interruptStage(chunkPath,"before");
+      await assert.rejects(fs.lstat(chunkPath),{code:"ENOENT"});
+      await interruptStage(chunkPath,"after");
+      const chunkBytes=await readFile(chunkPath),chunkInode=(await fs.lstat(chunkPath)).ino;
+      await assert.rejects(fs.lstat(manifestPath),{code:"ENOENT"});
+      // Corruption must be refused instead of silently repaired.
+      await writeFile(chunkPath,"unknown existing chunk");
+      await assert.rejects(stagePrivateManagedDraft(pin,options),{code:"invalid_stored_chunk"});
+      assert.equal(await readFile(chunkPath,"utf8"),"unknown existing chunk");
+      await writeFile(chunkPath,chunkBytes);
+      const {withProcessBoundLock}=await import("../src/process-bound-lock.mjs");
+      await withProcessBoundLock(path.join(metadata,"published.lock"),async()=>{
+        await assert.rejects(stagePrivateManagedDraft(pin,options),{code:"published_pointer_busy"});
+      },{busyCode:"fixture_busy",busyMessage:"Fixture lock"});
+      await withProcessBoundLock(path.join(metadata,"activation.lock"),async()=>{
+        await assert.rejects(stagePrivateManagedDraft(pin,options),{code:"activation_busy"});
+      },{busyCode:"fixture_busy",busyMessage:"Fixture lock"});
+      await assert.rejects(fs.lstat(manifestPath),{code:"ENOENT"});
+      await interruptStage(manifestPath,"after");
+      assert.deepEqual(JSON.parse(await readFile(manifestPath)),candidate.manifest);
+      await assert.rejects(fs.lstat(descriptorPath),{code:"ENOENT"});
+      await interruptStage(descriptorPath,"before");
+      await assert.rejects(loadStoredPublication({...select,requireApproved:false}),{code:"descriptor_unavailable"});
+      await writeFile(descriptorPath,"unrecognized bytes");
+      await assert.rejects(stagePrivateManagedDraft(pin,options),{code:"metadata_hash_collision"});
+      assert.equal(await readFile(descriptorPath,"utf8"),"unrecognized bytes");
+      await fs.unlink(descriptorPath);
+      await interruptStage(descriptorPath,"after");
+      const exactDraft=await loadStoredPublication({...select,requireApproved:false});
+      assert.deepEqual(exactDraft.manifest,candidate.manifest);
+      assert.deepEqual(exactDraft.descriptor,candidate.descriptor);
+      await assert.rejects(loadStoredPublication({...select,requireApproved:true}),{code:"baseline_not_approved"});
+      const signedBytes=await readFile(descriptorPath),signedInode=(await fs.lstat(descriptorPath)).ino;
+      const manifestInode=(await fs.lstat(manifestPath)).ino;
+      const managedGeneration=path.join(managedRoot,".teamforge-coordinator","generations",prepared.descriptorHash);
+      const managedDb=path.join(managedGeneration,"durable-sessions.sqlite");
+      const stagedRoute=path.join(managedRoot,".teamforge-coordinator","generation-routes",f.projectUuid,prepared.descriptorHash);
+      await interruptStage(managedGeneration,"before");
+      await assert.rejects(fs.lstat(managedGeneration),{code:"ENOENT"});
+      await interruptStage(managedGeneration,"after");
+      const managedInode=(await fs.lstat(managedDb)).ino;
+      const managedBytes=await readFile(managedDb);
+      assert.deepEqual(managedBytes,await readFile(generationDb));
+      assert.notEqual(managedInode,(await fs.lstat(generationDb)).ino);
+      await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+      // Neither an already routed generation nor an occupied foreign file
+      // may be overwritten as an alleged empty B.
+      await mkdir(stagedRoute,{recursive:true,mode:0o700});
+      await assert.rejects(stagePrivateManagedDraft(pin,options),{code:"private_managed_generation_conflict"});
+      assert.deepEqual(await readFile(managedDb),managedBytes);
+      await fs.rmdir(stagedRoute);
+      const occupied=managedGeneration+".fixture-original";
+      await fs.rename(managedGeneration,occupied);
+      await mkdir(managedGeneration,{mode:0o700});
+      const wrongManaged=openDurableSessionStore({filePath:managedDb,generationDescriptorHash:first.baseline.descriptorHash});
+      wrongManaged.close();
+      const wrongManagedBytes=await readFile(managedDb);
+      await assert.rejects(stagePrivateManagedDraft(pin,options),{code:"private_managed_generation_conflict"});
+      assert.deepEqual(await readFile(managedDb),wrongManagedBytes);
+      await fs.rename(managedGeneration,managedGeneration+".fixture-wrong");
+      await fs.rename(occupied,managedGeneration);
+      // A new actual offline cut and matching proof must reuse the signed
+      // bytes and exact privately staged B database, not patch A's pointer.
+      const preparedCut=await host.preparePrivateOfflineTransition(request);
+      assert.equal(preparedCut.managedDraftPrepared,true,JSON.stringify(preparedCut.failure));
+      assert.equal(preparedCut.managedDraftDescriptorHash,prepared.descriptorHash);
+      assert.equal(preparedCut.managedGenerationPrepared,true);
+      assert.equal((await fs.lstat(managedDb)).ino,managedInode);
+      assert.deepEqual(await readFile(managedDb),managedBytes);
+      await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+      console.log("UNROUTED_MANAGED_B: process kills before/after managed DB rename, exact copy reused, wrong binding and existing route refused");
+      assert.equal((await fs.lstat(chunkPath)).ino,chunkInode);
+      assert.equal((await fs.lstat(manifestPath)).ino,manifestInode);
+      assert.equal((await fs.lstat(descriptorPath)).ino,signedInode);
+      assert.deepEqual(await readFile(descriptorPath),signedBytes);
+      assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+      await assert.rejects(loadStoredPublication({...select,requireApproved:true}),{code:"baseline_not_approved"});
+      console.log("MANAGED_B_DRAFT_CRASH: exact chunks and signed metadata reused across five process kills; corrupt entries refused; A unchanged");
+      assert.equal(preparedCut.state,"private_transition_prepared",JSON.stringify(preparedCut.failure));
+      assert.equal(preparedCut.aResumed,true);
+      assert.equal(preparedCut.generationPrepared,true);
+      assert.equal(preparedCut.generationDescriptorHash,prepared.descriptorHash);
+      assert.equal((await fs.lstat(generationDb)).ino,beforeGeneration.ino);
+      assert.deepEqual(await readFile(intentPath),retained);
+      if(finalAction!=="observe"){
+        const closeRequest={...request,confirmation:"CLOSE_REVIEWED_A"};
+        assert.equal((await host.closePrivateOfflineTransition(request)).state,"needs_action");
+        assert.equal((await host.health()).state,"host_ready");
+        const handle=host.coordinatorHandle;
+        const child=host.lifecycle.records.get(handle.handleId).child;
+        const actualClose=host.lifecycle.stopCoordinatorOfflinePause.bind(host.lifecycle);
+        let expired=false;
+        const prepare=host.lifecycle.prepareCoordinatorOfflinePause.bind(host.lifecycle);
+        const short=finalAction==="expired-close"?t.mock.method(host.lifecycle,"prepareCoordinatorOfflinePause",async(h,p)=>{
+          const result=await prepare(h,{...p,ttlMilliseconds:25});
+          await new Promise(r=>setTimeout(r,60));
+          expired=true;
+          return result;
+        }):null;
+        let lost=false;
+        const intercepted=t.mock.method(host.lifecycle,"stopCoordinatorOfflinePause",async (h,p)=>{
+          await assert.rejects(actualClose(h,{...p,token:"00000000-0000-4000-8000-000000000000"}),{code:"private_pause_stop_unconfirmed"});
+          const changed=structuredClone(p.checkpoints);changed[0].revision++;
+          if(!expired)await assert.rejects(actualClose(h,{...p,checkpoints:changed}),{code:"private_pause_checkpoint_mismatch"});
+          if(finalAction==="lost-close"){
+            const emit=child.emit;
+            t.mock.method(child,"emit",function(event,...args){
+              if(event==="message"&&args[0]?.type==="private_pause_stopped"){lost=true;return true;}
+              return emit.call(this,event,...args);
+            });
+          }
+          return actualClose(h,p);
+        });
+        const closed=await host.closePrivateOfflineTransition(closeRequest);
+        intercepted.mock.restore();
+        short?.mock.restore();
+        if(finalAction==="expired-close"){
+          assert.equal(expired,true);
+          assert.equal(closed.state,"needs_action");
+          assert.equal(closed.failure.rawCode,"private_pause_stop_unconfirmed");
+          assert.equal(child.exitCode,null,"expired cut must not stop the process");
+          assert.equal(host.seedHandle,null);
+          const admitted=await durableEditor(f,"after-expiry");
+          assert.equal(admitted.ack.authorityEpoch,priorEpoch);
+          assert.deepEqual((await admitted.snapshot("hierarchy_snapshot")).objects[0].localPosition,{x:21,y:22,z:23});
+          admitted.socket.close();
+          assert.equal((await host.stop()).state,"idle");
+        }else if(finalAction==="close"||finalAction.startsWith("commit-")){
+          assert.equal(closed.state,"private_transition_a_closed",JSON.stringify(closed.failure));
+          assert.equal(closed.aStopped,true);
+          assert.equal(closed.closedReceiptRecorded,true);
+          const receiptBytes=await readFile(path.join(directory,".offline-transition","closed-a.json"));
+          const receipt=JSON.parse(receiptBytes);
+          const {verifyText}=await import("../src/identity.mjs");
+          assert.equal(verifyText(owner.publicKey,JSON.stringify(receipt.body),receipt.signature),true);
+          assert.deepEqual(receipt.body.checkpoints,closed.checkpoints);
+          assert.equal(receipt.body.commitPermitted,false);
+          assert.equal(closed.commitPermitted,false);
+          assert.equal(closed.editorResumePermitted,false);
+          assert.equal(host.coordinatorHandle,null);
+        }else{
+          assert.equal(lost,true);
+          assert.equal(closed.state,"needs_action");
+          assert.notEqual(closed.aStopped,true);
+        }
+        if(finalAction!=="close"&&!finalAction.startsWith("commit-")) await assert.rejects(fs.lstat(path.join(directory,".offline-transition","closed-a.json")),{code:"ENOENT"});
+        assert.equal(child.exitCode,0);
+        assert.equal(host.seedHandle,null);
+        assert.notEqual((await host.health()).state,"host_ready");
+        if(finalAction!=="expired-close")assert.equal((await host.planHost({launchSettingsPath:f.launchPath})).state,"needs_action");
+        assert.deepEqual(await readFile(publicPath),approved);
+        assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+        assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+        assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+        assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+        assert.deepEqual(await readFile(managedDb),managedBytes);
+        await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+        const adb=path.join(managedRoot,".teamforge-coordinator","generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
+        const {verifyClosedDurableSessionCut}=await import("../../server/src/durable-session-store.mjs");
+        const unchanged=await readFile(adb);
+        const priorCut=(await readPrivateOfflineTransition(pin,options)).checkpoints;
+        assert.deepEqual(verifyClosedDurableSessionCut(adb,first.baseline.descriptorHash,priorCut),priorCut);
+        const different=structuredClone(priorCut);different[0].revision++;
+        assert.throws(()=>verifyClosedDurableSessionCut(adb,first.baseline.descriptorHash,different),{code:"SCOPE_CONFLICT"});
+        assert.throws(()=>verifyClosedDurableSessionCut(adb,prepared.descriptorHash,priorCut),{code:"SCOPE_CONFLICT"});
+        await writeFile(adb+"-wal","occupied sidecar");
+        assert.throws(()=>verifyClosedDurableSessionCut(adb,first.baseline.descriptorHash,priorCut),{code:"STORAGE_ERROR"});
+        assert.equal(await readFile(adb+"-wal","utf8"),"occupied sidecar");
+        await fs.unlink(adb+"-wal");
+        assert.deepEqual(await readFile(adb),unchanged);
+        const {DatabaseSync}=await import("node:sqlite");
+        const {pathToFileURL}=await import("node:url");
+        const readUri=pathToFileURL(adb);readUri.searchParams.set("mode","ro");readUri.searchParams.set("immutable","1");
+        const db=new DatabaseSync(readUri.href,{readOnly:true});
+        try{
+          const rows=db.prepare("SELECT operation_id FROM operation_results WHERE project_id=? AND session_id=?").all(f.projectId,f.sessionId);
+          assert.ok(rows.some(row=>row.operation_id==="kept-move"));
+          assert.ok(rows.some(row=>row.operation_id==="after-private-candidate"));
+        }finally{db.close();}
+        if(finalAction==="close"||finalAction.startsWith("commit-")){
+          const successor={confirmation:"START_REVIEWED_B_BLOCKED",pin,options};
+          const receiptPath=path.join(directory,".offline-transition","closed-a.json");
+          const receipt=await readFile(receiptPath);
+          const tampered=JSON.parse(receipt);
+          tampered.body.checkpoints[0].revision++;
+          await writeFile(receiptPath,JSON.stringify(tampered));
+          assert.equal((await host.startPrivateOfflineSuccessor(successor)).state,"needs_action");
+          assert.equal(host.coordinatorHandle,null);
+          await writeFile(receiptPath,receipt);
+          assert.equal((await host.startPrivateOfflineSuccessor({...successor,confirmation:"PUBLISH"})).state,"needs_action");
+          const contender=new TeamForgeProcessLifecycleManager({workspaceRoot});
+          const oldArgs={host:"127.0.0.1",port:0,authToken:String(process.env.TEAMFORGE_AUTH_TOKEN??""),
+            environment:(await hostCoordinatorEnvironment({managedRoot})).variables,requireOwnedStore:true,
+            ownedProjectId:f.projectId,generationDescriptorHash:first.baseline.descriptorHash,resumeOwnedStore:true};
+          oldArgs.environment.TEAMFORGE_DURABLE_SESSION_DB=adb;
+          try{
+            // Existing live A on another port must make B fail without ever
+            // choosing a different generation. Its restart rotates authority
+            // and must not be done in the successful B fixture, so test the lock
+            // using a separate actual SQLite owner in the same old database.
+            const {spawnSync}=await import("node:child_process");
+            const storeURL=new URL("../../server/src/durable-session-store.mjs",import.meta.url).href;
+            const tryWriter=()=>spawnSync(process.execPath,["--input-type=module","-e",
+              'import {openDurableSessionStore} from '+JSON.stringify(storeURL)+';try{openDurableSessionStore({filePath:process.argv[1],existingOnly:true,generationDescriptorHash:process.argv[2]}).close();console.log("WROTE_OPEN")}catch(e){console.log(e.code,e.cause?.errcode);process.exitCode=23}',adb,first.baseline.descriptorHash],{encoding:"utf8",timeout:10000});
+            const actual=await host.startPrivateOfflineSuccessor(successor);
+            assert.equal(actual.state,"private_successor_started_blocked",JSON.stringify(actual.failure));
+            assert.equal(actual.candidateDescriptorHash,prepared.descriptorHash);
+            assert.equal(actual.commitPermitted,false);
+            assert.equal(actual.editorResumePermitted,false);
+            assert.equal(host.seedHandle,null);
+            assert.equal(host.coordinatorHandle.owned,true);
+            const health=await fetch('http://127.0.0.1:'+f.serverPort+'/health').then(r=>r.json());
+            assert.equal(health.privateSuccessorBlocked,true);
+            assert.equal(health.projectRegistries,0);
+            assert.equal(health.sessions,0);
+            const {recoverPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
+            assert.throws(()=>recoverPrivateZeroWalGeneration(managedDb,prepared.descriptorHash,{expectedBytes:managedBytes}),{code:"STORAGE_ERROR"});
+
+            const rejected=async()=>{
+              const socket=new WebSocket('ws://127.0.0.1:'+f.serverPort+'/ws',{headers:{Authorization:'Bearer '+String(process.env.TEAMFORGE_AUTH_TOKEN??"")}});
+              let code;
+              await new Promise((resolve,reject)=>{
+                socket.once("unexpected-response",(_request,response)=>{code=response.statusCode;response.resume();socket.terminate();resolve();});
+                socket.once("open",()=>{socket.terminate();reject(new Error("Private B accepted a websocket."));});
+                socket.on("error",()=>{});
+              });
+              assert.equal(code,503);
+            };
+            await rejected();
+            const blockedWrite=tryWriter();
+            assert.equal(blockedWrite.status,23,"Another process must not open A while B holds the cut");
+            assert.match(blockedWrite.stdout,/STORAGE_ERROR (5|6)\b/u);
+            await assert.rejects(contender.ensureCoordinator(oldArgs),{code:"durable_store_busy"});
+            await assert.rejects(contender.ensureCoordinator({host:"127.0.0.1",port:f.serverPort}),{code:"port_conflict"});
+            assert.notEqual((await host.health()).state,"host_ready");
+            assert.equal((await host.planHost({launchSettingsPath:f.launchPath})).state,"needs_action");
+            assert.equal((await host.startPrivateOfflineSuccessor(successor)).state,"needs_action");
+            assert.deepEqual(await readFile(publicPath),approved);
+            assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+            await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+            // Graceful stop releases A and leaves exact empty B eligible
+            // for a second blocked start. A kill is different: SQLite can
+            // leave sidecars, which are not silently removed or treated as clean.
+            assert.equal((await host.stop()).state,"idle");
+            assert.deepEqual(await readFile(adb),unchanged);
+            assert.equal(tryWriter().status,0);
+            assert.deepEqual(await readFile(adb),unchanged);
+            const restarted=await host.startPrivateOfflineSuccessor(successor);
+            assert.equal(restarted.state,"private_successor_started_blocked",JSON.stringify(restarted.failure));
+            await rejected();
+            const bChild=host.lifecycle.records.get(host.coordinatorHandle.handleId).child;
+            const exited=once(bChild,"exit");bChild.kill("SIGKILL");await exited;
+            assert.equal((await host.stop()).state,"idle");
+            assert.deepEqual(await readFile(adb),unchanged);
+            const filesBefore=await readdir(managedGeneration);
+            const bytesBefore=await Promise.all(filesBefore.map(name=>readFile(path.join(managedGeneration,name))));
+            console.log("B_CRASH_RETAINED_FILES",filesBefore.map((name,i)=>[name,bytesBefore[i].length]));
+            const afterKill=await host.startPrivateOfflineSuccessor(successor);
+            assert.equal(afterKill.state,"needs_action");
+            assert.equal(afterKill.failure.rawCode,"STORAGE_ERROR");
+            assert.deepEqual(await readdir(managedGeneration),filesBefore);
+            assert.deepEqual(await Promise.all(filesBefore.map(name=>readFile(path.join(managedGeneration,name)))),bytesBefore);
+            // Explicit recovery refuses a nonempty WAL without removing it,
+            // then lets SQLite reconcile the exact zero-byte aftermath.
+            const recovery={...successor,confirmation:"RECOVER_REVIEWED_B_BLOCKED"};
+            const wal=managedDb+"-wal";
+            assert.equal((await readFile(wal)).length,0);
+            await writeFile(wal,"unverified committed bytes");
+            const rejectedWal=await host.startPrivateOfflineSuccessor(recovery);
+            assert.equal(rejectedWal.state,"needs_action");
+            assert.equal(await readFile(wal,"utf8"),"unverified committed bytes");
+            await writeFile(wal,Buffer.alloc(0));
+            const recovered=await host.startPrivateOfflineSuccessor(recovery);
+            assert.equal(recovered.state,"private_successor_started_blocked",JSON.stringify(recovered.failure));
+            await rejected();
+            assert.equal((await host.stop()).state,"idle");
+            assert.deepEqual(await readFile(adb),unchanged);
+            assert.deepEqual(await readFile(managedDb),managedBytes);
+            assert.equal(tryWriter().status,0);
+            assert.deepEqual(await readFile(publicPath),approved);
+            assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+            console.log("PRIVATE_SUCCESSOR_ZERO_WAL: nonempty WAL refused unchanged; explicit empty-WAL recovery opens exact B blocked after kill");
+
+            await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+            assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+            assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+            assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+            console.log("PRIVATE_SUCCESSOR_BLOCKED: actual B start, 503, A SQLite lease blocks other Host on separate port, graceful restart; SIGKILL releases A and preserves refused B sidecars, no publication");
+            // Separate explicit commit, performed by the *same child* that
+            // owns A's SQLite lease. Start blocked; committing only records
+            // the exact signed B publication. The ordinary Host requires Stop
+            // and then opens the approved B generation, never A in B's store.
+            const crashAt=finalAction==="commit-pointer-kill"?publicPath:finalAction==="commit-source-kill"?sourceDescriptor:finalAction==="commit-route-kill"?stagedRoute:null;
+            const originalFork=host.lifecycle.forkProcess;
+            if(crashAt){
+              const preload=path.join(root,"kill-after-publication-rename.mjs");
+              const method=finalAction==="commit-route-kill"?"mkdir":"rename";
+              await writeFile(preload,'import fs from "node:fs/promises";import {syncBuiltinESMExports} from "node:module";const method='+JSON.stringify(method)+';const original=fs[method];fs[method]=async(...args)=>{const result=await original(...args);const target=method==="mkdir"?args[0]:args[1];if(target==='+JSON.stringify(crashAt)+')process.kill(process.pid,"SIGKILL");return result;};syncBuiltinESMExports();');
+              host.lifecycle.forkProcess=(modulePath,args,config)=>originalFork(modulePath,args,
+                {...config,execArgv:[...(config.execArgv??[]),"--import",pathToFileURL(preload).href]});
+            }
+            const committing=await host.startPrivateOfflineSuccessor(successor);
+            host.lifecycle.forkProcess=originalFork;
+            assert.equal(committing.state,"private_successor_started_blocked",JSON.stringify(committing.failure));
+            await rejected();
+            const commit={...successor,confirmation:"COMMIT_REVIEWED_B"};
+            assert.equal((await host.commitPrivateOfflineSuccessor(successor)).state,"needs_action");
+            assert.equal((await host.commitPrivateOfflineSuccessor({...commit,options:{...options,expectedDescriptorHash:first.baseline.descriptorHash}})).state,"needs_action");
+            assert.deepEqual(await readFile(publicPath),approved);
+            const cc=host.lifecycle.records.get(host.coordinatorHandle.handleId).child;
+            const result=await host.commitPrivateOfflineSuccessor(commit);
+            if(crashAt){
+              assert.equal(result.state,"needs_action",JSON.stringify(result));
+              assert.equal(cc.signalCode,"SIGKILL");
+              const crashedPointer=JSON.parse(await readFile(publicPath,"utf8"));
+              assert.equal(crashedPointer.descriptorHash,prepared.descriptorHash);
+              if(finalAction==="commit-pointer-kill")assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+              else assert.notDeepEqual(await readFile(sourceDescriptor),localDescriptor);
+              if(finalAction==="commit-route-kill")assert.equal((await fs.lstat(stagedRoute)).isDirectory(),true);
+              else await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+              assert.equal((await host.stop()).state,"idle");
+              // Existing A authority cannot be republished after B's durable
+              // pointer decision. Any incomplete B route fails closed.
+              await assert.rejects(contender.ensureCoordinator(oldArgs));
+              await contender.stopAll();
+              if(finalAction!=="commit-route-kill"){
+                const premature=await host.planHost({launchSettingsPath:f.launchPath});
+                if(premature.state==="awaiting_publish_confirmation"){
+                  const notReady=await host.commitHost({planId:premature.planId,reviewFingerprint:premature.reviewFingerprint,confirmation:"PUBLISH"});
+                  assert.notEqual(notReady.state,"host_ready");
+                }
+                assert.equal((await host.stop()).state,"idle");
+              }
+              const partialSource=await readFile(sourceDescriptor);
+              const unexpectedSource=JSON.parse(partialSource);
+              unexpectedSource.descriptorHash="ab".repeat(32);unexpectedSource.manifestHash="ef".repeat(32);
+              await writeFile(sourceDescriptor,JSON.stringify(unexpectedSource));
+              const conflict=await host.reconcilePrivateOfflineSuccessor({...commit,confirmation:"RECONCILE_COMMITTED_B"});
+              assert.equal(conflict.state,"needs_action");
+              assert.deepEqual(JSON.parse(await readFile(sourceDescriptor,"utf8")),unexpectedSource);
+              assert.equal(JSON.parse(await readFile(publicPath,"utf8")).descriptorHash,prepared.descriptorHash);
+              await writeFile(sourceDescriptor,partialSource);
+              assert.equal((await host.stop()).state,"idle");
+              const repaired=await host.reconcilePrivateOfflineSuccessor({...commit,confirmation:"RECONCILE_COMMITTED_B"});
+              assert.equal(repaired.state,"private_successor_reconciled",JSON.stringify(repaired.failure));
+              assert.equal(repaired.descriptorHash,prepared.descriptorHash);
+              assert.equal(repaired.editorResumePermitted,false);
+              console.log("PRIVATE_SUCCESSOR_COMMIT_CRASH_RECOVERED",finalAction,"exact B retained; no A rollback");
+            }else{
+              assert.equal(result.state,"private_successor_committed_blocked",JSON.stringify(result.failure));
+              assert.equal(result.descriptorHash,prepared.descriptorHash);
+              assert.equal(result.manifestHash,prepared.manifestHash);
+              assert.equal(result.admissionBlocked,true);
+              assert.equal(result.editorResumePermitted,false);
+              await rejected();
+              assert.notEqual((await host.health()).state,"host_ready");
+              assert.equal((await host.commitPrivateOfflineSuccessor(commit)).state,"needs_action");
+              assert.equal((await host.stop()).state,"idle");
+            }
+            const repeat=await host.reconcilePrivateOfflineSuccessor({...commit,confirmation:"RECONCILE_COMMITTED_B"});
+            assert.equal(repeat.state,"private_successor_reconciled",JSON.stringify(repeat.failure));
+            assert.equal(repeat.alreadyReconciled,true);
+            const newPointer=JSON.parse(await readFile(publicPath,"utf8"));
+            assert.equal(newPointer.descriptorHash,prepared.descriptorHash);
+            assert.equal(newPointer.manifestHash,prepared.manifestHash);
+            assert.equal(newPointer.baselineRevision,2);
+            const {readUnityProjectDescriptor}=await import("../src/unity-project-descriptor.mjs");
+            const sourceB=await readUnityProjectDescriptor(f.projectRoot,{explicitPath:sourceDescriptor,expectedProjectUuid:f.projectUuid,required:true});
+            assert.equal(sourceB.descriptor.descriptorHash,prepared.descriptorHash);
+            assert.equal((await fs.lstat(stagedRoute)).isDirectory(),true);
+            assert.equal((await host.stop()).state,"idle");
+            assert.deepEqual(await readFile(adb),unchanged);
+            assert.deepEqual(await readFile(managedDb),managedBytes);
+            await assert.rejects(contender.ensureCoordinator(oldArgs));
+            await contender.stopAll();
+            assert.deepEqual(await readFile(adb),unchanged);
+            const planB=await host.planHost({launchSettingsPath:f.launchPath});
+            assert.equal(planB.state,"awaiting_publish_confirmation",JSON.stringify(planB.failure));
+            const readyB=await host.commitHost({planId:planB.planId,reviewFingerprint:planB.reviewFingerprint,
+              confirmation:"PUBLISH",realtimeJoinCode:sessionJoinCode(f),requireRealtimeBootstrap:true});
+            assert.equal(readyB.state,"host_ready",JSON.stringify(readyB.failure));
+            assert.equal(readyB.baseline.descriptorHash,prepared.descriptorHash);
+            assert.equal(readyB.baseline.revision,2);
+            const freshGuest=new TeamForgeGuestOrchestrator();
+            freshGuest.on("guestEvent",event=>{if(event.event==="trust")freshGuest.trust({challengeId:event.challengeId,approved:true});});
+            const joinedB=await freshGuest.start({invite:readyB.bootstrapInvite,managedRoot:path.join(root,"GuestBManaged"),stateRoot:path.join(root,"GuestBLauncher")});
+            assert.equal(joinedB.baselineRevision,2);
+            assert.equal(await readFile(path.join(joinedB.activePath,"Assets","Host.txt"),"utf8"),"B saved content\n");
+            assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+            assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+            assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+            const bEditor=await durableEditor(f);
+            assert.notEqual(bEditor.ack.authorityEpoch,priorEpoch);
+            // B begins fresh, not with A's retained edit/checkpoint.
+            const bSnapshot=await bEditor.snapshot("hierarchy_snapshot");
+            assert.equal(bSnapshot.objects.length,0);
+            const bMove=await confirmUnsavedHostMove(bEditor);
+            assert.ok(bMove);
+            // Announced old A peers can reconnect for instructions, but
+            // cannot acquire realtime write authority inside approved B.
+            const retired=await loadStoredPublication({managedRoot,projectId:f.projectId,projectUuid:f.projectUuid,
+              descriptorHash:first.baseline.descriptorHash,manifestHash:first.baseline.manifestHash,requireApproved:false});
+            const stalePeer=await durableEditor(f,"stale-a-editor");
+            const {projectId:oldProjectId,descriptorSchemaVersion:oldSchemaVersion,...retiredWire}=retired.descriptor;
+            const announceResult=await stalePeer.request("project_peer_announce",{...retiredWire,userId:"stale-a-editor",
+              completeBaseline:false,availableChunkCount:0,totalChunkCount:1,endpoint:"http://127.0.0.1:5091/teamforge-transfer/v1",
+              transferToken:"0123456789abcdef0123456789abcdef",ownerProofSignature:""});
+            assert.ok(["project_peer_joined","project_peer_updated","project_sync_required"].includes(announceResult.type),JSON.stringify(announceResult));
+            const sync=announceResult.type==="project_sync_required"?announceResult:await stalePeer.snapshot("project_sync_required");
+            assert.equal(sync.reason,"baseline_outdated");
+            const staleLock=await stalePeer.request("lock_request",{userId:"stale-a-editor",sceneId:FIXTURE_SCENE_GUID,
+              authorityEpoch:stalePeer.ack.authorityEpoch,objectId:`GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`});
+            assert.equal(staleLock.code,"project_sync_required");
+            stalePeer.socket.close();
+            bEditor.socket.close();
+            assert.equal((await host.stop()).state,"idle");
+            assert.deepEqual(await readFile(adb),unchanged);
+            const updatedB=await readFile(managedDb);
+            assert.notDeepEqual(updatedB,managedBytes);
+            const postEditRecovery=await host.reconcilePrivateOfflineSuccessor({...commit,confirmation:"RECONCILE_COMMITTED_B"});
+            assert.equal(postEditRecovery.alreadyReconciled,true,JSON.stringify(postEditRecovery.failure));
+            assert.deepEqual(await readFile(managedDb),updatedB);
+            assert.deepEqual(await readFile(adb),unchanged);
+            console.log("PRIVATE_SUCCESSOR_COMMIT: exact B pointer/source/route, actual normal Host B, signed Guest download, fresh B edit; announced stale A lock refused; A DB and two Guest edits preserved");
+
+          }finally{await contender.stopAll();}
+        }
+        console.log("CONTROLLED_A_CLOSE",finalAction,"real exit, A receipts and Guest edits remain",(finalAction==="close"||finalAction.startsWith("commit-"))?"followed by explicit B commit fixture":"B unapproved");
+        return;
+      }
+      const movedPrivate=path.join(directory,".offline-transition","fixture-original-generation");
+      await fs.rename(generationDirectory,movedPrivate);
+      await mkdir(generationDirectory,{mode:0o700});
+      const wrongStore=openDurableSessionStore({filePath:generationDb,generationDescriptorHash:first.baseline.descriptorHash});
+      wrongStore.close();
+      const wrongBytes=await readFile(generationDb);
+      const wrongGeneration=await host.preparePrivateOfflineTransition(request);
+      assert.equal(wrongGeneration.state,"needs_action");
+      assert.equal(wrongGeneration.failure.rawCode,"private_generation_conflict");
+      assert.deepEqual(await readFile(generationDb),wrongBytes);
+      assert.equal((await host.health()).state,"host_ready");
+      await fs.rename(generationDirectory,path.join(directory,".offline-transition","fixture-wrong-generation"));
+      await fs.rename(movedPrivate,generationDirectory);
+      console.log("PRIVATE_B_DATABASE_CRASH: exact empty B binding preserved, wrong generation refused, no A pointer update");
+      const altered=JSON.parse(retained);altered.body.checkpoints[0].revision++;
+      await writeFile(intentPath,JSON.stringify(altered));
+      await assert.rejects(readPrivateOfflineTransition(pin,options),{code:"private_transition_intent_conflict"});
+      const refusedIntent=await host.preparePrivateOfflineTransition(request);
+      assert.equal(refusedIntent.state,"needs_action");
+      assert.equal(refusedIntent.failure.rawCode,"private_transition_intent_conflict");
+      assert.equal((await host.health()).state,"host_ready");
+      await writeFile(intentPath,retained);
+      assert.deepEqual(await readFile(publicPath),approved);
+      assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+      assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+      assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+      assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+      const candidateRoute=path.join(f.projectRoot,"TeamForgeProjects",".teamforge-coordinator",
+        "generation-routes",f.projectUuid,prepared.descriptorHash);
+      await assert.rejects(fs.lstat(candidateRoute),{code:"ENOENT"});
+      assert.equal((await host.health()).baseline.revision,1);
+      console.log("PRIVATE_INTENT_CRASH: before rename absent, after rename exact signed record, live fresh cut reused bytes; tampering refused and A retained");
+      // A later save during the actual fenced interval must invalidate the
+      // observed B and still restore the exact A Seed before reporting failure.
+      const changeDuringPause=t.mock.method(host.lifecycle,"prepareCoordinatorOfflinePause",async (...args)=>{
+        const cut=await actualPrepare(...args);
+        await writeFile(source,"Source changed during A pause\n");
+        return cut;
+      });
+      const staleCut=await host.observePrivateOfflineCut(request);
+      changeDuringPause.mock.restore();
+      assert.equal(staleCut.state,"needs_action");
+      assert.equal(staleCut.failure.rawCode,"checkpoint_source_differs");
+      assert.equal((await host.health()).state,"host_ready");
+      await writeFile(source,"B saved content\n");
+      // A health started with a live old Seed must not return stale Ready
+      // after a review retires that Seed, even if the old reply was valid.
+      let enterHealth,releaseHealth;
+      const healthEntered=new Promise(r=>enterHealth=r), healthGate=new Promise(r=>releaseHealth=r);
+      const originalStatus=host.lifecycle.seedStatus.bind(host.lifecycle);
+      let firstStatus=true;
+      const delayedStatus=t.mock.method(host.lifecycle,"seedStatus",async (...args)=>{
+        const value=await originalStatus(...args);
+        if(firstStatus){firstStatus=false;enterHealth();await healthGate;}
+        return value;
+      });
+      const oldHealth=host.health();
+      await healthEntered;
+      // Simulate a single genuinely lost PREPARED IPC reply after the actual
+      // child installed its fence. The manager already knows its random token.
+      const record=host.lifecycle.records.get(host.coordinatorHandle.handleId);
+      const originalEmit=record.child.emit;
+      let didLose, observedToken, cancelledLostCut=false;
+      const lost=new Promise(r=>didLose=r);
+      const dropReply=t.mock.method(record.child,"emit",function(event,...args){
+        if(event==="message"&&args[0]?.type==="private_pause_prepared"&&!observedToken){
+          observedToken=args[0].pause.token;
+          didLose();
+          return true;
+        }
+        if(event==="message"&&args[0]?.type==="private_pause_cancelled"&&args[0].cancelled===true)
+          cancelledLostCut=true;
+        return originalEmit.call(this,event,...args);
+      });
+      const lostCut=host.observePrivateOfflineCut(request);
+      try {
+        await lost;
+        const refused=await durableEditor(f,"lost-ack-during-cut");
+        assert.equal(refused.ack.code,"private_project_paused");
+        refused.socket.close();
+        releaseHealth();
+        assert.equal((await oldHealth).state,"needs_action");
+        const result=await lostCut;
+        assert.equal(result.state,"needs_action");
+        assert.equal(result.failure.rawCode,"private_pause_ipc_timeout");
+        assert.equal(cancelledLostCut,true,"the actual owned child confirmed cancellation of the lost-ACK cut");
+        assert.equal((await host.health()).state,"host_ready",
+          "own token cancellation after lost prepare ACK must restore A before TTL");
+      } finally {releaseHealth();dropReply.mock.restore();delayedStatus.mock.restore();}
+      editor=await durableEditor(f);
+      assert.equal(editor.ack.authorityEpoch,priorEpoch);
+      assert.equal(editor.ack.durableSessionId,priorLineage);
+      assert.deepEqual((await editor.snapshot("hierarchy_snapshot")).objects[0].localPosition,{x:21,y:22,z:23});
+      assert.deepEqual(await readFile(publicPath),approved);
+      assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+      assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+      console.log("ACTUAL_HOST_OFFLINE_CUT: active Editor refused; owned A Seed restarted, same Coordinator epoch/revision and Guest work retained");
+      await writeFile(source,"C saved content after B\n");
+      await assert.rejects(reviewPrivateHostReadiness(pin,options,hostProof),{code:"checkpoint_source_differs"});
+      await assert.rejects(readPrivateOfflineTransition(pin,options),{code:"checkpoint_source_differs"});
+      await assert.rejects(stagePrivateManagedDraft(pin,options),{code:"checkpoint_source_differs"});
+      await assert.rejects(createPrivateHostReadinessRound(pin,options,expectedRoster),{code:"checkpoint_source_differs"});
+      await assert.rejects(checkPrivateHostCheckpoint(pin,options),{code:"checkpoint_source_differs"});
+      await assert.rejects(reviewPrivateHostCheckpoint(pin,options),{code:"checkpoint_source_differs"});
+      assert.deepEqual(await readPrivateHostCheckpoint(pin,options),prepared);
+      await assert.rejects(exportPrivateHostCheckpoint(pin,{...options,bundleRoot:path.join(root,"StaleB")}),
+        {code:"checkpoint_source_differs"});
+      assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+      assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+      assert.equal(await readFile(stagedAsset,"utf8"),"B saved content\n");
+      // A local readiness result may still be true after a later Host save;
+      // it is never permission to commit the now-stale Host transition.
+      assert.equal((await inspectPrivateGuestCandidate({...stagingRequest,projectId:f.projectId,projectUuid:f.projectUuid,stageId:staged.stageId})).commitPermitted,false);
+      assert.deepEqual(await readFile(publicPath),approved);
+      assert.deepEqual(await readFile(sourceDescriptor),localDescriptor);
+      witness=await durableEditor(f,"witness");
+      assert.equal(witness.ack.durableSessionId,editor.ack.durableSessionId);
+      assert.equal(witness.ack.authorityEpoch,editor.ack.authorityEpoch);
+      assert.equal((await witness.snapshot("project_registry_snapshot")).baseline.descriptorHash,first.baseline.descriptorHash);
+      const h=await witness.snapshot("hierarchy_snapshot");
+      assert.equal(h.serverRevision,moved.serverRevision);
+      assert.deepEqual(h.objects[0].localPosition,{x:21,y:22,z:23});
+      // A newer actual committed edit invalidates the persisted cut even
+      // when B saved bytes and the original signed round again match.
+      await writeFile(source,"B saved content\n");
+      assert.equal((await editor.request("lock_request",target)).type,"lock_granted");
+      const later=await editor.request("transform_update",{...target,operationId:"after-intent",
+        baseRevision:moved.serverRevision,localPosition:{x:31,y:32,z:33},
+        localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}});
+      assert.equal(later.type,"transform_applied",JSON.stringify(later));
+      await Promise.all([editor.socket,witness.socket].map(socket=>new Promise(resolve=>{
+        socket.once("close",resolve);socket.close();
+      })));
+      const differentCut=await host.preparePrivateOfflineTransition(request);
+      assert.equal(differentCut.state,"needs_action");
+      assert.equal(differentCut.failure.rawCode,"private_transition_intent_conflict");
+      assert.deepEqual(await readFile(intentPath),retained);
+      const finalWitness=await durableEditor(f,"after-intent-witness");
+      assert.deepEqual((await finalWitness.snapshot("hierarchy_snapshot")).objects[0].localPosition,{x:31,y:32,z:33});
+      finalWitness.socket.close();
+      await writeFile(source,"C saved content after B\n");
+      assert.equal((await host.stop()).state,"idle");
+      const dbPath=path.join(f.projectRoot,"TeamForgeProjects",".teamforge-coordinator","generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
+      const {DatabaseSync}=await import("node:sqlite");
+      const db=new DatabaseSync(dbPath,{readOnly:true});
+      try {
+        const rows=db.prepare("SELECT operation_id FROM operation_results WHERE project_id=? AND session_id=?").all(f.projectId,f.sessionId);
+        assert.ok(rows.some(row=>row.operation_id==="kept-move"));
+        assert.ok(rows.some(row=>row.operation_id==="after-private-candidate"));
+        assert.ok(rows.some(row=>row.operation_id==="after-intent"));
+      } finally {db.close();}
+      console.log("LIVE_PRIVATE_CHECKPOINT: A authority and two receipts retained; signed B staged in inactive Guest; Guest A edit retained; C save rejects B export");
+    } finally {
+      publisher?.close();editor?.socket.close();witness?.socket.close();
+      await host.stop().catch(()=>{});
+      if(previousDatabase===undefined)delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+      else process.env.TEAMFORGE_DURABLE_SESSION_DB=previousDatabase;
+      await cleanup(root);
+    }
+  });
