@@ -25,7 +25,7 @@ if (mode === "--published") {
   env.DOTNET_ROOT = env.DOTNET_ROOT_X64 = path.join(root, "nonexistent-dotnet");
   env.PATH = path.join(root, "nonexistent-path");
 } else if(mode !== "--bundle") assert.equal(mode, undefined);
-let client,appFactory,bundleFactory,bundleArguments,slotFactory;
+let client,appFactory,bundleFactory,bundleArguments,slotFactory,buildManifest,validateManifest,generateIdentity,createDescriptor,validateDescriptor,makeStore,verifyContent;
 if(mode === "--bundle") {
   assert.match(manifestPin,/^[a-f0-9]{64}$/u);
   const runtimeRoot=executable;
@@ -37,6 +37,12 @@ if(mode === "--bundle") {
   appFactory=openBundledWindowsPrivateStorageForAppRoot;
   ({openWindowsHostCheckpointSlot:slotFactory}=await import(pathToFileURL(path.join(runtimeRoot,
     "backend","project-peer","src","windows-private-checkpoint-slot.mjs")).href));
+  const importPeer=name=>import(pathToFileURL(path.join(runtimeRoot,"backend","project-peer","src",name)).href);
+  ({buildManifest,validateManifest}=await importPeer("manifest.mjs"));
+  ({generateIdentity}=await importPeer("identity.mjs"));
+  ({createDescriptor,validateDescriptor}=await importPeer("descriptor.mjs"));
+  ({createWindowsPrivateCheckpointStore:makeStore}=await importPeer("windows-private-checkpoint-store.mjs"));
+  ({verifyPrivateCheckpointContent:verifyContent}=await importPeer("private-checkpoint-content.mjs"));
   bundleFactory=openBundledWindowsPrivateStorage;
   bundleArguments={runtimeRoot,manifestSha256:manifestPin};
   await assert.rejects(openBundledWindowsPrivateStorage({...args,manifestSha256:"0".repeat(64)}),
@@ -102,6 +108,16 @@ if(mode==="--bundle") {
     // caller-selected slot. A read-only preview cannot create it.
     const launchPath=path.join(root,"launch-slot-fixture.json");
     await mkdir(path.join(root,"Source")); await mkdir(path.join(root,"Managed"));
+    const source=path.join(root,"Source");
+    for(const folder of ["Assets","Packages","ProjectSettings"])await mkdir(path.join(source,folder));
+    const asset=Buffer.alloc(1024*1024+23);
+    for(let i=0;i<asset.length;i++)asset[i]=(i*13)%251;
+    await writeFile(path.join(source,"Assets","Asset.bin"),asset);
+    await writeFile(path.join(source,"Assets","Duplicate.bin"),asset);
+    await writeFile(path.join(source,"Assets","Empty.txt"),"");
+    await writeFile(path.join(source,"Packages","manifest.json"),'{"dependencies":{}}');
+    await writeFile(path.join(source,"Packages","packages-lock.json"),'{"dependencies":{}}');
+    await writeFile(path.join(source,"ProjectSettings","ProjectVersion.txt"),"m_EditorVersion: 6000.3.21f1\n");
     const settings=Buffer.from(JSON.stringify({schemaVersion:1,serverAddress:"http://127.0.0.1:1",
       realtimePath:"ws",projectId:"fixture",sessionId:"fixture",projectUuid,sourceProjectRelativePath:"Source",
       projectDescriptorRelativePath:"Source/ProjectSettings/TeamForgeProject.json",managedProjectsRelativePath:"Managed",
@@ -125,8 +141,22 @@ if(mode==="--bundle") {
     assert.equal(productSlot.created,true);assert.equal(path.basename(productSlot.root),projectUuid);
     const productIdentity=productSlot.identity;
     const productStage=".candidate-"+randomUUID()+".tmp";
-    assert.equal(await productSlot.client.writeStage(productStage,exact),"staged");
-    assert.equal(await productSlot.client.seal(productStage,exact),"sealed");
+    const store=makeStore(productSlot.client,{writeBudgetBytes:4*1024*1024});
+    const built=await buildManifest({projectRoot:source,projectUuid,baselineRevision:2,store,
+      chunkSize:1024*1024,checkPublicationBudget:true,retainSourceCheck:true});
+    const owner=generateIdentity("disposable fixture owner");
+    const descriptor=createDescriptor({projectId:"fixture",projectUuid,baselineRevision:2,manifestHash:built.manifestHash,
+      unityVersion:"6000.3.21f1",ownerIdentity:owner});
+    validateDescriptor(descriptor,{expectedProjectId:"fixture",expectedProjectUuid:projectUuid,trustedOwnerKeyId:owner.keyId,
+      expectedManifestHash:built.manifestHash});
+    validateManifest(built.manifest,{expectedProjectUuid:projectUuid,expectedManifestHash:built.manifestHash});
+    await verifyContent(built.manifest,store);
+    await built.assertSourceUnchanged();
+    const signedCandidate=Buffer.from(JSON.stringify({schemaVersion:1,descriptor,manifest:built.manifest}));
+    assert.ok(built.manifest.files.some(file=>file.path==="Assets/Asset.bin"&&file.chunks.length===2));
+    assert.ok(built.manifest.files.some(file=>file.path==="Assets/Empty.txt"&&file.chunks.length===0));
+    assert.equal(await productSlot.client.writeStage(productStage,signedCandidate),"staged");
+    assert.equal(await productSlot.client.seal(productStage,signedCandidate),"sealed");
     const chunk=Buffer.from("private Host asset chunk");
     const hash=createHash("sha256").update(chunk).digest("hex");
     assert.equal(await productSlot.client.putChunk(hash,chunk),"stored");
@@ -142,12 +172,21 @@ if(mode==="--bundle") {
     await productSlot.client.close();productSlot=null;
     productSlot=await slotFactory(input,bundleArguments);
     assert.equal(productSlot.created,false);assert.deepEqual(productSlot.identity,productIdentity);
-    assert.deepEqual(await productSlot.client.read("candidate.json",1024),exact);
+    const recoveredBytes=await productSlot.client.read("candidate.json",4*1024*1024);
+    assert.deepEqual(recoveredBytes,signedCandidate);
+    const recovered=JSON.parse(recoveredBytes);
+    validateDescriptor(recovered.descriptor,{expectedProjectId:"fixture",expectedProjectUuid:projectUuid,
+      trustedOwnerKeyId:owner.keyId,expectedManifestHash:built.manifestHash});
+    validateManifest(recovered.manifest,{expectedProjectUuid:projectUuid,expectedManifestHash:built.manifestHash});
+    const recoveredStore=makeStore(productSlot.client);
+    await verifyContent(recovered.manifest,recoveredStore);
+    await assert.rejects(recoveredStore.put(chunk,hash),{code:"checkpoint_storage_read_only"});
     assert.deepEqual(await productSlot.client.readChunk(hash,chunk.length),chunk);
     assert.equal(await productSlot.client.putChunk(hash,chunk),"alreadyStored");
     assert.deepEqual(await productSlot.client.readChunk(maximumHash,maximum.length),maximum);
     await productSlot.client.close();productSlot=null;
     console.log("PASS real packaged Host UUID slot: stale and read-only missing refusal, create, seal, inspect and exact recovery");
+    console.log("PASS real Windows Unity-shaped signed candidate: asset chunks, empty file, exact reopened descriptor and manifest content");
   } finally {
     if(productSlot)await productSlot.client.close().catch(()=>{});
     if(slotClient)await slotClient.close().catch(()=>{});

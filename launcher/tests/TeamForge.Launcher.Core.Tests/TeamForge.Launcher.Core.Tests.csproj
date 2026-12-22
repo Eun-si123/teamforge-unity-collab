@@ -18,6 +18,7 @@
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../src/TeamForge.PrivateStorage/bin/$(Configuration)/$(TargetFramework)/TeamForge.PrivateStorage*" />
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../src/TeamForge.PrivateStorage/bin/$(Configuration)/$(TargetFramework)/TeamForge.Launcher.Core.dll" />
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/windows-private-storage-client.mjs" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/constants.mjs" />
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../windows-private-storage-node-cross.mjs" />
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../release-contract.json" />
     </ItemGroup>

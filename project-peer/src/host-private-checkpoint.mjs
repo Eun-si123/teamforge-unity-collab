@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, opendir, rename, rm, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -11,6 +11,7 @@ import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { loadIdentity } from "./identity.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { buildManifest, validateManifest } from "./manifest.mjs";
+import { verifyPrivateCheckpointContent } from "./private-checkpoint-content.mjs";
 import { replacePrivateCheckpointRecord } from "./private-checkpoint-record.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
@@ -231,20 +232,7 @@ export async function preparePrivateHostCheckpoint(input, { directory, maxChunkB
             expectedProjectUuid: projectUuid, trustedOwnerKeyId: approved.descriptor.ownerKeyId,
             expectedManifestHash: candidate.manifestHash });
           validateManifest(staged.manifest, { expectedProjectUuid: projectUuid, expectedManifestHash: candidate.manifestHash });
-          for (const file of staged.manifest.files) {
-            signal?.throwIfAborted();
-            let size = 0;
-            const digest = createHash("sha256");
-            for (const chunk of file.chunks) {
-              signal?.throwIfAborted();
-              const data = await store.read(chunk.hash, chunk.size);
-              size += data.length;
-              digest.update(data);
-            }
-            if (size !== file.size || digest.digest("hex") !== file.fileHash) {
-              fail("checkpoint_content_changed", "Private checkpoint content failed verification.");
-            }
-          }
+          await verifyPrivateCheckpointContent(staged.manifest, store, signal);
           const fresh = await scan({ put() {} });
           if (fresh.manifestHash !== candidate.manifestHash) stale();
           const after = await readPinned(input, pin);
@@ -357,19 +345,7 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
       expectedManifestHash: verifiedManifestHash });
     validateManifest(staged.manifest, { expectedProjectUuid: projectUuid, expectedManifestHash: verifiedManifestHash });
     const store = new ChunkStore(chunkPath);
-    for (const file of staged.manifest.files) {
-      signal?.throwIfAborted();
-      let size = 0;
-      const digest = createHash("sha256");
-      for (const chunk of file.chunks) {
-        signal?.throwIfAborted();
-        const data = await store.read(chunk.hash, chunk.size);
-        size += data.length;
-        digest.update(data);
-      }
-      if (size !== file.size || digest.digest("hex") !== file.fileHash)
-        fail("checkpoint_content_changed", "Private checkpoint content failed verification.");
-    }
+    await verifyPrivateCheckpointContent(staged.manifest, store, signal);
     const current = checkCurrent
       ? await buildManifest({ projectRoot: launch.sourceProjectRoot, projectUuid,
         baselineRevision: revision + 1, chunkSize: approved.manifest.chunkSize,

@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { WindowsPrivateStorageClient } from "../src/windows-private-storage-client.mjs";
 import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot } from "../src/windows-private-checkpoint-slot.mjs";
+import { createWindowsPrivateCheckpointStore } from "../src/windows-private-checkpoint-store.mjs";
+import { verifyPrivateCheckpointContent } from "../src/private-checkpoint-content.mjs";
 
 // A disposable real child verifies the transport on any OS. The real
 // Windows helper executable gets an independent cross-runtime test in the
@@ -148,4 +150,24 @@ test("private chunk pipe checks hash, size, exact bytes and idempotent stored st
   await tampered.putChunk(hash,bytes);
   await assert.rejects(tampered.readChunk(hash,bytes.length),{code:"private_storage_invalid_reply"});
   await assert.rejects(tampered.putChunk(hash,bytes),{code:"private_storage_unavailable"});
+});
+
+test("Windows manifest store accepts only bounded writes and verifies reconstructed files",async t=>{
+  const client=child(t,"normal").client;
+  await client.bind("C:\\private");
+  const data=Buffer.from("asset");const hash=createHash("sha256").update(data).digest("hex");
+  const emptyHash=createHash("sha256").update("").digest("hex");
+  const store=createWindowsPrivateCheckpointStore(client,{writeBudgetBytes:data.length});
+  const readOnly=createWindowsPrivateCheckpointStore(client);
+  await assert.rejects(readOnly.put(data,hash),{code:"checkpoint_storage_read_only"});
+  await assert.rejects(store.put(data,emptyHash),{code:"checkpoint_content_changed"});
+  assert.equal(await store.put(data,hash),hash);
+  await assert.rejects(store.put(data,hash),{code:"checkpoint_storage_budget"});
+  const manifest={files:[{size:data.length,fileHash:hash,chunks:[{hash,size:data.length}]},
+    {size:0,fileHash:emptyHash,chunks:[]}]};
+  await verifyPrivateCheckpointContent(manifest,readOnly);
+  await assert.rejects(verifyPrivateCheckpointContent({...manifest,files:[{...manifest.files[0],fileHash:emptyHash}]},readOnly),
+    {code:"checkpoint_content_changed"});
+  const abort=new AbortController();abort.abort();
+  await assert.rejects(verifyPrivateCheckpointContent(manifest,readOnly,abort.signal),{name:"AbortError"});
 });
