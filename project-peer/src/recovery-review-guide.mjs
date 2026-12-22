@@ -121,7 +121,8 @@ export function createRecoveryReviewGuide(report, plan, signal) {
   const pathReview=report.referenceReview.buildScenePathReview;
   if(pathReview?.mismatchCount){
     section("BUILD SCENE PATH ADVISORIES — GUID still resolves",pathReview.samples,row=>
-      "  "+quote(row.source)+":"+row.line+" — saved path: "+quote(row.declaredPath)+"; GUID resolves to: "+quote(row.target));
+      "  "+quote(row.source)+":"+row.line+" — saved path: "+quote(row.declaredPath)+"; GUID resolves to: "+quote(row.target)+
+      (row.declaredPathOccupiedByDifferentGuid?"; saved path is now occupied by a different Scene GUID. Review both Scenes in Unity.":""));
     if(pathReview.omittedSamples) add("  Additional build scene path advisories omitted in JSON: "+pathReview.omittedSamples);
     add("  Check the Scene list in Unity; this does not establish a missing reference or build failure.");
   }

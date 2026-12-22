@@ -200,3 +200,21 @@ test("package config references stay scoped to the exact build settings object a
   assert.deepEqual(result.issueSamples.map(r=>[r.source,r.line,r.configKey,r.guid]),[[settings,6,token,gone]]);
   assert.equal(result.potentialIssues,1);
 });
+
+test("Build Scene path occupancy advisory requires a unique different metadata GUID and actual payload",async()=>{
+  const settings="ProjectSettings/EditorBuildSettings.asset",old="Assets/Old.unity",newPath="Assets/New.unity";
+  const text="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1045 &1\nEditorBuildSettings:\n  m_Scenes:\n  - enabled: 1\n    path: "+old+"\n    guid: "+guid("a")+"\n  m_configObjects: {}\n";
+  const base={[settings]:text,[newPath]:unityText()};
+  for(const [name,entries,extraIds,expected] of [
+    ["absent",{},[],undefined],
+    ["payload only",{[old]:unityText()},[],undefined],
+    ["metadata only",{[old+".meta"]:"meta"},[[old+".meta",guid("b")]],undefined],
+    ["identified",{[old]:unityText(),[old+".meta"]:"meta"},[[old+".meta",guid("b")]],true],
+    ["duplicate occupant",{[old]:unityText(),[old+".meta"]:"meta","Assets/Duplicate.unity.meta":"meta"},[[old+".meta",guid("b")],["Assets/Duplicate.unity.meta",guid("b")]],undefined],
+  ]){
+    const r=await reviewRecoveryReferences(fixture({...base,...entries},[[newPath+".meta",guid("a")],...extraIds]));
+    assert.equal(r.counts.buildSceneGuidPresent,1,name);
+    assert.equal(r.buildScenePathReview.mismatchCount,1,name);
+    assert.equal(r.buildScenePathReview.samples[0].declaredPathOccupiedByDifferentGuid,expected,name);
+  }
+});

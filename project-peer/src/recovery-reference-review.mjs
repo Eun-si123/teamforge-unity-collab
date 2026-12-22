@@ -295,7 +295,15 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
             // missing-reference issue or a claim that Unity cannot build.
             if(status==="buildSceneGuidPresent" && ref.declaredPath && target!==ref.declaredPath){
               buildScenePathMismatch++;
-              if(buildScenePathSamples.length<sampleLimit) buildScenePathSamples.push({source,...ref,status:"buildScenePathMismatch",target});
+              if(buildScenePathSamples.length<sampleLimit){
+                const oldMeta=ref.declaredPath+".meta";
+                const occupant=candidateIdentities.get(oldMeta);
+                const occupiedByDifferentGuid=paths.has(ref.declaredPath) && paths.has(oldMeta) &&
+                  /^[0-9a-f]{32}$/u.test(occupant??"") && !/^0{32}$/u.test(occupant) &&
+                  occupant!==ref.guid && guidPaths.get(occupant)?.length===1;
+                buildScenePathSamples.push({source,...ref,status:"buildScenePathMismatch",target,
+                  ...(occupiedByDifferentGuid?{declaredPathOccupiedByDifferentGuid:true}:{})});
+              }
             }
           }
           else if (!scans.has(target) || scans.get(target).hasSerializedAnchors === false) status = "targetFileIdUnverified";

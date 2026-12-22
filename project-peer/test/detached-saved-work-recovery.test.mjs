@@ -456,12 +456,16 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
     await edit(old.activePath,"ChangedSource.unity",prefabRoom("3","0","9".repeat(32)));
     await edit(source,"ChangedSource.unity",prefabRoom("0","4","9".repeat(32)));
     await edit(source,"Changing.prefab",prefabSource().replace("m_Name: Child","m_Name: Renamed"));
-  } else if (["build-scene-moved","build-scene-same","build-scene-disabled","build-scene-quoted"].includes(semantic)) {
+  } else if (["build-scene-moved","build-scene-reoccupied","build-scene-same","build-scene-disabled","build-scene-quoted"].includes(semantic)) {
     const list=semantic==="build-scene-disabled" ? buildSettings(true).replace("enabled: 1","enabled: 0") :
       semantic==="build-scene-quoted" ? buildSettings(true).replace("path: Assets/Playable.unity",'path: "Assets/Playable.unity"') : buildSettings(true);
     await writeFile(path.join(old.activePath,buildPath),list);
     if(semantic!=="build-scene-same") for (const suffix of ["",".meta"])
       await rename(path.join(source,"Assets/Playable.unity"+suffix),path.join(source,"Assets/Renamed.unity"+suffix));
+    if(semantic==="build-scene-reoccupied"){
+      await writeFile(path.join(source,"Assets/Playable.unity"),newGraph());
+      await writeFile(path.join(source,"Assets/Playable.unity.meta"),meta("d"));
+    }
   } else if (semantic === "build-scene") {
     await writeFile(path.join(old.activePath,buildPath),buildSettings(true));
     await rm(path.join(source,"Assets/Playable.unity"));
@@ -2055,6 +2059,8 @@ test("signed offline recovery distinguishes an enabled Scene's former path from 
   assert.equal(review.buildScenePathReview.mismatchCount,1);
   const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
   assert.ok(guide.includes('saved path: "Assets/Playable.unity"; GUID resolves to: "Assets/Renamed.unity"'));
+  assert.equal(rows[0].declaredPathOccupiedByDifferentGuid,undefined);
+  assert.ok(!guide.includes("saved path is now occupied by a different Scene GUID"));
   assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),buildSettings(true));
   assert.equal(await readFile(path.join(out,"candidate/Assets/Renamed.unity"),"utf8"),originalGraph());
   await assert.rejects(access(path.join(out,"candidate/Assets/Playable.unity")),{code:"ENOENT"});
@@ -2071,4 +2077,25 @@ for(const variant of ["same","disabled","quoted"]) test("signed build scene path
   assert.ok(!report.referenceReview.issueSamples.some(row=>row.source===buildPath));
   assert.deepEqual(await readFile(path.join(frame.result.output,"candidate",buildPath)),await readFile(path.join(d.old.activePath,buildPath)));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed offline recovery warns when a moved Build Scene's saved path belongs to a different Scene", async t=>{
+  const d=await fixture(t,false,false,"build-scene-reoccupied");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  assert.equal(await readFile(path.join(out,"candidate/Assets/Renamed.unity"),"utf8"),originalGraph());
+  assert.equal(await readFile(path.join(out,"candidate/Assets/Renamed.unity.meta"),"utf8"),meta("e"));
+  assert.equal(await readFile(path.join(out,"candidate/Assets/Playable.unity"),"utf8"),newGraph());
+  assert.equal(await readFile(path.join(out,"candidate/Assets/Playable.unity.meta"),"utf8"),meta("d"));
+  assert.equal(await readFile(path.join(out,"candidate",buildPath),"utf8"),buildSettings(true));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  const review=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8")).referenceReview;
+  assert.equal(review.counts.buildSceneGuidPresent,1);
+  assert.equal(review.potentialIssues,0);
+  assert.equal(review.buildScenePathReview.mismatchCount,1);
+  const row=review.buildScenePathReview.samples.find(r=>r.source===buildPath);
+  assert.equal(row.declaredPathOccupiedByDifferentGuid,true);
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.ok(guide.includes("saved path is now occupied by a different Scene GUID"));
 });
