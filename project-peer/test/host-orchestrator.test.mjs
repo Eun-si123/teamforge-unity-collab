@@ -1285,12 +1285,27 @@ test("Host and Coordinator reflect verified owned Seed loss, corruption, and rep
   let observer;
   try {
     const fixture = await hostFixture(root);
-    const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
-    const ready = await orchestrator.commitHost({
-      planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH",
-      realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
-    });
+    let ready;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        fixture.serverPort = await unusedPort();
+        const settings = JSON.parse(await readFile(fixture.launchPath, "utf8"));
+        settings.serverAddress = "http://127.0.0.1:" + fixture.serverPort;
+        await writeFile(fixture.launchPath, JSON.stringify(settings));
+      }
+      const plan = await orchestrator.planHost({ launchSettingsPath: fixture.launchPath });
+      assert.equal(plan.state, "awaiting_publish_confirmation", plan.failure?.rawCode);
+      ready = await orchestrator.commitHost({
+        planId: plan.planId, reviewFingerprint: plan.reviewFingerprint, confirmation: "PUBLISH",
+        realtimeJoinCode: sessionJoinCode(fixture), requireRealtimeBootstrap: true,
+      });
+      // The fixture releases an ephemeral port before the Coordinator binds it.
+      // Retry only a pre-publication bind conflict, with a fresh reviewed plan.
+      if (ready.state !== "needs_action" || ready.failure?.rawCode !== "port_conflict" ||
+          ready.failure?.stage !== "start_coordinator") break;
+    }
     assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+    assert.equal(ready.baseline.revision, 1);
     assert.equal((await orchestrator.health()).state, "host_ready");
 
     const { chunkStore, requiredChunks } = orchestrator.healthContext;
