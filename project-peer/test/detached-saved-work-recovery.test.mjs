@@ -20,7 +20,7 @@ import { writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-import { unityText, objectText, sceneGraphText, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
 
 const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText("20","21","B")],["11","21"]);
 const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
@@ -244,6 +244,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Target.asset": unityText(), "Assets/Target.asset.meta": meta("2"),
       } : semantic === "oversized-id" ? {
         "Assets/Rig.unity": oversizedIdScene(), "Assets/Rig.unity.meta": meta("7"),
+      } : semantic === "collider-inspector" ? {
+        "Assets/Shape.unity": colliderScene(), "Assets/Shape.unity.meta": meta("7"),
+        "Assets/Overlap.unity": colliderScene("Sphere"), "Assets/Overlap.unity.meta": meta("8"),
       } : semantic === "two-axis" ? {
         "Assets/Rig.unity": twoAxisScene(), "Assets/Rig.unity.meta": meta("7"),
       } : semantic === "rotation" ? {
@@ -506,6 +509,11 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   } else if (semantic === "oversized-id") {
     await edit(old.activePath,"Rig.unity",oversizedIdScene("3"));
     await edit(source,"Rig.unity",oversizedIdScene("0","4"));
+  } else if (semantic === "collider-inspector") {
+    await edit(old.activePath,"Shape.unity",colliderScene("Box","-0.25"));
+    await edit(source,"Shape.unity",colliderScene("Box","0","8"));
+    await edit(old.activePath,"Overlap.unity",colliderScene("Sphere","0","2"));
+    await edit(source,"Overlap.unity",colliderScene("Sphere","0","3"));
   } else if (semantic === "two-axis") {
     await edit(old.activePath,"Rig.unity",twoAxisScene("3"));
     await edit(source,"Rig.unity",twoAxisScene("0","4"));
@@ -2158,4 +2166,22 @@ test("signed recovery identifies a three-assembly dependency cycle introduced on
   assert.ok(guide.includes("CIRCULAR ASSEMBLY REFERENCES")); assert.ok(paths.every(p=>guide.includes(p)));
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
   assert.equal(r.requiresUnityReview,true);
+});
+
+test("signed Guest recovery combines ordinary BoxCollider Inspector edits in a draft, retaining conflicting Sphere copies",async t=>{
+  const d=await fixture(t,false,false,"collider-inspector");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  assert.equal(frame.result.semanticMerged,1);
+  const output=frame.result.output, report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(x=>x.path),["Assets/Shape.unity"]);
+  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Overlap.unity",reason:"property_conflict"}]);
+  assert.equal(report.requiresUnityReview,true);
+  const read=(dir,name)=>readFile(path.join(dir,"Assets",name+".unity"),"utf8");
+  assert.equal(await read(path.join(output,"candidate"),"Shape"),colliderScene("Box","-0.25","8"));
+  assert.equal(await read(d.old.activePath,"Shape"),colliderScene("Box","-0.25"));
+  for(const root of [d.source,d.active.activePath]) assert.equal(await read(root,"Shape"),colliderScene("Box","0","8"));
+  assert.equal(await read(path.join(output,"candidate"),"Overlap"),colliderScene("Sphere","0","3"));
+  assert.equal(await read(path.join(output,"unmerged-local"),"Overlap"),colliderScene("Sphere","0","2"));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });

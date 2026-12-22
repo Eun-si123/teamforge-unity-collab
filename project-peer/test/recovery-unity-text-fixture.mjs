@@ -55,3 +55,16 @@ export function instanceScene(rows,{id="100",guid=prefabGuid,tail=null,parent="0
     "  - {fileID: "+(stripped?"101":id)+"}","",
   ].join("\n");
 }
+
+// An ordinary saved GameObject with a native (not Prefab-owned) Collider.
+export function colliderScene(type="Box", center="0", extent="1") {
+  const binding=["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"]
+    .map(key=>"  "+key+": {fileID: 0}\n").join("");
+  const actor=objectText("10","11","Hitbox",{components:["12"]})
+    .replace("GameObject:\n","GameObject:\n"+binding).replace("Transform:\n","Transform:\n"+binding);
+  const collider="--- !u!"+(type==="Box"?"65":"135")+" &12\n"+type+"Collider:\n"+binding+
+    "  m_GameObject: {fileID: 10}\n  m_IsTrigger: 0\n  m_Enabled: 1\n  serializedVersion: 3\n"+
+    "  m_Center: {x: "+center+", y: 0, z: 0}\n"+
+    (type==="Box"?"  m_Size: {x: "+extent+", y: 2, z: 3}":"  m_Radius: "+extent)+"\n";
+  return sceneGraphText([actor,collider],["11"]);
+}

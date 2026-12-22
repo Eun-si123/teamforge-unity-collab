@@ -103,7 +103,7 @@ function numericFlow(value, key) {
     if (!match || map.has(match[1])) return null;
     map.set(match[1], match[2]);
   }
-  // Both mergeable Transform fields are Vector3, never a Vector2 or color.
+  // The supported serialized vector fields are Vector3, never a Vector2 or color.
   const keys = [...map.keys()].join(",");
   return keys === "x,y,z" ? map : null;
 }
@@ -119,7 +119,36 @@ function mergeFlow(key, base, local, host) {
   return "  " + key + ": {" + merged.join(", ") + "}";
 }
 
-function mergeDocument(base, local, host) {
+// Offline Inspector rescue: a whole center from one side, the complete shape
+// dimensions from the other. Never splice individual Collider axes, resize
+// operations that also moved center, material/trigger edits, or custom fields.
+const radiusLine = new RegExp("^  m_Radius: ("+number+")$","u");
+function plainPrefabBindings(values) {
+  return ["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"].every(key=>reference(values,key)==="0");
+}
+function colliderExtentKey(doc) {
+  if (classId(doc)==="65" && doc.lines[0]==="BoxCollider:") return "m_Size";
+  if (classId(doc)==="135" && doc.lines[0]==="SphereCollider:") return "m_Radius";
+  return null;
+}
+function independentColliderShape(maps, extent) {
+  const [base,local,host]=maps;
+  if (base.get("serializedVersion")!=="  serializedVersion: 3") return false;
+  const changes=side=>[...base.keys()].filter(k=>side.get(k)!==base.get(k));
+  const left=changes(local),right=changes(host);
+  if (left.length!==1 || right.length!==1 ||
+      !(left[0]==="m_Center" && right[0]===extent || left[0]===extent && right[0]==="m_Center")) return false;
+  const finiteScalar=(raw,dimensions)=>raw!==undefined && raw.length<=64 &&
+    Number.isFinite(Math.fround(Number(raw))) && (!dimensions || Number(raw)>=0);
+  return maps.every(values=>["m_Center",extent].every(key=>{
+    const field=values.get(key)??"";
+    if(key==="m_Radius") return finiteScalar(radiusLine.exec(field)?.[1],true);
+    const vector=numericFlow(field,key);
+    return vector!==null && [...vector.values()].every(v=>finiteScalar(v,key===extent));
+  }));
+}
+
+function mergeDocument(base, local, host, ordinaryCollider) {
   // Equal documents require no combination. For changed documents, inspect
   // structural bindings even when only one side edited that object; those
   // edits could conflict with another object's changes elsewhere in the file.
@@ -134,8 +163,11 @@ function mergeDocument(base, local, host) {
   // RectTransform anchors, offsets and sizes form one layout. Two independent
   // document edits must not silently produce a layout neither side created.
   if (!isGameObject(base) && !(classId(base) === "4" && isTransform(base)) &&
-      local.text !== base.text && host.text !== base.text)
-    return null;
+      local.text !== base.text && host.text !== base.text) {
+    const extent=colliderExtentKey(base);
+    if (!extent || !ordinaryCollider || !independentColliderShape(maps,extent) || !ordinaryCollider(base.id))
+      return null;
+  }
   const merged = [base.lines[0]];
   let rotationSource;
   for (const key of keys) {
@@ -672,6 +704,27 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
     // Lazily index unchanged stripped bindings once for this merge. Keep
     // the global rejection of changed or malformed owners even if the
     // offending placeholder belongs to a different instance.
+    // Lazy, at most one ownership pass per input, only when two Inspector edits
+    // qualify. graph() verifies reciprocal, unique owner/Transform bindings;
+    // structural/stripped/Prefab cases stay on their existing conflict paths.
+    let colliderIds;
+    function ordinaryCollider(id) {
+      if (!colliderIds) {
+        for (const input of [base,local,host]) {
+          const nodes=graph(input.docs);
+          const current=new Set();
+          if (nodes) for(const [candidate,{doc,values}] of nodes) {
+            if(!colliderExtentKey(doc) || (colliderIds && !colliderIds.has(candidate))) continue;
+            const owner=nodes.get(reference(values,"m_GameObject"));
+            if(!owner || !isGameObject(owner.doc)) continue;
+            if(plainPrefabBindings(values) && plainPrefabBindings(owner.values)) current.add(candidate);
+          }
+          colliderIds=current;
+          if (!colliderIds.size) break;
+        }
+      }
+      return colliderIds.has(id);
+    }
     let bindings;
     function indexBindings() {
       const indexed=new Map();
@@ -746,7 +799,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
         text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager,tagLayerDonors);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
-      } else text=mergeDocument(b,l,h);
+      } else text=mergeDocument(b,l,h,ordinaryCollider);
       if (text === null) return { state: "property_conflict" };
       docs.push({...host.docs[i], text});
     }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeUnityText, indexPlainPrefabSource, UNITY_TEXT_MERGE_LINES, UNITY_TEXT_MERGE_DOCUMENTS, UNITY_TEXT_MERGE_LINE_LENGTH } from "../src/recovery-unity-text-merge.mjs";
 
-import { unityText, objectText, sceneGraphText } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene } from "./recovery-unity-text-fixture.mjs";
 const merge = (...texts) => mergeUnityText(...texts.map(t => Buffer.from(t)));
 
 test("Unity document IDs and independent object properties / vector coordinates merge without reserializing fileIDs", () => {
@@ -469,5 +469,27 @@ test("Scene merge and Prefab source indexing share the signed fileID boundaries"
     if (valid) assert.equal(result.bytes.toString(),shape("3","4"));
     const indexed=indexPlainPrefabSource(Buffer.from(shape()));
     assert.equal(indexed?.has(id)??false,valid);
+  }
+});
+
+test("ordinary Box/Sphere Collider center and dimensions merge only across independent exact fields", () => {
+  for (const type of ["Box","Sphere"]) {
+    const a=colliderScene(type), g=colliderScene(type,"-0.25"), h=colliderScene(type,"0","2e1");
+    const exact=colliderScene(type,"-0.25","2e1");
+    for (const [left,right] of [[g,h],[h,g]]) assert.equal(merge(a,left,right).bytes?.toString(),exact);
+    for (const [left,right] of [[g,colliderScene(type,"3")],[h,colliderScene(type,"0","4")],
+      [g,h.replace("m_Enabled: 1","m_Enabled: 0")],[g,colliderScene(type,"-1","2")],
+      [g,colliderScene(type,"0","-2")],
+      [g,colliderScene(type,"0","1e80")],[colliderScene(type,"nan"),h]]) {
+      assert.equal(merge(a,left,right).state,"property_conflict");
+    }
+    for (const corrupt of [
+      x=>x.replace("  - component: {fileID: 12}\n",""),
+      x=>x.replace("m_PrefabInstance: {fileID: 0}","m_PrefabInstance: {fileID: 11}"),
+      x=>x.replaceAll("m_PrefabAsset: {fileID: 0}","m_PrefabAsset: {fileID: 11}"),
+      x=>x.replace(type+"Collider:","CustomCollider:"),
+      x=>x.replace("m_Center: {x: ","m_Center: {w: "),
+      x=>x.replace("serializedVersion: 3","serializedVersion: 4"),
+    ]) assert.notEqual(merge(...[a,g,h].map(corrupt)).state,"merged");
   }
 });
