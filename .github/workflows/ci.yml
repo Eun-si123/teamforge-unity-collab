@@ -471,6 +471,14 @@ jobs:
       - name: Run launcher core tests
         run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
 
+      - name: Setup pinned Node.js for the native storage cross-runtime test
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+
+      - name: Verify real Node private storage pipe on Windows
+        run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross
+
       - name: Validate Unity result handling on Windows PowerShell
         shell: powershell
         run: ./scripts/test-teamforge-unity-results.ps1

@@ -1,0 +1,220 @@
+// Bounded stdio client for the owner-local Windows storage helper. The
+// caller owns the child process and must launch the verified runtime binary;
+// this module never selects an executable from PATH or environment. It does
+// not enable the Windows M5 gate, approve a baseline or open a public socket.
+import path from "node:path";
+
+const MAX_RECORD_BYTES = 16 * 1024 * 1024;
+const MAX_FRAME_BYTES = 24 * 1024 * 1024;
+const MAX_ID = 0x7fffffff;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+function error(code) {
+  return Object.assign(new Error(code), { code });
+}
+function exact(value, keys) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+function recordBytes(value) {
+  if (!(value instanceof Uint8Array) || value.byteLength < 1 || value.byteLength > MAX_RECORD_BYTES)
+    throw error("private_storage_invalid_data");
+  return Buffer.from(value);
+}
+function relativeTarget(value) {
+  if (typeof value !== "string" || !value.length || value.length > 32767 || path.win32.isAbsolute(value) ||
+      value.split("\\").some(part => !part || part === "." || part === ".." ||
+        /[/:*?"<>|\u0000]/u.test(part) || /[. ]$/u.test(part)))
+    throw error("private_storage_invalid_path");
+  return value;
+}
+function decodeData(value, maximum) {
+  if (typeof value !== "string" || !value.length || value.length > Math.ceil(maximum / 3) * 4)
+    throw error("private_storage_invalid_reply");
+  const data = Buffer.from(value, "base64");
+  if (!data.length || data.length > maximum || data.toString("base64") !== value)
+    throw error("private_storage_invalid_reply");
+  return data;
+}
+
+async function* frames(stream) {
+  const header = Buffer.alloc(4);
+  let headerBytes = 0, packet = null, packetBytes = 0;
+  for await (const chunk of stream) {
+    if (!Buffer.isBuffer(chunk)) throw error("private_storage_invalid_reply");
+    let cursor = 0;
+    while (cursor < chunk.length) {
+      if (!packet) {
+        const count = Math.min(4 - headerBytes, chunk.length - cursor);
+        chunk.copy(header, headerBytes, cursor, cursor + count);
+        headerBytes += count;
+        cursor += count;
+        if (headerBytes < 4) continue;
+        const length = header.readInt32LE(0);
+        if (length < 1 || length > MAX_FRAME_BYTES) throw error("private_storage_invalid_reply");
+        packet = Buffer.alloc(length);
+        packetBytes = 0;
+      }
+      const count = Math.min(packet.length - packetBytes, chunk.length - cursor);
+      chunk.copy(packet, packetBytes, cursor, cursor + count);
+      packetBytes += count;
+      cursor += count;
+      if (packetBytes === packet.length) {
+        const complete = packet;
+        packet = null;
+        headerBytes = 0;
+        yield complete;
+      }
+    }
+  }
+  if (packet || headerBytes) throw error("private_storage_truncated_reply");
+}
+
+export class WindowsPrivateStorageClient {
+  #child;
+  #frames;
+  #exit;
+  #lastId = 0;
+  #bound = false;
+  #busy = false;
+  #closed = false;
+  #timeout;
+
+  constructor(verifiedOwnedChild, { timeoutMilliseconds = 30000 } = {}) {
+    if (!verifiedOwnedChild?.stdin || !verifiedOwnedChild?.stdout ||
+        typeof verifiedOwnedChild.kill !== "function" ||
+        !Number.isSafeInteger(timeoutMilliseconds) || timeoutMilliseconds < 1)
+      throw error("private_storage_invalid_child");
+    this.#child = verifiedOwnedChild;
+    this.#timeout = timeoutMilliseconds;
+    this.#frames = frames(verifiedOwnedChild.stdout)[Symbol.asyncIterator]();
+    this.#exit = new Promise(resolve => {
+      if (verifiedOwnedChild.exitCode !== null || verifiedOwnedChild.signalCode !== null)
+        resolve({ code: verifiedOwnedChild.exitCode, signal: verifiedOwnedChild.signalCode });
+      else {
+        verifiedOwnedChild.once("exit", (code, signal) => resolve({ code, signal }));
+        verifiedOwnedChild.once("error", () => resolve({ code: null, signal: "spawn_error" }));
+      }
+    });
+    // stream events may occur after a callback or timeout. They must never
+    // become uncaught errors or leak helper input/output into diagnostics.
+    verifiedOwnedChild.stdin.on("error", () => {});
+    verifiedOwnedChild.stdout.on("error", () => {});
+  }
+
+  async bind(root) {
+    if (this.#bound || typeof root !== "string" || root.length > 32767 || root.includes("\u0000") ||
+        !/^[A-Za-z]:\\/u.test(root))
+      throw error("private_storage_invalid_root");
+    const result = await this.#call("bind", { root }, "bound");
+    this.#bound = true;
+    return result.state;
+  }
+
+  async read(relative, maximumBytes) {
+    this.#requireBind();
+    if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > MAX_RECORD_BYTES)
+      throw error("private_storage_invalid_data");
+    const result = await this.#call("read", { path: relativeTarget(relative), maximumBytes }, "read", ["data"]);
+    try { return decodeData(result.data, maximumBytes); }
+    catch (failure) { this.#abort(); throw failure; }
+  }
+
+  async createDirectory(relative) {
+    this.#requireBind();
+    const result = await this.#call("createDirectory", { path: relativeTarget(relative) }, "created");
+    return result.state;
+  }
+
+  async writeStage(relative, data) {
+    this.#requireBind();
+    const result = await this.#call("writeStage", { path: relativeTarget(relative), data: recordBytes(data).toString("base64") }, "staged");
+    return result.state;
+  }
+
+  async seal(relative, data, { recover = false } = {}) {
+    this.#requireBind();
+    if (typeof recover !== "boolean") throw error("private_storage_invalid_data");
+    const result = await this.#call("seal", { path: relativeTarget(relative), data: recordBytes(data).toString("base64"), recover },
+      recover ? ["sealed", "alreadySealed"] : "sealed");
+    return result.state;
+  }
+
+  #requireBind() {
+    if (!this.#bound) throw error("private_storage_not_bound");
+  }
+
+  async #call(op, arguments_, state, additional = []) {
+    if (this.#closed || this.#busy || this.#lastId >= MAX_ID) throw error("private_storage_unavailable");
+    const id = this.#lastId + 1;
+    const payload = Buffer.from(JSON.stringify({ v: 1, id, op, ...arguments_ }), "utf8");
+    if (!payload.length || payload.length > MAX_FRAME_BYTES) throw error("private_storage_invalid_data");
+    this.#lastId = id;
+    this.#busy = true;
+    try {
+      const work = async () => {
+        const header = Buffer.alloc(4);
+        header.writeInt32LE(payload.length);
+        await new Promise((resolve, reject) => {
+          this.#child.stdin.write(Buffer.concat([header, payload]), failure =>
+            failure ? reject(error("private_storage_transport_failed")) : resolve());
+        });
+        const frame = await this.#frames.next();
+        if (frame.done) throw error("private_storage_missing_reply");
+        let reply;
+        try { reply = JSON.parse(utf8.decode(frame.value)); }
+        catch { throw error("private_storage_invalid_reply"); }
+        if (reply?.v !== 1 || reply?.id !== id || typeof reply?.ok !== "boolean")
+          throw error("private_storage_invalid_reply");
+        if (reply.ok === false) {
+          if (!exact(reply, ["v", "id", "ok", "error"]) || reply.error !== "private_storage_refused")
+            throw error("private_storage_invalid_reply");
+          throw error("private_storage_refused");
+        }
+        if (!exact(reply, ["v", "id", "ok", "result"]) || !exact(reply.result, ["state", ...additional]) ||
+            !(Array.isArray(state) ? state.includes(reply.result.state) : state === reply.result.state))
+          throw error("private_storage_invalid_reply");
+        return reply.result;
+      };
+      return await this.#bounded(work());
+    } catch (failure) {
+      if (failure?.code === "private_storage_refused") throw failure;
+      this.#abort();
+      throw error(failure?.code?.startsWith?.("private_storage_") ? failure.code : "private_storage_transport_failed");
+    } finally { this.#busy = false; }
+  }
+
+  async #bounded(promise) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(error("private_storage_timeout")), this.#timeout);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  #abort() {
+    this.#closed = true;
+    this.#child.stdin.destroy();
+    this.#child.stdout.destroy();
+    if (this.#child.exitCode === null && this.#child.signalCode === null) this.#child.kill();
+  }
+
+  async close() {
+    if (this.#closed) {
+      // A transport-aborted child must still be reaped by its owner.
+      await this.#bounded(this.#exit).catch(() => {});
+      return;
+    }
+    if (this.#busy) throw error("private_storage_unavailable");
+    this.#closed = true;
+    this.#child.stdin.end();
+    try {
+      const outcome = await this.#bounded(this.#exit);
+      if (outcome.code !== 0 || outcome.signal !== null) throw error("private_storage_transport_failed");
+    } catch (failure) {
+      this.#abort();
+      throw failure;
+    } finally { this.#child.stdout.destroy(); }
+  }
+}

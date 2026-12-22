@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import test from "node:test";
+import { WindowsPrivateStorageClient } from "../src/windows-private-storage-client.mjs";
+
+// A disposable real child verifies the transport on any OS. The real
+// Windows helper executable gets an independent cross-runtime test in the
+// Launcher Windows lane; this fixture is not native storage evidence.
+const fixture = String.raw`
+const mode=process.argv[1]; let pending=Buffer.alloc(0); let bytes=Buffer.from("B"), sealed=false;
+function frame(value){const body=Buffer.from(JSON.stringify(value));const header=Buffer.alloc(4);header.writeInt32LE(body.length);process.stdout.write(header);process.stdout.write(body);}
+process.stdin.on("data", chunk=>{
+ pending=Buffer.concat([pending,chunk]);
+ while(pending.length>=4){
+   const size=pending.readInt32LE(0); if(pending.length<size+4)return;
+   const q=JSON.parse(pending.subarray(4,size+4)); pending=pending.subarray(size+4);
+   if(mode==="hang")continue;
+   if(mode==="oversize"){const h=Buffer.alloc(4);h.writeInt32LE(24*1024*1024+1);process.stdout.write(h);continue;}
+   if(mode==="truncated"){const h=Buffer.alloc(4);h.writeInt32LE(100);process.stdout.write(h);process.exit(4);}
+   if(mode==="wrong-id"){frame({v:1,id:q.id+1,ok:true,result:{state:"bound"}});continue;}
+   if(q.op==="createDirectory"&&q.path==="refuse"){frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
+   let result;
+   switch(q.op){
+    case "bind":result={state:"bound"};break;
+    case "createDirectory":result={state:"created"};break;
+    case "writeStage":bytes=Buffer.from(q.data,"base64");result={state:"staged"};break;
+    case "seal":result={state:sealed?"alreadySealed":"sealed"};sealed=true;break;
+    case "read":result={state:"read",data:mode==="bad-base64"?"YQ":bytes.toString("base64")};break;
+    default:process.exit(5);
+   }
+   frame({v:1,id:q.id,ok:true,result});
+ }
+});
+`;
+function child(t, mode, timeoutMilliseconds = 4000) {
+  const process = spawn(globalThis.process.execPath, ["-e", fixture, mode], { stdio: ["pipe","pipe","ignore"] });
+  const client = new WindowsPrivateStorageClient(process, {timeoutMilliseconds});
+  t.after(async () => {
+    await client.close().catch(() => {});
+    if (process.exitCode === null && process.signalCode === null) {
+      const exited = once(process,"exit"); process.kill(); await exited;
+    }
+  });
+  return {client,process};
+}
+test("private storage pipe correlates real child frames, roundtrips bytes and refuses without losing the connection", async t => {
+  const {client}=child(t,"normal");
+  await assert.rejects(client.read("x",16),{ code:"private_storage_not_bound" });
+  assert.equal(await client.bind("C:\\private"),"bound");
+  assert.equal(await client.createDirectory("work"),"created");
+  await assert.rejects(client.createDirectory("refuse"),{code:"private_storage_refused"});
+  await assert.rejects(client.createDirectory("..\\escape"),{code:"private_storage_invalid_path"});
+  const bytes=Buffer.from("exact-B");
+  assert.equal(await client.writeStage("work\\.candidate-X.tmp",bytes),"staged");
+  assert.deepEqual(await client.read("work\\.candidate-X.tmp",1024),bytes);
+  assert.equal(await client.seal("work\\.candidate-X.tmp",bytes),"sealed");
+  assert.equal(await client.seal("work\\.candidate-X.tmp",bytes,{recover:true}),"alreadySealed");
+  await client.close();
+});
+for (const [mode,code] of [["wrong-id","private_storage_invalid_reply"],["oversize","private_storage_invalid_reply"],["truncated","private_storage_truncated_reply"],["hang","private_storage_timeout"]]) {
+  test(`private storage pipe terminates on ${mode}`, async t => {
+    const {client,process}=child(t,mode,mode==="hang"?150:4000);
+    await assert.rejects(client.bind("C:\\private"),{code});
+    await client.close();
+    assert.ok(process.exitCode!==null||process.signalCode!==null);
+  });
+}
+test("private storage pipe refuses noncanonical helper base64", async t => {
+  const {client}=child(t,"bad-base64");
+  await client.bind("C:\\private");
+  await assert.rejects(client.read("x",16),{code:"private_storage_invalid_reply"});
+  await assert.rejects(client.createDirectory("future"),{code:"private_storage_unavailable"});
+});

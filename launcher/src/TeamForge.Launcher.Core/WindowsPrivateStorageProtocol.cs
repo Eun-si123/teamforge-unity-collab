@@ -1,0 +1,193 @@
+using System.Buffers.Binary;
+using System.Runtime.Versioning;
+using System.Text;
+using System.Text.Json;
+
+namespace TeamForge.Launcher.Core;
+
+// Private parent/child stdio protocol, never a public listener. One bound
+// existing owner-private root per process; monotonically ordered requests.
+// The binary frame bounds allocations before JSON or base64 decoding.
+// No deletion, replacement, authority approval, arbitrary commands or paths
+// outside the bound root. Host runtime packaging is separate from this proof.
+internal static class WindowsPrivateStorageProtocol
+{
+    private const int Version = 1;
+    private const int MaximumFrameBytes = 24 * 1024 * 1024;
+    private const int MaximumPathChars = 32767;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal static int Run(Stream input, Stream output)
+    {
+        if (!OperatingSystem.IsWindows()) return 2;
+        try { return RunWindows(input, output); }
+        catch (IOException) { return 3; }
+        catch (InvalidDataException) { return 3; }
+        catch (JsonException) { return 3; }
+        catch (DecoderFallbackException) { return 3; }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static int RunWindows(Stream input, Stream output)
+    {
+        string? root = null;
+        WindowsPrivateStorage.RootIdentity pin = default;
+        int lastId = 0;
+        while (true)
+        {
+            byte[]? frame = ReadFrame(input);
+            if (frame is null) return 0;
+            // Reject invalid UTF-8 rather than letting a decoder replace bytes.
+            _ = StrictUtf8.GetCharCount(frame);
+            using var document = JsonDocument.Parse(frame, new JsonDocumentOptions { MaxDepth = 8 });
+            Dictionary<string, JsonElement> fields = Properties(document.RootElement);
+            int id = Integer(fields, "id", 1, int.MaxValue);
+            if (lastId == int.MaxValue || id != lastId + 1 || Integer(fields, "v", Version, Version) != Version)
+                throw new InvalidDataException("Invalid private storage request ordering.");
+            lastId = id;
+            string operation = String(fields, "op", 32);
+            try
+            {
+                object result;
+                if (operation == "bind")
+                {
+                    Exact(fields, "v", "id", "op", "root");
+                    if (root is not null) throw new InvalidDataException("Private storage already bound.");
+                    string candidate = String(fields, "root", MaximumPathChars);
+                    pin = WindowsPrivateStorage.InspectPrivateRoot(candidate);
+                    root = candidate;
+                    result = new { state = "bound" };
+                }
+                else
+                {
+                    if (root is null) throw new InvalidDataException("Private storage not bound.");
+                    // The path is relative, never an alternate root or drive.
+                    string target = Target(root, String(fields, "path", MaximumPathChars));
+                    switch (operation)
+                    {
+                        case "read":
+                            Exact(fields, "v", "id", "op", "path", "maximumBytes");
+                            var data = WindowsPrivateStorage.ReadAllBytes(root, target,
+                                Integer(fields, "maximumBytes", 1, WindowsPrivateStorage.MaxRecordBytes), pin);
+                            result = new { state = "read", data = Convert.ToBase64String(data) };
+                            break;
+                        case "createDirectory":
+                            Exact(fields, "v", "id", "op", "path");
+                            WindowsPrivateStorage.CreateNewPrivateDirectory(root, target, pin);
+                            result = new { state = "created" };
+                            break;
+                        case "writeStage":
+                            Exact(fields, "v", "id", "op", "path", "data");
+                            WindowsPrivateStorage.WriteNewStagedRecord(root, target, Bytes(fields), pin);
+                            result = new { state = "staged" };
+                            break;
+                        case "seal":
+                            Exact(fields, "v", "id", "op", "path", "data", "recover");
+                            bool recover = Boolean(fields, "recover");
+                            var sealedRecord = WindowsPrivateStorage.SealCandidateRecord(root, target, Bytes(fields),
+                                recoverAfterInterruption: recover, expectedRoot: pin);
+                            result = new { state = sealedRecord == WindowsPrivateStorage.SealResult.Sealed ? "sealed" : "alreadySealed" };
+                            break;
+                        default:
+                            throw new InvalidDataException("Unknown private storage operation.");
+                    }
+                }
+                WriteFrame(output, new { v = Version, id, ok = true, result });
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+                or ArgumentException or FormatException or OverflowException or NotSupportedException)
+            {
+                // Do not expose paths, SID or bytes. A failed operation may
+                // leave only private staging. The parent must explicitly
+                // reconcile uncertain seal outcomes rather than infer success.
+                WriteFrame(output, new { v = Version, id, ok = false, error = "private_storage_refused" });
+            }
+        }
+    }
+
+    private static string Target(string root, string relative)
+    {
+        if (Path.IsPathRooted(relative) || relative.Contains('/') || relative.Split('\\').Any(part => part is "" or "." or ".."))
+            throw new InvalidDataException("Invalid private storage relative target.");
+        return Path.Combine(root, relative);
+    }
+
+    private static Dictionary<string, JsonElement> Properties(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Private storage object required.");
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (JsonProperty property in root.EnumerateObject())
+            if (!result.TryAdd(property.Name, property.Value))
+                throw new InvalidDataException("Duplicate private storage key.");
+        return result;
+    }
+
+    private static void Exact(Dictionary<string, JsonElement> fields, params string[] keys)
+    {
+        if (fields.Count != keys.Length || keys.Any(key => !fields.ContainsKey(key)))
+            throw new InvalidDataException("Unexpected private storage keys.");
+    }
+
+    private static string String(Dictionary<string, JsonElement> fields, string key, int maximum)
+    {
+        if (!fields.TryGetValue(key, out var item) || item.ValueKind != JsonValueKind.String)
+            throw new InvalidDataException("Private storage string required.");
+        string result = item.GetString()!;
+        if (result.Length < 1 || result.Length > maximum || result.IndexOf('\0') >= 0)
+            throw new InvalidDataException("Invalid private storage string.");
+        return result;
+    }
+
+    private static int Integer(Dictionary<string, JsonElement> fields, string key, int minimum, int maximum)
+    {
+        if (!fields.TryGetValue(key, out var item) || item.ValueKind != JsonValueKind.Number ||
+            !item.TryGetInt32(out int value) || value < minimum || value > maximum)
+            throw new InvalidDataException("Invalid private storage integer.");
+        return value;
+    }
+
+    private static bool Boolean(Dictionary<string, JsonElement> fields, string key)
+    {
+        if (!fields.TryGetValue(key, out var item) || item.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new InvalidDataException("Private storage boolean required.");
+        return item.GetBoolean();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static byte[] Bytes(Dictionary<string, JsonElement> fields)
+    {
+        string encoded = String(fields, "data", ((WindowsPrivateStorage.MaxRecordBytes + 2) / 3) * 4);
+        byte[] bytes = Convert.FromBase64String(encoded);
+        if (bytes.Length < 1 || bytes.Length > WindowsPrivateStorage.MaxRecordBytes ||
+            !string.Equals(Convert.ToBase64String(bytes), encoded, StringComparison.Ordinal))
+            throw new InvalidDataException("Noncanonical private storage data.");
+        return bytes;
+    }
+
+    internal static byte[]? ReadFrame(Stream input)
+    {
+        Span<byte> header = stackalloc byte[4];
+        int first = input.ReadByte();
+        if (first < 0) return null;
+        header[0] = (byte)first;
+        input.ReadExactly(header[1..]);
+        int size = BinaryPrimitives.ReadInt32LittleEndian(header);
+        if (size < 1 || size > MaximumFrameBytes)
+            throw new InvalidDataException("Invalid private storage frame length.");
+        byte[] frame = new byte[size];
+        input.ReadExactly(frame);
+        return frame;
+    }
+
+    internal static void WriteFrame(Stream output, object message)
+    {
+        byte[] data = JsonSerializer.SerializeToUtf8Bytes(message);
+        if (data.Length < 1 || data.Length > MaximumFrameBytes)
+            throw new InvalidDataException("Invalid private storage reply length.");
+        Span<byte> header = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(header, data.Length);
+        output.Write(header);
+        output.Write(data);
+        output.Flush();
+    }
+}

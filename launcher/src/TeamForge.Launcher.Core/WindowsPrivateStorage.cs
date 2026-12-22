@@ -32,10 +32,11 @@ internal static class WindowsPrivateStorage
     private const uint OwnerAndDacl = 0x00000005;
     private const uint FileObject = 1;
     private const uint Disk = 1;
-    private const int MaxRecordBytes = 16 * 1024 * 1024;
+    internal const int MaxRecordBytes = 16 * 1024 * 1024;
+    internal readonly record struct RootIdentity(uint Volume, ulong Index);
     private const int MaxSecurityDescriptorBytes = 1024 * 1024;
 
-    internal static byte[] ReadAllBytes(string privateRoot, string filename, int maximumBytes)
+    internal static byte[] ReadAllBytes(string privateRoot, string filename, int maximumBytes, RootIdentity? expectedRoot = null)
     {
         if (maximumBytes < 1 || maximumBytes > MaxRecordBytes)
             throw new ArgumentOutOfRangeException(nameof(maximumBytes));
@@ -54,12 +55,12 @@ internal static class WindowsPrivateStorage
             RequireOwnerAcl(handle, owner, requireProtected: false);
             if (after != before) Refuse();
             return content;
-        });
+        }, expectedRoot);
     }
 
     // A new, empty private child only. Existing names and ACLs are never
     // taken over. The caller supplies an already verified private root.
-    internal static void CreateNewPrivateDirectory(string privateRoot, string directory)
+    internal static void CreateNewPrivateDirectory(string privateRoot, string directory, RootIdentity? expectedRoot = null)
     {
         WithPrivateParent(privateRoot, directory, (target, owner, _) =>
         {
@@ -70,14 +71,14 @@ internal static class WindowsPrivateStorage
             Inspect(handle, target, isDirectory: true);
             RequireOwnerAcl(handle, owner, requireProtected: true);
             return true;
-        });
+        }, expectedRoot);
     }
 
     // Create only a random-name staging file, not candidate.json or any
     // approved pointer. The explicit owner/DACL is present from CREATE_NEW,
     // even when the token's default owner differs. A failed process may leave
     // partial private staging, which is never a published candidate.
-    internal static void WriteNewStagedRecord(string privateRoot, string filename, byte[] bytes)
+    internal static void WriteNewStagedRecord(string privateRoot, string filename, byte[] bytes, RootIdentity? expectedRoot = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length < 1 || bytes.Length > MaxRecordBytes) throw new ArgumentOutOfRangeException(nameof(bytes));
@@ -106,7 +107,7 @@ internal static class WindowsPrivateStorage
             if (before.Volume != after.Volume || before.Index != after.Index ||
                 after.Length != snapshot.Length) Refuse("staging_identity_changed");
             return true;
-        });
+        }, expectedRoot);
     }
 
     internal enum SealResult { Sealed, AlreadySealed }
@@ -119,7 +120,7 @@ internal static class WindowsPrivateStorage
     // A missing staging name can be reconciled only on explicit retry and
     // only if the protected final record has exactly the requested bytes.
     internal static SealResult SealCandidateRecord(string privateRoot, string stagingFilename, byte[] expectedBytes,
-        bool recoverAfterInterruption = false, Action<SealBoundary>? observeBoundary = null)
+        bool recoverAfterInterruption = false, Action<SealBoundary>? observeBoundary = null, RootIdentity? expectedRoot = null)
     {
         ArgumentNullException.ThrowIfNull(expectedBytes);
         if (expectedBytes.Length < 1 || expectedBytes.Length > MaxRecordBytes)
@@ -164,7 +165,7 @@ internal static class WindowsPrivateStorage
                     Refuse("sealed_identity_changed");
                 return SealResult.Sealed;
             }
-        });
+        }, expectedRoot);
     }
 
     private static void RequireStagingName(string file)
@@ -216,7 +217,23 @@ internal static class WindowsPrivateStorage
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, Action, T> operation)
+    // Bind a helper connection to the identity of an existing protected
+    // directory, not just its spelling. Every operation revalidates the root
+    // using the freshly opened handle before accessing descendants.
+    internal static RootIdentity InspectPrivateRoot(string privateRoot)
+    {
+        string root = OrdinaryPath(privateRoot);
+        return WithPrivateParent(root, Path.Combine(root, ".private-storage-inspection"), (_, owner, _) =>
+        {
+            using SafeFileHandle handle = Open(root, ReadControl | ReadAttributes, ShareRead | ShareWrite, isDirectory: true);
+            var identity = Inspect(handle, root, isDirectory: true);
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            return new RootIdentity(identity.Volume, identity.Index);
+        });
+    }
+
+    private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, Action, T> operation,
+        RootIdentity? expectedRoot = null)
     {
         string root = OrdinaryPath(privateRoot);
         string file = OrdinaryPath(filename);
@@ -245,7 +262,9 @@ internal static class WindowsPrivateStorage
             {
                 foreach (var pin in pinned)
                 {
-                    Inspect(pin.Handle, pin.Path, isDirectory: true);
+                    var identity = Inspect(pin.Handle, pin.Path, isDirectory: true);
+                    if (pin.Root && expectedRoot is { } required &&
+                        required != new RootIdentity(identity.Volume, identity.Index)) Refuse("bound_root_changed");
                     if (pin.Private) RequireOwnerAcl(pin.Handle, owner, requireProtected: pin.Root);
                 }
             }
@@ -260,7 +279,9 @@ internal static class WindowsPrivateStorage
                 var opened = Open(candidate, ReadAttributes | (isPrivate ? ReadControl : 0), ShareRead | ShareWrite, isDirectory: true);
                 try
                 {
-                    Inspect(opened, candidate, isDirectory: true);
+                    var identity = Inspect(opened, candidate, isDirectory: true);
+                    if (isRoot && expectedRoot is { } required &&
+                        required != new RootIdentity(identity.Volume, identity.Index)) Refuse("bound_root_changed");
                     if (isPrivate) RequireOwnerAcl(opened, owner, requireProtected: isRoot);
                     pinned.Add((candidate, opened, isPrivate, isRoot));
                 }

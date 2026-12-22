@@ -1,0 +1,249 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using TeamForge.Launcher.Core;
+
+internal static class WindowsPrivateStorageProtocolTests
+{
+    internal static Task RunAsync()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        return RunOnWindowsAsync();
+    }
+
+    internal static Task RunNodeCrossAsync()
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        return RunNodeCrossOnWindowsAsync();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task RunNodeCrossOnWindowsAsync()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
+        string root = Path.Combine(Path.GetTempPath(), "teamforge-storage-node-cross-" + Guid.NewGuid().ToString("N"));
+        CreateRoot(root, owner);
+        try
+        {
+            string directory = Path.Combine(AppContext.BaseDirectory, "private-storage-helper");
+            var info = new ProcessStartInfo("node")
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            info.ArgumentList.Add(Path.Combine(directory, "windows-private-storage-node-cross.mjs"));
+            info.ArgumentList.Add(Path.Combine(directory, "TeamForge.PrivateStorage.exe"));
+            info.ArgumentList.Add(root);
+            EnvironmentPolicy.Scrub(info.Environment);
+            using var process = Process.Start(info) ?? throw new InvalidOperationException("Pinned Node fixture did not start.");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try
+            {
+                Task<string> output = process.StandardOutput.ReadToEndAsync(deadline.Token);
+                Task<string> errors = process.StandardError.ReadToEndAsync(deadline.Token);
+                await process.WaitForExitAsync(deadline.Token);
+                string stdout = await output;
+                string stderr = await errors;
+                if (process.ExitCode != 0) throw new InvalidOperationException("Node/native storage cross test failed: " + stderr);
+                Require(stdout.Contains("PASS actual Windows Node to native private storage helper", StringComparison.Ordinal),
+                    "Node/native helper proof was missing.");
+                Console.WriteLine(stdout.Trim());
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task RunOnWindowsAsync()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
+        string root = Path.Combine(Path.GetTempPath(), "teamforge-storage-pipe-" + Guid.NewGuid().ToString("N"));
+        string moved = root + "-old";
+        CreateRoot(root, owner);
+        try
+        {
+            await using (var helper = new Helper())
+            {
+                var bytes = "exact private candidate"u8.ToArray();
+                string data = Convert.ToBase64String(bytes);
+                string stage = "work\\.candidate-" + Guid.NewGuid().ToString("D") + ".tmp";
+                async Task<JsonElement> Request(object request, int id, string state)
+                {
+                    JsonElement reply = await helper.CallAsync(request);
+                    Require(reply.GetProperty("v").GetInt32() == 1 && reply.GetProperty("id").GetInt32() == id,
+                        "Reply did not correlate.");
+                    Require(reply.GetProperty("ok").GetBoolean(), "Expected private storage success.");
+                    var result = reply.GetProperty("result");
+                    Require(result.GetProperty("state").GetString() == state, "Wrong private storage state.");
+                    return result;
+                }
+
+                await Request(new { v = 1, id = 1, op = "bind", root }, 1, "bound");
+                await Request(new { v = 1, id = 2, op = "createDirectory", path = "work" }, 2, "created");
+                await Request(new { v = 1, id = 3, op = "writeStage", path = stage, data }, 3, "staged");
+                var loaded = await Request(new { v = 1, id = 4, op = "read", path = stage, maximumBytes = 1024 }, 4, "read");
+                Require(Convert.FromBase64String(loaded.GetProperty("data").GetString()!).SequenceEqual(bytes),
+                    "Actual helper returned different staging bytes.");
+                await Request(new { v = 1, id = 5, op = "seal", path = stage, data, recover = false }, 5, "sealed");
+                await Request(new { v = 1, id = 6, op = "seal", path = stage, data, recover = true }, 6, "alreadySealed");
+                await Refused(new { v = 1, id = 7, op = "createDirectory", path = "..\\escape" }, 7);
+                await Refused(new { v = 1, id = 8, op = "writeStage", path = "work\\candidate.json", data }, 8);
+                await Refused(new { v = 1, id = 9, op = "bind", root = moved }, 9);
+                loaded = await Request(new { v = 1, id = 10, op = "read", path = "work\\candidate.json", maximumBytes = 1024 }, 10, "read");
+                Require(Convert.FromBase64String(loaded.GetProperty("data").GetString()!).SequenceEqual(bytes),
+                    "Refused command changed the sealed record.");
+                // The helper connection binds actual root identity. Moving
+                // the owner-private root and creating another at the same
+                // spelling must not redirect a later command.
+                Directory.Move(root, moved);
+                CreateRoot(root, owner);
+                await Refused(new { v = 1, id = 11, op = "createDirectory", path = "unwanted" }, 11);
+                Require(!Directory.Exists(Path.Combine(root, "unwanted")), "Root replacement redirected the helper.");
+                Require(File.ReadAllBytes(Path.Combine(moved, "work", "candidate.json")).SequenceEqual(bytes),
+                    "Previous private root was changed.");
+                await helper.FinishAsync(0);
+
+                async Task Refused(object request, int id)
+                {
+                    var reply = await helper.CallAsync(request);
+                    Require(reply.GetProperty("id").GetInt32() == id && !reply.GetProperty("ok").GetBoolean() &&
+                        reply.GetProperty("error").GetString() == "private_storage_refused" && !reply.TryGetProperty("result", out _),
+                        "Unsafe request did not return a correlated private refusal.");
+                }
+            }
+            // Duplicate JSON keys and a replayed request ID are protocol
+            // faults, not executable commands. The child must terminate.
+            await using (var helper = new Helper())
+            {
+                var bound = await helper.CallAsync(new { v = 1, id = 1, op = "bind", root });
+                Require(bound.GetProperty("ok").GetBoolean(), "Second helper did not bind.");
+                await helper.SendRawAsync("{\"v\":1,\"id\":1,\"id\":2,\"op\":\"createDirectory\",\"path\":\"replayed\"}"u8.ToArray());
+                await helper.ExpectEofAsync(3);
+                Require(!Directory.Exists(Path.Combine(root, "replayed")), "Duplicate/replayed command was executed.");
+            }
+            await using (var helper = new Helper())
+            {
+                byte[] header = new byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(header, 24 * 1024 * 1024 + 1);
+                await helper.SendHeaderAsync(header);
+                await helper.ExpectEofAsync(3);
+            }
+            Console.WriteLine("PASS native storage helper executable framing, bound-root replacement, exact seal and refusal");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (Directory.Exists(moved)) Directory.Delete(moved, recursive: true);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void CreateRoot(string root, SecurityIdentifier owner)
+    {
+        var acl = new DirectorySecurity();
+        acl.SetOwner(owner);
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(root).Create(acl);
+    }
+
+    private sealed class Helper : IAsyncDisposable
+    {
+        private readonly Process process;
+        private readonly Stream input;
+        private readonly Stream output;
+        private readonly CancellationTokenSource deadline = new(TimeSpan.FromSeconds(25));
+
+        internal Helper()
+        {
+            string executable = Path.Combine(AppContext.BaseDirectory, "private-storage-helper", "TeamForge.PrivateStorage.exe");
+            var info = new ProcessStartInfo(executable)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            EnvironmentPolicy.Scrub(info.Environment);
+            process = Process.Start(info) ?? throw new InvalidOperationException("Native private storage helper did not start.");
+            input = process.StandardInput.BaseStream;
+            output = process.StandardOutput.BaseStream;
+        }
+
+        internal async Task<JsonElement> CallAsync(object request)
+        {
+            await SendRawAsync(JsonSerializer.SerializeToUtf8Bytes(request));
+            byte[] header = new byte[4];
+            await output.ReadExactlyAsync(header, deadline.Token);
+            int size = BinaryPrimitives.ReadInt32LittleEndian(header);
+            Require(size is > 0 and <= 24 * 1024 * 1024, "Invalid actual helper response length.");
+            byte[] bytes = new byte[size];
+            await output.ReadExactlyAsync(bytes, deadline.Token);
+            using var decoded = JsonDocument.Parse(bytes);
+            return decoded.RootElement.Clone();
+        }
+
+        internal async Task SendRawAsync(byte[] bytes)
+        {
+            byte[] header = new byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(header, bytes.Length);
+            await input.WriteAsync(header, deadline.Token);
+            await input.WriteAsync(bytes, deadline.Token);
+            await input.FlushAsync(deadline.Token);
+        }
+
+        internal async Task SendHeaderAsync(byte[] bytes)
+        {
+            await input.WriteAsync(bytes, deadline.Token);
+            await input.FlushAsync(deadline.Token);
+        }
+
+        internal async Task ExpectEofAsync(int expectedCode)
+        {
+            byte[] one = new byte[1];
+            Require(await output.ReadAsync(one, deadline.Token) == 0, "Protocol fault emitted unexpected bytes.");
+            await FinishAsync(expectedCode);
+        }
+
+        internal async Task FinishAsync(int expectedCode)
+        {
+            input.Close();
+            await process.WaitForExitAsync(deadline.Token);
+            string diagnostics = await process.StandardError.ReadToEndAsync(deadline.Token);
+            Require(process.ExitCode == expectedCode && diagnostics.Length == 0,
+                $"Unexpected helper exit {process.ExitCode} (expected {expectedCode}).");
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+            finally { process.Dispose(); deadline.Dispose(); }
+        }
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
