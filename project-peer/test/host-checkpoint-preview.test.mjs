@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
-import { prepareWindowsHostCheckpointInSlot, reviewWindowsHostCheckpointInSlot, createWindowsHostReadinessRoundInSlot, reviewWindowsHostReadinessInSlot } from "../src/host-private-checkpoint.mjs";
+import { prepareWindowsHostCheckpointInSlot, reviewWindowsHostCheckpointInSlot, createWindowsHostReadinessRoundInSlot, reviewWindowsHostReadinessInSlot, exportWindowsHostCheckpointInSlot } from "../src/host-private-checkpoint.mjs";
 import { loadLaunchSettings } from "../src/launch-settings.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
@@ -968,4 +968,40 @@ test("Windows Host readiness uses verified candidate, full independent roster an
   assert.equal(summary.review.changed,1);
   assert.ok(summary.assetReview);
   assert.deepEqual(await treeSnapshot(d.root),before);assert.equal(f.writes(),writes);
+});
+
+test("Windows explicit transport contains only signed metadata and verified chunks, retries exact B and refuses stale source",async t=>{
+  const d=await fixture(t),f=windowsIntentFixture(),dest=windowsIntentFixture(),staleDest=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Change.txt");
+  await writeFile(changed,"exported B");
+  const a=await treeSnapshot(d.root);
+  const prepared=await prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  const source={client:f.client(),expectedManifestHash:prepared.manifestHash,expectedDescriptorHash:prepared.descriptorHash};
+  const bundleId=randomUUID();
+  const exportB=(target=dest,budget=8*1024*1024)=>exportWindowsHostCheckpointInSlot(d.input,source,{client:target.client(),bundleId,maxChunkBytes:budget});
+  await assert.rejects(exportB(dest,1),{code:"checkpoint_storage_budget"});
+  const intent=Buffer.from(dest.records.get("intent"));
+  assert.equal(dest.records.has("candidate"),false);
+  const ready=await exportB();
+  assert.deepEqual([ready.state,ready.shared,ready.commitPermitted,ready.editorResumePermitted],["private_candidate_exported",false,false,false]);
+  const record=JSON.parse(dest.records.get("candidate"));
+  assert.deepEqual(Object.keys(record).sort(),["descriptor","manifest"]);
+  assert.equal(record.descriptor.descriptorHash,prepared.descriptorHash);
+  assert.equal(record.manifest.manifestHash,prepared.manifestHash);
+  assert.deepEqual(dest.records.get("candidate"),intent);
+  assert.equal(Object.hasOwn(record,"launchSettingsDigest"),false);
+  const writes=dest.writes();
+  assert.deepEqual(await exportB(),ready);assert.equal(dest.writes(),writes);
+  // The copy may retain incomplete private data after an external save,
+  // but cannot expose a complete envelope for those stale inputs.
+  staleDest.afterNextWrite(()=>writeFile(changed,"source changed while copying"));
+  await assert.rejects(exportB(staleDest));
+  assert.equal(staleDest.records.has("candidate"),false);
+  await assert.rejects(exportB(),{code:"checkpoint_source_differs"});
+  await writeFile(changed,"exported B");
+  const [hash,data]=[...dest.chunks][0],wrong=Buffer.from(data);wrong[0]^=1;dest.chunks.set(hash,wrong);
+  await assert.rejects(exportB(),{code:"checkpoint_content_changed"});
+  dest.chunks.set(hash,data);
+  assert.deepEqual(await exportB(),ready);
+  assert.deepEqual(await treeSnapshot(d.root),a);
 });

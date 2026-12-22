@@ -297,7 +297,7 @@ if(mode==="--bundle") {
     // Exercise the actual internal Host preparation function against a
     // real signed, approved A; the earlier fixture only exercised primitives.
     const runtimeImport=name=>import(pathToFileURL(path.join(executable,"backend","project-peer","src",name)).href);
-    const {prepareWindowsPrivateHostCheckpoint:prepare,reviewWindowsPrivateHostCheckpoint:review,createWindowsPrivateHostReadinessRound:createRound,reviewWindowsPrivateHostReadiness:reviewRound}=await runtimeImport("host-private-checkpoint.mjs");
+    const {prepareWindowsPrivateHostCheckpoint:prepare,reviewWindowsPrivateHostCheckpoint:review,createWindowsPrivateHostReadinessRound:createRound,reviewWindowsPrivateHostReadiness:reviewRound,exportWindowsPrivateHostCheckpoint:exportBundle}=await runtimeImport("host-private-checkpoint.mjs");
     const {ProjectPeerEngine}=await runtimeImport("project-peer.mjs");
     const {unityProjectDescriptorFromBaseline}=await runtimeImport("unity-project-descriptor.mjs");
     const work=path.join(root,"Workflow");
@@ -403,6 +403,29 @@ if(mode==="--bundle") {
     await writeFile(changed,"explicit different C attempt");
     assert.deepEqual(await reviewRound(actualInput,cOptions,proof),confirmed);
     console.log("PASS actual packaged Windows authenticated readiness round, exact complete receipts and stale save refusal; no activation");
+    const {openWindowsHostBundleSlot:bundleSlot}=await runtimeImport("windows-private-checkpoint-slot.mjs");
+    const bundleId=randomUUID();
+    const exportOptions={...cOptions,bundleId,maxChunkBytes:4*1024*1024};
+    await assert.rejects(exportBundle(actualInput,{...exportOptions,maxChunkBytes:1}),{code:"checkpoint_storage_budget"});
+    const partial=await bundleSlot(actualInput,{...bundleArguments,bundleId});
+    try{assert.equal(await partial.client.readCheckpointRecord("candidate",4*1024*1024),null);}
+    finally{await partial.client.close();}
+    const transport=await exportBundle(actualInput,exportOptions);
+    assert.deepEqual([transport.state,transport.shared,transport.commitPermitted,transport.editorResumePermitted],
+      ["private_candidate_exported",false,false,false]);
+    const completed=await bundleSlot(actualInput,{...bundleArguments,bundleId});
+    try{
+      const exported=JSON.parse(await completed.client.readCheckpointRecord("candidate",4*1024*1024));
+      assert.deepEqual(Object.keys(exported).sort(),["descriptor","manifest"]);
+      assert.equal(exported.descriptor.descriptorHash,nextPrepared.descriptorHash);
+      assert.equal(exported.manifest.manifestHash,nextPrepared.manifestHash);
+      await verifyContent(exported.manifest,makeStore(completed.client));
+    }finally{await completed.client.close();}
+    assert.deepEqual(await exportBundle(actualInput,exportOptions),transport);
+    await writeFile(changed,"changed after transport");
+    await assert.rejects(exportBundle(actualInput,exportOptions),{code:"checkpoint_source_differs"});
+    await writeFile(changed,"explicit different C attempt");
+    console.log("PASS real packaged Windows local transport: interrupted budget, exact sealed metadata and chunks, no Host-private fields or activation");
     const nextRecovered=await prepare(actualInput,{...options,slotId:nextSlotId});
     assert.deepEqual(nextRecovered,{...nextPrepared,state:"recovered_locally"});
     prepareSlot=await slotFactory(actualInput,bundleArguments);

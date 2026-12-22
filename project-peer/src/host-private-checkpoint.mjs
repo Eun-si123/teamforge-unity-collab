@@ -11,6 +11,7 @@ import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { loadIdentity } from "./identity.mjs";
 import { summarizeCheckpointReview } from "./host-checkpoint-preview.mjs";
 import { createPrivateReadinessRound, verifyPrivateReadinessSet } from "./private-readiness-proof.mjs";
+import { assertPrivateTransitionMetadata } from "./private-transition-metadata.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { buildManifest, validateManifest } from "./manifest.mjs";
 import { verifyPrivateCheckpointContent } from "./private-checkpoint-content.mjs";
@@ -20,7 +21,7 @@ import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertPublicationMetadataFits } from "./publication-metadata.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
-import { openWindowsHostCheckpointSlot, validateWindowsCheckpointSlotId } from "./windows-private-checkpoint-slot.mjs";
+import { openWindowsHostCheckpointSlot, openWindowsHostBundleSlot, validateWindowsCheckpointSlotId } from "./windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
 
 const sameDirectory = (a, b) => a.isDirectory() && b.isDirectory() && a.dev === b.dev && a.ino === b.ino;
@@ -515,6 +516,82 @@ export async function reviewWindowsHostReadinessInSlot(input,options,proof) {
   return result;
 }
 
+function validateBundleOptions(bundleId,maxChunkBytes) {
+  if(bundleId===undefined) fail("invalid_host_checkpoint_request","An explicit bundle UUID is required.");
+  validateWindowsCheckpointSlotId(bundleId);
+  if(!Number.isSafeInteger(maxChunkBytes)||maxChunkBytes<1||maxChunkBytes>1024**3)
+    fail("invalid_host_checkpoint_request","Bounded private bundle budget is required.");
+}
+
+// Explicit local transport only; the signed envelope omits Host-private
+// launch settings, paths, prior pin, keys and receipts. No network sharing.
+export function exportWindowsPrivateHostCheckpoint(input,{bundleId,maxChunkBytes,...sourceOptions}={}) {
+  input={...input};
+  validateBundleOptions(bundleId,maxChunkBytes);
+  return withWindowsPrivateHostSlot(input,sourceOptions,(pin,source)=>
+    withVerifiedWindowsHostCheckpoint(pin,source,async verified=>{
+      const dest=await openWindowsHostBundleSlot(pin,{runtimeRoot:sourceOptions.runtimeRoot,
+        manifestSha256:sourceOptions.manifestSha256,bundleId,create:true});
+      let primary;
+      try {return await exportVerifiedWindowsBundle(verified,dest.client,bundleId,maxChunkBytes);}
+      catch(error){primary=error;throw error;}
+      finally{try{await dest.client.close();}catch(error){if(!primary)throw error;}}
+    }));
+}
+
+export function exportWindowsHostCheckpointInSlot(input,source,{client,bundleId,maxChunkBytes}) {
+  validateBundleOptions(bundleId,maxChunkBytes);
+  if(source.client===client) fail("invalid_checkpoint_directory","A distinct bundle destination is required.");
+  return withVerifiedWindowsHostCheckpoint(input,source,verified=>exportVerifiedWindowsBundle(verified,client,bundleId,maxChunkBytes));
+}
+
+async function exportVerifiedWindowsBundle({descriptor,manifest,store,assertFresh,signal},client,bundleId,maxChunkBytes) {
+  const chunks=assertPrivateTransitionMetadata(descriptor,manifest);
+  const bytes=Buffer.from(JSON.stringify({descriptor,manifest}));
+  const limit=2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+  if(bytes.length>limit)fail("invalid_checkpoint_record","Private bundle metadata exceeds its local limit.");
+  const occupied=()=>fail("checkpoint_bundle_occupied","A different or unrecognized private bundle is present.");
+  signal?.throwIfAborted();
+  await client.acquirePrepareLease();
+  const intent=await client.readCheckpointRecord("intent",limit);
+  const sealed=await client.readCheckpointRecord("candidate",limit);
+  if((intent&&!intent.equals(bytes))||(sealed&&(!intent||!sealed.equals(bytes))))occupied();
+  await assertFresh();
+  const target=createWindowsPrivateCheckpointStore(client);
+  const requireExact=async(kind)=>{
+    if(!(await client.readCheckpointRecord(kind,limit))?.equals(bytes))occupied();
+  };
+  if(!intent) {
+    const stage=".prepare-intent-"+randomUUID()+".tmp";
+    await client.writePrepareIntent(stage,bytes);
+    if(!(await client.read(stage,limit)).equals(bytes))occupied();
+    await assertFresh();
+    await client.sealPrepareIntent(stage,bytes);
+    await requireExact("intent");
+  }
+  if(!sealed){
+    const writer=createWindowsPrivateCheckpointStore(client,{writeBudgetBytes:maxChunkBytes});
+    for(const {hash,size} of chunks){
+      signal?.throwIfAborted();
+      await writer.put(await store.read(hash,size),hash);
+    }
+  }
+  await verifyPrivateCheckpointContent(manifest,target,signal);
+  await requireExact("intent");
+  await assertFresh();
+  if(!sealed){
+    const stage=".candidate-"+randomUUID()+".tmp";
+    await client.writeStage(stage,bytes);
+    if(!(await client.read(stage,limit)).equals(bytes))occupied();
+    await assertFresh();
+    await client.seal(stage,bytes);
+  }
+  await requireExact("candidate");
+  await assertFresh();
+  return {state:"private_candidate_exported",shared:false,commitPermitted:false,editorResumePermitted:false,
+    bundleId,revision:descriptor.baselineRevision,manifestHash:descriptor.manifestHash,descriptorHash:descriptor.descriptorHash};
+}
+
 // Keep private records and native client lifetime inside the verifier. The
 // consumer never supplies an asserted descriptor or bypasses content review.
 // Recheck the source and exact records after the consumer finishes as well.
@@ -549,7 +626,8 @@ async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestH
     expectedManifestHash,trustedOwnerKeyId:approved.descriptor.ownerKeyId});
   validateManifest(staged.manifest,{expectedProjectUuid:projectUuid,expectedManifestHash});
   assertPublicationMetadataFits({descriptor:staged.descriptor,manifest:staged.manifest});
-  await verifyPrivateCheckpointContent(staged.manifest,createWindowsPrivateCheckpointStore(client),signal);
+  const store=createWindowsPrivateCheckpointStore(client);
+  await verifyPrivateCheckpointContent(staged.manifest,store,signal);
   const current=await buildManifest({projectRoot:launch.sourceProjectRoot,projectUuid,baselineRevision:revision+1,
     chunkSize:approved.manifest.chunkSize,store:{put(){}},checkPublicationBudget:true,signal,retainSourceCheck:true});
   const assertFresh=async()=>{
@@ -568,7 +646,7 @@ async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestH
       {fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount}});
   }
   signal?.throwIfAborted();
-  const result=await use({pin,descriptor:staged.descriptor,manifest:staged.manifest,approved,engine,signal});
+  const result=await use({pin,descriptor:staged.descriptor,manifest:staged.manifest,approved,engine,signal,store,assertFresh});
   await assertFresh();
   return result;
 }

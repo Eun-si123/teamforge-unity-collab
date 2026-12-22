@@ -44,7 +44,19 @@ export function validateWindowsCheckpointSlotId(slotId) {
   return slotId;
 }
 
-export async function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create=false,slotId}={}) {
+export function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create=false,slotId}={}) {
+  return openWindowsHostPrivateSlot(input,{runtimeRoot,manifestSha256,create,slotId,group:"attempts"});
+}
+
+// Export IDs occupy a distinct fixed namespace. There is no caller-chosen
+// path or fallback to the source candidate directory.
+export function openWindowsHostBundleSlot(input,{runtimeRoot,manifestSha256,create=false,bundleId}={}) {
+  if(bundleId===undefined) fail("invalid_host_checkpoint_request","An explicit bundle UUID is required.");
+  validateWindowsCheckpointSlotId(bundleId);
+  return openWindowsHostPrivateSlot(input,{runtimeRoot,manifestSha256,create,slotId:bundleId,group:"exports"});
+}
+
+async function openWindowsHostPrivateSlot(input,{runtimeRoot,manifestSha256,create,slotId,group}) {
   if(process.platform!=="win32") fail("checkpoint_platform_unverified","Windows private storage requires the packaged Windows runtime.");
   const {projectUuid,launchSettingsPath,launchSettingsDigest}=input??{};
   if(typeof projectUuid!=="string" || !UUID_PATTERN.test(projectUuid) || projectUuid!==projectUuid.toLowerCase() ||
@@ -78,9 +90,9 @@ export async function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestS
       client=projectClient;projectClient=undefined;
     } else {
       const directory=create?"ensureDirectory":"inspectDirectory";
-      await projectClient[directory]("attempts");
-      identity=await projectClient[directory]("attempts\\"+slotId);
-      slot=path.join(projectRoot,"attempts",slotId);
+      await projectClient[directory](group);
+      identity=await projectClient[directory](group+"\\"+slotId);
+      slot=path.join(projectRoot,group,slotId);
       client=await openBundledWindowsPrivateStorage({...args,privateRoot:slot,expectedRoot:identity});
       await projectClient.close();projectClient=undefined;
     }
