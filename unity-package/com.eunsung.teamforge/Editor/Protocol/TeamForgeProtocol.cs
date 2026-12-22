@@ -78,6 +78,10 @@ namespace EunSung.TeamForge
         public bool supportsHierarchyObjectSettings = true;
         // Share a UI object's anchors, pivot, size and anchored position (#1143).
         public bool supportsRectTransformLayout = true;
+        // Build a UI object a teammate created with a RectTransform (#1143).
+        public bool supportsRectTransformCreate = true;
+        // Place a Prefab instance from the shared Project asset (#1143).
+        public bool supportsPrefabInstanceCreate = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -133,6 +137,8 @@ namespace EunSung.TeamForge
         public bool hierarchyActiveStateEnabled;
         public bool hierarchyObjectSettingsEnabled;
         public bool rectTransformLayoutEnabled;
+        public bool rectTransformCreateEnabled;
+        public bool prefabInstanceCreateEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -484,8 +490,35 @@ namespace EunSung.TeamForge
         public TeamForgeVector3Dto localPosition;
         public TeamForgeQuaternionDto localRotation;
         public TeamForgeVector3Dto localScale;
+        // A UI object's anchored layout, when the server has one (#1143).
+        public bool hasRectLayout;
+        public TeamForgeRectLayoutDto rectLayout;
+        // The asset GUID of a Prefab instance placed in this Session, or empty.
+        public string prefabAssetGuid;
+        // An object the placed instance's asset defines inside it.
+        public bool prefabPart;
         public long createdRevision;
         public long hierarchyRevision;
+    }
+
+    // One object Unity builds inside a placed Prefab instance, in the asset's
+    // order: parent first, then its children by sibling index (#1143).
+    [Serializable]
+    public sealed class TeamForgePrefabPartDto
+    {
+        public string objectId;
+        public string name;
+        public string parentObjectId;
+        public int siblingIndex;
+        public TeamForgeVector3Dto localPosition;
+        public TeamForgeQuaternionDto localRotation;
+        public TeamForgeVector3Dto localScale;
+        public string activeState;
+        public string tag;
+        public int layer;
+        public int staticFlags;
+        public bool hasRectLayout;
+        public TeamForgeRectLayoutDto rectLayout;
     }
 
     [Serializable]
@@ -547,6 +580,13 @@ namespace EunSung.TeamForge
         public TeamForgeVector3Dto localPosition;
         public TeamForgeQuaternionDto localRotation;
         public TeamForgeVector3Dto localScale;
+        // A created or reparented UI object's anchored layout; sent only on
+        // a connection that negotiated it (#1143).
+        public bool hasRectLayout;
+        public TeamForgeRectLayoutDto rectLayout;
+        // A placed Prefab instance: its asset and the objects inside it.
+        public string prefabAssetGuid;
+        public TeamForgePrefabPartDto[] prefabParts;
     }
 
     [Serializable]
