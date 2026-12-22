@@ -168,7 +168,14 @@ Not every change touches every invariant. A change plan should name the relevant
 - The internal Guest preparation path validates that bundle against an
   established Guest Project, exact prior Active revision and saved Owner/
   Publisher trust, then materializes a separate verified copy without granting
-  activation. Its exact staging ID can be re-inspected against the signed
+  activation. For hand-carried transport from the separate Windows Host
+  exporter, the internal Linux Guest can explicitly select `envelope-v1`:
+  `candidate.json` contains only the same canonical signed descriptor and
+  manifest, and all referenced chunks must match. The split-file format
+  remains the default; no format fallback, extra Host-private fields or
+  mismatched supplied Project identity is accepted. The existence of a
+  sealed bundle does not prove current Host consent, readiness or freshness.
+  Its exact staging ID can be re-inspected against the signed
   files, restored empty Asset folders, staging record and current Guest trust.
   The transport bundle need not remain connected for that read-only check.
   This is local saved-byte evidence only, not a participant receipt.

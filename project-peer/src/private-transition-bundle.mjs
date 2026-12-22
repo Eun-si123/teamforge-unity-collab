@@ -4,7 +4,6 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ChunkStore } from "./content-store.mjs";
 import { DOWNLOAD_STATES, SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
-import { validateDescriptor } from "./descriptor.mjs";
 import { fail } from "./errors.mjs";
 import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { assertNoRedirectedDirectorySegments, isPathInsideOrEqual } from "./filesystem-safety.mjs";
@@ -13,45 +12,25 @@ import { inspectGuestStateRoot } from "./guest-state.mjs";
 import { compareGuestTrustPin, readGuestTrustPin } from "./guest-trust.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { verifyOrphanActive } from "./orphan-active.mjs";
-import { uniqueManifestChunks, validateManifest } from "./manifest.mjs";
-import { assertPublicationMetadataFits, readPublicationMetadata } from "./publication-metadata.mjs";
+import { readPublicationMetadata } from "./publication-metadata.mjs";
 
-export function assertPrivateTransitionMetadata(descriptor, manifest) {
-  if (!hasExactOwnKeys(descriptor, ["descriptorSchemaVersion","projectId","projectUuid","baselineRevision",
-      "manifestHash","unityVersion","teamForgePackageVersion","realtimeProtocolVersion","transferProtocolVersion",
-      "manifestSchemaVersion","ownerKeyId","ownerPublicKey","publisherKeyId","publisherPublicKey",
-      "publisherAuthorization","baselineSignature","descriptorHash"]) ||
-      !hasExactOwnKeys(manifest, ["manifestSchemaVersion","projectUuid","baselineRevision","chunkSize","totalFiles",
-        "totalBytes","totalChunks","files","manifestHash"])) {
-    fail("invalid_checkpoint_record", "Only canonical signed publication fields can be transferred.");
-  }
-  validateDescriptor(descriptor);
-  validateManifest(manifest, { expectedProjectUuid: descriptor.projectUuid, expectedManifestHash: descriptor.manifestHash });
-  if (descriptor.baselineRevision !== manifest.baselineRevision ||
-      manifest.files.some(file => !hasExactOwnKeys(file, ["path","size","fileHash","chunks","kind","executable","script"]) ||
-        file.chunks.some(chunk => !hasExactOwnKeys(chunk, ["hash","size","offset"])))) {
-    fail("invalid_checkpoint_record", "Only canonical signed publication fields can be transferred.");
-  }
-  assertPublicationMetadataFits({ descriptor, manifest });
-  const chunks = uniqueManifestChunks(manifest);
-  // Bound both disk transfer and expanded materialization, including
-  // repeated file references to the same chunks.
-  if (chunks.length > 65_536 || manifest.totalBytes > 1024 ** 3)
-    fail("checkpoint_storage_budget", "Candidate exceeds the bounded local bundle size.");
-  return chunks;
-}
+// Shared with the Windows native private transport writer.
+import { assertPrivateTransitionMetadata } from "./private-transition-metadata.mjs";
+export { assertPrivateTransitionMetadata } from "./private-transition-metadata.mjs";
 
 // Development-only stage; it never grants permission to activate or launch.
 // Reuse the ordinary receiver's full verified materialization with a callback
 // that always refuses activation, even for the established Publisher.
 async function privateGuestContext({ managedRoot, stateRoot, bundleRoot, projectId: expectedProjectId,
-  projectUuid: expectedProjectUuid, stageId, previousDescriptorHash, candidateDescriptorHash, candidateManifestHash, signal, forbiddenRoots = [] }) {
+  projectUuid: expectedProjectUuid, stageId, previousDescriptorHash, candidateDescriptorHash, candidateManifestHash, signal, forbiddenRoots = [], bundleFormat="split" }) {
   requireLinuxPrivateStorage("Private candidate staging is verified only on Linux.");
   if (![previousDescriptorHash, candidateDescriptorHash, candidateManifestHash]
     .every(value => typeof value === "string" && SHA256_PATTERN.test(value)))
     fail("invalid_checkpoint_record", "Exact previous and candidate digests are required.");
   signal?.throwIfAborted();
   const fromBundle = bundleRoot !== undefined;
+  if(!["split","envelope-v1"].includes(bundleFormat)||(!fromBundle&&bundleFormat!=="split"))
+    fail("invalid_checkpoint_record","An explicit supported private bundle format is required.");
   let metadataRoot;
   if (fromBundle) {
     metadataRoot = await assertNoRedirectedDirectorySegments(bundleRoot);
@@ -69,11 +48,20 @@ async function privateGuestContext({ managedRoot, stateRoot, bundleRoot, project
   }
   const read = async () => {
     await assertNoRedirectedDirectorySegments(metadataRoot);
-    const { value: descriptor } = await readPublicationMetadata(path.join(metadataRoot, "descriptor.json"), SIGNED_PUBLICATION_METADATA_LIMIT_BYTES);
-    const { value: manifest } = await readPublicationMetadata(path.join(metadataRoot, "manifest.json"), SIGNED_PUBLICATION_METADATA_LIMIT_BYTES);
+    let descriptor,manifest;
+    if(fromBundle&&bundleFormat==="envelope-v1"){
+      const {value:envelope}=await readPublicationMetadata(path.join(metadataRoot,"candidate.json"),2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES);
+      if(!hasExactOwnKeys(envelope,["descriptor","manifest"]))
+        fail("invalid_checkpoint_record","Only canonical signed envelope fields can be transferred.");
+      ({descriptor,manifest}=envelope);
+    }else{
+      ({value:descriptor}=await readPublicationMetadata(path.join(metadataRoot,"descriptor.json"),SIGNED_PUBLICATION_METADATA_LIMIT_BYTES));
+      ({value:manifest}=await readPublicationMetadata(path.join(metadataRoot,"manifest.json"),SIGNED_PUBLICATION_METADATA_LIMIT_BYTES));
+    }
     assertPrivateTransitionMetadata(descriptor, manifest);
     if (descriptor.descriptorHash !== candidateDescriptorHash || descriptor.manifestHash !== candidateManifestHash ||
-        (!fromBundle && (descriptor.projectId !== expectedProjectId || descriptor.projectUuid !== expectedProjectUuid)))
+        (expectedProjectId!==undefined && descriptor.projectId!==expectedProjectId) ||
+        (expectedProjectUuid!==undefined && descriptor.projectUuid!==expectedProjectUuid))
       fail("invalid_checkpoint_record", "Candidate does not match the reviewed digests.");
     return { descriptor, manifest };
   };
@@ -156,7 +144,7 @@ async function auditStage(context, stageId) {
 }
 
 export async function inspectPrivateGuestCandidate(request) {
-  const snapshot = {...request, forbiddenRoots:[...(request.forbiddenRoots ?? [])], bundleRoot:undefined};
+  const snapshot = {...request, forbiddenRoots:[...(request.forbiddenRoots ?? [])], bundleRoot:undefined,bundleFormat:"split"};
   return auditStage(await privateGuestContext(snapshot),snapshot.stageId);
 }
 

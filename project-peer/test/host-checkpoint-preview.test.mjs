@@ -1149,6 +1149,33 @@ test("offline candidate stages on an established Guest while preserving A and re
   await assert.rejects(loadStoredPublication({managedRoot:guestRoot,projectId,projectUuid,
     manifestHash:prepared.manifestHash,descriptorHash:prepared.descriptorHash,requireApproved:true}), {code:"baseline_not_approved"});
   const bundleManifest = JSON.parse(await readFile(path.join(bundleRoot,"manifest.json"),"utf8"));
+  // Windows native transport uses a single canonical envelope and the same
+  // content-addressed chunks. A synthetic portable transport here exercises
+  // the actual Guest materializer without claiming Windows ACL evidence.
+  const envelopeRoot=path.join(d.root,"PortableEnvelope");
+  await mkdir(envelopeRoot,{mode:0o700});
+  await cp(path.join(bundleRoot,"chunks"),path.join(envelopeRoot,"chunks"),{recursive:true});
+  const envelopePath=path.join(envelopeRoot,"candidate.json");
+  const envelope={descriptor:JSON.parse(await readFile(path.join(bundleRoot,"descriptor.json"),"utf8")),manifest:bundleManifest};
+  await writeFile(envelopePath,JSON.stringify({...envelope,privateHostPin:"not-transportable"}),{mode:0o600});
+  const envelopeRequest={...request,bundleRoot:envelopeRoot,bundleFormat:"envelope-v1",projectId,projectUuid};
+  await assert.rejects(stagePrivateGuestCandidate(envelopeRequest),{code:"invalid_checkpoint_record"});
+  await writeFile(envelopePath,JSON.stringify(envelope));
+  await assert.rejects(stagePrivateGuestCandidate({...envelopeRequest,projectId:"different"}),{code:"invalid_checkpoint_record"});
+  await assert.rejects(stagePrivateGuestCandidate({...envelopeRequest,projectUuid:randomUUID()}),{code:"invalid_checkpoint_record"});
+  await assert.rejects(stagePrivateGuestCandidate({...envelopeRequest,bundleFormat:"unsupported"}),{code:"invalid_checkpoint_record"});
+  // Never guess the format or accept the envelope via a split-mode fallback.
+  await assert.rejects(stagePrivateGuestCandidate({...envelopeRequest,bundleFormat:"split"}));
+  const fromEnvelope=await stagePrivateGuestCandidate(envelopeRequest);
+  assert.equal(fromEnvelope.editorResumePermitted,false);
+  assert.equal(fromEnvelope.manifestHash,prepared.manifestHash);
+  assert.equal(await readFile(path.join(fromEnvelope.stagingPath,"project","Assets","Change.txt"),"utf8"),"Host B");
+  const {inspectPrivateGuestCandidate}=await import("../src/private-transition-bundle.mjs");
+  const reread=await inspectPrivateGuestCandidate({...envelopeRequest,stageId:fromEnvelope.stageId});
+  assert.deepEqual([reread.savedCandidateMatches,reread.commitPermitted],[true,false]);
+  assert.equal((await managed.validatedCurrent()).descriptorHash,hostA.descriptor.descriptorHash);
+  assert.equal(await readFile(path.join(active.activePath,"Assets","Change.txt"),"utf8"),"Guest unpublished A edit");
+  assert.deepEqual(await treeSnapshot(stateRoot),stateBefore);
   const chunk = bundleManifest.files.find(file=>file.path==="Assets/Change.txt").chunks[0];
   const bundleStore = new ChunkStore(path.join(bundleRoot,"chunks"));
   await writeFile(bundleStore.pathForHash(chunk.hash), Buffer.alloc(chunk.size,0x41));
