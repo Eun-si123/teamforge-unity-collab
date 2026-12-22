@@ -306,7 +306,7 @@ if(mode==="--bundle") {
     await mkdir(workManaged);
     const changed=path.join(workSource,"Assets","Change.txt");
     await writeFile(changed,"approved A file");
-    await writeFile(path.join(workSource,"Packages","manifest.json"),'{"dependencies":{}}');
+    await writeFile(path.join(workSource,"Packages","manifest.json"),'{"dependencies":{"com.eunsung.teamforge":"0.5.1"}}');
     await writeFile(path.join(workSource,"Packages","packages-lock.json"),'{"dependencies":{}}');
     await writeFile(path.join(workSource,"ProjectSettings","ProjectVersion.txt"),"m_EditorVersion: 6000.3.21f1\n");
     const engine=new ProjectPeerEngine({managedRoot:workManaged});
@@ -419,7 +419,83 @@ if(mode==="--bundle") {
       assert.deepEqual(Object.keys(exported).sort(),["descriptor","manifest"]);
       assert.equal(exported.descriptor.descriptorHash,nextPrepared.descriptorHash);
       assert.equal(exported.manifest.manifestHash,nextPrepared.manifestHash);
-      await verifyContent(exported.manifest,makeStore(completed.client));
+      const incomingStore=makeStore(completed.client);
+      await verifyContent(exported.manifest,incomingStore);
+
+      // An explicit test of the existing ordinary Guest materializer on the
+      // real Windows runtime. This does not enable the private Guest gate,
+      // authenticate a readiness receipt, or approve the new Active revision.
+      const {prepareGuestDestination}=await runtimeImport("guest-destination.mjs");
+      const {prepareGuestStateRoot}=await runtimeImport("guest-state.mjs");
+      const {writeGuestTrustPin,readGuestTrustPin,compareGuestTrustPin}=await runtimeImport("guest-trust.mjs");
+      const {ManagedProjectStore}=await runtimeImport("managed-project.mjs");
+      const {writePublicationMetadata}=await runtimeImport("publication-metadata.mjs");
+      const {verifyOrphanActive}=await runtimeImport("orphan-active.mjs");
+      const {assertPrivateTransitionMetadata}=await runtimeImport("private-transition-metadata.mjs");
+      const {DOWNLOAD_STATES}=await runtimeImport("constants.mjs");
+      assertPrivateTransitionMetadata(exported.descriptor,exported.manifest);
+      assert.equal(exported.descriptor.projectId,initial.descriptor.projectId);
+      assert.equal(exported.descriptor.projectUuid,prepareUuid);
+      assert.equal(exported.descriptor.baselineRevision,initial.descriptor.baselineRevision+1);
+      const inactivePaths=[],finalGuestChecks=[];
+      for(let index=0;index<2;index++){
+        const guestRoot=path.join(work,"Guest"+index),stateRoot=path.join(work,"Launcher"+index);
+        const identity={projectId:initial.descriptor.projectId,projectUuid:prepareUuid};
+        await prepareGuestDestination({destinationRoot:guestRoot,expectedProject:identity});
+        await new ProjectPeerEngine({managedRoot:guestRoot}).ensureProject(identity);
+        const state=await prepareGuestStateRoot({stateRoot,destinationRoot:guestRoot});
+        await writeGuestTrustPin(state.guestRoot,initial.descriptor);
+        const trust=await readGuestTrustPin(state.guestRoot,prepareUuid);
+        assert.equal(compareGuestTrustPin(trust,exported.descriptor),"match");
+
+        const ordinary=new ManagedProjectStore({managedRoot:guestRoot,projectUuid:prepareUuid,chunkStore:initial.store});
+        const active=await ordinary.activate({descriptor:initial.descriptor,manifest:initial.manifest,
+          requireLaunchableProject:true,trustApproval:async()=>true});
+        assert.equal(active.state,DOWNLOAD_STATES.Complete);
+        await writePublicationMetadata(path.join(ordinary.metadataRoot,"descriptors",initial.descriptor.descriptorHash+".json"),initial.descriptor);
+        await writePublicationMetadata(path.join(ordinary.metadataRoot,"manifests",initial.manifest.manifestHash+".json"),initial.manifest);
+        const localEdit=path.join(active.activePath,"Assets","Change.txt");
+        const edit="Guest "+index+" unsent A edit";
+        await writeFile(localEdit,edit);
+        const before=await ordinary.validatedCurrent();
+        const pointer=await readFile(ordinary.currentPath);
+        assert.equal(before.descriptorHash,initial.descriptor.descriptorHash);
+
+        const inactive=new ManagedProjectStore({managedRoot:guestRoot,projectUuid:prepareUuid,chunkStore:incomingStore});
+        let checks=0;
+        const staged=await inactive.activate({descriptor:exported.descriptor,manifest:exported.manifest,
+          expectedCurrent:before,requireLaunchableProject:true,trustApproval:async(summary)=>{
+            checks++;
+            assert.equal(summary.manifestHash,exported.manifest.manifestHash);
+            assert.equal(summary.baselineRevision,2);
+            assert.equal(compareGuestTrustPin(await readGuestTrustPin(state.guestRoot,prepareUuid),exported.descriptor),"match");
+            return false;
+          }});
+        assert.equal(checks,1);
+        assert.equal(staged.state,DOWNLOAD_STATES.AwaitingTrust);
+        assert.equal(staged.approved,false);
+        assert.equal(path.dirname(staged.stagingPath),inactive.stagingRoot);
+        const project=path.join(staged.stagingPath,"project");
+        const witness=await verifyOrphanActive({activePath:project,descriptor:exported.descriptor,manifest:exported.manifest});
+        const checkGuest=async()=>{
+          await witness.checkUnchanged();
+          assert.equal(await readFile(path.join(project,"Assets","Change.txt"),"utf8"),"explicit different C attempt");
+          assert.equal(await readFile(localEdit,"utf8"),edit);
+          assert.deepEqual(await readFile(ordinary.currentPath),pointer);
+          assert.deepEqual(await ordinary.validatedCurrent(),before);
+          assert.deepEqual(await readGuestTrustPin(state.guestRoot,prepareUuid),trust);
+          await assert.rejects(stat(path.join(ordinary.activeRoot,`2-${exported.manifest.manifestHash.slice(0,12)}`)),{code:"ENOENT"});
+          await assert.rejects(new ProjectPeerEngine({managedRoot:guestRoot}).loadPublication({...identity,
+            manifestHash:exported.manifest.manifestHash,descriptorHash:exported.descriptor.descriptorHash,requireApproved:true}),
+            {code:"baseline_not_approved"});
+        };
+        await checkGuest();
+        finalGuestChecks.push(checkGuest);
+        inactivePaths.push(project);
+      }
+      assert.notEqual(inactivePaths[0],inactivePaths[1]);
+      for(const check of finalGuestChecks) await check();
+      console.log("PASS actual Windows native export fed to two ordinary Guest materializers: exact inactive candidate, A edits, Active pointers and Publisher trust preserved");
     }finally{await completed.client.close();}
     assert.deepEqual(await exportBundle(actualInput,exportOptions),transport);
     await writeFile(changed,"changed after transport");
