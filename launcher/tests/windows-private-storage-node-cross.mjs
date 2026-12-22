@@ -413,6 +413,7 @@ if(mode==="--bundle") {
     const transport=await exportBundle(actualInput,exportOptions);
     assert.deepEqual([transport.state,transport.shared,transport.commitPermitted,transport.editorResumePermitted],
       ["private_candidate_exported",false,false,false]);
+    const windowsAudits=[];
     const completed=await bundleSlot(actualInput,{...bundleArguments,bundleId});
     try{
       const exported=JSON.parse(await completed.client.readCheckpointRecord("candidate",4*1024*1024));
@@ -477,9 +478,7 @@ if(mode==="--bundle") {
         assert.equal(path.dirname(staged.stagingPath),inactive.stagingRoot);
         const project=path.join(staged.stagingPath,"project");
         const witness=await verifyOrphanActive({activePath:project,descriptor:exported.descriptor,manifest:exported.manifest});
-        const checkGuest=async()=>{
-          await witness.checkUnchanged();
-          assert.equal(await readFile(path.join(project,"Assets","Change.txt"),"utf8"),"explicit different C attempt");
+        const checkGuestState=async()=>{
           assert.equal(await readFile(localEdit,"utf8"),edit);
           assert.deepEqual(await readFile(ordinary.currentPath),pointer);
           assert.deepEqual(await ordinary.validatedCurrent(),before);
@@ -489,14 +488,53 @@ if(mode==="--bundle") {
             manifestHash:exported.manifest.manifestHash,descriptorHash:exported.descriptor.descriptorHash,requireApproved:true}),
             {code:"baseline_not_approved"});
         };
+        const checkGuest=async()=>{
+          await witness.checkUnchanged();
+          assert.equal(await readFile(path.join(project,"Assets","Change.txt"),"utf8"),"explicit different C attempt");
+          await checkGuestState();
+        };
         await checkGuest();
         finalGuestChecks.push(checkGuest);
+        const guestIdentity=generateIdentity("Actually staged Windows Guest "+index);
+        windowsAudits.push({identity:guestIdentity,participantId:"actual-windows-"+index,
+          request:{managedRoot:guestRoot,stateRoot,...identity,stageId:path.basename(staged.stagingPath),
+            previousDescriptorHash:initial.descriptor.descriptorHash,candidateDescriptorHash:exported.descriptor.descriptorHash,
+            candidateManifestHash:exported.manifest.manifestHash},
+          stagedFile:path.join(project,"Assets","Change.txt"), checkGuestState});
         inactivePaths.push(project);
       }
       assert.notEqual(inactivePaths[0],inactivePaths[1]);
       for(const check of finalGuestChecks) await check();
       console.log("PASS actual Windows native export fed to two ordinary Guest materializers: exact inactive candidate, A edits, Active pointers and Publisher trust preserved");
     }finally{await completed.client.close();}
+    // The Host export reader is now closed. These receipts must be produced
+    // from each independent saved Guest stage, not from supplied booleans.
+    const {signWindowsPrivateReadiness}=await runtimeImport("private-readiness.mjs");
+    const actualRoster=windowsAudits.map(guest=>({participantId:guest.participantId,keyId:guest.identity.keyId,
+      publicKey:guest.identity.publicKey,stageId:guest.request.stageId}));
+    const actualRound=await createRound(actualInput,cOptions,actualRoster);
+    const actualSign=(guest,opts=bundleArguments)=>signWindowsPrivateReadiness({
+      challenge:actualRound,request:guest.request,participantId:guest.participantId,identity:guest.identity},opts);
+    await assert.rejects(actualSign(windowsAudits[0],{...bundleArguments,manifestSha256:"0".repeat(64)}),
+      {code:"private_storage_runtime_unverified"});
+    await assert.rejects(actualSign({...windowsAudits[0],request:windowsAudits[1].request}),
+      {code:"private_readiness_invalid"});
+    await assert.rejects(actualSign({...windowsAudits[0],request:{...windowsAudits[0].request,bundleRoot:work}}),
+      {code:"checkpoint_platform_unverified"});
+    const stagedBytes=await readFile(windowsAudits[0].stagedFile);
+    const differentBytes=Buffer.from(stagedBytes);
+    differentBytes[0]^=1;
+    await writeFile(windowsAudits[0].stagedFile,differentBytes);
+    try{await assert.rejects(actualSign(windowsAudits[0]),{code:"active_revision_exists"});}
+    finally{await writeFile(windowsAudits[0].stagedFile,stagedBytes);}
+    const actualReceipts=await Promise.all(windowsAudits.map(guest=>actualSign(guest)));
+    const actualProof={challenge:actualRound,expectedRoster:actualRoster,expectedRoundId:actualRound.body.roundId,receipts:actualReceipts};
+    const verifiedActual=await reviewRound(actualInput,cOptions,actualProof);
+    assert.deepEqual([verifiedActual.participants,verifiedActual.commitPermitted,verifiedActual.editorResumePermitted],[2,false,false]);
+    await assert.rejects(reviewRound(actualInput,cOptions,{...actualProof,receipts:[actualReceipts[0]]}),
+      {code:"private_readiness_invalid"});
+    for(const guest of windowsAudits) await guest.checkGuestState();
+    console.log("PASS two saved Windows Guest stages independently audited and signed after export reader closed; tampered bytes and missing receipt refused, no activation");
     assert.deepEqual(await exportBundle(actualInput,exportOptions),transport);
     await writeFile(changed,"changed after transport");
     await assert.rejects(exportBundle(actualInput,exportOptions),{code:"checkpoint_source_differs"});
