@@ -218,3 +218,24 @@ test("Build Scene path occupancy advisory requires a unique different metadata G
     assert.equal(r.buildScenePathReview.samples[0].declaredPathOccupiedByDifferentGuid,expected,name);
   }
 });
+
+test("candidate assembly name review counts exact active-looking Assets declarations, not filenames or ambiguous JSON",async()=>{
+  const all={};
+  for(let i=0;i<7;i++) all["Assets/F"+i+"/Unrelated.asmdef"]=JSON.stringify({name:"Mixed.Runtime",references:["By.Name"]});
+  for(const [path,data] of [
+    ["Assets/Mixed.Runtime.asmdef",{name:"Mixed.runtime"}],
+    ["Assets/NoName.asmdef",{nested:{name:"Mixed.Runtime"}}],
+    ["Assets/File.json",{name:"Mixed.Runtime"}],["Assets/Other.asmref",{reference:"Mixed.Runtime"}],
+    ["Assets/Examples~/Sample.asmdef",{name:"Mixed.Runtime"}],["Assets/.hidden/Hidden.asmdef",{name:"Mixed.Runtime"}],
+    ["Assets/StreamingAssets/Raw.asmdef",{name:"Mixed.Runtime"}],["Assets/CVS/Ignored.asmdef",{name:"Mixed.Runtime"}],
+    ["Packages/unused/Mod.asmdef",{name:"Mixed.Runtime"}],
+  ]) all[path]=JSON.stringify(data);
+  all["Assets/Double.asmdef"]='{"name":"First","na\\u006de":"Mixed.Runtime"}';
+  const r=await reviewRecoveryReferences(fixture(all));
+  const review=r.assemblyNameReview;
+  assert.equal(review.duplicateNames,1); assert.equal(review.omittedSamples,0);
+  assert.equal(review.samples[0].name,"Mixed.Runtime");
+  assert.equal(review.samples[0].definitionCount,7);
+  assert.deepEqual(review.samples[0].paths,[0,1,2,3,4].map(i=>"Assets/F"+i+"/Unrelated.asmdef"));
+  assert.equal(r.potentialIssues,0);
+});

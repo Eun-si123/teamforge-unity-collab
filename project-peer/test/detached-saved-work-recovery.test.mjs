@@ -473,6 +473,13 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   } else if (semantic === "build-config") {
     await writeFile(path.join(old.activePath,buildPath),configSettings());
     for(const suffix of ["",".meta"]) await rm(path.join(source,inputPath+suffix));
+  } else if (semantic === "assembly-name-collision") {
+    for (const [root,side,g] of [[source,"Host","1"],[old.activePath,"Guest","2"]]) {
+      const dir=path.join(root,"Assets",side);
+      await mkdir(dir,{recursive:true});
+      await writeFile(path.join(dir,side+".asmdef"),JSON.stringify({name:"World.Runtime",rootNamespace:side}));
+      await writeFile(path.join(dir,side+".asmdef.meta"),meta(g));
+    }
   } else if (semantic === "assembly-def") {
     await writeFile(path.join(old.activePath,asmPath), JSON.stringify({name:"Feature",references:["GUID:"+"DC".repeat(16),"GUID:"+"e".repeat(32)],versionDefines:[{name:"GUID:"+"a".repeat(32)}]},null,2));
     for (const suffix of ["",".meta"]) await rm(path.join(source,"Assets/Code/Old.asmdef"+suffix));
@@ -2098,4 +2105,28 @@ test("signed offline recovery warns when a moved Build Scene's saved path belong
   assert.equal(row.declaredPathOccupiedByDifferentGuid,true);
   const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
   assert.ok(guide.includes("saved path is now occupied by a different Scene GUID"));
+});
+
+
+test("signed recovery reports two independently added Unity assembly declarations without rewriting either",async t=>{
+  const d=await fixture(t,false,false,"assembly-name-collision");
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output;
+  const report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  const review=report.referenceReview.assemblyNameReview;
+  assert.equal(review.duplicateNames,1);
+  const [{name,definitionCount,paths}]=review.samples;
+  assert.equal(name,"World.Runtime"); assert.equal(definitionCount,2);
+  const expected=["Assets/Guest/Guest.asmdef","Assets/Host/Host.asmdef"];
+  assert.deepEqual([...paths].sort(),expected);
+  for (const [index,root] of [d.old.activePath,d.source].entries()) {
+    for (const ext of ["",".meta"]) assert.deepEqual(await readFile(path.join(out,"candidate",expected[index]+ext)),await readFile(path.join(root,expected[index]+ext)));
+    await assert.rejects(access(path.join(root,expected[1-index])),{code:"ENOENT"});
+  }
+  const guide=await readFile(path.join(out,"recovery-review.txt"),"utf8");
+  assert.ok(guide.includes("DUPLICATE ASSEMBLY NAMES")); assert.ok(guide.includes('"World.Runtime"'));
+  assert.ok(expected.every(p=>guide.includes(p)));
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  assert.equal(report.requiresUnityReview,true);
 });

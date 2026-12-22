@@ -108,7 +108,12 @@ function scanAssemblyDefinition(text, remaining) {
       if (refs.length>remaining) return {state:"index_budget"};
     }
   }
-  return {state:partial?"partial":"scanned",hasSerializedAnchors:false,ids:new Set(),refs};
+  // Name is independent of the file name and GUID. Keep only bounded,
+  // unambiguous display text; malformed/duplicate top-level keys already
+  // returned above. An unsupported dependency doesn't invalidate the name.
+  const name=assembly.name;
+  const assemblyName=name.length<=255 && name.trim()===name && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(name) ? name : null;
+  return {state:partial?"partial":"scanned",hasSerializedAnchors:false,ids:new Set(),refs,assemblyName};
 }
 
 // A serialized Unity PPtr may wrap after either comma in the flow map.
@@ -266,6 +271,26 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
     if (!["scanned","outside_format"].includes(result.state) && coverageSamples.length < sampleLimit)
       coverageSamples.push({path:file.path,state:result.state});
   }
+  // Report only exact, project-local candidate declarations. Do not try to
+  // resolve package activation, platform/define constraints or compiler output.
+  const byName=new Map();
+  for (const [filePath,result] of scans) {
+    if (!result.assemblyName || !filePath.startsWith("Assets/") ||
+        /^Assets\/StreamingAssets\//iu.test(filePath) ||
+        filePath.split("/").some(part=>part.startsWith(".") || part.endsWith("~") || part.toLowerCase()==="cvs")) continue;
+    const name=result.assemblyName;
+    const group=byName.get(name) ?? {name,definitionCount:0,paths:[]};
+    group.definitionCount++;
+    if (group.paths.length<5) group.paths.push(filePath);
+    byName.set(name,group);
+  }
+  let duplicateNames=0;
+  const nameSamples=[];
+  for (const group of byName.values()) {
+    if(group.definitionCount<2) continue;
+    duplicateNames++;
+    if(nameSamples.length<sampleLimit) nameSamples.push(group);
+  }
   const counts = { localAnchorPresent:0, externalAnchorPresent:0, buildSceneGuidPresent:0, assemblyGuidPresent:0, knownGuidNotIndexed:0,
     unknownGuid:0, duplicateGuid:0, targetPayloadUnverified:0, targetFileIdUnverified:0,
     localAnchorAbsent:0, externalAnchorAbsent:0, builtinOrNonAsset:0 };
@@ -326,6 +351,7 @@ export async function reviewRecoveryReferences({files, candidateIdentities, inpu
   const unverified = counts.unknownGuid+counts.targetPayloadUnverified+counts.targetFileIdUnverified+counts.builtinOrNonAsset;
   return {state:"offline_text_review",coverage,counts,potentialIssues,unverified,
     issueSamples,unverifiedSamples,
+    assemblyNameReview:{duplicateNames,samples:nameSamples,omittedSamples:duplicateNames-nameSamples.length},
     buildScenePathReview:{mismatchCount:buildScenePathMismatch,samples:buildScenePathSamples,
       omittedSamples:buildScenePathMismatch-buildScenePathSamples.length},
     omittedIssueSamples:potentialIssues-issueSamples.length,

@@ -118,6 +118,14 @@ export function createRecoveryReviewGuide(report, plan, signal) {
       row.kind==="modelMaterialRemap"?(/\.fbx\.meta$/iu.test(row.source)?"FBX":"model")+" material remap":"fileID "+row.fileId)+"]"+
       (row.status==="knownGuidNotIndexed" && row.priorPaths?.length ? " — previously: "+row.priorPaths.slice(0,5).map(quote).join(", ") : ""));
   if(report.referenceReview.omittedIssueSamples) add("  Additional reference samples omitted in JSON: "+report.referenceReview.omittedIssueSamples);
+  const names=report.referenceReview.assemblyNameReview;
+  if(names?.duplicateNames){
+    section("DUPLICATE ASSEMBLY NAMES — candidate definitions",names.samples,row=>
+      "  "+quote(row.name)+" — "+row.paths.map(quote).join(", ")+
+      (row.definitionCount>row.paths.length?" (+"+(row.definitionCount-row.paths.length)+" more)":""));
+    if(names.omittedSamples) add("  Additional duplicate-name groups omitted: "+names.omittedSamples);
+    add("  Review assembly names and their references in Unity before compiling. No definition was renamed.");
+  }
   const pathReview=report.referenceReview.buildScenePathReview;
   if(pathReview?.mismatchCount){
     section("BUILD SCENE PATH ADVISORIES — GUID still resolves",pathReview.samples,row=>
