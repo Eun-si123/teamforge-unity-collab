@@ -135,8 +135,12 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   const modelFormat = semantic === "obj-model-sources" ? "obj" : "fbx";
   const modelCase = semantic === "obj-model-sources" || semantic === "fbx-model-sources";
   const annotated = semantic === "annotated-variant";
-  if (annotated) semantic = "prefab-transitive";
-  const variantBytes = text => annotated ? text.replace(/^(  m_SourcePrefab: .+)$/mu, "$1  # source verified") : text;
+  const wrapAfterFileId = semantic === "wrapped-variant-fileid";
+  const wrapAfterGuid = semantic === "wrapped-variant-guid";
+  if (annotated || wrapAfterFileId || wrapAfterGuid) semantic = "prefab-transitive";
+  const variantBytes = text => annotated ? text.replace(/^(  m_SourcePrefab: .+)$/mu, "$1  # source verified") :
+    wrapAfterFileId ? text.replace(/^(  m_SourcePrefab: \{fileID: 100100000), /mu, "$1,\n    ") :
+    wrapAfterGuid ? text.replace(/^(  m_SourcePrefab: [^\r\n]+), type: 3\}/mu, "$1,\n    type: 3}").replaceAll("\n","\r\n") : text;
   const sourceSettings=typeof semantic==="string" && semantic.startsWith("source-settings-");
   const newScene = typeof semantic === "string" && semantic.startsWith("new-scene-");
   const movedCase = typeof semantic === "string" && semantic.startsWith("moved-inspector-");
@@ -1920,8 +1924,8 @@ for (const modelFormat of ["fbx","obj"]) test(`${modelFormat} model Prefab insta
   assert.ok(report.prefabDependencyReview.samples.some(s=>s.sourcePaths.includes(`Assets/Car.${modelFormat}`)&&s.reason==="guest_prefab_source_changed"));
 });
 
-test("annotated variant source keeps opposing Scene edits out of the detached candidate", async t => {
-  const d=await fixture(t,false,false,"annotated-variant");
+for (const variant of ["annotated-variant","wrapped-variant-fileid","wrapped-variant-guid"]) test(variant+" source keeps opposing Scene edits out of the detached candidate", async t => {
+  const d=await fixture(t,false,false,variant);
   const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
   assert.equal(frame.event,"complete",JSON.stringify(frame));
   const output=frame.result.output;

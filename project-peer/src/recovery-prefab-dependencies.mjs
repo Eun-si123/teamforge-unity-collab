@@ -56,7 +56,20 @@ function directSources(bytes) {
     }
     sourceCount++;
     // The closing brace ends the mapping; a YAML comment requires separation.
-    const source=/^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}(?:[ \t]+(?:#[^\r\n]*)?)?$/u.exec(line);
+    const pointer=/^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}(?:[ \t]+(?:#[^\r\n]*)?)?$/u;
+    let source=pointer.exec(line);
+    // As with reference review, accept a single immediate, more-indented
+    // continuation after either comma, then reapply the exact source grammar.
+    if(!source && line.endsWith(",")) {
+      const next=match.index+match[0].length+1;
+      const newline=text.indexOf("\n",next);
+      const end=newline<0?text.length:newline;
+      if(next<text.length && end-next<=256*1024) {
+        const continuation=text.slice(next,end).replace(/\r$/u,"");
+        const indent=continuation.search(/[^ ]/u);
+        if(indent>2) source=pointer.exec(line+" "+continuation.slice(indent));
+      }
+    }
     if(!source||!instanceType) {partial=true;continue;}
     guids.add(source[1].toLowerCase());
   }
