@@ -47,18 +47,40 @@ internal static class WindowsPrivateStorage
         return WithPrivateParent(privateRoot, filename, (file, owner, _) =>
         {
             using SafeFileHandle handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false);
-            var before = Inspect(handle, file, isDirectory: false);
-            RequireOwnerAcl(handle, owner, requireProtected: requireProtected);
-            long length = before.Length;
-            if (length < 1 || length > maximumBytes) Refuse();
-            using var stream = new FileStream(handle, FileAccess.Read);
-            byte[] content = new byte[checked((int)length)];
-            stream.ReadExactly(content);
-            if (stream.ReadByte() != -1) Refuse();
-            var after = Inspect(handle, file, isDirectory: false);
-            RequireOwnerAcl(handle, owner, requireProtected: requireProtected);
-            if (after != before) Refuse();
-            return content;
+            return ReadOpenedRecord(handle, file, owner, maximumBytes, requireProtected);
+        }, expectedRoot);
+    }
+
+    private static byte[] ReadOpenedRecord(SafeFileHandle handle, string file, SecurityIdentifier owner,
+        int maximumBytes, bool requireProtected)
+    {
+        var before = Inspect(handle, file, isDirectory: false);
+        RequireOwnerAcl(handle, owner, requireProtected: requireProtected);
+        long length = before.Length;
+        if (length < 1 || length > maximumBytes) Refuse();
+        using var stream = new FileStream(handle, FileAccess.Read);
+        byte[] content = new byte[checked((int)length)];
+        stream.ReadExactly(content);
+        if (stream.ReadByte() != -1) Refuse();
+        var after = Inspect(handle, file, isDirectory: false);
+        RequireOwnerAcl(handle, owner, requireProtected: requireProtected);
+        if (after != before) Refuse();
+        return content;
+    }
+
+    // Missing is distinguished only at the exact final file open; a missing
+    // ancestor, malformed ACL, sharing error or other refusal is not absence.
+    internal static byte[]? ReadCheckpointRecord(string privateRoot, bool intent, int maximumBytes, RootIdentity expectedRoot)
+    {
+        if (maximumBytes < 1 || maximumBytes > MaxRecordBytes)
+            throw new ArgumentOutOfRangeException(nameof(maximumBytes));
+        return WithPrivateParent(privateRoot, Path.Combine(privateRoot, intent ? ".prepare-intent.json" : "candidate.json"), (file, owner, _) =>
+        {
+            SafeFileHandle handle;
+            try { handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false); }
+            catch (IOException error) when (error.InnerException is Win32Exception native && native.NativeErrorCode == FileNotFound)
+            { return (byte[]?)null; }
+            using (handle) return ReadOpenedRecord(handle, file, owner, maximumBytes, requireProtected: true);
         }, expectedRoot);
     }
 
@@ -165,6 +187,9 @@ internal static class WindowsPrivateStorage
     internal static void WriteNewStagedRecord(string privateRoot, string filename, byte[] bytes, RootIdentity? expectedRoot = null) =>
         WriteNewStagedFile(privateRoot, filename, bytes, ".candidate-", expectedRoot);
 
+    internal static void WritePrepareIntent(string privateRoot, string filename, byte[] bytes, RootIdentity expectedRoot) =>
+        WriteNewStagedFile(privateRoot, filename, bytes, ".prepare-intent-", expectedRoot);
+
     private static void WriteNewStagedFile(string privateRoot, string filename, byte[] bytes, string prefix, RootIdentity? expectedRoot)
     {
         ArgumentNullException.ThrowIfNull(bytes);
@@ -210,6 +235,11 @@ internal static class WindowsPrivateStorage
         bool recoverAfterInterruption = false, Action<SealBoundary>? observeBoundary = null, RootIdentity? expectedRoot = null) =>
         SealExactStagedFile(privateRoot, stagingFilename, expectedBytes, "candidate.json", ".candidate-",
             recoverAfterInterruption, observeBoundary, expectedRoot);
+
+    internal static SealResult SealPrepareIntent(string privateRoot, string stagingFilename, byte[] expectedBytes,
+        bool recoverAfterInterruption, RootIdentity expectedRoot) =>
+        SealExactStagedFile(privateRoot, stagingFilename, expectedBytes, ".prepare-intent.json", ".prepare-intent-",
+            recoverAfterInterruption, null, expectedRoot);
 
     private static SealResult SealExactStagedFile(string privateRoot, string stagingFilename, byte[] expectedBytes,
         string finalName, string prefix, bool recoverAfterInterruption, Action<SealBoundary>? observeBoundary, RootIdentity? expectedRoot)

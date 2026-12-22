@@ -151,6 +151,37 @@ export class WindowsPrivateStorageClient {
     return result.state;
   }
 
+  async readCheckpointRecord(record, maximumBytes) {
+    this.#requireBind();
+    if (!["intent","candidate"].includes(record) || !Number.isSafeInteger(maximumBytes) ||
+        maximumBytes < 1 || maximumBytes > MAX_RECORD_BYTES) throw error("private_storage_invalid_data");
+    const result=await this.#call("readCheckpointRecord",{record,maximumBytes},["missing","read"],["data"]);
+    try {
+      if(result.state==="missing") {
+        if(result.data!=="") throw error("private_storage_invalid_reply");
+        return null;
+      }
+      return decodeData(result.data,maximumBytes);
+    } catch(failure) { this.#abort();throw failure; }
+  }
+
+  async writePrepareIntent(relative,data) {
+    this.#requireBind();
+    if(typeof relative!=="string" || !/^\.prepare-intent-[0-9a-f-]{36}\.tmp$/u.test(relative))
+      throw error("private_storage_invalid_path");
+    const result=await this.#call("writePrepareIntent",{path:relative,data:recordBytes(data).toString("base64")},"staged");
+    return result.state;
+  }
+
+  async sealPrepareIntent(relative,data,{recover=false}={}) {
+    this.#requireBind();
+    if(typeof relative!=="string" || !/^\.prepare-intent-[0-9a-f-]{36}\.tmp$/u.test(relative) || typeof recover!=="boolean")
+      throw error("private_storage_invalid_data");
+    const result=await this.#call("sealPrepareIntent",{path:relative,data:recordBytes(data).toString("base64"),recover},
+      recover?["sealed","alreadySealed"]:"sealed");
+    return result.state;
+  }
+
   async read(relative, maximumBytes) {
     this.#requireBind();
     if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > MAX_RECORD_BYTES)

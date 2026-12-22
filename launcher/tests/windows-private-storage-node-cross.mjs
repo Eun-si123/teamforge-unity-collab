@@ -87,7 +87,7 @@ if(mode!=="--bundle") {
   }
   try {
     const admin=await newBound(root);
-    for(const name of ["lease-one","lease-two","lease-unsafe"]) await admin.client.createDirectory(name);
+    for(const name of ["lease-one","lease-two","lease-unsafe","lease-parent-exit"]) await admin.client.createDirectory(name);
     const first=await newBound(path.join(root,"lease-one"));
     const rival=await newBound(path.join(root,"lease-one"));
     const separate=await newBound(path.join(root,"lease-two"));
@@ -100,19 +100,71 @@ if(mode!=="--bundle") {
     assert.equal(await rival.client.acquirePrepareLease(),"acquired");
     const retry=await newBound(path.join(root,"lease-one"));
     await assert.rejects(retry.client.acquirePrepareLease(),{code:"private_storage_refused"});
-    // Kill the actual native helper; the marker remains, but the OS
-    // must release the handle without deleting or trusting a PID file.
+    assert.equal(await rival.client.readCheckpointRecord("candidate",1024),null);
+    assert.equal(await rival.client.readCheckpointRecord("intent",1024),null);
+    const intentBytes=Buffer.from("fixed private preparation intent");
+    const intentStage=".prepare-intent-"+randomUUID()+".tmp";
+    await assert.rejects(retry.client.writePrepareIntent(intentStage,intentBytes),{code:"private_storage_refused"});
+    assert.equal(await rival.client.writePrepareIntent(intentStage,intentBytes),"staged");
+    assert.equal(await rival.client.sealPrepareIntent(intentStage,intentBytes),"sealed");
+    // Kill the actual native helper after committing an immutable intent;
+    // the marker remains, but the OS releases the lock without trusting a PID.
+
     const exited=once(rival.child,"exit");
     rival.child.kill("SIGKILL");
     await exited;
     assert.ok(rival.child.exitCode!==0 || rival.child.signalCode!==null);
     assert.equal(await retry.client.acquirePrepareLease(),"acquired");
+    assert.equal(await retry.client.readCheckpointRecord("candidate",1024),null);
+    assert.deepEqual(await retry.client.readCheckpointRecord("intent",1024),intentBytes);
+    assert.equal(await retry.client.sealPrepareIntent(intentStage,intentBytes,{recover:true}),"alreadySealed");
+    console.log("PASS actual Windows killed helper preserves exact preparation intent without committing candidate");
+    assert.equal(await retry.client.readCheckpointRecord("candidate",1024),null);
+
     const unsafe=path.join(root,"lease-unsafe");
     const marker=path.join(unsafe,".prepare.windows.lock");
     await writeFile(marker,"unrecognized marker",{flag:"wx"});
     const bad=await newBound(unsafe);
     await assert.rejects(bad.client.acquirePrepareLease(),{code:"private_storage_refused"});
     assert.equal(await readFile(marker,"utf8"),"unrecognized marker");
+    // Kill the owning Node process, not its native child. Closing inherited
+    // stdio must cause the orphaned helper to exit and release its lease.
+    const ownerRoot=path.join(root,"lease-parent-exit");
+    const ownerScript=`
+      const [exe,dir,url]=process.argv.slice(1);
+      const {spawn}=await import("node:child_process");
+      const {WindowsPrivateStorageClient}=await import(url);
+      const child=spawn(exe,[],{stdio:["pipe","pipe","ignore"],windowsHide:true,shell:false});
+      const client=new WindowsPrivateStorageClient(child);
+      await client.bind(dir);await client.acquirePrepareLease();
+      process.stdout.write("LEASE_READY\\n");
+      await new Promise(()=>{});
+    `;
+    const parentOwner=spawn(process.execPath,["--input-type=module","-e",ownerScript,executable,ownerRoot,
+      new URL("./windows-private-storage-client.mjs",import.meta.url).href],{stdio:["ignore","pipe","ignore"],windowsHide:true,shell:false,env});
+    try {
+      await new Promise((resolve,reject)=>{
+        let buffer="";
+        const timer=setTimeout(()=>reject(Error("Owner helper did not become ready.")),10000);
+        parentOwner.stdout.on("data",chunk=>{
+          buffer+=chunk.toString();
+          if(buffer.includes("LEASE_READY\n")) {clearTimeout(timer);resolve();}
+        });
+        parentOwner.once("exit",()=>{clearTimeout(timer);reject(Error("Owner exited before readiness."));});
+      });
+      const remaining=await newBound(ownerRoot);
+      await assert.rejects(remaining.client.acquirePrepareLease(),{code:"private_storage_refused"});
+      const ownerExited=once(parentOwner,"exit");parentOwner.kill("SIGKILL");await ownerExited;
+      let acquired=false;
+      for(let i=0;i<30&&!acquired;i++){
+        try {assert.equal(await remaining.client.acquirePrepareLease(),"acquired");acquired=true;}
+        catch(error){assert.equal(error.code,"private_storage_refused");await new Promise(resolve=>setTimeout(resolve,100));}
+      }
+      assert.equal(acquired,true,"Native helper retained its lease after parent death.");
+      console.log("PASS actual Windows Node parent death releases native helper prepare lease");
+    } finally {
+      if(parentOwner.exitCode===null&&parentOwner.signalCode===null){const exited=once(parentOwner,"exit");parentOwner.kill("SIGKILL");await exited;}
+    }
     console.log("PASS real Windows prepare lease contention, clean close, killed helper recovery, independent slots and unsafe marker refusal");
   } finally {
     for(const entry of children.reverse()) await entry.client.close().catch(()=>{});
@@ -127,6 +179,7 @@ if(mode==="--bundle") {
   const childPath=path.join(first.root,slot);
   let createdSlot=false, second, slotClient, productSlot;
   const projectUuid=randomUUID(); let createdProductSlot=false;
+  const prepareUuid=randomUUID(); let createdPrepareSlot=false, prepareSlot;
   try {
     assert.equal(path.basename(first.root),"TeamForgePrivateCheckpoints");
     await assert.rejects(first.client.inspectDirectory(slot),{code:"private_storage_refused"});
@@ -241,13 +294,72 @@ if(mode==="--bundle") {
     console.log("PASS real packaged Host UUID slot: stale and read-only missing refusal, create, seal, inspect and exact recovery");
     console.log("PASS real packaged Windows Host UUID slot prepare lease and close/reopen");
     console.log("PASS real Windows Unity-shaped signed candidate: asset chunks, empty file, exact reopened descriptor and manifest content");
+    // Exercise the actual internal Host preparation function against a
+    // real signed, approved A; the earlier fixture only exercised primitives.
+    const runtimeImport=name=>import(pathToFileURL(path.join(executable,"backend","project-peer","src",name)).href);
+    const {prepareWindowsPrivateHostCheckpoint:prepare}=await runtimeImport("host-private-checkpoint.mjs");
+    const {ProjectPeerEngine}=await runtimeImport("project-peer.mjs");
+    const {unityProjectDescriptorFromBaseline}=await runtimeImport("unity-project-descriptor.mjs");
+    const work=path.join(root,"Workflow");
+    const workSource=path.join(work,"Source"),workManaged=path.join(work,"Managed"),workLaunch=path.join(work,"launch.json");
+    for(const folder of ["Assets","Packages","ProjectSettings"])await mkdir(path.join(workSource,folder),{recursive:true});
+    await mkdir(workManaged);
+    const changed=path.join(workSource,"Assets","Change.txt");
+    await writeFile(changed,"approved A file");
+    await writeFile(path.join(workSource,"Packages","manifest.json"),'{"dependencies":{}}');
+    await writeFile(path.join(workSource,"Packages","packages-lock.json"),'{"dependencies":{}}');
+    await writeFile(path.join(workSource,"ProjectSettings","ProjectVersion.txt"),"m_EditorVersion: 6000.3.21f1\n");
+    const engine=new ProjectPeerEngine({managedRoot:workManaged});
+    const initial=await engine.preparePublication({projectRoot:workSource,projectId:"fixture",projectUuid:prepareUuid,baselineRevision:1});
+    const sourceDescriptorPath=path.join(workSource,"ProjectSettings","TeamForgeProject.json");
+    const approvedPath=engine.publishedPointerPath(prepareUuid);
+    await writeFile(sourceDescriptorPath,JSON.stringify(unityProjectDescriptorFromBaseline(initial.descriptor)));
+    const initialPointer={schemaVersion:1,projectUuid:prepareUuid,baselineRevision:1,manifestHash:initial.manifest.manifestHash,
+      descriptorHash:initial.descriptor.descriptorHash,ownerKeyId:initial.descriptor.ownerKeyId,approvedAtUnixMs:1000};
+    await writeFile(approvedPath,JSON.stringify(initialPointer));
+    const actualLaunch=Buffer.from(JSON.stringify({...JSON.parse(settings),projectUuid:prepareUuid}));
+    await writeFile(workLaunch,actualLaunch);
+    const actualInput={projectUuid:prepareUuid,revision:1,manifestHash:initial.manifest.manifestHash,
+      descriptorHash:initial.descriptor.descriptorHash,launchSettingsPath:workLaunch,
+      launchSettingsDigest:createHash("sha256").update(actualLaunch).digest("hex")};
+    const aDescriptor=await readFile(sourceDescriptorPath),aPointer=await readFile(approvedPath);
+    prepareSlot=await slotFactory(actualInput,{...bundleArguments,create:true});
+    createdPrepareSlot=prepareSlot.created;assert.equal(createdPrepareSlot,true);
+    await prepareSlot.client.close();prepareSlot=null;
+    const options={...bundleArguments,maxChunkBytes:4*1024*1024};
+    await writeFile(changed,"saved B for actual workflow");
+    // Interrupted preparation leaves only a pinned intent; a different retry
+    // must be refused instead of silently creating a different B.
+    await assert.rejects(prepare(actualInput,{...options,maxChunkBytes:1}),{code:"checkpoint_storage_budget"});
+    prepareSlot=await slotFactory(actualInput,bundleArguments);
+    const intended=await prepareSlot.client.readCheckpointRecord("intent",4*1024*1024);
+    assert.ok(intended?.length);assert.equal(await prepareSlot.client.readCheckpointRecord("candidate",4*1024*1024),null);
+    await prepareSlot.client.close();prepareSlot=null;
+    await writeFile(changed,"a different saved B");
+    await assert.rejects(prepare(actualInput,options),{code:"checkpoint_slot_occupied"});
+    await writeFile(changed,"saved B for actual workflow");
+    const prepared=await prepare(actualInput,options);
+    assert.deepEqual([prepared.state,prepared.shared,prepared.revision],["prepared_locally",false,2]);
+    const recoveredWorkflow=await prepare(actualInput,options);
+    assert.deepEqual(recoveredWorkflow,{...prepared,state:"recovered_locally"});
+    prepareSlot=await slotFactory(actualInput,bundleArguments);
+    assert.deepEqual(await prepareSlot.client.readCheckpointRecord("candidate",4*1024*1024),intended);
+    assert.deepEqual(await prepareSlot.client.readCheckpointRecord("intent",4*1024*1024),intended);
+    await prepareSlot.client.close();prepareSlot=null;
+    assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+    assert.deepEqual(await readFile(approvedPath),aPointer);
+    assert.equal(await readFile(changed,"utf8"),"saved B for actual workflow");
+    console.log("PASS real packaged Windows Host preparation exact signed B intent, interrupted budget retry, stale source refusal and A preservation");
+
   } finally {
     if(productSlot)await productSlot.client.close().catch(()=>{});
+    if(prepareSlot)await prepareSlot.client.close().catch(()=>{});
     if(slotClient)await slotClient.close().catch(()=>{});
     await first.client.close().catch(()=>{});
     if(second) await second.client.close();
     if(createdSlot) await rm(childPath,{recursive:true});
     if(createdProductSlot) await rm(path.join(first.root,projectUuid),{recursive:true});
+    if(createdPrepareSlot) await rm(path.join(first.root,prepareUuid),{recursive:true});
     if(first.created) await rmdir(first.root);
   }
 }

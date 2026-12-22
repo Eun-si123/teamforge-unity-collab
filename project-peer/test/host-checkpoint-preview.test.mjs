@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
+import { prepareWindowsHostCheckpointInSlot } from "../src/host-private-checkpoint.mjs";
 import { loadLaunchSettings } from "../src/launch-settings.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
@@ -803,4 +804,89 @@ for (const afterCommit of [false, true]) test(
   assert.deepEqual(readback, result);
   await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
   assert.deepEqual((await treeSnapshot(d.root)).filter(([name]) => !name.startsWith("Private/")), before);
+});
+
+
+// Logical Host preparation test adapter. Real Windows helper/ACL/lock
+// qualification is separately in the packaged Windows Launcher test.
+function windowsIntentFixture() {
+  const records=new Map(),stages=new Map(),chunks=new Map();
+  let writes=0,failChunk=false,failSeal=false,afterWrite,afterSeal;
+  function client() {return {
+    async acquirePrepareLease(){},
+    async readCheckpointRecord(kind){return records.has(kind)?Buffer.from(records.get(kind)):null;},
+    async writePrepareIntent(stage,bytes){stages.set(stage,Buffer.from(bytes));},
+    async sealPrepareIntent(stage,bytes){assert.deepEqual(stages.get(stage),bytes);assert.equal(records.has("intent"),false);records.set("intent",Buffer.from(bytes));},
+    async read(stage){return Buffer.from(stages.get(stage));},
+    async putChunk(hash,bytes){writes++;assert.equal(sha256(bytes),hash);chunks.set(hash,Buffer.from(bytes));if(afterWrite){const mutate=afterWrite;afterWrite=undefined;await mutate();}if(failChunk){failChunk=false;throw Error("simulated interrupted write");}},
+    async readChunk(hash,size){const bytes=chunks.get(hash);assert.equal(bytes.length,size);return Buffer.from(bytes);},
+    async writeStage(stage,bytes){stages.set(stage,Buffer.from(bytes));},
+    async seal(stage,bytes){assert.deepEqual(stages.get(stage),bytes);assert.equal(records.has("candidate"),false);records.set("candidate",Buffer.from(bytes));if(afterSeal){const mutate=afterSeal;afterSeal=undefined;await mutate();}if(failSeal){failSeal=false;throw Error("simulated lost acknowledgement");}},
+  };}
+  return {client,records,chunks,writes:()=>writes,interruptChunk(){failChunk=true;},loseSeal(){failSeal=true;},afterNextWrite(mutate){afterWrite=mutate;},afterNextSeal(mutate){afterSeal=mutate;}};
+}
+test("Windows Host preparation pins exact saved B before chunks, refuses changed source and resumes identical B",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Change.txt");
+  await writeFile(changed,"candidate B");
+  const original=await treeSnapshot(d.root);
+  const prepare=()=>prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  f.interruptChunk();
+  await assert.rejects(prepare(),/simulated interrupted write/);
+  assert.ok(f.records.has("intent"));assert.equal(f.records.has("candidate"),false);
+  const intended=Buffer.from(f.records.get("intent"));const writes=f.writes();
+  await writeFile(changed,"different saved content");
+  await assert.rejects(prepare(),{code:"checkpoint_slot_occupied"});
+  assert.equal(f.writes(),writes);assert.deepEqual(f.records.get("intent"),intended);
+  await writeFile(changed,"candidate B");
+  const result=await prepare();
+  assert.equal(result.state,"prepared_locally");assert.equal(result.shared,false);assert.equal(result.revision,2);
+  assert.deepEqual(f.records.get("candidate"),intended);assert.deepEqual(await treeSnapshot(d.root),original);
+  const before=f.writes();const recovered=await prepare();
+  assert.deepEqual(recovered,{...result,state:"recovered_locally"});assert.equal(f.writes(),before);
+});
+test("Windows Host preparation reconciles only exact committed B after a lost seal reply",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  await writeFile(path.join(d.source,"Assets","Change.txt"),"B");
+  const before=await treeSnapshot(d.root);
+  const prepare=()=>prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  f.loseSeal();
+  let expected;
+  await assert.rejects(prepare(),error=>{assert.equal(error.code,"checkpoint_commit_unconfirmed");expected=error.recovery;return true;});
+  const recovered=await prepare();
+  assert.equal(recovered.state,"recovered_locally");
+  assert.equal(recovered.manifestHash,expected.expectedManifestHash);
+  assert.equal(recovered.descriptorHash,expected.expectedDescriptorHash);
+  assert.deepEqual(await treeSnapshot(d.root),before);
+  const corrupt=Buffer.from(f.records.get("candidate"));corrupt[0]^=1;f.records.set("candidate",corrupt);
+  const writes=f.writes();
+  await assert.rejects(prepare(),{code:"checkpoint_slot_occupied"});assert.equal(f.writes(),writes);
+});
+
+test("Windows prepare cannot add a chunk introduced after the immutable intent",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Stable.txt");
+  await writeFile(path.join(d.source,"Assets","Change.txt"),"B");
+  // The first content write is on another file; replace a later saved file.
+  f.afterNextWrite(()=>writeFile(changed,"late unexpected source bytes"));
+  await assert.rejects(prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024}));
+  const intent=JSON.parse(f.records.get("intent"));
+  const allowed=new Set(intent.manifest.files.flatMap(file=>file.chunks.map(chunk=>chunk.hash)));
+  assert.ok(f.chunks.size>0);
+  assert.ok([...f.chunks.keys()].every(hash=>allowed.has(hash)));
+  assert.equal(f.records.has("candidate"),false);
+  assert.equal(await readFile(changed,"utf8"),"late unexpected source bytes");
+});
+
+test("Windows candidate remains private but is not recovered after published A changes at the seal boundary",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  await writeFile(path.join(d.source,"Assets","Change.txt"),"B");
+  const prepare=()=>prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  f.afterNextSeal(()=>writeFile(d.approvedPath,JSON.stringify({...d.approved,baselineRevision:2})));
+  await assert.rejects(prepare(),{code:"checkpoint_commit_unconfirmed"});
+  assert.ok(f.records.has("candidate"));const record=Buffer.from(f.records.get("candidate"));
+  const writes=f.writes();
+  await assert.rejects(prepare(),{code:"host_checkpoint_stale"});
+  assert.equal(f.writes(),writes);assert.deepEqual(f.records.get("candidate"),record);
+  assert.equal(JSON.parse(await readFile(d.approvedPath,"utf8")).baselineRevision,2);
 });

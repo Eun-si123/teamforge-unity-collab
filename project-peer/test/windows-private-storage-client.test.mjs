@@ -12,7 +12,7 @@ import { verifyPrivateCheckpointContent } from "../src/private-checkpoint-conten
 // Windows helper executable gets an independent cross-runtime test in the
 // Launcher Windows lane; this fixture is not native storage evidence.
 const fixture = String.raw`
-const mode=process.argv[1]; let pending=Buffer.alloc(0); let bytes=Buffer.from("B"), sealed=false, locked=false, chunks=new Map();
+const mode=process.argv[1]; let pending=Buffer.alloc(0); let bytes=Buffer.from("B"), sealed=false, locked=false, chunks=new Map(), intents=new Map();
 function frame(value){const body=Buffer.from(JSON.stringify(value));const header=Buffer.alloc(4);header.writeInt32LE(body.length);process.stdout.write(header);process.stdout.write(body);}
 process.stdin.on("data", chunk=>{
  pending=Buffer.concat([pending,chunk]);
@@ -41,6 +41,10 @@ process.stdin.on("data", chunk=>{
      if(Object.keys(q).length!==3)process.exit(6);
      if(locked){frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
      locked=true;result={state:"acquired"};break;
+    case "readCheckpointRecord":
+     result=intents.has(q.record)?{state:"read",data:intents.get(q.record)}:{state:"missing",data:mode==="bad-missing"?"QQ==":""};break;
+    case "writePrepareIntent":intents.set("stage",q.data);result={state:"staged"};break;
+    case "sealPrepareIntent":intents.set("intent",q.data);result={state:"sealed"};break;
     case "createDirectory":result={state:"created"};break;
     case "putChunk":{
       const exists=chunks.has(q.hash);chunks.set(q.hash,q.data);
@@ -185,4 +189,18 @@ test("private prepare lease request is fixed to the bound helper and cannot be a
   await assert.rejects(client.acquirePrepareLease(),{code:"private_storage_refused"});
   assert.equal(await client.read("candidate.json",16).then(x=>x.toString()),"B");
   await client.close();
+});
+
+test("private optional record reply distinguishes exact absence from malformed state",async t=>{
+  const {client}=child(t,"normal");
+  await client.bind("C:\\private");
+  assert.equal(await client.readCheckpointRecord("candidate",1024),null);
+  const bytes=Buffer.from("signed intent"),stage=".prepare-intent-00000000-0000-0000-0000-000000000001.tmp";
+  assert.equal(await client.writePrepareIntent(stage,bytes),"staged");
+  assert.equal(await client.sealPrepareIntent(stage,bytes),"sealed");
+  assert.deepEqual(await client.readCheckpointRecord("intent",1024),bytes);
+  await assert.rejects(client.readCheckpointRecord("unknown",1024),{code:"private_storage_invalid_data"});
+  const malformed=child(t,"bad-missing").client;
+  await malformed.bind("C:\\private");
+  await assert.rejects(malformed.readCheckpointRecord("candidate",1024),{code:"private_storage_invalid_reply"});
 });

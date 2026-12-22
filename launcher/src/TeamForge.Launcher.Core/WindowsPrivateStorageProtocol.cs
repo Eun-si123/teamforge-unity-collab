@@ -93,7 +93,7 @@ internal static class WindowsPrivateStorageProtocol
                     if (root is null) throw new InvalidDataException("Private storage not bound.");
                     // Hash operations derive their own fixed private layout;
                     // every other operation must name a relative target.
-                    string target = operation is "putChunk" or "readChunk" or "acquirePrepareLease" ? root : Target(root, String(fields, "path", MaximumPathChars));
+                    string target = operation is "putChunk" or "readChunk" or "acquirePrepareLease" or "readCheckpointRecord" ? root : Target(root, String(fields, "path", MaximumPathChars));
                     switch (operation)
                     {
                         case "acquirePrepareLease":
@@ -101,6 +101,32 @@ internal static class WindowsPrivateStorageProtocol
                             if (prepareLease is not null) throw new InvalidDataException("Private prepare lease already held.");
                             prepareLease = WindowsPrivateStorage.AcquirePrepareLease(root, pin);
                             result = new { state = "acquired" };
+                            break;
+                        case "readCheckpointRecord":
+                            Exact(fields, "v", "id", "op", "record", "maximumBytes");
+                            string record = String(fields, "record", 16);
+                            if (record is not ("intent" or "candidate")) throw new InvalidDataException("Invalid private record kind.");
+                            byte[]? optionalRecord = WindowsPrivateStorage.ReadCheckpointRecord(root, record == "intent",
+                                Integer(fields, "maximumBytes", 1, WindowsPrivateStorage.MaxRecordBytes), pin);
+                            result = new { state = optionalRecord is null ? "missing" : "read",
+                                data = optionalRecord is null ? "" : Convert.ToBase64String(optionalRecord) };
+                            break;
+                        case "writePrepareIntent":
+                        case "sealPrepareIntent":
+                            if (prepareLease is null || !string.Equals(Path.GetDirectoryName(target), root, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("Private prepare lease required.");
+                            if (operation == "writePrepareIntent")
+                            {
+                                Exact(fields, "v", "id", "op", "path", "data");
+                                WindowsPrivateStorage.WritePrepareIntent(root, target, Bytes(fields), pin);
+                                result = new { state = "staged" };
+                            }
+                            else
+                            {
+                                Exact(fields, "v", "id", "op", "path", "data", "recover");
+                                var outcome = WindowsPrivateStorage.SealPrepareIntent(root, target, Bytes(fields), Boolean(fields, "recover"), pin);
+                                result = new { state = outcome == WindowsPrivateStorage.SealResult.Sealed ? "sealed" : "alreadySealed" };
+                            }
                             break;
                         case "read":
                             Exact(fields, "v", "id", "op", "path", "maximumBytes");

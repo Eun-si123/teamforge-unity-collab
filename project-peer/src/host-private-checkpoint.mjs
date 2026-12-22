@@ -18,6 +18,8 @@ import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertPublicationMetadataFits } from "./publication-metadata.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
+import { openWindowsHostCheckpointSlot } from "./windows-private-checkpoint-slot.mjs";
+import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
 
 const sameDirectory = (a, b) => a.isDirectory() && b.isDirectory() && a.dev === b.dev && a.ino === b.ino;
 
@@ -373,4 +375,129 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
       shared: false, revision: revision + 1,
       manifestHash: verifiedManifestHash, descriptorHash: staged.descriptor.descriptorHash };
   } finally { await handle.close(); }
+}
+
+
+// Development-only Windows Host preparation. No Bridge routing, publication,
+// Editor launch, B selection or platform gate is changed by this function.
+// This pins the saved/published A, not a realtime Coordinator cut. A new
+// revision or explicit disposal lifecycle is outside this single-slot proof.
+export async function prepareWindowsPrivateHostCheckpoint(input, {runtimeRoot,manifestSha256,maxChunkBytes,signal}={}) {
+  if(process.platform!=="win32") fail("checkpoint_platform_unverified","Packaged Windows private storage is required.");
+  const pin=validateWindowsPrepareInput(input,maxChunkBytes);
+  signal?.throwIfAborted();
+  await readPinned(input,pin);
+  const slot=await openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create:true});
+  let primary;
+  try { return await prepareWindowsHostCheckpointInSlot(input,{client:slot.client,maxChunkBytes,signal}); }
+  catch(error) { primary=error;throw error; }
+  finally {
+    try { await slot.client.close(); }
+    catch(error) { if(!primary) throw error; }
+  }
+}
+
+function validateWindowsPrepareInput(input,maxChunkBytes) {
+  const {projectUuid,revision,manifestHash,descriptorHash,launchSettingsDigest}=input??{};
+  if(typeof projectUuid!=="string" || !UUID_PATTERN.test(projectUuid) || projectUuid!==projectUuid.toLowerCase() ||
+      ![manifestHash,descriptorHash,launchSettingsDigest].every(value=>typeof value==="string"&&SHA256_PATTERN.test(value)) ||
+      !Number.isSafeInteger(revision)||revision<1||revision===Number.MAX_SAFE_INTEGER ||
+      !Number.isSafeInteger(maxChunkBytes)||maxChunkBytes<1||maxChunkBytes>1024**3)
+    fail("invalid_host_checkpoint_request","Exact baseline and bounded private chunk budget are required.");
+  return Object.freeze({projectUuid,revision,manifestHash,descriptorHash});
+}
+
+// Internal algorithm with an already verified, identity-bound storage client.
+// The production wrapper owns that client's process lifetime. A test adapter
+// does not establish native Windows storage evidence.
+export async function prepareWindowsHostCheckpointInSlot(input,{client,maxChunkBytes,signal}) {
+  const pin=validateWindowsPrepareInput(input,maxChunkBytes);
+  const {projectUuid,revision,manifestHash}=pin;
+  const {launchSettingsDigest}=input;
+  signal?.throwIfAborted();
+  await client.acquirePrepareLease();
+  const before=await readPinned(input,pin);
+  const {launch}=before;
+  const approved=await loadStoredPublication({managedRoot:launch.managedRoot,
+    projectId:launch.settings.projectId,projectUuid,manifestHash,requireApproved:true});
+  if(!matches(approved.descriptor,pin)||approved.descriptor.ownerKeyId!==before.published.ownerKeyId||
+      approved.descriptor.unityVersion!==before.source.descriptor.unityVersion) stale();
+  const engine=new ProjectPeerEngine({managedRoot:launch.managedRoot});
+  const owner=await loadIdentity(engine.ownerKeyPath(projectUuid));
+  if(owner.keyId!==approved.descriptor.ownerKeyId||owner.publicKey!==approved.descriptor.ownerPublicKey) stale();
+
+  const scan=store=>buildManifest({projectRoot:launch.sourceProjectRoot,projectUuid,
+    baselineRevision:revision+1,chunkSize:approved.manifest.chunkSize,store,
+    checkPublicationBudget:true,signal,retainSourceCheck:true});
+  async function stillPinned(saved) {
+    const after=await readPinned(input,pin);
+    if(!isDeepStrictEqual(after.published,before.published)||after.source.digest!==before.source.digest) stale();
+    await saved.assertSourceUnchanged(signal);
+    signal?.throwIfAborted();
+  }
+  const proposed=await scan({put() {}});
+  if(isDeepStrictEqual(proposed.manifest.files,approved.manifest.files))
+    fail("checkpoint_no_saved_changes","The approved baseline already contains these files.");
+  const descriptor=createDescriptor({projectId:launch.settings.projectId,projectUuid,
+    baselineRevision:revision+1,manifestHash:proposed.manifestHash,
+    unityVersion:approved.descriptor.unityVersion,ownerIdentity:owner});
+  assertPublicationMetadataFits({descriptor,manifest:proposed.manifest});
+  const limit=2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+  const record=Buffer.from(JSON.stringify({schemaVersion:1,pin,launchSettingsDigest,descriptor,manifest:proposed.manifest}));
+  if(record.length>limit) fail("invalid_checkpoint_record","The private checkpoint record exceeds its local limit.");
+  await stillPinned(proposed);
+
+  // An immutable intent pins the *entire* signed candidate before any chunk
+  // write. Retries for a changed A, saved project, or owner cannot accumulate
+  // unrelated chunks or adopt an unfamiliar candidate. No automatic cleanup.
+  const intent=await client.readCheckpointRecord("intent",limit);
+  const candidate=await client.readCheckpointRecord("candidate",limit);
+  const occupied=()=>fail("checkpoint_slot_occupied","A different or unrecognized private checkpoint is present.");
+  if((intent&&!intent.equals(record))||(candidate&&(!intent||!candidate.equals(record)))) occupied();
+  const readStore=createWindowsPrivateCheckpointStore(client);
+  const result=(state)=>({state,shared:false,revision:revision+1,
+    manifestHash:proposed.manifestHash,descriptorHash:descriptor.descriptorHash});
+  if(candidate) {
+    await verifyPrivateCheckpointContent(proposed.manifest,readStore,signal);
+    await stillPinned(proposed);
+    if(!(await client.readCheckpointRecord("candidate",limit))?.equals(record)) occupied();
+    return result("recovered_locally");
+  }
+  if(!intent) {
+    const stage=".prepare-intent-"+randomUUID()+".tmp";
+    await client.writePrepareIntent(stage,record);
+    if(!(await client.read(stage,limit)).equals(record)) occupied();
+    await stillPinned(proposed);
+    await client.sealPrepareIntent(stage,record);
+    if(!(await client.readCheckpointRecord("intent",limit))?.equals(record)) occupied();
+  }
+  const allowed=new Map();
+  for(const file of proposed.manifest.files) for(const chunk of file.chunks) {
+    if(allowed.has(chunk.hash)&&allowed.get(chunk.hash)!==chunk.size) occupied();
+    allowed.set(chunk.hash,chunk.size);
+  }
+  const writes=createWindowsPrivateCheckpointStore(client,{writeBudgetBytes:maxChunkBytes});
+  const built=await scan({put(data,hash) {
+    if(allowed.get(hash)!==data.byteLength)
+      fail("checkpoint_source_differs","Saved Project files differ from the private preparation intent.");
+    return writes.put(data,hash);
+  }});
+  if(built.manifestHash!==proposed.manifestHash) stale();
+  await verifyPrivateCheckpointContent(built.manifest,readStore,signal);
+  await stillPinned(built);
+  if(!(await client.readCheckpointRecord("intent",limit))?.equals(record)) occupied();
+  const stage=".candidate-"+randomUUID()+".tmp";
+  await client.writeStage(stage,record);
+  if(!(await client.read(stage,limit)).equals(record)) occupied();
+  await stillPinned(built);
+  try {
+    await client.seal(stage,record);
+    if(!(await client.readCheckpointRecord("candidate",limit))?.equals(record)) occupied();
+    await stillPinned(built);
+  } catch(error) {
+    throw Object.assign(new Error("Private candidate commit needs exact readback.",{cause:error}),{
+      code:"checkpoint_commit_unconfirmed",recovery:Object.freeze({
+        expectedManifestHash:proposed.manifestHash,expectedDescriptorHash:descriptor.descriptorHash})});
+  }
+  return result("prepared_locally");
 }
