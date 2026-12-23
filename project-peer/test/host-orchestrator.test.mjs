@@ -3476,6 +3476,75 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
       assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
       assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
       console.log("PRIVATE_READINESS_SET: two actual staged Guests, full signed round, tampering/omission/replay refused; activation remains forbidden");
+      if(finalAction==="observe"){
+        const {createWindowsHostReadinessRoundInSlot,reviewWindowsHostReadinessInSlot}=await import("../src/host-private-checkpoint.mjs");
+        const {PrivateCheckpointChunkStore}=await import("../src/private-storage-policy.mjs");
+        const bytes=await readFile(path.join(directory,"candidate.json"));
+        const chunks=new PrivateCheckpointChunkStore(path.join(directory,"chunks"));
+        // Logical Windows storage adapter backed by verified Linux fixture B.
+        // Windows DACL/identity/pipe behavior is a separate packaged CI test.
+        const client={readCheckpointRecord:async()=>Buffer.from(bytes),
+          readChunk:(hash,size)=>chunks.read(hash,size),putChunk:()=>{throw Error("unexpected write")}};
+        const windowsOptions={...options,client};
+        const windowsRound=await createWindowsHostReadinessRoundInSlot(pin,windowsOptions,expectedRoster);
+        const {signWindowsPrivateReadiness}=await import("../src/private-readiness.mjs");
+        const unsupportedWindowsAudit=optionsFor(exact1,id1,"guest-one");
+        const {bundleRoot:unusedImportRoot,...auditOnly}=unsupportedWindowsAudit.request;
+        assert.ok(unusedImportRoot);
+        await assert.rejects(signWindowsPrivateReadiness({...unsupportedWindowsAudit,request:auditOnly,challenge:windowsRound},
+          {runtimeRoot:root,manifestSha256:"0".repeat(64)}),{code:"checkpoint_platform_unverified"});
+        const windowsReceipts=await Promise.all([
+          signPrivateReadiness({...optionsFor(exact1,id1,"guest-one"),challenge:windowsRound}),
+          signPrivateReadiness({...optionsFor(exact2,id2,"guest-two"),challenge:windowsRound})]);
+        const windowsProof={challenge:windowsRound,expectedRoster,expectedRoundId:windowsRound.body.roundId,receipts:windowsReceipts};
+        const windowsMatch=await reviewWindowsHostReadinessInSlot(pin,windowsOptions,windowsProof);
+        assert.deepEqual([windowsMatch.participants,windowsMatch.hostSavedCandidateMatches,windowsMatch.commitPermitted,windowsMatch.editorResumePermitted],
+          [2,true,false,false]);
+        await assert.rejects(reviewWindowsHostReadinessInSlot(pin,windowsOptions,{...windowsProof,receipts:[aReceipt,bReceipt]}),
+          {code:"private_readiness_invalid"});
+        assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+        assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+        console.log("WINDOWS_LOGICAL_HOST_READINESS: real two staged Guest audits match shared owner round; no activation authority.");
+        const {exportWindowsHostCheckpointInSlot}=await import("../src/host-private-checkpoint.mjs");
+        const {ChunkStore}=await import("../src/content-store.mjs");
+        const exportRoot=path.join(root,"WindowsPortable");
+        await mkdir(exportRoot,{mode:0o700});
+        const exportChunks=new ChunkStore(path.join(exportRoot,"chunks"));
+        const recordFile=kind=>path.join(exportRoot,kind==="intent"?".prepare-intent.json":"candidate.json");
+        const pending=new Map();
+        // Test adapter writes only inside a fresh private fixture. Native
+        // Windows root ACL, file identity and atomic seal exercised in CI.
+        const destinationClient={
+          acquirePrepareLease:async()=>{},
+          readCheckpointRecord:kind=>readFile(recordFile(kind)).catch(e=>{if(e.code==="ENOENT")return null;throw e;}),
+          writePrepareIntent:async(name,data)=>pending.set(name,Buffer.from(data)),
+          writeStage:async(name,data)=>pending.set(name,Buffer.from(data)),
+          read:async name=>Buffer.from(pending.get(name)),
+          sealPrepareIntent:async(name,data)=>{assert.deepEqual(pending.get(name),data);await writeFile(recordFile("intent"),data,{mode:0o600,flag:"wx"});},
+          seal:async(name,data)=>{assert.deepEqual(pending.get(name),data);await writeFile(recordFile("candidate"),data,{mode:0o600,flag:"wx"});},
+          putChunk:(hash,data)=>exportChunks.put(data,hash),
+          readChunk:(hash,size)=>exportChunks.read(hash,size),
+        };
+        const exported=await exportWindowsHostCheckpointInSlot(pin,windowsOptions,{client:destinationClient,bundleId:randomUUID(),maxChunkBytes:8*1024*1024});
+        assert.deepEqual([exported.manifestHash,exported.descriptorHash,exported.commitPermitted],[prepared.manifestHash,prepared.descriptorHash,false]);
+        const envelope=JSON.parse(await readFile(recordFile("candidate"),"utf8"));
+        assert.deepEqual(Object.keys(envelope).sort(),["descriptor","manifest"]);
+        const exportedRequest={...stage2Request,bundleRoot:exportRoot,bundleFormat:exported.bundleFormat};
+        await assert.rejects(stagePrivateGuestCandidate({...exportedRequest,projectUuid:randomUUID()}),{code:"invalid_checkpoint_record"});
+        await assert.rejects(stagePrivateGuestCandidate({...exportedRequest,projectId:"unrelated-project"}),{code:"invalid_checkpoint_record"});
+        await writeFile(recordFile("candidate"),JSON.stringify({...envelope,privateHostPin:"do-not-copy"}));
+        await assert.rejects(stagePrivateGuestCandidate(exportedRequest),{code:"invalid_checkpoint_record"});
+        await writeFile(recordFile("candidate"),JSON.stringify(envelope));
+        const stagedEnvelope=await stagePrivateGuestCandidate(exportedRequest);
+        assert.deepEqual([stagedEnvelope.state,stagedEnvelope.manifestHash,stagedEnvelope.editorResumePermitted],
+          ["private_candidate_staged",prepared.manifestHash,false]);
+        const materialized=await inspectPrivateGuestCandidate({...exportedRequest,projectId:f.projectId,projectUuid:f.projectUuid,stageId:stagedEnvelope.stageId});
+        assert.equal(materialized.savedCandidateMatches,true);
+        assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+        assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+        console.log("WINDOWS_LOGICAL_TRANSPORT: verified envelope, real inactive Guest stage, extra private field refused; A unchanged.");
+
+      }
       publisher=new CoordinatorClient({serverAddress:`http://127.0.0.1:${f.serverPort}`,
         projectId:f.projectId,sessionId:f.sessionId,userId:"candidate-publisher",userName:"Candidate publisher",
         authenticationToken:String(process.env.TEAMFORGE_AUTH_TOKEN??"")});

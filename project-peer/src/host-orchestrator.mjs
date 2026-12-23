@@ -15,7 +15,7 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
-import { persistPrivateClosedA, persistPrivateOfflineTransition, preparePrivateOfflineGeneration, reviewPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
+import { persistPrivateClosedA, persistPrivateOfflineTransition, preparePrivateOfflineGeneration, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
 import { reconcilePrivateCommittedSuccessor } from "./private-successor-publication.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
@@ -1077,6 +1077,14 @@ export class TeamForgeHostOrchestrator {
         !this.coordinatorHandle?.owned || !this.seedHandle?.owned || this.rearmSeedHandle)
       return failureResult(operationId,operation,{code:"private_pause_unavailable",
         message:"An exact Owner-confirmed offline review and live owned Host are required."});
+    // Windows native storage can authenticate an inactive candidate, but
+    // cannot yet persist or close the offline cut using equivalent durable
+    // owner-private records. Keep those operations fail-closed before
+    // stopping a Seed or touching any live admission state.
+    const windows=process.platform==="win32";
+    if(windows&&(persist||closeA))
+      return failureResult(operationId,operation,{code:"checkpoint_platform_unverified",
+        message:"Durable Windows private transition storage has not been verified."});
     this.#transition=operation;
     const coordinator=this.coordinatorHandle;
     const identity={projectId:context.settings.projectId,descriptorHash:context.descriptor.descriptorHash};
@@ -1084,10 +1092,13 @@ export class TeamForgeHostOrchestrator {
     try {
       // Clone the review once; untrusted JS callers cannot swap roster or
       // candidate after validation. AbortSignal is not needed in this helper.
-      reviewedOptions=structuredClone({directory:options?.directory,
+      reviewedOptions=structuredClone({
+        ...(windows?{runtimeRoot:options?.runtimeRoot,manifestSha256:options?.manifestSha256,slotId:options?.slotId}
+          :{directory:options?.directory}),
         expectedManifestHash:options?.expectedManifestHash,expectedDescriptorHash:options?.expectedDescriptorHash});
       const reviewedProof=structuredClone(proof);
-      const before=await reviewPrivateHostReadiness(context.privatePin,reviewedOptions,reviewedProof);
+      const reviewReadiness=windows?reviewWindowsPrivateHostReadiness:reviewPrivateHostReadiness;
+      const before=await reviewReadiness(context.privatePin,reviewedOptions,reviewedProof);
       if(closeA) await stagePrivateManagedDraft(context.privatePin,reviewedOptions);
       // During an owned Seed stop or pause never report the old Ready invite
       // as a live transfer service.
@@ -1099,7 +1110,7 @@ export class TeamForgeHostOrchestrator {
       seedStopped=true;
       this.seedHandle=null;
       cut=await this.lifecycle.prepareCoordinatorOfflinePause(coordinator,{...identity,ttlMilliseconds:30_000});
-      const after=await reviewPrivateHostReadiness(context.privatePin,reviewedOptions,reviewedProof);
+      const after=await reviewReadiness(context.privatePin,reviewedOptions,reviewedProof);
       if (after.roundId!==before.roundId || after.participants!==before.participants)
         throw new TeamForgePeerError("private_pause_checkpoint_mismatch","The exact saved candidate review changed.");
       observation={state:"private_offline_cut_observed",projectId:identity.projectId,

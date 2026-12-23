@@ -147,8 +147,13 @@ Not every change touches every invariant. A change plan should name the relevant
   canonical local NTFS ancestor handles, refuses reparse points and aliased
   regular records, checks the current user SID and restrictive DACL via
   GetSecurityInfo, and reads bounded bytes through that checked handle.
-  Native Windows tests, a verified Node/Launcher integration, private
-  directory creation and interruption-safe writes remain required.
+  This development-only integration uses the manifest-pinned native helper to
+  recheck the exact candidate and signed readiness before and after an owned
+  offline observation; live A is resumed after the observation. This path does
+  not authorize persistence or controlled close on Windows: the equivalent
+  durable cut records and successor-store checks remain unverified there.
+  Native Windows integration tests must verify this observation before it is
+  exposed to the Host Bridge, CLI or Editor.
 - Linux development-only `review-private` uses the same baseline pins and both
   candidate hashes as `read-private`. It reviews the exact persisted, signed
   successor rather than a fresh source scan advertised as that successor.

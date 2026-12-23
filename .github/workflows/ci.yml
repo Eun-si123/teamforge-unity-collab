@@ -99,7 +99,7 @@ jobs:
         run: python3 scripts/test_compose_defaults.py
 
       - name: Test release C# source contract
-        run: node --test scripts/release-csharp-contract.test.mjs
+        run: node --test scripts/release-csharp-contract.test.mjs scripts/private-storage-runtime.test.mjs
 
       - name: Test WP6 NUnit evidence parser and fail-closed XML fixtures
         run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results.py
@@ -473,6 +473,40 @@ jobs:
 
       - name: Run launcher core tests
         run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
+
+      - name: Setup pinned Node.js for the native storage cross-runtime test
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+
+      - name: Verify real Node private storage pipe on Windows
+        run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross
+
+      - name: Validate published self-contained Windows private storage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Build only the existing Runtime~ layout in this disposable CI checkout.
+          # No Launcher release ZIP, artifact publication or deployment.
+          npm run install:all
+          $contract = Get-Content -LiteralPath release-contract.json -Raw | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP $contract.node.sourceArchive
+          $extract = Join-Path $env:RUNNER_TEMP 'teamforge-private-node'
+          Invoke-WebRequest -Uri ("https://nodejs.org/dist/v"+$contract.node.version+"/"+$contract.node.sourceArchive) -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $contract.node.sourceArchiveSha256) { throw 'Node archive pin mismatch.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          $nodeRoot = Join-Path $extract ([IO.Path]::GetFileNameWithoutExtension($contract.node.sourceArchive))
+          node scripts/build-runtime-bundle.mjs --node-root $nodeRoot --node-archive $archive
+          node scripts/verify-runtime-bundle.mjs --packaged
+          $runtime = (Resolve-Path -LiteralPath 'unity-package/com.eunsung.teamforge/Runtime~').Path
+          $helper = Join-Path $runtime 'platforms/win-x64/private-storage/TeamForge.PrivateStorage.exe'
+          $bundledNode = Join-Path $runtime 'platforms/win-x64/node.exe'
+          dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-published $helper $bundledNode
+          $pinSource = Get-Content -LiteralPath 'unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeRuntimeManifest.g.cs' -Raw
+          if ($pinSource -notmatch 'ExpectedSha256 = "([a-f0-9]{64})"') { throw 'Missing compiled Runtime pin.' }
+          $pin = $Matches[1]
+          dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-bundle $runtime $bundledNode $pin
 
       - name: Validate Unity result handling on Windows PowerShell
         shell: powershell
