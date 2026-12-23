@@ -295,6 +295,104 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach)
+        {
+            using (var scenario = new RecoveryScene())
+            {
+                var mover = scenario.Target.transform;
+                var parent = scenario.Parent.transform;
+                var twin = scenario.Decoy.transform;
+                twin.name = mover.name;
+                twin.localPosition = new Vector3(7, 11, 13);
+                var unrelated = new GameObject("Independent local Undo target");
+                parent.SetSiblingIndex(0);
+                twin.SetSiblingIndex(1);
+                unrelated.transform.SetSiblingIndex(2);
+                mover.SetSiblingIndex(3);
+                if (detach) mover.SetParent(parent, true);
+                Assert.That(EditorSceneManager.SaveScene(mover.gameObject.scene), Is.True);
+                var independentRow = scenario.RegisterExtraObject(unrelated);
+                var parentId = CollaborativeId(parent.gameObject);
+                var twinId = CollaborativeId(twin.gameObject);
+                foreach (var transform in new[] { parent, twin, mover })
+                {
+                    Assert.That(scenario.Registry.TryGet(scenario.SceneId,
+                        CollaborativeId(transform.gameObject), out var row), Is.True);
+                    row.Name = transform.name;
+                    row.ParentObjectId = transform.parent == null ? string.Empty : parentId;
+                    row.SiblingIndex = transform.GetSiblingIndex();
+                    row.Transform = TeamForgeTransformState.Capture(transform);
+                    scenario.Registry.Upsert(row);
+                }
+                Assert.That(independentRow.SiblingIndex, Is.EqualTo(2));
+                Assert.That(scenario.Registry.TryGet(scenario.SceneId, scenario.TargetId, out var before), Is.True);
+                var accepted = before.Clone();
+                accepted.ParentObjectId = detach ? string.Empty : parentId;
+                accepted.SiblingIndex = detach ? 3 : 0;
+                var world = mover.position;
+                accepted.Transform = before.Transform.Clone();
+                accepted.Transform.LocalPosition = detach ? world : parent.InverseTransformPoint(world);
+                accepted.HierarchyRevision = 2;
+                var twinPose = TeamForgeTransformState.Capture(twin);
+                var original = unrelated.transform.localPosition;
+                var edited = original + new Vector3(3, 5, 7);
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                Undo.RegisterCompleteObjectUndo(unrelated.transform, "Independent local edit");
+                unrelated.transform.localPosition = edited;
+                Undo.FlushUndoRecordObjects();
+                Undo.CollapseUndoOperations(group);
+                Undo.IncrementCurrentGroup();
+                Selection.activeGameObject = unrelated;
+
+                var apply = typeof(TeamForgeHierarchySyncService).GetMethod("ApplyRemoteAppliedMessage",
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(apply, Is.Not.Null);
+                var capability = typeof(TeamForgeConnectionService).GetField(
+                    "<HierarchyReparentRecoveryAvailable>k__BackingField", BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(capability, Is.Not.Null);
+                var previous = capability.GetValue(null);
+                try
+                {
+                    capability.SetValue(null, false);
+                    var args = new object[] { new HierarchyAppliedMessage
+                    {
+                        sceneId = scenario.SceneId, objectId = scenario.TargetId, kind = "reparent_object",
+                        deletedObjectIds = Array.Empty<string>(), baseRevision = 1, serverRevision = 2,
+                    }, new List<TeamForgeHierarchyState> { accepted }, null };
+                    Assert.That((bool)apply.Invoke(null, args), Is.True, (string)args[2]);
+                    scenario.Registry.Upsert(accepted);
+                    // Do not clear or seed the Undo history after the remote move.
+                    for (var step = 0; step < 3; step++)
+                    {
+                        if (step == 1) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                        if (step == 2) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformRedo();
+                        Assert.That(unrelated.transform.localPosition, Is.EqualTo(step == 1 ? original : edited));
+                        Assert.That(Selection.activeGameObject, Is.SameAs(unrelated));
+                        Assert.That(mover.parent, Is.SameAs(detach ? null : parent));
+                        Assert.That(mover.GetSiblingIndex(), Is.EqualTo(accepted.SiblingIndex));
+                        Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(accepted.Transform), Is.True);
+                        Assert.That(Vector3.Distance(mover.position, world), Is.LessThan(0.0001f));
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.TargetId, out var live), Is.True);
+                        Assert.That(live, Is.SameAs(mover.gameObject));
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(twinId, out var liveTwin), Is.True);
+                        Assert.That(liveTwin, Is.SameAs(twin.gameObject));
+                        Assert.That(twin.name, Is.EqualTo(mover.name));
+                        Assert.That(twin.parent, Is.Null);
+                        Assert.That(twin.GetSiblingIndex(), Is.EqualTo(1));
+                        Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
+                    }
+                }
+                finally
+                {
+                    capability.SetValue(null, previous);
+                    Undo.ClearUndo(unrelated.transform);
+                }
+            }
+        }
+
         [Test]
         public void CyclicLocalParentRefusesRecoveryWithoutChangingObjects()
         {
