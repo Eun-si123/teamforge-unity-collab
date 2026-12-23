@@ -183,6 +183,118 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReceivedReparentAndInversePreserveWorldPoseUnderRotatedScaledParent(bool sourceFirst)
+        {
+            using (var scenario = new RecoveryScene())
+            {
+                var parent = scenario.Parent.transform;
+                var mover = scenario.Target.transform;
+                var twin = scenario.Decoy.transform;
+                parent.localPosition = new Vector3(10, 0, 0);
+                parent.localRotation = Quaternion.Euler(0, 0, 90);
+                parent.localScale = Vector3.one * 2;
+                mover.SetParent(parent, false);
+                mover.localPosition = Vector3.right;
+                mover.localRotation = Quaternion.identity;
+                mover.localScale = Vector3.one * 0.5f;
+                twin.SetParent(parent, false);
+                twin.name = mover.name;
+                twin.localPosition = new Vector3(3, 5, 7);
+                var twinPose = TeamForgeTransformState.Capture(twin);
+                var expectedWorld = new Vector3(10, 2, 0);
+                var expectedRotation = Quaternion.Euler(0, 0, 90);
+                Assert.That(EditorSceneManager.SaveScene(mover.gameObject.scene), Is.True);
+                var path = mover.gameObject.scene.path;
+                var parentId = CollaborativeId(parent.gameObject);
+                var twinId = CollaborativeId(twin.gameObject);
+                Assert.That(scenario.Registry.TryGet(scenario.SceneId, parentId, out var parentRow), Is.True);
+                Assert.That(scenario.Registry.TryGet(scenario.SceneId, twinId, out var twinRow), Is.True);
+                parentRow.Transform = TeamForgeTransformState.Capture(parent);
+                parentRow.SiblingIndex = parent.GetSiblingIndex();
+                scenario.Registry.Upsert(parentRow);
+                twinRow.ParentObjectId = parentId;
+                twinRow.Name = twin.name;
+                twinRow.Transform = twinPose.Clone();
+                twinRow.SiblingIndex = 1;
+                scenario.Registry.Upsert(twinRow);
+                var nested = scenario.Original.Clone();
+                nested.ParentObjectId = parentId;
+                nested.SiblingIndex = 0;
+                nested.Transform = TeamForgeTransformState.Capture(mover);
+                scenario.Registry.Upsert(nested);
+                var root = nested.Clone();
+                root.ParentObjectId = string.Empty;
+                root.SiblingIndex = 1;
+                root.Transform = new TeamForgeTransformState
+                {
+                    LocalPosition = expectedWorld, LocalRotation = expectedRotation, LocalScale = Vector3.one,
+                };
+                var apply = typeof(TeamForgeHierarchySyncService).GetMethod("ApplyRemoteAppliedMessage",
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(apply, Is.Not.Null);
+                // Exercise the receiving placement path, not local Undo or a
+                // fabricated second live connection. Durable recovery is tested separately.
+                var capability = typeof(TeamForgeConnectionService).GetField(
+                    "<HierarchyReparentRecoveryAvailable>k__BackingField", BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(capability, Is.Not.Null);
+                var previous = capability.GetValue(null);
+                try
+                {
+                    capability.SetValue(null, false);
+                    for (var index = 0; index < 4; index++)
+                    {
+                        var detached = index % 2 == 0;
+                        var row = (detached ? root : nested).Clone();
+                        row.HierarchyRevision = index + 2;
+                        var sibling = twinRow.Clone();
+                        sibling.SiblingIndex = detached ? 0 : 1;
+                        sibling.HierarchyRevision = row.HierarchyRevision;
+                        var changed = sourceFirst && detached
+                            ? new List<TeamForgeHierarchyState> { sibling, row }
+                            : new List<TeamForgeHierarchyState> { row, sibling };
+                        var args = new object[] { new HierarchyAppliedMessage
+                        {
+                            sceneId = scenario.SceneId, objectId = row.ObjectId, kind = "reparent_object",
+                            deletedObjectIds = Array.Empty<string>(), baseRevision = row.HierarchyRevision - 1,
+                            serverRevision = row.HierarchyRevision,
+                        }, changed, null };
+                        Assert.That((bool)apply.Invoke(null, args), Is.True, (string)args[2]);
+                        scenario.Registry.Upsert(row);
+                        scenario.Registry.Upsert(sibling);
+                        Assert.That(mover.parent, Is.EqualTo(detached ? null : parent));
+                        Assert.That(mover.GetSiblingIndex(), Is.EqualTo(row.SiblingIndex));
+                        Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(row.Transform), Is.True);
+                        Assert.That(Vector3.Distance(mover.position, expectedWorld), Is.LessThan(0.0001f));
+                        Assert.That(Quaternion.Angle(mover.rotation, expectedRotation), Is.LessThan(0.01f));
+                        Assert.That(Vector3.Distance(mover.lossyScale, Vector3.one), Is.LessThan(0.0001f));
+                        Assert.That(twin.parent, Is.SameAs(parent));
+                        Assert.That(twin.GetSiblingIndex(), Is.EqualTo(sibling.SiblingIndex));
+                        Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var live), Is.True);
+                        Assert.That(live, Is.SameAs(mover.gameObject));
+                    }
+                    Assert.That(EditorSceneManager.SaveScene(mover.gameObject.scene), Is.True);
+                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(nested.ObjectId, out var reopened), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(twinId, out var reopenedTwin), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(parentId, out var reopenedParent), Is.True);
+                    Assert.That(reopened.transform.parent, Is.SameAs(reopenedParent.transform));
+                    Assert.That(reopened.transform.GetSiblingIndex(), Is.Zero);
+                    Assert.That(TeamForgeTransformState.Capture(reopened.transform).ApproximatelyEquals(nested.Transform), Is.True);
+                    Assert.That(Vector3.Distance(reopened.transform.position, expectedWorld), Is.LessThan(0.0001f));
+                    Assert.That(Quaternion.Angle(reopened.transform.rotation, expectedRotation), Is.LessThan(0.01f));
+                    Assert.That(Vector3.Distance(reopened.transform.lossyScale, Vector3.one), Is.LessThan(0.0001f));
+                    Assert.That(reopenedTwin.name, Is.EqualTo(reopened.name));
+                    Assert.That(reopenedTwin.transform.parent, Is.SameAs(reopenedParent.transform));
+                    Assert.That(reopenedTwin.transform.GetSiblingIndex(), Is.EqualTo(1));
+                    Assert.That(TeamForgeTransformState.Capture(reopenedTwin.transform).ApproximatelyEquals(twinPose), Is.True);
+                }
+                finally { capability.SetValue(null, previous); }
+            }
+        }
+
         [Test]
         public void CyclicLocalParentRefusesRecoveryWithoutChangingObjects()
         {
