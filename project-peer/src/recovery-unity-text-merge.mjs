@@ -132,19 +132,26 @@ function colliderExtentKey(doc) {
   return null;
 }
 // Capsule source assets use v2 (Box/Sphere use v3). This is intentionally
-// confined to placed Prefab overrides: direct Capsule component edits stay opaque.
-function validPlacedCapsule(doc,values) {
+// shared by direct component and placed Prefab geometry validation.
+function validCapsuleGeometry(doc,values) {
   return classId(doc)==="136" && doc.lines[0]==="CapsuleCollider:" &&
     values.get("serializedVersion")==="  serializedVersion: 2" &&
     validColliderGeometry(values,"m_Radius") &&
     validDimension(values.get("m_Height"),heightLine) &&
     /^  m_Direction: [012]$/u.test(values.get("m_Direction")??"");
 }
-function independentColliderShape(maps, extent) {
+function independentColliderShape(doc, maps) {
+  const extent=colliderExtentKey(doc);
   const [base,local,host]=maps;
-  if (base.get("serializedVersion")!=="  serializedVersion: 3") return false;
   const changes=side=>[...base.keys()].filter(k=>side.get(k)!==base.get(k));
   const left=changes(local),right=changes(host);
+  if (!extent) {
+    if (!maps.every(values=>validCapsuleGeometry(doc,values))) return false;
+    const center=keys=>keys.length===1 && keys[0]==="m_Center";
+    const shape=keys=>keys.length>0 && keys.every(k=>["m_Radius","m_Height","m_Direction"].includes(k));
+    return center(left) && shape(right) || shape(left) && center(right);
+  }
+  if (base.get("serializedVersion")!=="  serializedVersion: 3") return false;
   if (left.length!==1 || right.length!==1 ||
       !(left[0]==="m_Center" && right[0]===extent || left[0]===extent && right[0]==="m_Center")) return false;
   return maps.every(values=>validColliderGeometry(values,extent));
@@ -178,8 +185,7 @@ function mergeDocument(base, local, host, ordinaryCollider) {
   // document edits must not silently produce a layout neither side created.
   if (!isGameObject(base) && !(classId(base) === "4" && isTransform(base)) &&
       local.text !== base.text && host.text !== base.text) {
-    const extent=colliderExtentKey(base);
-    if (!extent || !ordinaryCollider || !independentColliderShape(maps,extent) || !ordinaryCollider(base.id))
+    if (!ordinaryCollider || !independentColliderShape(base,maps) || !ordinaryCollider(base.id))
       return null;
   }
   const merged = [base.lines[0]];
@@ -631,7 +637,7 @@ export function indexPlainPrefabSource(bytes) {
     if(!plainPrefabBindings(values)) return "opaque";
     const geometry=extent
       ? values.get("serializedVersion")==="  serializedVersion: 3" && validColliderGeometry(values,extent)
-      : validPlacedCapsule(doc,values);
+      : validCapsuleGeometry(doc,values);
     if(!geometry) return "opaque";
     const owner=nodes.get(reference(values,"m_GameObject"));
     return owner && isGameObject(owner.doc) && plainPrefabBindings(owner.values) ? doc.lines[0].slice(0,-1) : "opaque";
@@ -740,7 +746,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
           const nodes=graph(input.docs);
           const current=new Set();
           if (nodes) for(const [candidate,{doc,values}] of nodes) {
-            if(!colliderExtentKey(doc) || (colliderIds && !colliderIds.has(candidate))) continue;
+            if((!colliderExtentKey(doc) && !validCapsuleGeometry(doc,values)) || (colliderIds && !colliderIds.has(candidate))) continue;
             const owner=nodes.get(reference(values,"m_GameObject"));
             if(!owner || !isGameObject(owner.doc)) continue;
             if(plainPrefabBindings(values) && plainPrefabBindings(owner.values)) current.add(candidate);

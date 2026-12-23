@@ -2225,7 +2225,7 @@ test("signed Guest draft rescues disjoint native Collider overrides on one place
 // are Editor saves of the SAME Scene (same meta), never generated YAML.
 const nativeColliderFixture = process.env.TEAMFORGE_CI_COLLIDER_RECOVERY;
 test("Editor-authored placed Collider signed draft", {skip:!nativeColliderFixture}, async t=>{
-  assert.match(nativeColliderFixture,/^__TeamForgeColliderRecovery_[a-f0-9]{32}$/u);
+  assert.match(nativeColliderFixture,/^__TeamForge(?:Scene)?ColliderRecovery_[a-f0-9]{32}$/u);
   const dir=path.join("Library",nativeColliderFixture);
   for (const parent of ["Library",dir]) assert.ok((await fs.lstat(parent)).isDirectory());
   async function donor(name) {
@@ -2241,7 +2241,7 @@ test("Editor-authored placed Collider signed draft", {skip:!nativeColliderFixtur
   assert.equal(frame.event,"complete",JSON.stringify(frame));
   const {output}=frame.result;
   const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
-  assert.deepEqual(report.semanticReview.merged.map(x=>[x.path,x.kind]),[["Assets/Instance.unity","prefab_overrides"]]);
+  assert.deepEqual(report.semanticReview.merged.map(x=>[x.path,x.kind]),[["Assets/Instance.unity",nativeColliderFixture.startsWith("__TeamForgeScene") ? "properties" : "prefab_overrides"]]);
   assert.equal(report.requiresUnityReview,true);
   const candidate=path.join(output,"candidate");
   for (const root of [candidate,d.old.activePath,d.active.activePath,d.source]) {

@@ -493,3 +493,19 @@ test("ordinary Box/Sphere Collider center and dimensions merge only across indep
     ]) assert.notEqual(merge(...[a,g,h].map(corrupt)).state,"merged");
   }
 });
+
+test("ordinary CapsuleCollider recovers center and entire shape from distinct owners only", () => {
+  const base=colliderScene("Sphere").replace("!u!135","!u!136").replace("SphereCollider:","CapsuleCollider:")
+    .replace("serializedVersion: 3\n  m_Center","serializedVersion: 2\n  m_Center")
+    .replace("  m_Radius: 1","  m_Radius: 1\n  m_Height: 3\n  m_Direction: 1");
+  const guest=s=>s.replace("m_Center: {x: 0","m_Center: {x: -1.25");
+  const host=s=>s.replace("m_Radius: 1","m_Radius: 2").replace("m_Height: 3","m_Height: 5").replace("m_Direction: 1","m_Direction: 2");
+  for(const [a,b] of [[guest,host],[host,guest]]) assert.equal(merge(base,a(base),b(base)).bytes?.toString(),host(guest(base)));
+  for(const changed of [s=>s.replace("m_Enabled: 1","m_Enabled: 0"),s=>s.replace("m_Direction: 2","m_Direction: 4"),
+    s=>s.replace("m_Radius: 2","m_Radius: -1"),s=>s.replace("m_Height: 5","m_Height: 1e80")])
+    assert.equal(merge(base,guest(base),changed(host(base))).state,"property_conflict");
+  assert.equal(merge(base,base.replace("m_Radius: 1","m_Radius: 2"),base.replace("m_Height: 3","m_Height: 5")).state,"property_conflict");
+  for(const corrupt of [s=>s.replace("!u!136","!u!135"),s=>s.replace("serializedVersion: 2\n  m_Center","serializedVersion: 3\n  m_Center"),
+    s=>s.replace("  - component: {fileID: 12}\n",""),s=>s.replaceAll("m_PrefabAsset: {fileID: 0}","m_PrefabAsset: {fileID: 11}")])
+    assert.notEqual(merge(...[base,guest(base),host(base)].map(corrupt)).state,"merged");
+});

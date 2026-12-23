@@ -23,12 +23,18 @@ namespace EunSung.TeamForge.Tests
             ReopenSignedInspectorEdits(true);
         }
 
-        private static void ReopenSignedInspectorEdits(bool capsule)
+        [Test]
+        public void SignedDraftReopensOrdinarySceneCapsuleWithoutChangingItsTwin()
+        {
+            ReopenSignedInspectorEdits(true, true);
+        }
+
+        private static void ReopenSignedInspectorEdits(bool capsule, bool directScene = false)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the source checkout and its staged Node test peer.");
 
-            var name = "__TeamForgeColliderRecovery_" + Guid.NewGuid().ToString("N");
+            var name = (directScene ? "__TeamForgeSceneColliderRecovery_" : "__TeamForgeColliderRecovery_") + Guid.NewGuid().ToString("N");
             var folder = "Assets/" + name;
             var staging = Path.Combine("Library", name);
             var scenePath = folder + "/Instance.unity";
@@ -52,13 +58,33 @@ namespace EunSung.TeamForge.Tests
                 var source = PrefabUtility.SaveAsPrefabAsset(original, prefabPath);
                 Assert.That(source, Is.Not.Null);
                 UnityEngine.Object.DestroyImmediate(original);
-                var instance = (GameObject)PrefabUtility.InstantiatePrefab(source, scene);
-                var sibling = (GameObject)PrefabUtility.InstantiatePrefab(source, scene);
+                GameObject CreateInstance()
+                {
+                    if (!directScene) return (GameObject)PrefabUtility.InstantiatePrefab(source, scene);
+                    var actor = new GameObject("Plain Capsule");
+                    var c = actor.AddComponent<CapsuleCollider>();
+                    c.radius = 0.5f;
+                    c.height = 2f;
+                    c.direction = 1;
+                    return actor;
+                }
+                var instance = CreateInstance();
+                var sibling = CreateInstance();
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                 var id = GlobalObjectId.GetGlobalObjectIdSlow(instance.GetComponent<Collider>());
                 var otherId = GlobalObjectId.GetGlobalObjectIdSlow(sibling.GetComponent<Collider>());
-                Assert.That(id.targetPrefabId, Is.Not.Zero);
-                Assert.That(otherId.targetPrefabId, Is.Not.EqualTo(id.targetPrefabId));
+                if (directScene)
+                {
+                    Assert.That(id.targetPrefabId, Is.Zero);
+                    Assert.That(otherId.targetPrefabId, Is.Zero);
+                    Assert.That(id.targetObjectId, Is.Not.Zero);
+                    Assert.That(otherId.targetObjectId, Is.Not.EqualTo(id.targetObjectId));
+                }
+                else
+                {
+                    Assert.That(id.targetPrefabId, Is.Not.Zero);
+                    Assert.That(otherId.targetPrefabId, Is.Not.EqualTo(id.targetPrefabId));
+                }
                 var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath);
                 File.Copy(scenePath, Path.Combine(staging, "Base.unity"));
                 File.Copy(scenePath + ".meta", Path.Combine(staging, "Instance.unity.meta"));
@@ -72,7 +98,8 @@ namespace EunSung.TeamForge.Tests
                     var obj = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(expected) as Collider;
                     Assert.That(obj, Is.Not.Null);
                     Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(obj), Is.EqualTo(expected));
-                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(obj), Is.EqualTo(source.GetComponent<Collider>()));
+                    if (directScene) Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(obj), Is.Null);
+                    else Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(obj), Is.EqualTo(source.GetComponent<Collider>()));
                     return obj;
                 }
                 void Reopen(string saved)
@@ -118,7 +145,7 @@ namespace EunSung.TeamForge.Tests
                         else inspector.FindProperty("m_Size").vector3Value = size;
                         Assert.That(inspector.ApplyModifiedProperties(), Is.True);
                     }
-                    PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
+                    if (!directScene) PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                     File.Copy(scenePath, Path.Combine(staging, output));
                 }
