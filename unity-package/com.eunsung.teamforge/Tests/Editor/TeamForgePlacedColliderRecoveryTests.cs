@@ -41,7 +41,13 @@ namespace EunSung.TeamForge.Tests
             ReopenSignedInspectorEdits(capsule: true, directScene: false, guestTogglesEnabled: true);
         }
 
-        private static void ReopenSignedInspectorEdits(bool capsule, bool directScene = false, bool guestTogglesEnabled = false)
+        [Test]
+        public void SignedDraftReopensPlacedRotationEulerHintAndPositionWithoutChangingItsTwinOrSource()
+        {
+            ReopenSignedInspectorEdits(capsule: false, transformEdit: true);
+        }
+
+        private static void ReopenSignedInspectorEdits(bool capsule, bool directScene = false, bool guestTogglesEnabled = false, bool transformEdit = false)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the source checkout and its staged Node test peer.");
@@ -122,9 +128,21 @@ namespace EunSung.TeamForge.Tests
                     scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
                     Assert.That(AssetDatabase.AssetPathToGUID(scenePath), Is.EqualTo(sceneGuid));
                 }
+                var turnHint = new Vector3(0f, 90f, 0f);
+                var turn = Quaternion.Euler(turnHint);
+                var move = new Vector3(3f, -2f, 0f);
                 void Check(Collider collider, bool edited)
                 {
                     Assert.That(collider.enabled, Is.EqualTo(!(edited && guestTogglesEnabled)));
+                    if (transformEdit)
+                    {
+                        var tr = collider.transform;
+                        Assert.That(tr.localPosition, Is.EqualTo(edited ? move : Vector3.zero));
+                        Assert.That(Quaternion.Angle(tr.localRotation, edited ? turn : Quaternion.identity), Is.LessThan(0.1f));
+                        using (var inspector = new SerializedObject(tr))
+                            Assert.That(inspector.FindProperty("m_LocalEulerAnglesHint").vector3Value, Is.EqualTo(edited ? turnHint : Vector3.zero));
+                        edited = false; // Collider itself is never edited on the Transform path.
+                    }
                     var expectedCenter = edited ? center : Vector3.zero;
                     if (capsule)
                     {
@@ -146,9 +164,16 @@ namespace EunSung.TeamForge.Tests
                     Reopen("Base.unity");
                     var collider = Lookup(id);
                     Check(collider, false);
-                    using (var inspector = new SerializedObject(collider))
+                    UnityEngine.Object target = transformEdit ? (UnityEngine.Object)collider.transform : collider;
+                    using (var inspector = new SerializedObject(target))
                     {
-                        if (guest && guestTogglesEnabled) inspector.FindProperty("m_Enabled").boolValue = false;
+                        if (transformEdit && guest)
+                        {
+                            inspector.FindProperty("m_LocalRotation").quaternionValue = turn;
+                            inspector.FindProperty("m_LocalEulerAnglesHint").vector3Value = turnHint;
+                        }
+                        else if (transformEdit) inspector.FindProperty("m_LocalPosition").vector3Value = move;
+                        else if (guest && guestTogglesEnabled) inspector.FindProperty("m_Enabled").boolValue = false;
                         else if (guest) inspector.FindProperty("m_Center").vector3Value = center;
                         else if (capsule)
                         {
@@ -160,7 +185,7 @@ namespace EunSung.TeamForge.Tests
                         else inspector.FindProperty("m_Size").vector3Value = size;
                         Assert.That(inspector.ApplyModifiedProperties(), Is.True);
                     }
-                    if (!directScene) PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
+                    if (!directScene) PrefabUtility.RecordPrefabInstancePropertyModifications(target);
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                     File.Copy(scenePath, Path.Combine(staging, output));
                 }

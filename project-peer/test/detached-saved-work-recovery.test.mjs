@@ -58,6 +58,9 @@ const prefabRoom = (x="0",y="0",guid=prefabGuid) => instanceScene([
 const ambiguousPosition = (x="0",y="0") => instanceScene([
   overrideRow("11","m_LocalPosition",""),overrideRow("11","m_LocalPosition.x",x),overrideRow("11","m_LocalPosition.y",y),
 ]);
+const ambiguousRotation = (angle="0",x="0") => instanceScene([
+  overrideRow("11","m_LocalRotation",""),overrideRow("11","m_LocalEulerAnglesHint.y",angle),overrideRow("11","m_LocalPosition.x",x),
+]);
 const guestSettings = [overrideRow("10","m_TagString","Player"),overrideRow("10","m_Layer","5"),
   overrideRow("10","m_StaticEditorFlags","4")];
 const hostRename = overrideRow("10","m_Name","Renamed");
@@ -234,6 +237,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false, ed
         "Assets/Changing.prefab":prefabSource(), "Assets/Changing.prefab.meta":meta("9"),
         "Assets/Instance.unity":prefabRoom(), "Assets/Instance.unity.meta":meta("4"),
         "Assets/AmbiguousPosition.unity":ambiguousPosition(), "Assets/AmbiguousPosition.unity.meta":meta("1"),
+        "Assets/AmbiguousRotation.unity":ambiguousRotation(), "Assets/AmbiguousRotation.unity.meta":meta("2"),
         "Assets/InvalidBinding.unity":invalidPrefabBinding(), "Assets/InvalidBinding.unity.meta":meta("7"),
         "Assets/Variant.prefab":prefabVariant(), "Assets/Variant.prefab.meta":meta("5"),
         "Assets/ChangedSource.unity":prefabRoom("0","0","9".repeat(32)), "Assets/ChangedSource.unity.meta":meta("6"),
@@ -471,6 +475,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false, ed
     await edit(source,"Instance.unity",prefabRoom("0","4"));
     await edit(old.activePath,"AmbiguousPosition.unity",ambiguousPosition("3","0"));
     await edit(source,"AmbiguousPosition.unity",ambiguousPosition("0","4"));
+    await edit(old.activePath,"AmbiguousRotation.unity",ambiguousRotation("180","0"));
+    await edit(source,"AmbiguousRotation.unity",ambiguousRotation("0","3"));
     await edit(old.activePath,"InvalidBinding.unity",invalidPrefabBinding("3","0"));
     await edit(source,"InvalidBinding.unity",invalidPrefabBinding("0","4"));
     await edit(old.activePath,"Variant.prefab",prefabVariant("5","0"));
@@ -1314,7 +1320,11 @@ test("actual recovery combines Scene and variant Prefab overrides only against a
     ["Assets/Instance.unity","prefab_overrides"],["Assets/Variant.prefab","prefab_overrides"]]);
   assert.deepEqual(report.semanticReview.unresolved,[
     {path:"Assets/AmbiguousPosition.unity",reason:"prefab_override_conflict"},
+    {path:"Assets/AmbiguousRotation.unity",reason:"prefab_override_conflict"},
     {path:"Assets/InvalidBinding.unity",reason:"prefab_override_conflict"}]);
+  for(const [folder,expect] of [[candidate,ambiguousRotation("0","3")],[unmerged,ambiguousRotation("180","0")],
+    [path.join(d.old.activePath,"Assets"),ambiguousRotation("180","0")],[path.join(d.active.activePath,"Assets"),ambiguousRotation("0","3")]])
+    assert.equal(await readFile(path.join(folder,"AmbiguousRotation.unity"),"utf8"),expect);
   assert.equal(await readFile(path.join(candidate,"AmbiguousPosition.unity"),"utf8"),ambiguousPosition("0","4"));
   assert.equal(await readFile(path.join(unmerged,"AmbiguousPosition.unity"),"utf8"),ambiguousPosition("3","0"));
   assert.ok(report.conflicts.some(row=>row.path==="Assets/ChangedSource.unity"&&row.reason==="prefab_dependency_conflict"));

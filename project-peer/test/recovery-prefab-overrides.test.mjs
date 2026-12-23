@@ -43,6 +43,32 @@ test("placed Transform axes cannot compose through an ambiguous whole-vector or 
   }
 });
 
+test("placed rotation and Euler hints form one finite float group before composing a position edit",()=>{
+  const rotation=(key,v="0",target="11")=>row(target,key,v);
+  const rot=rotation("m_LocalRotation.y","1"), hint=rotation("m_LocalEulerAnglesHint.y","180"), pos=x("3");
+  for (const opaque of [
+    rotation("m_LocalRotation",""),rotation("m_LocalEulerAnglesHint",""),
+    rotation("m_LocalRotation.w","3.403e38"),rotation("m_LocalEulerAnglesHint.z","1e999"),
+    rotation("m_LocalRotation.Array.data[0]","0"),rotation("m_LocalEulerAnglesHint.w","3")
+  ]) {
+    for (const edit of [rot,hint]) {
+      const base=scene([opaque]), turn=scene([opaque,edit]), move=scene([opaque,pos]);
+      for (const [l,h] of [[turn,move],[move,turn]]) {
+        assert.equal(merge(base,l,h).state,"prefab_override_conflict",opaque);
+        assert.equal(merge(base,l,h).bytes,undefined);
+      }
+    }
+  }
+  for (const edit of [rotation("m_LocalRotation.x","-3.403e38"),rotation("m_LocalEulerAnglesHint.x","1e999")])
+    assert.equal(merge(scene([]),scene([edit]),scene([pos])).state,"prefab_override_conflict");
+  // A valid rotation bundle and its Revert compose with a position change; invalid
+  // rotation on another Transform does not poison this instance's exact target.
+  const other=rotation("m_LocalEulerAnglesHint","", "21");
+  assert.equal(merge(scene([other]),scene([other,rot,hint]),scene([other,pos])).bytes?.toString(),scene([other,pos,rot,hint]));
+  assert.equal(merge(scene([other,rot,hint]),scene([other]),scene([other,rot,hint,pos])).bytes?.toString(),scene([other,pos]));
+  assert.equal(merge(scene([]),scene([rot]),scene([hint])).state,"prefab_override_conflict");
+});
+
 test("independent new overrides and override reverts preserve Host ordering and common removals",()=>{
   const name=row("10","m_Name","Guest");
   const active=row("20","m_IsActive","0");

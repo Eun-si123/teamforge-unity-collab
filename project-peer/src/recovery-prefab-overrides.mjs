@@ -71,14 +71,20 @@ function colliderGroup(row) {
 
 // A whole-value or unreadable component override makes independent axes on
 // this exact placed target/vector ambiguous, even when that row is unchanged.
-const transformVectorPath = /^(m_LocalPosition|m_LocalScale)(?:[.\[]|$)/u;
-const transformVector = row => row.kind==="Transform" ? transformVectorPath.exec(row.property)?.[1] : undefined;
+const transformVectorPath = /^(m_LocalPosition|m_LocalScale|m_LocalRotation|m_LocalEulerAnglesHint)(?:[.\[]|$)/u;
+function transformVector(row) {
+  if (row.kind!=="Transform") return undefined;
+  const key=transformVectorPath.exec(row.property)?.[1];
+  // Unity persists the quaternion and its Inspector Euler hint together.
+  return key==="m_LocalRotation" || key==="m_LocalEulerAnglesHint" ? "rotation" : key;
+}
 
 function overrideGroup(row, stableTagManager) {
   if(geometryTarget(row)) return colliderGroup(row);
-  if (row.kind === "Transform" && row.reference === "{fileID: 0}" && number.test(row.value)) {
+  if (row.kind === "Transform" && row.reference === "{fileID: 0}" && number.test(row.value) &&
+      Number.isFinite(Math.fround(Number(row.value)))) {
     if (/^m_Local(?:Position|Scale)\.[xyz]$/u.test(row.property))
-      return Number.isFinite(Math.fround(Number(row.value))) ? row.property : null;
+      return row.property;
     if (/^(?:m_LocalRotation\.[xyzw]|m_LocalEulerAnglesHint\.[xyz])$/u.test(row.property)) return "rotation";
   }
   if (row.kind === "GameObject" && row.reference === "{fileID: 0}") {
