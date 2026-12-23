@@ -686,6 +686,11 @@ if(mode==="--bundle") {
     assert.equal(cut.state,"private_offline_recorded",JSON.stringify(cut.failure));
     assert.deepEqual([cut.aResumed,cut.commitPermitted,cut.editorResumePermitted,cut.participants,
       cut.historicalOnly,cut.freshOfflineCutRequired,cut.generationPrepared],[true,false,false,2,true,true,false]);
+    // Recording the cut deliberately stops and rebinds A's Seed. Pin that
+    // verified replacement here, before testing the separate generation.
+    // Generation creation must not replace it again or alter A's pointers.
+    assert.notEqual(liveHost.seedHandle,originalSeed);originalSeed=liveHost.seedHandle;
+    await assertLiveA();
     const saved=await readHistory(actualInput,cOptions);
     assert.deepEqual(saved.checkpoints,cut.checkpoints);
     assert.equal(saved.candidateDescriptorHash,cut.candidateDescriptorHash);
@@ -735,7 +740,7 @@ if(mode==="--bundle") {
     assert.equal(cut.checkpoints.length,1);
     assert.equal(cut.checkpoints[0].revision,edit.serverRevision);
     assert.equal(cut.checkpoints[0].lineageId,editorAck.durableSessionId);
-    assert.notEqual(liveHost.seedHandle,originalSeed);originalSeed=liveHost.seedHandle;
+    assert.equal(liveHost.seedHandle,originalSeed);
     const resumed=await connectEditor();
     assert.equal(resumed.type,"hello_ack");
     assert.equal(resumed.durableSessionId,editorAck.durableSessionId);
