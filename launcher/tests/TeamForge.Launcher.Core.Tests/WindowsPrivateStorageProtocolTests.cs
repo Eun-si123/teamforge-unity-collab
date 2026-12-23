@@ -15,14 +15,17 @@ internal static class WindowsPrivateStorageProtocolTests
         return RunOnWindowsAsync();
     }
 
-    internal static Task RunNodeCrossAsync(string? publishedHelper = null, string? packagedNode = null, string? manifestPin = null)
+    internal static async Task RunNodeCrossAsync(string? publishedHelper = null, string? packagedNode = null, string? manifestPin = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        return RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin);
+        await RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin);
+        // Close really stops A. Use a fresh disposable actual packaged
+        // fixture so the independent live-health refusal test is retained.
+        if (manifestPin is not null) await RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin, verifyClose: true);
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper, string? packagedNode, string? manifestPin)
+    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper, string? packagedNode, string? manifestPin, bool verifyClose = false)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
@@ -80,6 +83,7 @@ internal static class WindowsPrivateStorageProtocolTests
                 info.ArgumentList.Add(root);
             }
             EnvironmentPolicy.Scrub(info.Environment);
+            if (verifyClose) info.Environment["TEAMFORGE_TEST_CLOSED_A"] = "1";
             using var process = Process.Start(info) ?? throw new InvalidOperationException("Pinned Node fixture did not start.");
             // The packaged fixture now exercises a real live Host, two
             // Guest stages, A's fenced cut and the exact closed B database.

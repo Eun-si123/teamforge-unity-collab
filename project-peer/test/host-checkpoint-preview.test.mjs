@@ -1511,3 +1511,12 @@ test("Windows explicit transport contains only signed metadata and verified chun
   assert.deepEqual(await exportB(late),ready);
   assert.deepEqual(await treeSnapshot(d.root),a);
 });
+
+
+test("Windows close receipt refuses unconfirmed, forced or nongraceful A shutdown before storage access",async()=>{
+  const {persistWindowsPrivateClosedA}=await import("../src/host-private-checkpoint.mjs");
+  const exact={stopped:true,owned:true,graceful:true,forced:false,method:"private_pause_stop",exitCode:0,signal:null};
+  for(const stop of [null,{...exact,stopped:false},{...exact,owned:false},{...exact,graceful:false},
+    {...exact,forced:true},{...exact,method:"other"},{...exact,exitCode:1},{...exact,signal:"SIGTERM"}])
+    assert.throws(()=>persistWindowsPrivateClosedA({}, {}, [],stop),{code:"private_closed_a_conflict"});
+});

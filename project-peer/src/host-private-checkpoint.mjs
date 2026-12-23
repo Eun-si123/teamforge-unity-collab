@@ -1450,6 +1450,102 @@ async function installWindowsManagedGeneration({launch,descriptor,bytes,options,
   finally{try{await client.close();}catch(error){if(!primary)throw error;}}
 }
 
+// A signed native Windows close receipt is a historical record, never an
+// activation decision. The only writer is the owner-local Host after an
+// authenticated graceful stop and confirmed process exit. A later reader
+// may verify an existing receipt, but cannot synthesize a missing one.
+function windowsClosedAConflict(){
+  fail("private_closed_a_conflict","Closed A receipt or database differs from the verified cut.");
+}
+function windowsClosedReceiptBody(pin,descriptor,intent,observedAt){
+  return {kind:"teamforge-private-closed-a-v1",previousDescriptorHash:pin.descriptorHash,
+    candidateDescriptorHash:descriptor.descriptorHash,projectUuid:descriptor.projectUuid,
+    roundId:intent.proof.expectedRoundId,checkpoints:intent.checkpoints,observedAt,
+    commitPermitted:false,editorResumePermitted:false};
+}
+function verifyWindowsClosedReceipt(raw,pin,descriptor,intent){
+  if(!raw||raw.length>transitionLimit)windowsClosedAConflict();
+  let record;try{record=JSON.parse(raw);}catch{windowsClosedAConflict();}
+  const {body,signature}=record??{};
+  if(!body||!Number.isSafeInteger(body.observedAt)||body.observedAt<intent.observedAt||
+      !isDeepStrictEqual(body,windowsClosedReceiptBody(pin,descriptor,intent,body.observedAt))||
+      !verifyText(descriptor.ownerPublicKey,intentText(body),signature))windowsClosedAConflict();
+  return {closedReceiptRecorded:true,closedReceiptHash:createHash("sha256").update(raw).digest("hex"),
+    historicalOnly:true,commitPermitted:false,editorResumePermitted:false};
+}
+
+export function persistWindowsPrivateClosedA(input,options,checkpoints,confirmedStop){
+  // This is an internal observed-stop result, not a Bridge request or user
+  // assertion. The independent SQLite check below must still establish
+  // the exact closed durable cut. Never retry a failed stop by writing a receipt.
+  if(confirmedStop?.stopped!==true||confirmedStop.owned!==true||confirmedStop.graceful!==true||
+     confirmedStop.forced!==false||confirmedStop.method!=="private_pause_stop"||
+     confirmedStop.exitCode!==0||confirmedStop.signal!==null)windowsClosedAConflict();
+  return withWindowsClosedAReceipt(input,options,checkpoints,true,async({pin,descriptor,intent,engine,client,check,signal})=>{
+    const owner=await loadIdentity(engine.ownerKeyPath(descriptor.projectUuid));
+    if(owner.keyId!==descriptor.ownerKeyId||owner.publicKey!==descriptor.ownerPublicKey)stale();
+    await client.acquirePrepareLease();await check();
+    if(await client.readCheckpointRecord("candidate",transitionLimit)||await client.readCheckpointRecord("intent",transitionLimit))windowsClosedAConflict();
+    const observedAt=Date.now();
+    if(observedAt<intent.observedAt)windowsClosedAConflict();
+    const body=windowsClosedReceiptBody(pin,descriptor,intent,observedAt);
+    const bytes=Buffer.from(JSON.stringify({body,signature:signText(owner,intentText(body))}));
+    if(bytes.length>transitionLimit)windowsClosedAConflict();
+    const stage=".candidate-"+randomUUID()+".tmp";
+    await client.writeStage(stage,bytes);
+    if(!(await client.read(stage,transitionLimit)).equals(bytes))windowsClosedAConflict();
+    await check();signal?.throwIfAborted();
+    try{
+      await client.seal(stage,bytes);
+      const retained=await client.readCheckpointRecord("candidate",transitionLimit);
+      if(!retained?.equals(bytes))windowsClosedAConflict();
+      const result=verifyWindowsClosedReceipt(retained,pin,descriptor,intent);
+      await check();return result;
+    }catch(error){throw Object.assign(new Error("Private Windows closed A receipt could not be confirmed.",{cause:error}),
+      {code:"private_closed_a_unconfirmed"});}
+  });
+}
+
+export function readWindowsPrivateClosedA(input,options){
+  return withWindowsClosedAReceipt(input,options,null,false,async({pin,descriptor,intent,client,check})=>{
+    await check();
+    if(await client.readCheckpointRecord("intent",transitionLimit))windowsClosedAConflict();
+    const raw=await client.readCheckpointRecord("candidate",transitionLimit);
+    const result=verifyWindowsClosedReceipt(raw,pin,descriptor,intent);
+    if(!(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
+    await check();return result;
+  });
+}
+
+function withWindowsClosedAReceipt(input,options,checkpoints,create,use){
+  input={...input};options={...options};checkpoints=checkpoints===null?null:structuredClone(checkpoints);
+  return withWindowsPrivateHostSlot(input,options,(pin,source)=>
+    withVerifiedWindowsHostCheckpoint(pin,source,verified=>
+      withWindowsOfflineRecordSlot(source,options,false,async(history,historyRoot)=>{
+        const {descriptor,launch,engine,assertFresh,signal}=verified;
+        const intent=await readWindowsHistoricalRecord(history,descriptor,pin);
+        if(!intent||await history.readCheckpointRecord("intent",transitionLimit)||
+          (checkpoints!==null&&!isDeepStrictEqual(normalizeCut(descriptor,checkpoints),intent.checkpoints)))windowsClosedAConflict();
+        const dbPath=path.join(launch.managedRoot,".teamforge-coordinator","generations",pin.descriptorHash,"durable-sessions.sqlite");
+        const {verifyClosedDurableSessionCut}=await import("../../server/src/durable-session-store.mjs");
+        const check=async()=>{
+          await assertFresh();
+          if(!isDeepStrictEqual(await readWindowsHistoricalRecord(history,descriptor,pin),intent)||
+             await history.readCheckpointRecord("intent",transitionLimit))windowsClosedAConflict();
+          try{verifyClosedDurableSessionCut(dbPath,pin.descriptorHash,intent.checkpoints);}catch{windowsClosedAConflict();}
+          signal?.throwIfAborted();
+        };
+        await check(); // No receipt directory is created before exact closed A is verified.
+        const name="closed-a",identity=await history[create?"ensureDirectory":"inspectDirectory"](name);
+        const client=await openBundledWindowsPrivateStorage({runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256,
+          privateRoot:path.join(historyRoot,name),expectedRoot:identity});
+        let primary;
+        try{return await use({pin,descriptor,intent,engine,client,check,signal});}
+        catch(error){primary=error;throw error;}
+        finally{try{await client.close();}catch(error){if(!primary)throw error;}}
+      })));
+}
+
 // Logical adapter test entry: it still validates the exact saved candidate
 // and proof; only owner-private native directory mechanics are substituted.
 export function persistWindowsOfflineTransitionInSlot(input,source,client,proof,checkpoints) {

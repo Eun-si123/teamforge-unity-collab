@@ -693,7 +693,10 @@ if(mode==="--bundle") {
     console.log("PASS two saved Windows Guest stages independently audited and signed after export reader closed; tampered bytes and missing receipt refused, no activation");
     const cutRequest={confirmation:"ALL_PARTICIPANTS_SAVED_AND_LEFT",options:cOptions,proof:actualProof};
     const denied=await liveHost.closePrivateOfflineTransition({...cutRequest,confirmation:"CLOSE_REVIEWED_A"});
-    assert.equal(denied.state,"needs_action");assert.equal(denied.failure.rawCode,"checkpoint_platform_unverified");
+    // Close before a historical cut and prepared generation must refuse
+    // before touching A's owned Seed.
+    assert.equal(denied.state,"needs_action");assert.equal(denied.failure.rawCode,"private_storage_refused");
+    assert.equal(liveHost.seedHandle,originalSeed);
     const unconfirmed=await liveHost.preparePrivateOfflineTransition({...cutRequest,confirmation:"UNCONFIRMED"});
     assert.equal(unconfirmed.failure.rawCode,"private_pause_unavailable");
     const invalid=await liveHost.recordPrivateOfflineTransition({...cutRequest,options:{...cOptions,manifestSha256:"0".repeat(64)}});
@@ -855,7 +858,7 @@ if(mode==="--bundle") {
     await disconnectEditor();
     await assertLiveA();
     for(const guest of windowsAudits) await guest.checkGuestState();
-    console.log("WINDOWS_NATIVE_REVIEW_OBSERVATION: exact signed readiness, busy Editor refusal, A recorded cut/cancel retains edit; complete prepare verified, close still blocked, no activation");
+    console.log("WINDOWS_NATIVE_REVIEW_OBSERVATION: exact signed readiness, busy Editor refusal, A recorded cut/cancel retains edit; complete prepare verified, no activation");
     assert.deepEqual(await exportBundle(actualInput,exportOptions),transport);
     await writeFile(changed,"changed after transport");
     await assert.rejects(exportBundle(actualInput,exportOptions),{code:"checkpoint_source_differs"});
@@ -879,6 +882,43 @@ if(mode==="--bundle") {
     for(const draft of [prepared,nextPrepared]) await assert.rejects(engine.loadPublication({projectId:"fixture",projectUuid:prepareUuid,
       manifestHash:draft.manifestHash,descriptorHash:draft.descriptorHash,requireApproved:true}),
       {code:"baseline_not_approved"});
+    if(process.env.TEAMFORGE_TEST_CLOSED_A==="1"){
+      // Explicitly close the exact verified A now. This separate fixture
+      // has not injected a health failure and uses the real owned process.
+      const closeRequest={...cutRequest,confirmation:"CLOSE_REVIEWED_A"};
+      const refuse=await liveHost.closePrivateOfflineTransition({...closeRequest,confirmation:"UNCONFIRMED"});
+      assert.equal(refuse.failure.rawCode,"private_pause_unavailable");
+      assert.equal(liveHost.seedHandle,originalSeed);
+      const wrongProof=await liveHost.closePrivateOfflineTransition({...closeRequest,proof:{...actualProof,receipts:[actualReceipts[0]]}});
+      assert.equal(wrongProof.failure.rawCode,"private_readiness_invalid");
+      await assertLiveA();
+      let closed;const closeDeadline=Date.now()+3000;
+      do{
+        closed=await liveHost.closePrivateOfflineTransition(closeRequest);
+        if(closed.failure?.rawCode!=="private_pause_project_busy")break;
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }while(Date.now()<closeDeadline);
+      assert.equal(closed.state,"private_transition_a_closed",JSON.stringify(closed.failure));
+      assert.deepEqual([closed.aStopped,closed.closedReceiptRecorded,closed.historicalOnly,closed.commitPermitted,closed.editorResumePermitted],
+        [true,true,true,false,false]);
+      assert.equal(liveHost.coordinatorHandle,null);assert.equal(liveHost.seedHandle,null);
+      const {readWindowsPrivateClosedA:readClosed}=await runtimeImport("host-private-checkpoint.mjs");
+      const receipt=await readClosed(actualInput,cOptions);
+      assert.equal(receipt.closedReceiptHash,closed.closedReceiptHash);
+      const {verifyClosedDurableSessionCut}=await import(pathToFileURL(path.join(executable,"backend","server","src","durable-session-store.mjs")).href);
+      const aDatabase=path.join(workManaged,".teamforge-coordinator","generations",a.baseline.descriptorHash,"durable-sessions.sqlite");
+      assert.deepEqual(verifyClosedDurableSessionCut(aDatabase,a.baseline.descriptorHash,cut.checkpoints),cut.checkpoints);
+      assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+      assert.deepEqual(await readFile(approvedPath),aPointer);
+      assert.deepEqual(await readFile(managedDb),generationBytes);
+      assert.deepEqual(await readFile(generationPath),generationBytes);
+      await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
+      await assert.rejects(stat(path.join(workManaged,".teamforge-coordinator","generation-routes",prepareUuid,nextPrepared.descriptorHash)),{code:"ENOENT"});
+      for(const guest of windowsAudits)await guest.checkGuestState();
+      const cleared=await liveHost.stop();assert.equal(cleared.state,"idle",JSON.stringify(cleared.failure));
+      liveHost=null;
+      console.log("WINDOWS_NATIVE_CLOSED_A_RECEIPT: authenticated owned process stop, actual exact closed SQLite cut and signed receipt, B remains unrouted/unapproved");
+    }else{
     // Simulate an unavailable final Seed health observation after real B
     // staging. The first health result remains real; the second is refused.
     // This does not terminate the fixture Seed, so normal owned Stop remains
@@ -913,7 +953,8 @@ if(mode==="--bundle") {
     assert.equal(stopped.stopped.length,2);
     assert.ok(stopped.stopped.every(item=>item.owned&&item.stopped&&item.graceful));
     liveHost=null;
-    console.log("PASS actual packaged Windows private candidate transport and signed Guest readiness left original live A and owned Seed unchanged; B remains unapproved");
+    }
+    console.log("PASS actual packaged Windows private candidate transport and signed Guest readiness preserved A data; B remains unapproved");
     console.log("PASS actual packaged Windows explicit second attempt preserves B and excludes concurrent project preparation");
     console.log("PASS actual packaged Windows read-only exact candidate review, absent slot, stale B and wrong C digest refusal");
 

@@ -15,7 +15,7 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
-import { persistPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, prepareWindowsPrivateOfflineGeneration, stageWindowsPrivateManagedDraft, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
+import { persistPrivateClosedA, persistWindowsPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, prepareWindowsPrivateOfflineGeneration, stageWindowsPrivateManagedDraft, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
 import { reconcilePrivateCommittedSuccessor } from "./private-successor-publication.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
@@ -1084,13 +1084,10 @@ export class TeamForgeHostOrchestrator {
         !this.coordinatorHandle?.owned || !this.seedHandle?.owned || this.rearmSeedHandle)
       return failureResult(operationId,operation,{code:"private_pause_unavailable",
         message:"An exact Owner-confirmed offline review and live owned Host are required."});
-    // The Windows private and managed generation preparation is separate
-    // from a controlled A close. Close still needs a verified Windows
-    // receipt and startup path, so refuse it before stopping the Seed.
+    // A controlled close is an explicit, owner-local operation distinct
+    // from preparing B. The Windows successor startup/publication does not
+    // follow from the signed historical closed-A receipt.
     const windows=process.platform==="win32";
-    if(windows&&closeA)
-      return failureResult(operationId,operation,{code:"checkpoint_platform_unverified",
-        message:"Durable Windows private transition storage has not been verified."});
     this.#transition=operation;
     const coordinator=this.coordinatorHandle;
     const identity={projectId:context.settings.projectId,descriptorHash:context.descriptor.descriptorHash};
@@ -1105,7 +1102,13 @@ export class TeamForgeHostOrchestrator {
       const reviewedProof=structuredClone(proof);
       const reviewReadiness=windows?reviewWindowsPrivateHostReadiness:reviewPrivateHostReadiness;
       const before=await reviewReadiness(context.privatePin,reviewedOptions,reviewedProof);
-      if(closeA) await stagePrivateManagedDraft(context.privatePin,reviewedOptions);
+      if(closeA) {
+        // Before touching the live A Seed, verify/refuse the existing exact
+        // privately reviewed B generation and content. Neither path creates
+        // a B route or grants B admission.
+        if(windows) await stageWindowsPrivateManagedDraft(context.privatePin,reviewedOptions);
+        else await stagePrivateManagedDraft(context.privatePin,reviewedOptions);
+      }
       // During an owned Seed stop or pause never report the old Ready invite
       // as a live transfer service.
       this.ready=null;
@@ -1125,7 +1128,8 @@ export class TeamForgeHostOrchestrator {
         participants:after.participants,checkpoints:cut.checkpoints,
         commitPermitted:false,editorResumePermitted:false};
       if(closeA){
-        const retained=await persistPrivateOfflineTransition(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
+        const retain=windows?persistWindowsPrivateOfflineTransition:persistPrivateOfflineTransition;
+        const retained=await retain(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
         stopRequested=true;
         // After sending this request neither an error nor a lost reply proves
         // A is still live. Do not automatically cancel or restart its Seed.
@@ -1137,7 +1141,8 @@ export class TeamForgeHostOrchestrator {
         this.healthContext=null;
         this.plans.clear();
         this.#requiresStop=true;
-        const receipt=await persistPrivateClosedA(context.privatePin,reviewedOptions,cut.checkpoints);
+        const receipt=windows?await persistWindowsPrivateClosedA(context.privatePin,reviewedOptions,cut.checkpoints,stopped)
+          :await persistPrivateClosedA(context.privatePin,reviewedOptions,cut.checkpoints);
         this.#transition=null;
         return Object.freeze({...retained,...receipt,state:"private_transition_a_closed",aStopped:true,
           operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,commitPermitted:false,editorResumePermitted:false});
