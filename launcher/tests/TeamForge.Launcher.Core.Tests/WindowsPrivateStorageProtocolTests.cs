@@ -127,6 +127,9 @@ internal static class WindowsPrivateStorageProtocolTests
                 if (process.ExitCode != 0) throw new InvalidOperationException("Node/native storage cross test failed: " + stderr);
                 Require(stdout.Contains("PASS actual Windows Node to native private storage helper", StringComparison.Ordinal),
                     "Node/native helper proof was missing.");
+                if (manifestPin is not null && !verifyClose)
+                    Require(stdout.Contains("WINDOWS_NATIVE_REVIEW_PIN:", StringComparison.Ordinal),
+                        "Native exact reviewed successor preparation proof was missing.");
                 if (verifyPointerKill)
                 {
                     Require(stdout.Contains("WINDOWS_NATIVE_POINTER_PROCESS_KILL:", StringComparison.Ordinal),
@@ -174,7 +177,7 @@ internal static class WindowsPrivateStorageProtocolTests
                 "WINDOWS_NATIVE_MANAGED_ROUTE" or "WINDOWS_NATIVE_REVIEWED_PROTOCOL" or
                 "WINDOWS_NATIVE_HOST_HISTORICAL_RECORD" or "WINDOWS_NATIVE_EMPTY_GENERATION" or
                 "WINDOWS_NATIVE_MANAGED_CONTENT_DRAFT" or "WINDOWS_NATIVE_MANAGED_GENERATION" or
-                "WINDOWS_NATIVE_HOST_PREPARED_B" or "WINDOWS_NATIVE_REVIEW_OBSERVATION" or
+                "WINDOWS_NATIVE_HOST_PREPARED_B" or "WINDOWS_NATIVE_REVIEW_OBSERVATION" or "WINDOWS_NATIVE_REVIEW_PIN" or
                 "WINDOWS_NATIVE_CLOSED_A_RECEIPT" or "WINDOWS_NATIVE_CLEAN_RECONCILIATION" or
                 "WINDOWS_NATIVE_NORMAL_B" or "WINDOWS_NATIVE_BLOCKED_B" or
                 "WINDOWS_NATIVE_COMMITTED_B_BLOCKED" or "WINDOWS_NATIVE_POINTER_PROCESS_KILL" or

@@ -950,6 +950,55 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HostCheckpointPreviewRetainsOnlyCanonicalChangedSuccessorHash()
+        {
+            var baseline = new TeamForgeHostFlow.BaselinePart
+            {
+                projectUuid = "00000000-0000-4000-8000-000000000001",
+                revision = 7,
+                manifestHash = new string('a', 64),
+                descriptorHash = new string('b', 64),
+            };
+            var response = "{\"state\":\"preview_ready\",\"baseline\":" + JsonUtility.ToJson(baseline) +
+                ",\"review\":{\"added\":0,\"changed\":1,\"deleted\":0,\"unchanged\":0," +
+                "\"totalFiles\":1,\"totalBytes\":5,\"totalChunks\":1," +
+                "\"addedPreview\":[],\"changedPreview\":[\"Assets/Change.txt\"],\"deletedPreview\":[]}}";
+            var legacy = TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline);
+            Assert.That(legacy, Is.Not.Null);
+            Assert.That(legacy.ReviewedManifestHash, Is.Null, "Read-only legacy preview cannot authorize exact preparation.");
+            var expected = new string('c', 64);
+            string WithHash(string json, string value) =>
+                json.Substring(0, json.Length - 1) + ",\"reviewedManifestHash\":" + value + "}";
+            var pinned = WithHash(response, "\"" + expected + "\"");
+            var review = TeamForgeHostFlow.DecodeCheckpointPreview(pinned, baseline, out var state);
+            Assert.That(state, Is.EqualTo(TeamForgeCheckpointPreviewState.Ready));
+            Assert.That(review.ReviewedManifestHash, Is.EqualTo(expected));
+            // A later independent preview does not inherit this result's pin.
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(response, baseline).ReviewedManifestHash, Is.Null);
+
+            var noChanges = response.Replace("\"changed\":1", "\"changed\":0")
+                .Replace("\"unchanged\":0", "\"unchanged\":1")
+                .Replace("\"changedPreview\":[\"Assets/Change.txt\"]", "\"changedPreview\":[]")
+                .Replace("\"review\":{", "\"review\":{\"reuseExistingBaseline\":true,");
+            Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(noChanges, baseline), Is.Not.Null);
+            foreach (var invalid in new[]
+            {
+                WithHash(response, "null"), WithHash(response, "42"),
+                WithHash(response, "\"" + new string('C', 64) + "\""),
+                WithHash(response, "\"" + baseline.manifestHash + "\""),
+                WithHash(response, "\"short\""),
+                WithHash(pinned, "\"" + expected + "\""),
+                WithHash(noChanges, "\"" + expected + "\""),
+                WithHash("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"}}",
+                    "\"" + expected + "\""),
+            })
+            {
+                Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(invalid, baseline, out state), Is.Null);
+                Assert.That(state, Is.EqualTo(TeamForgeCheckpointPreviewState.Failed));
+            }
+        }
+
+        [Test]
         public void HostCheckpointPreviewIdentifiesPackageFileAndOnlyRecognizedEncodingGuidance()
         {
             var baseline = new TeamForgeHostFlow.BaselinePart();

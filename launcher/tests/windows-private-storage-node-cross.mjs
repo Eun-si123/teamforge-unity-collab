@@ -565,9 +565,32 @@ if(mode==="--bundle") {
     await prepareSlot.client.close();prepareSlot=null;
     const options={...bundleArguments,maxChunkBytes:4*1024*1024};
     await writeFile(changed,"saved B for actual workflow");
+    let reviewedInput=actualInput;
+    // The first packaged fixture also tests the exact reviewed-file pin.
+    // Do not repeat the extra proof inside the independent close/kill runs.
+    if(process.env.TEAMFORGE_TEST_CLOSED_A!=="1") {
+      const {previewHostCheckpoint}=await runtimeImport("host-checkpoint-preview.mjs");
+      const reviewed=await previewHostCheckpoint(actualInput);
+      assert.match(reviewed.reviewedManifestHash,/^[0-9a-f]{64}$/u);
+      assert.equal(reviewed.review.changed,1);
+      reviewedInput={...actualInput,reviewedManifestHash:reviewed.reviewedManifestHash};
+      // Same name, byte length and review counts, different content.
+      await writeFile(changed,"saved C for actual workflow");
+      const alternate=await previewHostCheckpoint(actualInput);
+      assert.deepEqual(alternate.review,reviewed.review);
+      assert.notEqual(alternate.reviewedManifestHash,reviewed.reviewedManifestHash);
+      await assert.rejects(prepare(reviewedInput,options),{code:"checkpoint_review_changed"});
+      prepareSlot=await slotFactory(actualInput,bundleArguments);
+      assert.equal(await prepareSlot.client.readCheckpointRecord("intent",4*1024*1024),null);
+      assert.equal(await prepareSlot.client.readCheckpointRecord("candidate",4*1024*1024),null);
+      await prepareSlot.client.close();prepareSlot=null;
+      await assertLiveA();
+      await writeFile(changed,"saved B for actual workflow");
+      assert.equal((await previewHostCheckpoint(actualInput)).reviewedManifestHash,reviewed.reviewedManifestHash);
+    }
     // Interrupted preparation leaves only a pinned intent; a different retry
     // must be refused instead of silently creating a different B.
-    await assert.rejects(prepare(actualInput,{...options,maxChunkBytes:1}),{code:"checkpoint_storage_budget"});
+    await assert.rejects(prepare(reviewedInput,{...options,maxChunkBytes:1}),{code:"checkpoint_storage_budget"});
     prepareSlot=await slotFactory(actualInput,bundleArguments);
     const intended=await prepareSlot.client.readCheckpointRecord("intent",4*1024*1024);
     assert.ok(intended?.length);assert.equal(await prepareSlot.client.readCheckpointRecord("candidate",4*1024*1024),null);
@@ -575,8 +598,12 @@ if(mode==="--bundle") {
     await writeFile(changed,"a different saved B");
     await assert.rejects(prepare(actualInput,options),{code:"checkpoint_slot_occupied"});
     await writeFile(changed,"saved B for actual workflow");
-    const prepared=await prepare(actualInput,options);
+    const prepared=await prepare(reviewedInput,options);
     assert.deepEqual([prepared.state,prepared.shared,prepared.revision],["prepared_locally",false,2]);
+    if(reviewedInput!==actualInput) {
+      assert.equal(prepared.manifestHash,reviewedInput.reviewedManifestHash);
+      console.log("WINDOWS_NATIVE_REVIEW_PIN: same-count changed source refused without intent, exact reviewed successor privately prepared");
+    }
     const reviewOptions={...bundleArguments,expectedManifestHash:prepared.manifestHash,expectedDescriptorHash:prepared.descriptorHash};
     const reviewedB=await review(actualInput,reviewOptions);
     assert.deepEqual(reviewedB.fileDelta,{added:0,changed:1,deleted:0});

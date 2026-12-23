@@ -36,6 +36,10 @@ const matches = (value, pin) => value?.projectUuid === pin.projectUuid &&
   value.baselineRevision === pin.revision && value.manifestHash === pin.manifestHash &&
   value.descriptorHash === pin.descriptorHash;
 function stale() { fail("host_checkpoint_stale", "The pinned Host baseline changed."); }
+function assertReviewedSource(input, actualManifestHash) {
+  if (input.reviewedManifestHash !== undefined && input.reviewedManifestHash !== actualManifestHash)
+    fail("checkpoint_review_changed", "Saved Project files changed since review. Preview them again before preparing.");
+}
 function contains(parent, child) {
   const relative = path.relative(parent, child);
   return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep));
@@ -234,6 +238,7 @@ export async function preparePrivateHostCheckpoint(input, { directory, maxChunkB
         await mkdir(path.dirname(store.pathForHash(hash)), { recursive: true, mode: 0o700 });
         await store.put(bytes, hash);
       } });
+      assertReviewedSource(input, candidate.manifestHash);
       if (isDeepStrictEqual(candidate.manifest.files, approved.manifest.files)) {
         fail("checkpoint_no_saved_changes", "The approved baseline already contains these files.");
       }
@@ -2005,6 +2010,7 @@ export async function prepareWindowsHostCheckpointInSlot(input,{client,maxChunkB
     signal?.throwIfAborted();
   }
   const proposed=await scan({put() {}});
+  assertReviewedSource(input, proposed.manifestHash);
   if(isDeepStrictEqual(proposed.manifest.files,approved.manifest.files))
     fail("checkpoint_no_saved_changes","The approved baseline already contains these files.");
   const descriptor=createDescriptor({projectId:launch.settings.projectId,projectUuid,

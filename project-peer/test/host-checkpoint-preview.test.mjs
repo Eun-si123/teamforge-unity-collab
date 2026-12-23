@@ -1520,3 +1520,62 @@ test("Windows close receipt refuses unconfirmed, forced or nongraceful A shutdow
     {...exact,forced:true},{...exact,method:"other"},{...exact,exitCode:1},{...exact,signal:"SIGTERM"}])
     assert.throws(()=>persistWindowsPrivateClosedA({}, {}, [],stop),{code:"private_closed_a_conflict"});
 });
+
+test("reviewed private CLI refuses same-count/same-name changed bytes and prepares only freshly reviewed B", { skip: process.platform !== "linux" }, async t => {
+  const d = await fixture(t);
+  const home = path.join(d.root, "Home");
+  await mkdir(home, { mode: 0o700 });
+  const args = cliOptions(d.input);
+  const run = opts => runCli(opts, { HOME: home });
+  const asset = path.join(d.source, "Assets", "Change.txt");
+  const originalManaged = await treeSnapshot(d.managedRoot);
+  assert.equal((await run(args)).reviewedManifestHash, undefined);
+  await writeFile(asset, "B one");
+  const first = await run(args);
+  await writeFile(asset, "B two");
+  const next = await run(args);
+  assert.deepEqual(first.review, next.review);
+  assert.match(first.reviewedManifestHash, /^[a-f0-9]{64}$/u);
+  assert.notEqual(first.reviewedManifestHash, next.reviewedManifestHash);
+  const cmd = ["prepare-reviewed-private", ...args, "--max-chunk-bytes", "262144"];
+  for (const more of [[], ["--reviewed-manifest-hash", "bad"]])
+    assert.equal((await run([...cmd, ...more])).state, "needs_action");
+  assert.deepEqual(await readdir(home), []);
+  const prepare = pin => run([...cmd, "--reviewed-manifest-hash", pin]);
+  assert.equal((await prepare(first.reviewedManifestHash)).failure.rawCode, "checkpoint_review_changed");
+  const slot = path.join(home, ".local/state/teamforge-private-checkpoints", d.baseline.projectUuid);
+  assert.deepEqual(await readdir(slot), []);
+  const prepared = await prepare(next.reviewedManifestHash);
+  assert.equal(prepared.state, "prepared_locally");
+  assert.equal(prepared.shared, false);
+  assert.equal(prepared.manifestHash, next.reviewedManifestHash);
+  const occupied = await treeSnapshot(slot);
+  assert.equal((await prepare(first.reviewedManifestHash)).failure.rawCode, "checkpoint_slot_occupied");
+  assert.deepEqual(await treeSnapshot(slot), occupied, "A conflicting review cannot modify the existing private candidate.");
+  assert.deepEqual(await treeSnapshot(d.managedRoot), originalManaged);
+  assert.deepEqual(JSON.parse(await readFile(d.sourcePath, "utf8")), d.sourceDescriptor);
+});
+
+test("Windows slot algorithm refuses a stale review before writing a private intent or chunks", async t => {
+  const d = await fixture(t), f = windowsIntentFixture();
+  const asset = path.join(d.source, "Assets", "Change.txt");
+  await writeFile(asset, "reviewed B");
+  const preview = await previewHostCheckpoint(d.input);
+  const prepare = () => prepareWindowsHostCheckpointInSlot(
+    { ...d.input, reviewedManifestHash: preview.reviewedManifestHash },
+    { client: f.client(), maxChunkBytes: 262144 });
+  await writeFile(asset, "modified B");
+  await assert.rejects(prepare(), { code: "checkpoint_review_changed" });
+  assert.equal(f.records.size, 0);
+  assert.equal(f.writes(), 0);
+  await writeFile(asset, "reviewed B");
+  const prepared = await prepare();
+  assert.equal(prepared.shared, false);
+  assert.equal(prepared.manifestHash, preview.reviewedManifestHash);
+  const occupied = new Map([...f.records].map(([name, bytes]) => [name, Buffer.from(bytes)]));
+  const writes = f.writes();
+  await writeFile(asset, "modified B");
+  await assert.rejects(prepare(), { code: "checkpoint_review_changed" });
+  assert.deepEqual(f.records, occupied, "Stale review cannot modify an occupied Windows candidate or intent.");
+  assert.equal(f.writes(), writes);
+});

@@ -15,6 +15,7 @@ const failureMessages = new Map([
   ["invalid_checkpoint_directory", "TeamForge could not verify the private checkpoint directory."],
   ["checkpoint_slot_occupied", "A private checkpoint already exists or is being prepared."],
   ["checkpoint_bundle_occupied", "The selected local bundle folder already exists. Choose a new private folder."],
+  ["checkpoint_review_changed", "Saved Project files changed since review. Preview them again before preparing."],
   ["checkpoint_no_saved_changes", "There are no saved changes to prepare."],
   ["checkpoint_storage_budget", "The private checkpoint would exceed the supplied space limit."],
   ["checkpoint_commit_unconfirmed", "The disk result is uncertain. Verify the committed slot before trying again."],
@@ -68,14 +69,15 @@ try {
   const argv = process.argv.slice(2);
   const mode = argv[0];
   let result;
-  if (mode === "prepare-private" || mode === "read-private" || mode === "recover-private" || mode === "check-private-current" || mode === "review-private" || mode === "export-private") {
+  const reviewed = mode === "prepare-reviewed-private";
+  if (reviewed || mode === "prepare-private" || mode === "read-private" || mode === "recover-private" || mode === "check-private-current" || mode === "review-private" || mode === "export-private") {
     const { SHA256_PATTERN } = await import("./constants.mjs");
     const { resolvePrivateCheckpointSlot } = await import("./private-checkpoint-slot.mjs");
     const { checkPrivateHostCheckpoint, exportPrivateHostCheckpoint, preparePrivateHostCheckpoint, readPrivateHostCheckpoint, recoverPrivateHostCheckpoint, reviewPrivateHostCheckpoint } = await import("./host-private-checkpoint.mjs");
-    const prepare = mode === "prepare-private";
+    const prepare = reviewed || mode === "prepare-private";
     const recover = mode === "recover-private";
     const exporting = mode === "export-private";
-    const input = request(argv.slice(1), prepare ? ["--max-chunk-bytes"]
+    const input = request(argv.slice(1), prepare ? ["--max-chunk-bytes", ...(reviewed ? ["--reviewed-manifest-hash"] : [])]
       : recover ? [] : ["--candidate-manifest-hash", "--candidate-descriptor-hash", ...(exporting ? ["--bundle-root"] : [])], ["--candidate-slot"]);
     if (![input.launchSettingsDigest, input.manifestHash, input.descriptorHash].every(value => SHA256_PATTERN.test(value)) ||
         !Number.isSafeInteger(input.revision) || input.revision >= Number.MAX_SAFE_INTEGER) invalidRequest();
@@ -84,6 +86,10 @@ try {
     const expectedDescriptorHash = input["--candidate-descriptor-hash"];
     if (prepare ? (!/^[1-9][0-9]*$/u.test(input["--max-chunk-bytes"]) || maxChunkBytes > 1024 ** 3)
       : !recover && (!SHA256_PATTERN.test(expectedManifestHash) || !SHA256_PATTERN.test(expectedDescriptorHash))) invalidRequest();
+    if (reviewed) {
+      input.reviewedManifestHash = input["--reviewed-manifest-hash"];
+      if (!SHA256_PATTERN.test(input.reviewedManifestHash)) invalidRequest();
+    }
     const slotId = input["--candidate-slot"];
     const directory = await resolvePrivateCheckpointSlot(input, { create: prepare, slotId });
     result = prepare ? await preparePrivateHostCheckpoint(input, { directory, maxChunkBytes })

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
-import { buildManifest } from "./manifest.mjs";
+import { buildManifest, calculateManifestHash } from "./manifest.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { assertPublicationManifestFits } from "./publication-metadata.mjs";
 import { publicPublishReview } from "./publication-plan.mjs";
@@ -146,6 +146,10 @@ export async function previewHostCheckpoint({
     ...summarizeCheckpointReview(engine, approved.manifest, manifest) };
   // Saving ordinary Project files during the pin re-read must not return
   // the preceding scan as the current on-disk result.
+  // Pin the bytes being reviewed, not just the counts or filenames. This
+  // optional local preparation pin is not a signed descriptor or approval.
+  if (!response.review.reuseExistingBaseline && revision < Number.MAX_SAFE_INTEGER)
+    response.reviewedManifestHash = calculateManifestHash({ ...manifest, baselineRevision: revision + 1 });
   await assertSourceUnchanged();
   return response;
 }
