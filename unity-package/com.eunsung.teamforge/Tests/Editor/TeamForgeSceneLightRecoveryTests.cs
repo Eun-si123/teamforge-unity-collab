@@ -21,7 +21,13 @@ namespace EunSung.TeamForge.Tests
             CheckOrdinaryLightRecovery(true);
         }
 
-        private static void CheckOrdinaryLightRecovery(bool withCamera)
+        [Test]
+        public void SignedDraftReopensDisabledPointLightWithPeerRangeWithoutChangingItsTwin()
+        {
+            CheckOrdinaryLightRecovery(true, true);
+        }
+
+        private static void CheckOrdinaryLightRecovery(bool withCamera, bool editRange = false)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the source checkout and its staged Node test peer.");
@@ -42,6 +48,7 @@ namespace EunSung.TeamForge.Tests
                     var light = new GameObject("Lamp").AddComponent<Light>();
                     light.type = LightType.Point;
                     light.intensity = 1.5f;
+                    light.range = 10f;
                     return light;
                 }
                 var lamp = MakeLight();
@@ -83,6 +90,7 @@ namespace EunSung.TeamForge.Tests
                     using (var obj = new SerializedObject(Find(id)))
                     {
                         if (guest) obj.FindProperty("m_Enabled").boolValue = false;
+                        else if (editRange) obj.FindProperty("m_Range").floatValue = 15.75f;
                         else obj.FindProperty("m_Intensity").floatValue = 3.75f;
                         Assert.That(obj.ApplyModifiedProperties(), Is.True);
                     }
@@ -95,7 +103,9 @@ namespace EunSung.TeamForge.Tests
                 Reopen("Candidate.unity");
                 Assert.That(Find(id).type, Is.EqualTo(LightType.Point));
                 Assert.That(Find(id).enabled, Is.False);
-                Assert.That(Find(id).intensity, Is.EqualTo(3.75f));
+                Assert.That(Find(id).intensity, Is.EqualTo(editRange ? 1.5f : 3.75f));
+                Assert.That(Find(id).range, Is.EqualTo(editRange ? 15.75f : 10f));
+                Assert.That(Find(twinId).range, Is.EqualTo(10f));
                 Assert.That(Find(twinId).enabled, Is.True);
                 Assert.That(Find(twinId).intensity, Is.EqualTo(1.5f));
                 if (withCamera)

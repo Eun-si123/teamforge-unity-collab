@@ -582,3 +582,15 @@ test("a spectator Camera in a Scene must not block recovery of unrelated native 
   ]) assert.notEqual(merge(...inputs.map(mutate)).state,"merged");
   assert.notEqual(merge(inputs[0],inputs[1].replace("field of view: 60","field of view: 65"),inputs[2]).state,"merged");
 });
+
+test("ordinary point Light range survives an independent enabled checkbox without composing other fields",()=>{
+  const base=withSpectatorCamera(pointLightScene()), disabled=base.replace("m_Enabled: 1","m_Enabled: 0");
+  const range=(s,n)=>s.replace("m_Range: 10","m_Range: "+n);
+  for(const [g,h] of [[disabled,range(base,"15.75")],[range(base,"15.75"),disabled]])
+    assert.equal(merge(base,g,h).bytes?.toString(),range(disabled,"15.75"));
+  for(const [g,h] of [[disabled,range(base,"1e80")],[disabled,range(base,"-1")],
+    [disabled,range(base,"0.0").replace("m_Intensity: 1.5","m_Intensity: 2")],
+    [range(base,"12"),range(base,"18")],[disabled,range(base,"18").replace("m_Type: 2","m_Type: 1")],
+    [disabled.replace("m_Enabled: 0","m_Enabled: 2"),range(base,"18")]])
+    assert.equal(merge(base,g,h).state,"property_conflict");
+});

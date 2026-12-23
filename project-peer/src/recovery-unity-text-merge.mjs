@@ -184,8 +184,9 @@ function validColliderGeometry(values,extent) {
 
 const isLight = doc => classId(doc)==="108" && doc.lines[0]==="Light:";
 const intensityLine = new RegExp("^  m_Intensity: ("+number+")$","u");
+const lightRangeLine = new RegExp("^  m_Range: ("+number+")$","u");
 function independentPointLightFields(maps) {
-  // An enabled checkbox and a point light's intensity are separately authored.
+  // An enabled checkbox and a point light's intensity or range are separately authored.
   // Do not combine a type/unit conversion, another field, a compound Inspector
   // edit, or nonfinite serialized floats. All other bytes come from both donors.
   if (!maps.every(v => v.get("m_Type")==="  m_Type: 2" &&
@@ -195,9 +196,10 @@ function independentPointLightFields(maps) {
   const [base,local,host]=maps;
   const changed=side=>[...base.keys()].filter(k=>side.get(k)!==base.get(k));
   const left=changed(local),right=changed(host);
-  return left.length===1 && right.length===1 && (
-    (left[0]==="m_Enabled" && right[0]==="m_Intensity") ||
-    (right[0]==="m_Enabled" && left[0]==="m_Intensity"));
+  if (left.length!==1 || right.length!==1) return false;
+  const scalar=left[0]==="m_Enabled"?right[0]:right[0]==="m_Enabled"?left[0]:null;
+  return scalar==="m_Intensity" || (scalar==="m_Range" &&
+    maps.every(v=>validDimension(v.get("m_Range"),lightRangeLine)));
 }
 
 function mergeDocument(base, local, host, ordinaryComponent) {
