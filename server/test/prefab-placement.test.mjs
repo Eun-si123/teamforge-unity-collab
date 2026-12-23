@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { openDurableSessionStore } from "../src/durable-session-store.mjs";
 import { DEFAULTS } from "../src/config.mjs";
 import { hierarchySnapshotMessage, validateHierarchyOperation } from "../src/hierarchy-model.mjs";
 import {
@@ -244,4 +248,119 @@ test("only negotiated placements with children carry an ordered source hash (#11
   assert.equal(legacy.session.hierarchyObjects.size, 0);
   assert.equal(modern.place("single", { prefabParts: [] }).effects.at(-1).message.type, "hierarchy_applied");
   assert.equal(legacy.place().effects.at(-1).message.type, "hierarchy_applied");
+});
+
+test("negotiated Prefab child scales survive exact replay and versioned checkpoint", () => {
+  const editor = connection({ supportsPrefabSourceOrder: true, supportsPrefabChildScale: true });
+  const {authority, session, place, operation} = setup(editor);
+  const changed = parts();
+  changed[0].localScale = { x: 2, y: 0.5, z: 1.5 };
+  changed[0].name = "Scaled Body";
+  const fields = {baseRevision: 0, prefabSourceOrderHash: "a6".repeat(32),
+    prefabParts: changed, prefabChildScaleIds: [id("b")]};
+  const legacy = connection({connectionId:"legacy", userId:"legacy", supportsPrefabSourceOrder:true});
+  authority.dispatch({type:"register_presence",connection:legacy,requestId:"old",nowUnixMs:2001});
+  const denied = place("scale", fields).effects.at(-1).message;
+  assert.equal(denied.reason, "hierarchy_prefab_child_scale_peer_unsupported");
+  assert.equal(session.revision, 0);
+  assert.equal(session.hierarchyObjects.size, 0);
+  // A second isolated session proves the supported path without relying on a synthetic disconnect.
+  const modern = setup(editor);
+  const first = modern.place("scale", fields).effects.at(-1).message;
+  assert.equal(first.type, "hierarchy_applied");
+  const check = rows => {
+    assert.equal(rows.find(row => row.objectId === rootId).prefabSourceOrderHash, fields.prefabSourceOrderHash);
+    const marked = rows.filter(row=>row.prefabChildScale === true);
+    assert.deepEqual(marked.map(row=>row.objectId), [id("b")]);
+    assert.deepEqual(marked[0].localScale, changed[0].localScale);
+    assert.equal(marked[0].name, "Scaled Body");
+  };
+  check(first.changedObjects);
+  check(modern.place("scale",fields).effects.at(-1).message.changedObjects);
+  assert.equal(modern.place("scale",{...fields,prefabChildScaleIds:[id("c")]}).effects[0].message.code,"operation_id_conflict");
+  const checkpoint = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(modern.session)));
+  assert.equal(checkpoint.version, 2);
+  const restored = restoreRealtimeCheckpoint(checkpoint,config);
+  check(hierarchySnapshotMessage(restored).objects);
+  assert.throws(()=>restoreRealtimeCheckpoint({...checkpoint,version:1},config), /checkpoint format/);
+  const corrupt = structuredClone(checkpoint);
+  delete corrupt.hierarchy.objects.find(row=>row.objectId===rootId).prefabSourceOrderHash;
+  assert.throws(()=>restoreRealtimeCheckpoint(corrupt,config), /Prefab child scale/);
+  const wrongRevision=structuredClone(checkpoint);
+  wrongRevision.hierarchy.objects.find(row=>row.objectId===id("b")).createdRevision=0;
+  assert.throws(()=>restoreRealtimeCheckpoint(wrongRevision,config),/Prefab child scale/);
+  const wrongRoot=structuredClone(checkpoint);
+  wrongRoot.hierarchy.objects.find(row=>row.objectId===id("b")).parentObjectId="";
+  assert.throws(()=>restoreRealtimeCheckpoint(wrongRoot,config),/Prefab child scale|sibling ordering/);
+  const duplicate=structuredClone(checkpoint);
+  duplicate.hierarchy.objects.push(structuredClone(duplicate.hierarchy.objects.find(row=>row.objectId===id("b"))));
+  assert.throws(()=>restoreRealtimeCheckpoint(duplicate,config),/duplicate object identity/);
+  const malformed=structuredClone(checkpoint);
+  malformed.hierarchy.objects.find(row=>row.objectId===rootId).prefabChildScale=true;
+  assert.throws(()=>restoreRealtimeCheckpoint(malformed,config),/invalid object record/);
+  const deleted=modern.operation("delete","delete_object",{objectId:rootId}).effects.at(-1).message;
+  assert.equal(deleted.type,"hierarchy_applied");
+  assert.equal(captureRealtimeCheckpoint(modern.session).version,2, "Do not let old Coordinator reopen historical operation receipts");
+});
+
+test("invalid or unnegotiated Prefab child scale requests never mutate authority", () => {
+  const editor = connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true});
+  const modern = setup(editor);
+  const witness = {prefabSourceOrderHash:"a6".repeat(32)};
+  for (const payload of [
+    {prefabChildScaleIds:[id("b")]}, {...witness,prefabChildScaleIds:[]},
+    {...witness,prefabChildScaleIds:[rootId]}, {...witness,prefabChildScaleIds:[id("f")]},
+    {...witness,prefabChildScaleIds:[id("b"),id("b")]},
+    {...witness,prefabChildScaleIds:[id("d"),id("b")]},
+    {...witness,prefabChildScaleIds:"invalid"},
+    {...witness,prefabChildScaleIds:[id("b")],prefabParts:[part(id("b"),rootId,0,"UI",{
+      hasRectLayout:true,rectLayout:{anchoredPosition:{x:0,y:0,z:0},anchorMin:{x:0,y:0},anchorMax:{x:1,y:1},pivot:{x:0.5,y:0.5},sizeDelta:{x:0,y:0}}
+    })]},
+  ]) assert.equal(modern.place("invalid",payload).effects[0].message.code,"invalid_hierarchy_operation");
+  assert.equal(modern.session.hierarchyObjects.size,0);
+  const legacy=setup(connection({supportsPrefabSourceOrder:true}));
+  assert.equal(legacy.place("unsupported",{...witness,prefabChildScaleIds:[id("b")]}).effects[0].message.code,"prefab_child_scale_not_negotiated");
+  assert.equal(legacy.session.hierarchyObjects.size,0);
+  const ordinary=legacy.place("ordinary",witness).effects.at(-1).message;
+  assert.equal(ordinary.type,"hierarchy_applied");
+  assert.equal(captureRealtimeCheckpoint(legacy.session).version,1);
+});
+
+test("real SQLite retains the Prefab child scale format fence after the last marked part is deleted", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),"teamforge-prefab-scale-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const filePath=path.join(root,"scope.sqlite");
+  const scope={projectId:"project-a",sessionId:"session-a",projectUuid:"11111111-1111-4111-8111-111111111111"};
+  const epoch="22222222-2222-4222-8222-222222222222";
+  const {session,place,operation}=setup(connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true}));
+  const accepted=place("scale",{prefabSourceOrderHash:"a6".repeat(32),prefabChildScaleIds:[id("b")]}).effects.at(-1).message;
+  assert.equal(accepted.type,"hierarchy_applied");
+  const durableOperation = operationId => {
+    const entry=session.operations.get(operationId);
+    return {operationId,userId:"editor-a",fingerprint:entry.fingerprint,result:entry.applied};
+  };
+  let db=openDurableSessionStore({filePath});
+  try {
+    db.commit({scope,epoch,baseRevision:0,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("scale")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,2);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildScaleUsed,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("b"))).prefabChildScale,true);
+    const deleted=operation("remove","delete_object",{objectId:rootId}).effects.at(-1).message;
+    assert.equal(deleted.type,"hierarchy_applied");
+    db.commit({scope,epoch,baseRevision:accepted.serverRevision,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("remove")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,2);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildScaleUsed,true);
+    assert.equal(restored.hierarchyObjects.size,0);
+    assert.equal(captureRealtimeCheckpoint(restored).version,2);
+  } finally {db.close();}
 });

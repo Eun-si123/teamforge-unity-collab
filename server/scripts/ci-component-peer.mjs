@@ -89,7 +89,7 @@ async function connectPeer(url, session = sessionId) {
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
     ...(session === sessionId ? {} : {
-      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true,
+      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true, supportsPrefabChildScale: true,
     }),
   }));
   assert.equal(ack.componentPropertySyncEnabled, true);
@@ -383,6 +383,13 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
       assert.equal(applied.changedObjects.find(row => row.objectId === placement.objectId).prefabSourceOrderHash,
         placement.prefabSourceOrderHash);
       assert.deepEqual(placement.prefabParts.map(part => part.objectId), step.ids);
+      assert.deepEqual(placement.prefabChildScaleIds, [step.ids[0]]);
+      assert.deepEqual(placement.prefabParts[0].localScale, {x:0.5,y:2,z:1.25});
+      assert.deepEqual(placement.prefabParts[1].localScale, {x:1,y:1,z:1});
+      const marked = applied.changedObjects.filter(row=>row.prefabChildScale===true);
+      assert.equal(marked.length,1);
+      assert.equal(marked[0].objectId,step.ids[0]);
+      assert.deepEqual(marked[0].localScale,placement.prefabParts[0].localScale);
       assert.equal(applied.changedObjects.length, 3);
       await output("prefab-create.json", placement);
       continue;
@@ -394,6 +401,7 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
       operationId: "place-" + role, baseRevision: snapshot.serverRevision });
     assert.equal(applied.type, "hierarchy_applied", JSON.stringify(applied));
     assert.equal(applied.changedObjects.length, 3);
+    assert.deepEqual(applied.changedObjects.filter(row=>row.prefabChildScale===true).map(row=>row.objectId),placement.prefabChildScaleIds);
     await output("prefab-" + role + "-sent.json", { operationId: applied.operationId,
       signedScene: true, matchesSignedPrefab: same, serverRevision: applied.serverRevision });
   }

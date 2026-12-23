@@ -16,6 +16,7 @@ namespace EunSung.TeamForge.Tests
     {
         private const string InstanceName = "Renamed left";
         private static readonly Vector3 PlacementScale = new Vector3(2f, 0.5f, 1.5f);
+        private static readonly Vector3 ChildPlacementScale = new Vector3(0.5f, 2f, 1.25f);
 
         [Serializable]
         private sealed class PlacementReceipt
@@ -61,6 +62,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(child.activeSelf, Is.EqualTo(source.activeSelf));
             Assert.That(child.GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.right * side));
             Assert.That(child.name, Is.EqualTo(side < 0 ? InstanceName : "Right"));
+            Assert.That(child.transform.localScale, Is.EqualTo(side < 0 ? ChildPlacementScale : Vector3.one));
+            Assert.That(source.transform.localScale, Is.EqualTo(Vector3.one));
             Assert.That(source.name, Is.EqualTo(side < 0 ? "Left" : "Right"));
         }
 
@@ -115,6 +118,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out error), Is.True, error);
                 Assert.That(scene.rootCount, Is.EqualTo(1));
                 Assert.That(Connection.PrefabSourceOrderAvailable, Is.True);
+                Assert.That(Connection.PrefabChildScaleAvailable, Is.True);
                 Assert.That(Connection.HierarchyActiveStateAvailable, Is.True);
                 var conflicts = Hierarchy.ConflictCount;
                 HierarchyAppliedMessage create = null;
@@ -140,6 +144,9 @@ namespace EunSung.TeamForge.Tests
                         Undo.RecordObject(left, "Rename Prefab child");
                         left.name = InstanceName;
                         PrefabUtility.RecordPrefabInstancePropertyModifications(left);
+                        Undo.RecordObject(left.transform, "Scale Prefab child");
+                        left.transform.localScale = ChildPlacementScale;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(left.transform);
                         EditorSceneManager.MarkSceneDirty(scene);
                         yield return Wait(() => create != null && !Hierarchy.HasPendingOperation, 15, "First native placement");
                         Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(instance, out rootId), Is.True);
@@ -167,6 +174,7 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(create.operationId, Is.EqualTo("place-" + role));
                     }
                     Assert.That(create.changedObjects, Has.Length.EqualTo(3));
+                    Assert.That(create.changedObjects.Single(row => row.prefabChildScale).objectId, Is.EqualTo(ids[0]));
                     CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
                     if (role == "reordered")
                     {

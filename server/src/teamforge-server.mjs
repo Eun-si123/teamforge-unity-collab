@@ -1162,6 +1162,14 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync && session?.prefabChildScaleUsed === true &&
+        !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate &&
+          wants.supportsPrefabSourceOrder && wants.supportsPrefabChildScale)) {
+      closeWithProtocolError(socket, "prefab_child_scale_upgrade_required",
+        "This Session shared Prefab child scale overrides. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     state.helloAccepted = true;
     // Never send a frame larger than this client announced it can receive.
     socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
@@ -1194,6 +1202,7 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
     state.supportsPrefabSourceOrder = state.supportsPrefabInstanceCreate && wants.supportsPrefabSourceOrder;
+    state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1289,6 +1298,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
       ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
+      ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1418,6 +1428,7 @@ export function createTeamForgeServer(options = {}) {
       supportsRectTransformCreate: false,
       supportsPrefabInstanceCreate: false,
       supportsPrefabSourceOrder: false,
+      supportsPrefabChildScale: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,

@@ -26,6 +26,7 @@ namespace EunSung.TeamForge
         public string PrefabAssetGuid = string.Empty;
         public string PrefabSourceOrderHash = string.Empty;
         public bool PrefabPart;
+        public bool PrefabChildScale;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -47,6 +48,7 @@ namespace EunSung.TeamForge
                 PrefabAssetGuid = PrefabAssetGuid,
                 PrefabSourceOrderHash = PrefabSourceOrderHash,
                 PrefabPart = PrefabPart,
+                PrefabChildScale = PrefabChildScale,
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -75,6 +77,7 @@ namespace EunSung.TeamForge
                 prefabAssetGuid = PrefabAssetGuid,
                 prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
+                prefabChildScale = PrefabChildScale,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
             };
@@ -97,6 +100,7 @@ namespace EunSung.TeamForge
                  (!IsPrefabAssetGuid(record.prefabAssetGuid) || record.prefabPart ||
                   !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId))) ||
                 (record.prefabPart && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
+                (record.prefabChildScale && (!record.prefabPart || record.hasRectLayout)) ||
                 (!string.IsNullOrEmpty(record.prefabSourceOrderHash) &&
                  (string.IsNullOrEmpty(record.prefabAssetGuid) ||
                   !TeamForgeProjectValidation.TryValidateSha256(record.prefabSourceOrderHash, "Prefab source order", out _))) ||
@@ -136,6 +140,7 @@ namespace EunSung.TeamForge
                 PrefabAssetGuid = record.prefabAssetGuid ?? string.Empty,
                 PrefabSourceOrderHash = record.prefabSourceOrderHash ?? string.Empty,
                 PrefabPart = record.prefabPart,
+                PrefabChildScale = record.prefabChildScale,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };

@@ -74,7 +74,10 @@ const durableTransformRows = new WeakMap();
 
 export function captureRealtimeCheckpoint(session) {
   return {
-    version: 1,
+    // A v1 Coordinator silently ignores new row fields. Once a marked child
+    // has been committed, retain v2 even after deletion so historical receipts
+    // cannot be replayed by a downgraded Coordinator. Legacy sessions stay v1.
+    version: session.prefabChildScaleUsed === true ? 2 : 1,
     revision: session.revision,
     hierarchy: durableHierarchySnapshot(session),
     transforms: Array.from(session.transforms.values(), row => frozenProjection(durableTransformRows, row, {...row,
@@ -88,13 +91,16 @@ export function captureRealtimeCheckpoint(session) {
 }
 
 export function restoreRealtimeCheckpoint(checkpoint, config) {
-  if (!checkpoint || checkpoint.version !== 1 || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
+  if (!checkpoint || (checkpoint.version !== 1 && checkpoint.version !== 2) || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
       !Array.isArray(checkpoint.transforms) || checkpoint.transforms.length > config.maxRetainedTransforms)
     throw new Error("The stored realtime Session does not match the supported checkpoint format or limits.");
 
   const revision = checkpoint.revision;
   const hierarchy = restoreHierarchyCheckpoint(checkpoint.hierarchy, revision, config);
-  const session = {...createSessionState(), ...hierarchy, revision};
+  if (checkpoint.version === 1 && [...hierarchy.hierarchyObjects.values()].some(row => row.prefabChildScale === true))
+    throw new Error("The stored realtime Session does not match the supported checkpoint format.");
+  const session = {...createSessionState(), ...hierarchy, revision,
+    ...(checkpoint.version === 2 ? {prefabChildScaleUsed:true} : {})};
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -692,6 +698,7 @@ export class SessionAuthority {
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
       supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
+      supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -1149,6 +1156,17 @@ export class SessionAuthority {
         return { effects };
       }
     }
+    if (message.prefabChildScaleIds !== undefined) {
+      if (connection.supportsPrefabChildScale !== true) return {effects:[send(connection.connectionId, errorMessage(
+        "prefab_child_scale_not_negotiated", "Prefab child scales require negotiated support.", message.requestId))]};
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabChildScale")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(session,message,
+          "hierarchy_prefab_child_scale_peer_unsupported",
+          "Another Editor cannot apply a placed Prefab child scale. Update TeamForge there first.",
+          existingHierarchyRecord,timestamp)));
+        return {effects};
+      }
+    }
     const prepared = prepareHierarchyOperation(
       session,
       message,
@@ -1246,6 +1264,7 @@ export class SessionAuthority {
     const publicationEffects = [];
     const publishHierarchy = () => {
       session.hierarchyObjects = prepared.nextObjects;
+      if (message.prefabChildScaleIds !== undefined) session.prefabChildScaleUsed = true;
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
       for (const deletedObjectId of prepared.deletedObjectIds) {

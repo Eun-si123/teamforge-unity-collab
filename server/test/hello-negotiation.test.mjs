@@ -64,3 +64,12 @@ test("identity and receive budget are checked last, only where the capabilities 
       `maxReceivedMessageBytes must be an integer between 1024 and ${MAX_INBOUND_MESSAGE_BYTES}.`);
   }
 });
+
+test("Prefab child scale requires every witnessed placement capability", () => {
+  const capable={...editor,supportsRectTransformLayout:true,supportsPrefabInstanceCreate:true,
+    supportsPrefabSourceOrder:true,supportsPrefabChildScale:true};
+  assert.equal(check(capable),null);
+  for(const field of ["supportsRectTransformLayout","supportsPrefabInstanceCreate","supportsPrefabSourceOrder"])
+    assert.match(check({...capable,[field]:false}),/^Prefab child scale requires/);
+  assert.equal(check({...capable,supportsPrefabChildScale:false,supportsPrefabSourceOrder:false}),null);
+});

@@ -1,4 +1,4 @@
-import { validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { carriesRectLayout, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import {
   isLogicalHierarchyObjectId,
   isPrimitiveTemplate,
@@ -40,6 +40,7 @@ export function validatePrefabPlacement(message, config) {
     !(Array.isArray(message.prefabParts) && message.prefabParts.length === 0);
   if (!carriesPrefabPlacement(message)) {
     if (message.prefabSourceOrderHash !== undefined) return "prefabSourceOrderHash requires prefabAssetGuid.";
+    if (message.prefabChildScaleIds !== undefined) return "prefabChildScaleIds requires prefabAssetGuid.";
     if (message.prefabAssetGuid !== undefined && message.prefabAssetGuid !== null && message.prefabAssetGuid !== "")
       return "prefabAssetGuid must be a string.";
     return listsParts ? "prefabParts requires prefabAssetGuid." : null;
@@ -78,6 +79,17 @@ export function validatePrefabPlacement(message, config) {
     childCounts.set(part.parentObjectId, part.siblingIndex + 1);
     childCounts.set(part.objectId, 0);
   }
+  if (message.prefabChildScaleIds !== undefined) {
+    const marked = message.prefabChildScaleIds;
+    if (!validSourceOrder(message.prefabSourceOrderHash) || !Array.isArray(marked) || !marked.length ||
+        marked.length > parts.length || new Set(marked).size !== marked.length)
+      return "prefabChildScaleIds requires unique Prefab parts and a source-order witness.";
+    const selected = new Set(marked);
+    const canonical = parts.filter(part => selected.has(part.objectId));
+    if (canonical.length !== marked.length || canonical.some((part, index) =>
+      part.objectId !== marked[index] || carriesRectLayout(part)))
+      return "prefabChildScaleIds must name non-RectTransform parts in their source order.";
+  }
   return null;
 }
 
@@ -86,6 +98,7 @@ export function prefabPlacementFingerprintOf(message) {
   if (!carriesPrefabPlacement(message)) return {};
   return {
     ...prefabFieldsOf(message),
+    ...(message.prefabChildScaleIds !== undefined ? { prefabChildScaleIds: [...message.prefabChildScaleIds] } : {}),
     prefabParts: prefabParts(message).map(part => Object.fromEntries(
       [...PART_FIELDS].filter(field => Object.hasOwn(part, field)).map(field => [field, part[field]]))),
   };
@@ -97,7 +110,8 @@ export function prefabFieldsOf(record) {
     prefabAssetGuid: record.prefabAssetGuid,
     ...(record.prefabSourceOrderHash !== undefined ? { prefabSourceOrderHash: record.prefabSourceOrderHash } : {}),
   };
-  return record?.prefabPart === true ? { prefabPart: true } : {};
+  return record?.prefabPart === true ? { prefabPart: true,
+    ...(record.prefabChildScale === true ? { prefabChildScale: true } : {}) } : {};
 }
 
 /** A row that belongs to a Prefab instance placed in this Session. */
@@ -112,6 +126,7 @@ export function hasInvalidStoredPrefabFields(row) {
       (!validSourceOrder(row.prefabSourceOrderHash) || row.prefabAssetGuid === undefined)) return true;
   if (row.prefabAssetGuid !== undefined && (!isPrefabAssetGuid(row.prefabAssetGuid) || !isLogicalHierarchyObjectId(row.objectId)))
     return true;
+  if (row.prefabChildScale !== undefined && (row.prefabChildScale !== true || row.prefabPart !== true || carriesRectLayout(row))) return true;
   if (row.prefabPart !== undefined && (row.prefabPart !== true || !isLogicalHierarchyObjectId(row.objectId) ||
       row.prefabAssetGuid !== undefined)) return true;
   return false;

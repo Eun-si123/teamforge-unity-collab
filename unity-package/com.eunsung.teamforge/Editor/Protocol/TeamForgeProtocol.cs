@@ -83,6 +83,7 @@ namespace EunSung.TeamForge
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         public bool supportsPrefabSourceOrder = true;
+        public bool supportsPrefabChildScale = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -141,6 +142,7 @@ namespace EunSung.TeamForge
         public bool rectTransformCreateEnabled;
         public bool prefabInstanceCreateEnabled;
         public bool prefabSourceOrderEnabled;
+        public bool prefabChildScaleEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -500,6 +502,7 @@ namespace EunSung.TeamForge
         public string prefabSourceOrderHash;
         // An object the placed instance's asset defines inside it.
         public bool prefabPart;
+        public bool prefabChildScale;
         public long createdRevision;
         public long hierarchyRevision;
     }
@@ -590,6 +593,7 @@ namespace EunSung.TeamForge
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;
+        public string[] prefabChildScaleIds;
         public TeamForgePrefabPartDto[] prefabParts;
     }
 
