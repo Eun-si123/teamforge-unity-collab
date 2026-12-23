@@ -4750,6 +4750,74 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("matching")]
+        [TestCase("missing")]
+        [TestCase("cross-scene")]
+        [TestCase("reparented")]
+        [TestCase("missing-tag")]
+        public void OrdinaryRemoteDeletePreflightsSurvivingRowsBeforeRemovingAnything(string mode)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                var capability = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
+                var previous = capability.GetValue(null);
+                try
+                {
+                    capability.SetValue(null, true);
+                    var removed = scenario.AddSavedFirstRoot("Peer deleted root");
+                    var other = scenario.AddSavedFirstRoot("First surviving root");
+                    var survivor = scenario.AddSavedFirstRoot("Last surviving root");
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(removed, out var removedId), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(other, out var otherId), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(survivor, out var survivorId), Is.True);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, otherId, out var otherRow), Is.True);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, survivorId, out var survivorRow), Is.True);
+                    var priorIndex = survivor.transform.GetSiblingIndex();
+                    var otherIndex = other.transform.GetSiblingIndex();
+                    Assert.That(otherIndex, Is.EqualTo(removed.transform.GetSiblingIndex() + 1));
+                    Assert.That(priorIndex, Is.EqualTo(otherIndex + 1));
+                    var shifted = survivorRow.Clone();
+                    shifted.SiblingIndex = priorIndex - 1;
+                    var firstShifted = otherRow.Clone();
+                    firstShifted.SiblingIndex = otherIndex - 1;
+                    if (mode == "missing-tag") shifted.Tag = "TeamForgeMissingTag_" + Guid.NewGuid().ToString("N");
+                    if (mode == "missing") Object.DestroyImmediate(survivor);
+                    else if (mode == "cross-scene") SceneManager.MoveGameObjectToScene(survivor, scenario.SecondRoot.scene);
+                    else if (mode == "reparented") survivor.transform.SetParent(scenario.FirstRoot.transform, false);
+                    var savedBytes = File.ReadAllBytes(scenario.FirstRoot.scene.path);
+                    scenario.ReceiveTeammateChange("delete_object", removedId, firstShifted, new[] { shifted }, removedId);
+                    if (mode == "matching")
+                    {
+                        Assert.That(removed == null, Is.True);
+                        Assert.That(survivor.transform.GetSiblingIndex(), Is.EqualTo(priorIndex - 1));
+                        Assert.That(other.transform.GetSiblingIndex(), Is.EqualTo(otherIndex - 1));
+                        Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, removedId), Is.True);
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                        return;
+                    }
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False, TeamForgeHierarchySyncService.Status);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("No local objects were deleted"));
+                    Assert.That(removed != null, Is.True, "Protect every local deletion target before the first destructive call.");
+                    Assert.That(removed.name, Is.EqualTo("Peer deleted root"));
+                    Assert.That(other.transform.GetSiblingIndex(), Is.EqualTo(otherIndex));
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, otherId, out var otherKept), Is.True);
+                    Assert.That(otherKept.SiblingIndex, Is.EqualTo(otherIndex));
+                    Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, removedId), Is.False);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, removedId, out _), Is.True);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, survivorId, out var kept), Is.True);
+                    Assert.That(kept.SiblingIndex, Is.EqualTo(priorIndex));
+                    if (mode == "cross-scene") Assert.That(survivor.scene, Is.EqualTo(scenario.SecondRoot.scene));
+                    if (mode == "reparented") Assert.That(survivor.transform.parent, Is.EqualTo(scenario.FirstRoot.transform));
+                    if (mode == "missing-tag") Assert.That(survivor.tag, Is.EqualTo("Untagged"));
+                    Assert.That(File.ReadAllBytes(scenario.FirstRoot.scene.path), Is.EqualTo(savedBytes));
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+                finally { capability.SetValue(null, previous); }
+            }
+        }
+
         private sealed class SceneLifecycleScenario : IDisposable
         {
             private const string Folder = "Assets/__TeamForgeHierarchySceneLifecycleTests";
@@ -4916,6 +4984,15 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(member.transform.parent.gameObject, out parentId), Is.True);
                     Register(member, SecondSceneId, parentId);
                 }
+            }
+
+            internal GameObject AddSavedFirstRoot(string name)
+            {
+                var target = new GameObject(name);
+                if (target.scene != _firstScene) SceneManager.MoveGameObjectToScene(target, _firstScene);
+                Assert.That(EditorSceneManager.SaveScene(_firstScene, _firstPath), Is.True);
+                Register(target, FirstSceneId, string.Empty);
+                return target;
             }
 
             internal GameObject AddSavedSharedCube(bool first, bool inSecond = false)

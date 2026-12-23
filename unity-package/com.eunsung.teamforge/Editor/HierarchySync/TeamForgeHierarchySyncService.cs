@@ -658,6 +658,12 @@ namespace EunSung.TeamForge
                 return;
             }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
+            if (!ownPending && !deferWrite && !message.componentTopologyChanged && message.kind == "delete_object" &&
+                !TryPreflightOrdinaryDeleteSurvivors(message, changed, out var survivorError))
+            {
+                PauseHierarchyRecovery(survivorError);
+                return;
+            }
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
@@ -688,7 +694,8 @@ namespace EunSung.TeamForge
                     if (!ApplyRemoteAppliedMessage(message, nativeChanges, out var applyError))
                     {
                         _conflictCount += 1;
-                        if (message.componentTopologyChanged || restoredSiblingGroup) PauseHierarchyRecovery(applyError);
+                        if (message.componentTopologyChanged || restoredSiblingGroup || message.kind == "delete_object")
+                            PauseHierarchyRecovery(applyError);
                         else if (!_recoveryBlocked) SetStatus($"Hierarchy apply blocked: {applyError}");
                         TeamForgeDiagnostics.Warning(applyError);
                         RaiseChanged();
@@ -2485,6 +2492,52 @@ namespace EunSung.TeamForge
             }
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
             error = string.Empty;
+            return true;
+        }
+
+        // An ordinary deletion shifts existing siblings; it does not create
+        // replacements or reparent survivors. Check those rows before native
+        // deletion or sibling restoration can destroy/overwrite local work.
+        // This is a bounded live-frame preflight, not a general rollback of
+        // arbitrary Unity callbacks or snapshot application.
+        private static bool TryPreflightOrdinaryDeleteSurvivors(HierarchyAppliedMessage message,
+            List<TeamForgeHierarchyState> changed, out string error)
+        {
+            error = string.Empty;
+            if (changed.Count == 0) return true;
+            var deleted = new HashSet<string>(message.deletedObjectIds, StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in changed)
+            {
+                if (row.SceneId != message.sceneId || !seen.Add(row.ObjectId) || deleted.Contains(row.ObjectId) ||
+                    deleted.Contains(row.ParentObjectId ?? string.Empty) ||
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) || target == null ||
+                    !TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != row.SceneId || IsPrefabModeObject(target))
+                {
+                    error = "A shared deletion has a missing or incompatible surviving object. No local objects were deleted.";
+                    return false;
+                }
+                if (string.IsNullOrEmpty(row.ParentObjectId))
+                {
+                    if (target.transform.parent != null)
+                    {
+                        error = "A surviving object was moved locally before a shared deletion. No local objects were deleted.";
+                        return false;
+                    }
+                }
+                else if (!TeamForgeObjectIdentity.TryResolveGameObject(row.ParentObjectId, out var parent) || parent == null ||
+                         parent != (target.transform.parent != null ? target.transform.parent.gameObject : null) ||
+                         parent.scene != target.scene)
+                {
+                    error = "A surviving object's parent cannot be verified before a shared deletion. No local objects were deleted.";
+                    return false;
+                }
+                if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && !row.CanApplyObjectSettings(out var settingsError))
+                {
+                    error = "A surviving object's settings cannot be applied before a shared deletion: " + settingsError + " No local objects were deleted.";
+                    return false;
+                }
+            }
             return true;
         }
 
