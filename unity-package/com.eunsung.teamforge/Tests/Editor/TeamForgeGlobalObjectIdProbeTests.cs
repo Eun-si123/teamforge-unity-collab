@@ -119,28 +119,51 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(target.transform.localScale, Is.EqualTo(scale));
                 Assert.That(EditorSceneManager.SaveScene(a), Is.True);
                 Assert.That(EditorSceneManager.SaveScene(b), Is.True);
-                var newId = GlobalObjectId.GetGlobalObjectIdSlow(target);
-                Assert.That(newId, Is.Not.EqualTo(oldId));
-                Assert.That(newId.assetGUID.ToString(), Is.EqualTo(AssetDatabase.AssetPathToGUID(bPath)));
-                Assert.That(newId, Is.Not.EqualTo(twinId));
-                Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId), Is.SameAs(target));
+                // Unity 6000.3 may still report the original Scene identity for
+                // the live object even after both SaveScene calls. Record that
+                // observation separately; do not use it to identify the saved object.
+                var liveAfterSaveId = GlobalObjectId.GetGlobalObjectIdSlow(target);
+                TestContext.WriteLine("Native move live identity still equals A: " + (liveAfterSaveId.Equals(oldId)));
+                Assert.That(liveAfterSaveId.Equals(oldId) ||
+                    liveAfterSaveId.assetGUID.ToString() == AssetDatabase.AssetPathToGUID(bPath), Is.True);
+                GlobalObjectId newId = default;
 
-                void ReopenAndVerify(Vector3 expected)
+                void ReopenAndVerify(Vector3 expected, bool firstReopen)
                 {
                     EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                     a = EditorSceneManager.OpenScene(aPath, OpenSceneMode.Single);
                     b = EditorSceneManager.OpenScene(bPath, OpenSceneMode.Additive);
-                    target = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId) as GameObject;
                     aAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(aAnchorId) as GameObject;
                     bAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(bAnchorId) as GameObject;
                     twin = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinId) as GameObject;
-                    Assert.That(target, Is.Not.Null);
                     Assert.That(aAnchor, Is.Not.Null);
                     Assert.That(bAnchor, Is.Not.Null);
                     Assert.That(twin, Is.Not.Null);
-                    Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(oldId), Is.Null);
                     Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor }));
-                    Assert.That(b.GetRootGameObjects(), Is.EqualTo(new[] { bAnchor, twin, target }));
+                    var roots = b.GetRootGameObjects();
+                    Assert.That(roots.Length, Is.EqualTo(3));
+                    Assert.That(roots[0], Is.SameAs(bAnchor));
+                    Assert.That(roots[1], Is.SameAs(twin));
+                    if (firstReopen)
+                    {
+                        // The anchors and twin are resolved by their independent saved IDs.
+                        // The sole remaining root must be the moved object, with its unique pose.
+                        target = roots[2];
+                        newId = GlobalObjectId.GetGlobalObjectIdSlow(target);
+                        Assert.That(newId, Is.Not.EqualTo(oldId));
+                        Assert.That(newId.assetGUID.ToString(), Is.EqualTo(AssetDatabase.AssetPathToGUID(bPath)));
+                        Assert.That(newId, Is.Not.EqualTo(twinId));
+                        if (!liveAfterSaveId.Equals(oldId))
+                            Assert.That(newId, Is.EqualTo(liveAfterSaveId));
+                    }
+                    else
+                    {
+                        target = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId) as GameObject;
+                    }
+                    Assert.That(target, Is.Not.Null);
+                    Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId), Is.SameAs(target));
+                    Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(oldId), Is.Null);
+                    Assert.That(roots, Is.EqualTo(new[] { bAnchor, twin, target }));
                     Assert.That(target.name, Is.EqualTo(twin.name));
                     Assert.That(target.transform.position, Is.EqualTo(expected));
                     Assert.That(Quaternion.Angle(target.transform.rotation, rotation), Is.LessThan(0.01f));
@@ -149,11 +172,11 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(target), Is.EqualTo(newId));
                 }
 
-                ReopenAndVerify(initial);
+                ReopenAndVerify(initial, true);
                 target.transform.position = later;
                 EditorSceneManager.MarkSceneDirty(b);
                 Assert.That(EditorSceneManager.SaveScene(b), Is.True);
-                ReopenAndVerify(later);
+                ReopenAndVerify(later, false);
             }
             finally
             {
