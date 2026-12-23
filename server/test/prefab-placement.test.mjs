@@ -82,6 +82,31 @@ test("a placed Prefab instance commits its root and every part in one revision (
   assert.throws(() => restoreRealtimeCheckpoint(broken, config), /invalid object record/);
 });
 
+test("a disabled Prefab root keeps descendant activeSelf after checkpoint, and never commits beside a legacy Editor", () => {
+  const editor = connection({ supportsHierarchyActiveState: true });
+  const fields = { activeState: "inactive", prefabParts: [
+    part(id("b"), rootId, 0, "Still active", { activeState: "active" }),
+    part(id("c"), rootId, 1, "Already inactive", { activeState: "inactive" }),
+  ] };
+  const { place, session } = setup(editor);
+  const accepted = place("disable", fields).effects.at(-1).message;
+  assert.equal(accepted.type, "hierarchy_applied");
+  const restored = restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))), config);
+  assert.equal(restored.hierarchyObjects.get(key(rootId)).activeState, "inactive");
+  assert.equal(restored.hierarchyObjects.get(key(id("b"))).activeState, "active");
+  assert.equal(restored.hierarchyObjects.get(key(id("c"))).activeState, "inactive");
+
+  const blocked = setup(editor);
+  const legacy = connection({ connectionId: "legacy", userId: "legacy", supportsHierarchyActiveState: false });
+  blocked.authority.dispatch({ type: "register_presence", connection: legacy, requestId: "legacy", nowUnixMs: 2_100 });
+  const revision = blocked.session.revision;
+  // Isolate the root: no inactive child can be the reason for refusal.
+  const onlyRootInactive = { ...fields, prefabParts: [fields.prefabParts[0]] };
+  assert.equal(blocked.place("disable", onlyRootInactive).effects[0].message.reason, "hierarchy_active_state_peer_unsupported");
+  assert.equal(blocked.session.revision, revision);
+  assert.equal(blocked.session.hierarchyObjects.size, 0);
+});
+
 test("a Prefab placement must list its parts in the asset's exact order (#1143)", () => {
   const base = {
     requestId: "r", operationId: "o", userId: "u", sceneId: "scene", objectId: rootId, baseRevision: 0,

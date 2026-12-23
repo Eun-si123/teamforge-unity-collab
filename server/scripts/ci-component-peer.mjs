@@ -365,6 +365,12 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
       assert.equal(commands.length, 1);
       [placement] = commands;
       assert.equal(placement.kind, "create_object");
+      assert.equal(placement.activeState, "inactive");
+      assert.equal(applied.changedObjects.find(row => row.objectId === placement.objectId).activeState, "inactive");
+      assert.deepEqual(placement.prefabParts.map(part => part.activeState), ["active", "inactive"]);
+      for (const part of placement.prefabParts) {
+        assert.equal(applied.changedObjects.find(row => row.objectId === part.objectId).activeState, part.activeState);
+      }
       assert.deepEqual(placement.localScale, { x: 2, y: 0.5, z: 1.5 });
       assert.deepEqual(applied.changedObjects.find(row => row.objectId === placement.objectId).localScale, placement.localScale);
       assert.equal(placement.operationId, applied.operationId);

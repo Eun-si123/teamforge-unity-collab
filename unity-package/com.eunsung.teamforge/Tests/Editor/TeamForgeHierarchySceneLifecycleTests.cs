@@ -1205,24 +1205,54 @@ namespace EunSung.TeamForge.Tests
         [TestCase("root-scale")]
         [TestCase("root-scale-and-name")]
         [TestCase("root-scale-and-component")]
+        [TestCase("root-deactivated")]
+        [TestCase("root-activated")]
+        [TestCase("root-deactivated-legacy")]
+        [TestCase("root-deactivated-and-child-active")]
         [TestCase("mixed-property")]
         [TestCase("added-component")]
         public void ProjectPrefabPlacementSharesOnlySupportedOverrides(string edit)
         {
             var path = $"Assets/__TeamForgePlacedPrefab_{Guid.NewGuid():N}.prefab";
             var available = Field(typeof(TeamForgeConnectionService), "<PrefabInstanceCreateAvailable>k__BackingField");
+            var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
             var was = available.GetValue(null);
+            var oldActive = active.GetValue(null);
             try
             {
                 using (var scenario = new SceneLifecycleScenario())
                 {
                     available.SetValue(null, true);
+                    var toggle = edit.StartsWith("root-deactivated", StringComparison.Ordinal) || edit == "root-activated";
+                    if (toggle) active.SetValue(null, edit != "root-deactivated-legacy");
                     var prefab = PrefabUtility.SaveAsPrefabAsset(scenario.FirstRoot, path);
                     Assert.That(prefab, Is.Not.Null);
+                    if (edit == "root-activated")
+                    {
+                        var contents = PrefabUtility.LoadPrefabContents(path);
+                        try
+                        {
+                            contents.SetActive(false);
+                            Assert.That(PrefabUtility.SaveAsPrefabAsset(contents, path), Is.Not.Null);
+                        }
+                        finally { PrefabUtility.UnloadPrefabContents(contents); }
+                        prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    }
                     var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scenario.SecondRoot.scene);
                     instance.transform.localPosition = new Vector3(2f, 0f, -3f);
                     Assert.That(instance.transform.childCount, Is.EqualTo(1));
                     var part = instance.transform.GetChild(0).gameObject;
+                    if (toggle)
+                    {
+                        instance.SetActive(!prefab.activeSelf);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
+                        if (edit == "root-deactivated-and-child-active")
+                        {
+                            part.SetActive(false);
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(part);
+                        }
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
+                    }
                     var scaled = edit.StartsWith("root-scale", StringComparison.Ordinal);
                     var scale = new Vector3(2f, 0.5f, 1.5f);
                     if (scaled)
@@ -1246,7 +1276,8 @@ namespace EunSung.TeamForge.Tests
                     Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
                     scenario.Update();
 
-                    if (edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-component")
+                    if (edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-component" ||
+                        edit == "root-activated" || edit == "root-deactivated-legacy" || edit == "root-deactivated-and-child-active")
                     {
                         Assert.That(scenario.SentOperations, Is.Empty, "Do not publish a partial instance.");
                         Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Prefab"));
@@ -1257,6 +1288,12 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(sent.kind, Is.EqualTo("create_object"));
                     Assert.That(sent.prefabAssetGuid, Is.EqualTo(AssetDatabase.AssetPathToGUID(path)));
                     Assert.That(sent.localPosition.x, Is.EqualTo(2f));
+                    if (toggle)
+                    {
+                        Assert.That(sent.activeState, Is.EqualTo("inactive"));
+                        Assert.That(sent.prefabParts[0].activeState, Is.EqualTo("active"));
+                        Assert.That(prefab.activeSelf, Is.Not.EqualTo(instance.activeSelf));
+                    }
                     if (scaled)
                     {
                         Assert.That(new Vector3(sent.localScale.x, sent.localScale.y, sent.localScale.z), Is.EqualTo(scale));
@@ -1275,6 +1312,7 @@ namespace EunSung.TeamForge.Tests
             }
             finally
             {
+                active.SetValue(null, oldActive);
                 available.SetValue(null, was);
                 AssetDatabase.DeleteAsset(path);
             }

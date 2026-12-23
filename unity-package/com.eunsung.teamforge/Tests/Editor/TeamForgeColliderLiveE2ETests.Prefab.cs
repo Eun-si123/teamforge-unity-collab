@@ -37,6 +37,7 @@ namespace EunSung.TeamForge.Tests
                     var child = new GameObject(side < 0 ? "Left" : "Right");
                     child.transform.SetParent(root.transform, false);
                     child.AddComponent<BoxCollider>().center = Vector3.right * side;
+                    child.SetActive(side < 0); // Two different authored checkboxes under one disabled instance.
                 }
                 Assert.That(PrefabUtility.SaveAsPrefabAsset(root, path), Is.Not.Null);
             }
@@ -56,6 +57,8 @@ namespace EunSung.TeamForge.Tests
             var source = PrefabUtility.GetCorrespondingObjectFromSource(child);
             Assert.That(source, Is.Not.Null);
             Assert.That(SourceId(source, guid), Is.EqualTo(id), "Logical child bound to the wrong Prefab source.");
+            Assert.That(source.activeSelf, Is.EqualTo(side < 0));
+            Assert.That(child.activeSelf, Is.EqualTo(source.activeSelf));
             Assert.That(child.GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.right * side));
             Assert.That(child.name, Is.EqualTo(side < 0 ? InstanceName : "Right"));
             Assert.That(source.name, Is.EqualTo(side < 0 ? "Left" : "Right"));
@@ -112,6 +115,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out error), Is.True, error);
                 Assert.That(scene.rootCount, Is.EqualTo(1));
                 Assert.That(Connection.PrefabSourceOrderAvailable, Is.True);
+                Assert.That(Connection.HierarchyActiveStateAvailable, Is.True);
                 var conflicts = Hierarchy.ConflictCount;
                 HierarchyAppliedMessage create = null;
                 void Observe(string type, string json)
@@ -126,6 +130,9 @@ namespace EunSung.TeamForge.Tests
                     if (role == "sender")
                     {
                         var instance = (GameObject)PrefabUtility.InstantiatePrefab(Asset(), scene);
+                        Undo.RecordObject(instance, "Disable Prefab instance");
+                        instance.SetActive(false);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
                         Undo.RecordObject(instance.transform, "Scale Prefab root");
                         instance.transform.localScale = PlacementScale;
                         PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
@@ -181,6 +188,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scene.rootCount, Is.EqualTo(2), Hierarchy.Status);
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
                     Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.True);
+                    Assert.That(root.activeSelf, Is.False);
+                    Assert.That(Asset().activeSelf, Is.True);
+                    Assert.That(root.transform.GetChild(0).gameObject.activeSelf, Is.True);
+                    Assert.That(root.transform.GetChild(0).gameObject.activeInHierarchy, Is.False);
                     Assert.That(root.transform.localScale, Is.EqualTo(PlacementScale));
                     Assert.That(Asset().transform.localScale, Is.EqualTo(Vector3.one));
                     for (int i = 0; i < 2; i++)
@@ -202,6 +213,8 @@ namespace EunSung.TeamForge.Tests
                             try
                             {
                                 var savedRoot = preview.GetRootGameObjects().Single(PrefabUtility.IsOutermostPrefabInstanceRoot);
+                                Assert.That(savedRoot.activeSelf, Is.False);
+                                Assert.That(savedRoot.transform.GetChild(0).gameObject.activeSelf, Is.True);
                                 Assert.That(savedRoot.transform.localScale, Is.EqualTo(PlacementScale));
                                 Assert.That(SourceId(PrefabUtility.GetCorrespondingObjectFromSource(savedRoot), guid), Is.EqualTo(rootSource));
                                 for (var i = 0; i < 2; i++)

@@ -47,7 +47,7 @@ namespace EunSung.TeamForge
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
                 if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) continue;
                 if (PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) &&
-                    !HasOnlySupportedPlacementOverrides(instance, assetPath)) continue;
+                    !HasOnlySupportedPlacementOverrides(instance, assetPath, added.ActiveState)) continue;
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
@@ -64,7 +64,7 @@ namespace EunSung.TeamForge
             return placements;
         }
 
-        private static bool HasOnlySupportedPlacementOverrides(GameObject instance, string assetPath)
+        private static bool HasOnlySupportedPlacementOverrides(GameObject instance, string assetPath, string capturedActive)
         {
             var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
             var modifications = PrefabUtility.GetPropertyModifications(instance);
@@ -97,11 +97,28 @@ namespace EunSung.TeamForge
                 withoutScale.LocalScale = sourceScale;
                 if (pose.ApproximatelyEquals(withoutScale)) return false;
             }
-            if (renamed.Count == 0 && changedAxes == 0) return false;
+            // The root checkbox goes on the existing create record, not on the
+            // children: activeInHierarchy is inherited, activeSelf is authored.
+            var activeChanged = instance.activeSelf != asset.activeSelf;
+            // Only disabling an active source is safe with the current protocol:
+            // the authority bars legacy peers for inactive rows, not active ones.
+            if (activeChanged && (instance.activeSelf || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
+                !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
+                capturedActive != TeamForgeHierarchyState.ActiveStateOf(instance))) return false;
+            if (renamed.Count == 0 && changedAxes == 0 && !activeChanged) return false;
+            var recordedActive = false;
             var recordedAxes = 0;
             foreach (var modification in modifications)
             {
                 if (modification == null || modification.target == null) return false;
+                if (modification.propertyPath == "m_IsActive")
+                {
+                    if (!activeChanged || recordedActive || modification.target != asset ||
+                        modification.objectReference != null || modification.value != "0")
+                        return false;
+                    recordedActive = true;
+                    continue;
+                }
                 if (changedAxes != 0 && modification.target == asset.transform &&
                     (modification.propertyPath == "m_LocalScale.x" || modification.propertyPath == "m_LocalScale.y" ||
                      modification.propertyPath == "m_LocalScale.z"))
@@ -121,7 +138,7 @@ namespace EunSung.TeamForge
                     !string.Equals(modification.value, name, StringComparison.Ordinal)) return false;
                 renamed.Remove(source);
             }
-            return renamed.Count == 0 && (recordedAxes & changedAxes) == changedAxes;
+            return renamed.Count == 0 && recordedActive == activeChanged && (recordedAxes & changedAxes) == changedAxes;
         }
 
         private static bool TryCollectOrderedPrefabNames(Transform node, Transform source, GameObject root,
