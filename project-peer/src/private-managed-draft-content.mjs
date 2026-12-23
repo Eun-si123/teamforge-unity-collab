@@ -37,7 +37,7 @@ function matches(value,pin){return value?.projectUuid===pin.projectUuid&&value.b
 // recheck of those exact bytes and the unchanged approved source. This layer
 // only manages ordinary signed cache bytes under the existing publication
 // and activation mutexes; no generic write/repair path is exposed to peers.
-export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,manifest,store,assertFresh,signal,afterContent}){
+export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,manifest,store,assertFresh,signal,afterContent,verifyOnly=false}){
   const chunks=assertPrivateTransitionMetadata(descriptor,manifest);
   if(descriptor.projectUuid!==pin.projectUuid||descriptor.baselineRevision!==pin.revision+1)reject();
   const metadata=path.join(managedRoot,descriptor.projectUuid,"metadata");
@@ -81,9 +81,13 @@ export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,
     for(const {hash,size} of chunks){
       const destination=target.pathForHash(hash), bucket=path.dirname(destination);
       await checkDirectories();await assertNoRedirectedDirectorySegments(bucket);
-      if(!await missing(bucket))await mkdir(bucket,{mode:0o700}).catch(error=>{if(error.code!=="EEXIST")throw error;});
+      if(!await missing(bucket)){
+        if(verifyOnly)reject();
+        await mkdir(bucket,{mode:0o700}).catch(error=>{if(error.code!=="EEXIST")throw error;});
+      }
       await checkBucket(bucket);
       if(!await missing(destination)){
+        if(verifyOnly)reject();
         const bytes=await store.read(hash,size);
         const temporary=path.join(bucket,`.draft-${randomUUID()}.tmp`);
         await checkBucket(bucket);
@@ -111,7 +115,8 @@ export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,
       await recheck();
       const existing=await missing(filename);
       if(existing&&(!existing.isFile()||existing.isSymbolicLink()||existing.ino<=0n||existing.nlink!==1n))reject();
-      await writePublicationMetadata(filename,value); // no repair callback
+      if(!verifyOnly)await writePublicationMetadata(filename,value); // no repair callback
+      else if(!existing)reject();
       const exact=await readPublicationMetadata(filename,16*1024*1024);
       if(exact.malformed||!isDeepStrictEqual(exact.value,value)||exact.information.ino<=0n||exact.information.nlink!==1n)reject();
     }

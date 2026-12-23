@@ -15,7 +15,7 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
-import { persistPrivateClosedA, persistWindowsPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, prepareWindowsPrivateOfflineGeneration, stageWindowsPrivateManagedDraft, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
+import { persistPrivateClosedA, persistWindowsPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, prepareWindowsPrivateOfflineGeneration, stageWindowsPrivateManagedDraft, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart, verifyWindowsPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
 import { reconcilePrivateCommittedSuccessor } from "./private-successor-publication.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
@@ -1017,7 +1017,11 @@ export class TeamForgeHostOrchestrator {
     this.#transition=operation;
     this.#requiresStop=true;
     try{
-      const selected=await verifyPrivateSuccessorStart(structuredClone(pin),structuredClone(options),{recoverZeroWal:confirmation==="RECOVER_REVIEWED_B_BLOCKED"});
+      const windows=process.platform==="win32";
+      if(windows&&confirmation==="RECOVER_REVIEWED_B_BLOCKED")
+        throw new TeamForgePeerError("private_successor_unavailable","Windows interrupted successor recovery is not yet supported.");
+      const selected=windows?await verifyWindowsPrivateSuccessorStart(structuredClone(pin),structuredClone(options))
+        :await verifyPrivateSuccessorStart(structuredClone(pin),structuredClone(options),{recoverZeroWal:confirmation==="RECOVER_REVIEWED_B_BLOCKED"});
       const settings=selected.launch.settings;
       const authToken=String(process.env[settings.authenticationTokenEnvironmentVariable]??"");
       const endpoint=resolveCoordinatorEndpoint(settings,authToken);
@@ -1044,7 +1048,7 @@ export class TeamForgeHostOrchestrator {
     const operation="commitPrivateOfflineSuccessor",operationId=randomUUID();
     const blocked=this.#transitionFailure(operationId,operation,false);
     if(blocked)return blocked;
-    if(!this.#privateOfflinePauseEnabled||confirmation!=="COMMIT_REVIEWED_B"||
+    if(process.platform==="win32"||!this.#privateOfflinePauseEnabled||confirmation!=="COMMIT_REVIEWED_B"||
        !this.coordinatorHandle?.owned||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext)
       return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"A live blocked successor and explicit reviewed commit are required."});
     this.#transition=operation;this.#requiresStop=true;
@@ -1060,7 +1064,7 @@ export class TeamForgeHostOrchestrator {
     const operation="reconcilePrivateOfflineSuccessor",operationId=randomUUID();
     const blocked=this.#transitionFailure(operationId,operation,false);
     if(blocked)return blocked;
-    if(!this.#privateOfflinePauseEnabled||confirmation!=="RECONCILE_COMMITTED_B"||
+    if(process.platform==="win32"||!this.#privateOfflinePauseEnabled||confirmation!=="RECONCILE_COMMITTED_B"||
        this.coordinatorHandle||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext||
        [...(this.lifecycle.records?.values()??[])].some(record=>record.owned))
       return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"Stop the owned Host before explicitly reconciling committed B."});

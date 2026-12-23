@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { link, lstat, mkdir, open, opendir, rename, rm, rmdir, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, opendir, realpath, rename, rm, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ChunkStore } from "./content-store.mjs";
@@ -1348,7 +1348,7 @@ export function stageWindowsPrivateManagedDraft(input,options) {
   return stageWindowsPrivateManaged(input,options,true);
 }
 
-function stageWindowsPrivateManaged(input,options,installGeneration) {
+function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=false) {
   input={...input};options={...options};
   return withWindowsPrivateHostSlot(input,options,(pin,source)=>
     withVerifiedWindowsHostCheckpoint(pin,source,verified=>
@@ -1380,8 +1380,8 @@ function stageWindowsPrivateManaged(input,options,installGeneration) {
             signal?.throwIfAborted();
           };
           await check();
-          const result=await stageExactManagedDraftContent({managedRoot:launch.managedRoot,pin,descriptor,manifest,store,signal,assertFresh:check,
-            ...(installGeneration?{afterContent:recheck=>installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal})}:{})});
+          const result=await stageExactManagedDraftContent({managedRoot:launch.managedRoot,pin,descriptor,manifest,store,signal,assertFresh:check,verifyOnly,
+            ...(installGeneration?{afterContent:recheck=>installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal,verifyOnly})}:{})});
           const staged=await loadStoredPublication({managedRoot:launch.managedRoot,projectId:descriptor.projectId,
             projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:false});
           if(!isDeepStrictEqual(staged.descriptor,descriptor)||!isDeepStrictEqual(staged.manifest,manifest))
@@ -1398,7 +1398,7 @@ function stageWindowsPrivateManaged(input,options,installGeneration) {
 // child after checking the existing parent owner/trust, then seals exact B
 // bytes with its root-bound lease. Cooperating publication/activation locks
 // are held by the caller; no SQLite writer or B route is started here.
-async function installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal}){
+async function installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal,verifyOnly=false}){
   const {verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
   const namespace=path.join(launch.managedRoot,".teamforge-coordinator","generations");
   const reject=()=>fail("private_managed_generation_conflict","Managed Session generation differs from the exact empty staged B or has a route.");
@@ -1412,10 +1412,10 @@ async function installWindowsManagedGeneration({launch,descriptor,bytes,options,
   };
   await assertParent();
   const {root,client}=await openBundledWindowsManagedGeneration({runtimeRoot:options.runtimeRoot,
-    manifestSha256:options.manifestSha256,managedRoot:launch.managedRoot,descriptorHash:descriptor.descriptorHash,create:true});
+    manifestSha256:options.manifestSha256,managedRoot:launch.managedRoot,descriptorHash:descriptor.descriptorHash,create:!verifyOnly});
   let primary;
   try{
-    await client.acquirePrepareLease();
+    if(!verifyOnly)await client.acquirePrepareLease();
     // Deterministic private staging name for this exact B: an interrupted
     // completed staging write can be sealed again; never replace bad bytes.
     const stage=".g.tmp"; // the descriptor-addressed root is already unique
@@ -1437,6 +1437,7 @@ async function installWindowsManagedGeneration({launch,descriptor,bytes,options,
       if(!(await client.readCheckpointRecord("generation",windowsGenerationLimit))?.equals(bytes))reject();
       await assertParent();
     };
+    if(verifyOnly){await verify();return;}
     const names=await inspect(false);
     const prior=await client.readCheckpointRecord("generation",windowsGenerationLimit);
     if(prior){if(!prior.equals(bytes))reject();await verify();return;}
@@ -1507,13 +1508,32 @@ export function persistWindowsPrivateClosedA(input,options,checkpoints,confirmed
 }
 
 export function readWindowsPrivateClosedA(input,options){
-  return withWindowsClosedAReceipt(input,options,null,false,async({pin,descriptor,intent,client,check})=>{
+  return withVerifiedWindowsClosedReceipt(input,options,({result})=>result);
+}
+
+function withVerifiedWindowsClosedReceipt(input,options,use){
+  return withWindowsClosedAReceipt(input,options,null,false,async({pin,descriptor,launch,intent,client,check})=>{
     await check();
     if(await client.readCheckpointRecord("intent",transitionLimit))windowsClosedAConflict();
     const raw=await client.readCheckpointRecord("candidate",transitionLimit);
     const result=verifyWindowsClosedReceipt(raw,pin,descriptor,intent);
     if(!(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
-    await check();return result;
+    const value=await use({result,pin,descriptor,launch,intent});
+    if(!(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
+    await check();return value;
+  });
+}
+
+// Windows owner-local blocked startup; require the exact historical receipt
+// and existing protected B generation, never reconstruct or select B here.
+// The child independently takes the old SQLite writer lease before starting.
+export function verifyWindowsPrivateSuccessorStart(input,options){
+  input={...input};options={...options};
+  return withVerifiedWindowsClosedReceipt(input,options,async({pin,descriptor,launch,intent})=>{
+    await stageWindowsPrivateManaged(input,options,true,true);
+    const root=await realpath(await assertNoRedirectedDirectorySegments(launch.managedRoot));
+    return {launch,descriptor,database:path.join(root,".teamforge-coordinator","generations",descriptor.descriptorHash,windowsGenerationName),
+      cut:{projectId:descriptor.projectId,previousDescriptorHash:pin.descriptorHash,candidateDescriptorHash:descriptor.descriptorHash,checkpoints:intent.checkpoints}};
   });
 }
 
@@ -1540,7 +1560,7 @@ function withWindowsClosedAReceipt(input,options,checkpoints,create,use){
         const client=await openBundledWindowsPrivateStorage({runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256,
           privateRoot:path.join(historyRoot,name),expectedRoot:identity});
         let primary;
-        try{return await use({pin,descriptor,intent,engine,client,check,signal});}
+        try{return await use({pin,descriptor,launch,intent,engine,client,check,signal});}
         catch(error){primary=error;throw error;}
         finally{try{await client.close();}catch(error){if(!primary)throw error;}}
       })));

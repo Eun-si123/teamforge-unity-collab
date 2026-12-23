@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { readFile, stat, rm, rmdir, writeFile, mkdir } from "node:fs/promises";
+import { readFile, stat, rm, rmdir, writeFile, mkdir, rename } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -915,9 +915,57 @@ if(mode==="--bundle") {
       await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
       await assert.rejects(stat(path.join(workManaged,".teamforge-coordinator","generation-routes",prepareUuid,nextPrepared.descriptorHash)),{code:"ENOENT"});
       for(const guest of windowsAudits)await guest.checkGuestState();
-      const cleared=await liveHost.stop();assert.equal(cleared.state,"idle",JSON.stringify(cleared.failure));
-      liveHost=null;
       console.log("WINDOWS_NATIVE_CLOSED_A_RECEIPT: authenticated owned process stop, actual exact closed SQLite cut and signed receipt, B remains unrouted/unapproved");
+      const priorABytes=await readFile(aDatabase);
+      const successor={confirmation:"START_REVIEWED_B_BLOCKED",pin:actualInput,options:cOptions};
+      const refused=await liveHost.startPrivateOfflineSuccessor({...successor,confirmation:"PUBLISH"});
+      assert.equal(refused.state,"needs_action");assert.equal(liveHost.coordinatorHandle,null);
+      const recover=await liveHost.startPrivateOfflineSuccessor({...successor,confirmation:"RECOVER_REVIEWED_B_BLOCKED"});
+      assert.equal(recover.failure.rawCode,"private_successor_unavailable");
+      // A missing prepared B cannot be rebuilt as a side effect of startup.
+      const retainedDb=path.join(path.dirname(path.dirname(managedDb)),".retained-fixture-"+randomUUID()+".sqlite");
+      await rename(managedDb,retainedDb);
+      try{
+        const missing=await liveHost.startPrivateOfflineSuccessor(successor);
+        assert.equal(missing.state,"needs_action");assert.equal(liveHost.coordinatorHandle,null);
+        await assert.rejects(stat(managedDb),{code:"ENOENT"});
+      }finally{await rename(retainedDb,managedDb);}
+      assert.deepEqual(await readFile(managedDb),generationBytes);
+      const start=await liveHost.startPrivateOfflineSuccessor(successor);
+      assert.equal(start.state,"private_successor_started_blocked",JSON.stringify(start.failure));
+      assert.equal(start.candidateDescriptorHash,nextPrepared.descriptorHash);
+      assert.deepEqual([start.admissionBlocked,start.commitPermitted,start.editorResumePermitted],[true,false,false]);
+      assert.equal(liveHost.coordinatorHandle.owned,true);assert.equal(liveHost.seedHandle,null);
+      const health=await fetch(serverAddress+"/health").then(r=>r.json());
+      assert.deepEqual([health.privateSuccessorBlocked,health.projectRegistries,health.sessions],[true,0,0]);
+      const socket=new WebSocket(serverAddress.replace("http:","ws:")+"/ws");
+      const response=await new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>{socket.terminate();reject(new Error("Blocked successor response timed out."));},10000);
+        socket.once("unexpected-response",(_request,reply)=>{clearTimeout(timeout);reply.resume();socket.terminate();resolve(reply.statusCode);});
+        socket.once("open",()=>{clearTimeout(timeout);socket.terminate();reject(new Error("Private B accepted a websocket."));});
+        socket.on("error",()=>{});
+      });
+      assert.equal(response,503);
+      const storeURL=pathToFileURL(path.join(executable,"backend","server","src","durable-session-store.mjs")).href;
+      const tryWriter=()=>spawnSync(process.execPath,["--input-type=module","-e",
+        'import {openDurableSessionStore} from '+JSON.stringify(storeURL)+';try{openDurableSessionStore({filePath:process.argv[1],existingOnly:true,generationDescriptorHash:process.argv[2]}).close();console.log("WROTE_OPEN")}catch(e){console.log(e.code,e.cause?.errcode);process.exitCode=23}',aDatabase,a.baseline.descriptorHash],{encoding:"utf8",timeout:10000});
+      const blockedWriter=tryWriter();assert.equal(blockedWriter.status,23,blockedWriter.stdout);assert.match(blockedWriter.stdout,/STORAGE_ERROR (5|6)\b/u);
+      const notCommitted=await liveHost.commitPrivateOfflineSuccessor({...successor,confirmation:"COMMIT_REVIEWED_B"});
+      assert.equal(notCommitted.failure.rawCode,"private_successor_unavailable");
+      await assert.rejects(liveHost.lifecycle.commitCoordinatorPrivateSuccessor(liveHost.coordinatorHandle,
+        {confirmation:"COMMIT_REVIEWED_B",pin:actualInput,options:cOptions}),{code:"private_successor_unavailable"});
+      assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);assert.deepEqual(await readFile(approvedPath),aPointer);
+      await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
+      await assert.rejects(stat(path.join(workManaged,".teamforge-coordinator","generation-routes",prepareUuid,nextPrepared.descriptorHash)),{code:"ENOENT"});
+      for(const guest of windowsAudits)await guest.checkGuestState();
+      const cleared=await liveHost.stop();assert.equal(cleared.state,"idle",JSON.stringify(cleared.failure));
+      assert.equal(tryWriter().status,0);assert.deepEqual(await readFile(aDatabase),priorABytes);
+      const reconcile=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
+      assert.equal(reconcile.failure.rawCode,"private_successor_unavailable");
+      assert.deepEqual(await readFile(managedDb),generationBytes);
+      assert.deepEqual(await readFile(generationPath),generationBytes);
+      liveHost=null;
+      console.log("WINDOWS_NATIVE_BLOCKED_B: actual exclusive A SQLite lease, B websocket 503, no Seed/route/approval, explicit stop releases A");
     }else{
     // Simulate an unavailable final Seed health observation after real B
     // staging. The first health result remains real; the second is refused.

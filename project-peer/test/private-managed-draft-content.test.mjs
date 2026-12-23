@@ -105,3 +105,25 @@ test("separate generation installer executes while publication and activation lo
   assert.equal(entered,true);assert.equal(result.managedGenerationPrepared,true);
   assert.deepEqual(await readFile(f.pointer),f.initial);
 });
+
+test("verify-only managed draft refuses absent staged bytes without restoring them",async t=>{
+  const f=await fixture(t), {descriptor,manifest}=f.options;
+  const options={...f.options,verifyOnly:true};
+  await assert.rejects(stageExactManagedDraftContent(options),{code:"private_managed_draft_conflict"});
+  await assert.rejects(stat(f.destination),{code:"ENOENT"});
+  const staged=await stageExactManagedDraftContent(f.options);
+  const before=await stat(f.destination,{bigint:true});
+  assert.deepEqual(await stageExactManagedDraftContent(options),staged);
+  assert.equal((await stat(f.destination,{bigint:true})).ino,before.ino);
+  const candidateMeta=path.join(f.metadata,"descriptors",descriptor.descriptorHash+".json");
+  await rename(candidateMeta,candidateMeta+".retained");
+  await assert.rejects(stageExactManagedDraftContent(options),{code:"private_managed_draft_conflict"});
+  await assert.rejects(stat(candidateMeta),{code:"ENOENT"});
+  await rename(candidateMeta+".retained",candidateMeta);
+  await rename(f.destination,f.destination+".retained");
+  await assert.rejects(stageExactManagedDraftContent(options),{code:"private_managed_draft_conflict"});
+  await assert.rejects(stat(f.destination),{code:"ENOENT"});
+  assert.equal(await readFile(f.destination+".retained","utf8"),"B distinct bytes");
+  assert.deepEqual(await readFile(f.pointer),f.initial);
+  await assert.rejects(f.approval(),{code:"baseline_not_approved"});
+});

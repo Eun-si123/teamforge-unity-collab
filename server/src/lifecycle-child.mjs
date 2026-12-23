@@ -68,7 +68,7 @@ process.on("message", (message) => {
   } else if(message.type==="private_successor_commit"){
     const requestId=message.requestId;
     if(typeof requestId!=="string"||!/^[a-f0-9-]{36}$/u.test(requestId))return;
-    if(!successorCut||!previousLease||!endpoint||stoppingPromise||commitAttempted ||
+    if(process.platform==="win32"||!successorCut||!previousLease||!endpoint||stoppingPromise||commitAttempted ||
        message.projectId!==ownedProjectId||message.descriptorHash!==generationDescriptorHash||
        message.confirmation!=="COMMIT_REVIEWED_B"){
       send("failure",{requestId,code:"private_successor_unavailable"});return;
@@ -140,7 +140,7 @@ try {
   if(successorText){
     const cut=JSON.parse(successorText);
     const invalid=()=>{throw Object.assign(new Error("Invalid private successor"),{code:"private_successor_invalid"});};
-    if(process.platform!=="linux" || !ownedProjectId || !enablePrivateOfflinePause ||
+    if(!["linux","win32"].includes(process.platform) || !ownedProjectId || !enablePrivateOfflinePause ||
        process.env.TEAMFORGE_LIFECYCLE_RESUME_OWNED_STORE!=="1" ||
        !/^[a-f0-9]{64}$/u.test(cut.previousDescriptorHash??"") || cut.previousDescriptorHash===generationDescriptorHash ||
        cut.candidateDescriptorHash!==generationDescriptorHash || cut.projectId!==ownedProjectId ||
