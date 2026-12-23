@@ -641,6 +641,19 @@ namespace EunSung.TeamForge
                 return;
             }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
+            // A committed remote Prefab create that this Editor cannot apply
+            // leaves its Hierarchy behind authority. Pause before any sibling
+            // restoration or native creation, instead of simply reporting a
+            // warning and allowing later local edits against the missing row.
+            var remotePrefabCreate = !ownPending && !deferWrite && message.kind == "create_object" &&
+                changed.Exists(row => !string.IsNullOrEmpty(row.PrefabAssetGuid));
+            if (remotePrefabCreate && !TryValidatePrefabRows(changed, out var prefabError))
+            {
+                _conflictCount += 1;
+                PauseHierarchyRecovery(prefabError);
+                TeamForgeDiagnostics.Warning(prefabError);
+                return;
+            }
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
@@ -671,7 +684,7 @@ namespace EunSung.TeamForge
                     if (!ApplyRemoteAppliedMessage(message, nativeChanges, out var applyError))
                     {
                         _conflictCount += 1;
-                        if (message.componentTopologyChanged || restoredSiblingGroup) PauseHierarchyRecovery(applyError);
+                        if (message.componentTopologyChanged || restoredSiblingGroup || remotePrefabCreate) PauseHierarchyRecovery(applyError);
                         else if (!_recoveryBlocked) SetStatus($"Hierarchy apply blocked: {applyError}");
                         TeamForgeDiagnostics.Warning(applyError);
                         RaiseChanged();

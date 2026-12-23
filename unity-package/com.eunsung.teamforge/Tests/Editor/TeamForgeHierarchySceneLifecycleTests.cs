@@ -1438,6 +1438,8 @@ namespace EunSung.TeamForge.Tests
 
                     if (missingAsset)
                     {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("not in this Project"));
                         Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(before), "Nothing partial is built.");
                         Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out _), Is.False);
                         return;
@@ -1523,6 +1525,8 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain(mode == "missing-tag" ? "not defined" :
                             mode == "unknown-static" ? "Static flags unknown" : "cannot apply the shared Prefab root"));
                         Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, rootId, out _), Is.False);
+                        Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, childId, out _), Is.False);
                         Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out _), Is.False);
                         Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out _), Is.False);
                         Assert.That(scene.isDirty, Is.False);
