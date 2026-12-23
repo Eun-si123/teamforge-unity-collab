@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeUnityText, indexPlainPrefabSource, UNITY_TEXT_MERGE_LINES, UNITY_TEXT_MERGE_DOCUMENTS, UNITY_TEXT_MERGE_LINE_LENGTH } from "../src/recovery-unity-text-merge.mjs";
 
-import { unityText, objectText, sceneGraphText, colliderScene } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene } from "./recovery-unity-text-fixture.mjs";
 const merge = (...texts) => mergeUnityText(...texts.map(t => Buffer.from(t)));
 
 test("Unity document IDs and independent object properties / vector coordinates merge without reserializing fileIDs", () => {
@@ -553,4 +553,20 @@ test("ordinary Collider enabled checkbox and one donor's complete Inspector geom
         assert.notEqual(merge(...[base,toggle,resized].map(mutate)).state,"merged");
     }
   }
+});
+
+test("ordinary point Light toggle and intensity preserve both Inspector donors, never arbitrary component fields",()=>{
+  const base=pointLightScene();
+  const toggle=s=>s.replace("m_Enabled: 1","m_Enabled: 0");
+  const brightness=(s,x)=>s.replace("m_Intensity: 1.5","m_Intensity: "+x);
+  const guest=toggle(base), host=brightness(base,"3.75");
+  for(const [l,h] of [[guest,host],[host,guest]]) assert.equal(merge(base,l,h).bytes?.toString(),toggle(host));
+  for(const [g,h] of [[guest,host.replace("m_Range: 10","m_Range: 8")],
+    [guest.replace("m_Range: 10","m_Range: 8"),host],[guest,brightness(base,"1e80")],
+    [guest,brightness(base,"-1")],[guest,brightness(base,"nan")],[guest.replace("m_Enabled: 0","m_Enabled: 2"),host]])
+    assert.equal(merge(base,g,h).state,"property_conflict");
+  for(const mutate of [s=>s.replace("!u!108","!u!114"),s=>s.replace("Light:","CustomLight:"),
+    s=>s.replace("m_Type: 2","m_Type: 1"),s=>s.replace("  - component: {fileID: 12}\n",""),
+    s=>s.replaceAll("m_PrefabAsset: {fileID: 0}","m_PrefabAsset: {fileID: 11}")])
+    assert.notEqual(merge(...[base,guest,host].map(mutate)).state,"merged");
 });

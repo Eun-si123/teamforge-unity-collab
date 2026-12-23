@@ -20,7 +20,7 @@ import { writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-import { unityText, objectText, sceneGraphText, colliderScene, colliderPrefab, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene, colliderPrefab, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
 
 const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText("20","21","B")],["11","21"]);
 const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
@@ -2229,6 +2229,19 @@ test("signed Guest recovery combines ordinary BoxCollider Inspector edits in a d
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
 
+test("signed Guest draft carries a native point Light checkbox and peer brightness without replacing either donor",async t=>{
+  const base=pointLightScene(), guest=pointLightScene("0"), host=pointLightScene("1","3.75");
+  const d=await fixture(t,false,false,false,{prefab:prefabSource(),prefabMeta:meta("8"),base,sceneMeta:meta("4"),guest,host});
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output, report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(x=>[x.path,x.kind]),[["Assets/Instance.unity","properties"]]);
+  assert.equal(report.requiresUnityReview,true);
+  for(const [root,expected] of [[path.join(out,"candidate"),pointLightScene("0","3.75")],[d.old.activePath,guest],[d.active.activePath,host],[d.source,host]])
+    assert.equal(await readFile(path.join(root,"Assets/Instance.unity"),"utf8"),expected);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
 test("signed Guest draft rescues disjoint native Collider overrides on one placed Prefab only", async t=>{
   const d=await fixture(t,false,false,"placed-collider");
   const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
@@ -2256,8 +2269,8 @@ test("signed Guest draft rescues disjoint native Collider overrides on one place
 // Called by the existing native EditMode lane. The three independent scenes
 // are Editor saves of the SAME Scene (same meta), never generated YAML.
 const nativeColliderFixture = process.env.TEAMFORGE_CI_COLLIDER_RECOVERY;
-test("Editor-authored placed Collider signed draft", {skip:!nativeColliderFixture}, async t=>{
-  assert.match(nativeColliderFixture,/^__TeamForge(?:Scene)?ColliderRecovery_[a-f0-9]{32}$/u);
+test("Editor-authored native Inspector signed draft", {skip:!nativeColliderFixture}, async t=>{
+  assert.match(nativeColliderFixture,/^__TeamForge(?:(?:Scene)?Collider|SceneLight)Recovery_[a-f0-9]{32}$/u);
   const dir=path.join("Library",nativeColliderFixture);
   for (const parent of ["Library",dir]) assert.ok((await fs.lstat(parent)).isDirectory());
   async function donor(name) {

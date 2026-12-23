@@ -177,7 +177,25 @@ function validColliderGeometry(values,extent) {
   });
 }
 
-function mergeDocument(base, local, host, ordinaryCollider) {
+const isLight = doc => classId(doc)==="108" && doc.lines[0]==="Light:";
+const intensityLine = new RegExp("^  m_Intensity: ("+number+")$","u");
+function independentPointLightFields(maps) {
+  // An enabled checkbox and a point light's intensity are separately authored.
+  // Do not combine a type/unit conversion, another field, a compound Inspector
+  // edit, or nonfinite serialized floats. All other bytes come from both donors.
+  if (!maps.every(v => v.get("m_Type")==="  m_Type: 2" &&
+      /^  serializedVersion: [1-9][0-9]*$/u.test(v.get("serializedVersion")??"") &&
+      /^  m_Enabled: [01]$/u.test(v.get("m_Enabled")??"") &&
+      validDimension(v.get("m_Intensity"),intensityLine))) return false;
+  const [base,local,host]=maps;
+  const changed=side=>[...base.keys()].filter(k=>side.get(k)!==base.get(k));
+  const left=changed(local),right=changed(host);
+  return left.length===1 && right.length===1 && (
+    (left[0]==="m_Enabled" && right[0]==="m_Intensity") ||
+    (right[0]==="m_Enabled" && left[0]==="m_Intensity"));
+}
+
+function mergeDocument(base, local, host, ordinaryComponent) {
   // Equal documents require no combination. For changed documents, inspect
   // structural bindings even when only one side edited that object; those
   // edits could conflict with another object's changes elsewhere in the file.
@@ -193,7 +211,8 @@ function mergeDocument(base, local, host, ordinaryCollider) {
   // document edits must not silently produce a layout neither side created.
   if (!isGameObject(base) && !(classId(base) === "4" && isTransform(base)) &&
       local.text !== base.text && host.text !== base.text) {
-    if (!ordinaryCollider || !independentColliderFields(base,maps) || !ordinaryCollider(base.id))
+    const independent = isLight(base) ? independentPointLightFields(maps) : independentColliderFields(base,maps);
+    if (!independent || !ordinaryComponent?.(base.id))
       return null;
   }
   const merged = [base.lines[0]];
@@ -747,23 +766,24 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
     // Lazy, at most one ownership pass per input, only when two Inspector edits
     // qualify. graph() verifies reciprocal, unique owner/Transform bindings;
     // structural/stripped/Prefab cases stay on their existing conflict paths.
-    let colliderIds;
-    function ordinaryCollider(id) {
-      if (!colliderIds) {
+    let componentIds;
+    function ordinaryComponent(id) {
+      if (!componentIds) {
         for (const input of [base,local,host]) {
           const nodes=graph(input.docs);
           const current=new Set();
           if (nodes) for(const [candidate,{doc,values}] of nodes) {
-            if((!colliderExtentKey(doc) && !validCapsuleGeometry(doc,values)) || (colliderIds && !colliderIds.has(candidate))) continue;
+            if (componentIds && !componentIds.has(candidate)) continue;
+            if (!isLight(doc) && !colliderExtentKey(doc) && !validCapsuleGeometry(doc,values)) continue;
             const owner=nodes.get(reference(values,"m_GameObject"));
             if(!owner || !isGameObject(owner.doc)) continue;
             if(plainPrefabBindings(values) && plainPrefabBindings(owner.values)) current.add(candidate);
           }
-          colliderIds=current;
-          if (!colliderIds.size) break;
+          componentIds=current;
+          if (!componentIds.size) break;
         }
       }
-      return colliderIds.has(id);
+      return componentIds.has(id);
     }
     let bindings;
     function indexBindings() {
@@ -839,7 +859,7 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
         text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager,tagLayerDonors);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
-      } else text=mergeDocument(b,l,h,ordinaryCollider);
+      } else text=mergeDocument(b,l,h,ordinaryComponent);
       if (text === null) return { state: "property_conflict" };
       docs.push({...host.docs[i], text});
     }

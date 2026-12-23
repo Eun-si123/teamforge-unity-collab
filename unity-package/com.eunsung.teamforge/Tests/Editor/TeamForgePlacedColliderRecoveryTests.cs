@@ -209,7 +209,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static void RecoverSignedDraft(string name)
+        internal static void RecoverSignedDraft(string name)
         {
             var root = Path.GetFullPath(Path.Combine(Application.dataPath, "..", ".."));
             var start = new ProcessStartInfo {

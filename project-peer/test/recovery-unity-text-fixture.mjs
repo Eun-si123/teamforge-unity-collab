@@ -71,3 +71,14 @@ export function colliderScene(type="Box", center="0", extent="1") {
 
 // Direct native Prefab source; a SceneRoots document is not part of the asset.
 export const colliderPrefab = type => colliderScene(type).split("--- !u!1660057539")[0];
+
+export function pointLightScene(enabled="1", intensity="1.5") {
+  const binding=["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"]
+    .map(key=>"  "+key+": {fileID: 0}\n").join("");
+  const actor=objectText("10","11","Lamp",{components:["12"]})
+    .replace("GameObject:\n","GameObject:\n"+binding);
+  const light="--- !u!108 &12\nLight:\n"+binding+
+    "  m_GameObject: {fileID: 10}\n  m_Enabled: "+enabled+"\n  serializedVersion: 11\n"+
+    "  m_Type: 2\n  m_Intensity: "+intensity+"\n  m_Range: 10\n";
+  return sceneGraphText([actor,light],["11"]);
+}
