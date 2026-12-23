@@ -426,7 +426,9 @@ internal static class WindowsPrivateStorage
         return before;
     }
 
-    private static void RenameExclusive(SafeFileHandle handle, string filename)
+    private static void RenameExclusive(SafeFileHandle handle, string filename) => RenameRecord(handle, filename, replaceExisting: false);
+
+    private static void RenameRecord(SafeFileHandle handle, string filename, bool replaceExisting)
     {
         // FILE_RENAME_INFO holds a variable-length UTF-16 name. Use the
         // native struct's offsets (including x86/x64 alignment) rather than
@@ -438,8 +440,11 @@ internal static class WindowsPrivateStorage
         IntPtr buffer = Marshal.AllocHGlobal(size);
         try
         {
-            // ReplaceIfExists = false; RootDirectory = NULL (absolute path).
+            // The immutable private seal leaves ReplaceIfExists false.
+            // Only the fixed ordinary publication CAS requests replacement.
+            // RootDirectory = NULL (absolute path).
             Marshal.Copy(new byte[size], 0, buffer, size);
+            if (replaceExisting) Marshal.WriteInt32(buffer, 1);
             Marshal.WriteInt32(buffer, lengthOffset, name.Length);
             Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
             if (!SetFileInformationByHandle(handle, FileRenameInfo, buffer, (uint)size))
@@ -514,23 +519,8 @@ internal static class WindowsPrivateStorage
         if (create && requireAbsent) Refuse("managed_route_mode");
         string parent = OrdinaryPath(existingParent);
         string root = Path.Combine(parent, child);
-        string volume = Path.GetPathRoot(parent)!;
-        var drive = new DriveInfo(volume);
-        if (drive.DriveType != DriveType.Fixed || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
-            Refuse("private_root_volume");
-        using var identity = WindowsIdentity.GetCurrent();
-        var owner = identity.User ?? throw new UnauthorizedAccessException("No current Windows owner.");
-        var ancestors = new List<(string Path, SafeFileHandle Handle, bool Parent)>();
-        try
+        return WithTrustedOrdinaryParent(parent, requireEmpty, (owner, Revalidate) =>
         {
-            Add(volume);
-            string directory = volume;
-            foreach (string segment in Path.GetRelativePath(volume, parent).Split(Path.DirectorySeparatorChar))
-            {
-                directory = Path.Combine(directory, segment);
-                Add(directory);
-            }
-
             // Atomic create with explicit security. Existing protected roots
             // may be reopened, but no ACL is repaired or directory adopted
             // on any other native failure.
@@ -580,12 +570,36 @@ internal static class WindowsPrivateStorage
                     // (including access denied or path missing) are not absence.
                 }
             }
+        });
+    }
+
+    private static T WithTrustedOrdinaryParent<T>(string parent, bool extendedPath, Func<SecurityIdentifier, Action, T> operation)
+    {
+        string volume = Path.GetPathRoot(parent)!;
+        var drive = new DriveInfo(volume);
+        if (drive.DriveType != DriveType.Fixed || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+            Refuse("private_root_volume");
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new UnauthorizedAccessException("No current Windows owner.");
+        var ancestors = new List<(string Path, SafeFileHandle Handle, bool Parent)>();
+        try
+        {
+            Add(volume);
+            string directory = volume;
+            foreach (string segment in Path.GetRelativePath(volume, parent).Split(Path.DirectorySeparatorChar))
+            {
+                directory = Path.Combine(directory, segment);
+                Add(directory);
+            }
+
+            Revalidate();
+            return operation(owner, Revalidate);
 
             void Add(string candidate)
             {
                 bool isParent = string.Equals(candidate, parent, StringComparison.OrdinalIgnoreCase);
                 var handle = Open(candidate, ReadAttributes | (isParent ? ReadControl : 0),
-                    ShareRead | ShareWrite, isDirectory: true, useExtendedPath: requireEmpty);
+                    ShareRead | ShareWrite, isDirectory: true, useExtendedPath: extendedPath);
                 try
                 {
                     Inspect(handle, candidate, isDirectory: true);
@@ -609,6 +623,115 @@ internal static class WindowsPrivateStorage
         {
             for (int i = ancestors.Count - 1; i >= 0; i--) ancestors[i].Handle.Dispose();
         }
+    }
+
+    // Owner-local M5 fixed targets only. The Node owner holds the existing
+    // publication/source CAS lock and validates the signed decision. This
+    // native seam validates the exact file/ACL and flushes its replacement;
+    // it is a process-interruption primitive, not directory power-loss proof.
+    internal static void ReplaceReviewedPublishedPointer(string managedRoot, string projectUuid, string oldSha256, byte[] bytes,
+        Action<SealBoundary>? observeBoundary = null)
+    {
+        if (!Guid.TryParseExact(projectUuid, "D", out var uuid) || uuid.ToString("D") != projectUuid ||
+            projectUuid[14] < '1' || projectUuid[14] > '8' || !"89ab".Contains(projectUuid[19]))
+            Refuse("invalid_managed_route_uuid");
+        ReplaceReviewedOrdinaryRecord(Path.Combine(OrdinaryPath(managedRoot), projectUuid, "metadata"), "published.json",
+            oldSha256, bytes, observeBoundary);
+    }
+
+    internal static void ReplaceReviewedSourceDescriptor(string sourceRoot, string oldSha256, byte[] bytes,
+        Action<SealBoundary>? observeBoundary = null) =>
+        ReplaceReviewedOrdinaryRecord(Path.Combine(OrdinaryPath(sourceRoot), "ProjectSettings"), "TeamForgeProject.json",
+            oldSha256, bytes, observeBoundary);
+
+    private const int MaxReviewedRecordBytes = 65_536;
+
+    private static void ReplaceReviewedOrdinaryRecord(string existingParent, string name, string oldSha256, byte[] bytes,
+        Action<SealBoundary>? observeBoundary)
+    {
+        if (oldSha256.Length != 64 || oldSha256.Any(c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) ||
+            bytes.Length < 1 || bytes.Length > MaxReviewedRecordBytes) Refuse("invalid_reviewed_record");
+        byte[] expected = bytes.ToArray();
+        byte[] oldDigest = Convert.FromHexString(oldSha256);
+        string parent = OrdinaryPath(existingParent);
+        string destination = Path.Combine(parent, name);
+        WithTrustedOrdinaryParent(parent, extendedPath: true, (owner, revalidate) =>
+        {
+            // Ordinary publication files may inherit read permission. Preserve
+            // their actual owner/DACL exactly; don't replace with private ACL
+            // or broaden it. An unusual existing ACL that a new sibling does
+            // not inherit is deliberately refused, not repaired.
+            (FileIdentity Identity, byte[] Security) ReadPrevious()
+            {
+                using var previous = Open(destination, GenericRead | ReadControl, ShareRead, isDirectory: false, useExtendedPath: true);
+                using var stream = new FileStream(previous, FileAccess.Read);
+                var old = Inspect(previous, destination, isDirectory: false);
+                RequireAppRootParentAcl(previous, owner);
+                byte[] security = SecurityBytes(previous);
+                if (old.Length < 1 || old.Length > MaxReviewedRecordBytes) Refuse("reviewed_record_size");
+                byte[] prior = new byte[checked((int)old.Length)];
+                stream.ReadExactly(prior);
+                if (stream.ReadByte() != -1 || !CryptographicOperations.FixedTimeEquals(SHA256.HashData(prior), oldDigest) ||
+                    Inspect(previous, destination, isDirectory: false) != old ||
+                    !SecurityBytes(previous).AsSpan().SequenceEqual(security)) Refuse("reviewed_record_changed");
+                return (old, security);
+            }
+
+            static byte[] SecurityBytes(SafeFileHandle handle)
+            {
+                var security = ReadOwnerAndDacl(handle);
+                byte[] value = new byte[security.BinaryLength];
+                security.GetBinaryForm(value, 0);
+                return value;
+            }
+
+            revalidate();
+            var previous = ReadPrevious();
+            string stage = Path.Combine(parent, ".m5-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using var replacement = CreateFileW(@"\\?\" + stage,
+                GenericRead | GenericWrite | DeleteAccess | ReadControl, 0, IntPtr.Zero,
+                CreateNew, OpenReparsePoint | WriteThrough, IntPtr.Zero);
+            if (replacement.IsInvalid)
+                throw new IOException("Could not create reviewed sibling staging file.", new Win32Exception(Marshal.GetLastWin32Error()));
+            using var writer = new FileStream(replacement, FileAccess.ReadWrite);
+            RequireAppRootParentAcl(replacement, owner);
+            if (!SecurityBytes(replacement).AsSpan().SequenceEqual(previous.Security)) Refuse("reviewed_record_acl_differs");
+            writer.Write(expected);
+            writer.Flush(flushToDisk: true);
+            var staged = VerifyReplacement(stage);
+            observeBoundary?.Invoke(SealBoundary.BeforeRename);
+            revalidate();
+            var current = ReadPrevious();
+            if (current.Identity != previous.Identity || !current.Security.AsSpan().SequenceEqual(previous.Security) ||
+                VerifyReplacement(stage) != staged) Refuse("reviewed_record_changed");
+            // ReadPrevious's handle is closed for the same-volume rename.
+            // The cooperating Node CAS lock remains held. No claim is made
+            // about a malicious same-account process ignoring that lock.
+            RenameRecord(replacement, destination, replaceExisting: true);
+            observeBoundary?.Invoke(SealBoundary.AfterRename);
+            if (!FlushFileBuffers(replacement))
+                throw new IOException("Could not flush reviewed replacement.", new Win32Exception(Marshal.GetLastWin32Error()));
+            var final = VerifyReplacement(destination);
+            if (staged.Volume != final.Volume || staged.Index != final.Index) Refuse("reviewed_record_identity_changed");
+            revalidate();
+            return true;
+
+            FileIdentity VerifyReplacement(string path)
+            {
+                var before = Inspect(replacement, path, isDirectory: false);
+                RequireAppRootParentAcl(replacement, owner);
+                if (before.Length != expected.Length || !SecurityBytes(replacement).AsSpan().SequenceEqual(previous.Security))
+                    Refuse("reviewed_replacement_changed");
+                writer.Position = 0;
+                byte[] actual = new byte[expected.Length];
+                writer.ReadExactly(actual);
+                if (writer.ReadByte() != -1 || !actual.AsSpan().SequenceEqual(expected) ||
+                    Inspect(replacement, path, isDirectory: false) != before ||
+                    !SecurityBytes(replacement).AsSpan().SequenceEqual(previous.Security))
+                    Refuse("reviewed_replacement_changed");
+                return before;
+            }
+        });
     }
 
     private static T WithPrivateParent<T>(string privateRoot, string filename, Func<string, SecurityIdentifier, Action, T> operation,

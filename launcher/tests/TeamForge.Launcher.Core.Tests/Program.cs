@@ -20,6 +20,12 @@ if (args is ["--private-storage-node-cross-bundle", var packageRuntime, var bund
     return;
 }
 
+if (args is ["--reviewed-record-crash-fixture", var ordinaryRoot, var ordinaryKind, var ordinaryPoint])
+{
+    Environment.ExitCode = WindowsPrivateStorageSealTests.RunOrdinaryChild(ordinaryRoot, ordinaryKind, ordinaryPoint);
+    return;
+}
+
 if (args is ["--private-chunk-crash-fixture",var chunkRoot,var chunkHash,var chunkPoint])
 {
     Environment.ExitCode=WindowsPrivateStorageSealTests.RunChunkChild(chunkRoot,chunkHash,chunkPoint);

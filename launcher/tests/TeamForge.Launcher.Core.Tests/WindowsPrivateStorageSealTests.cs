@@ -10,6 +10,11 @@ using TeamForge.Launcher.Core;
 internal static class WindowsPrivateStorageSealTests
 {
     private static readonly byte[] Bytes = "private signed candidate B"u8.ToArray();
+    private static readonly byte[] OldOrdinary = "{\"A\":1}"u8.ToArray();
+    private static readonly byte[] NewOrdinary = "{\"B\":2}"u8.ToArray();
+    private const string ProjectUuid = "7ae50b10-04d9-4a87-a35a-bce362fdbc48";
+    private static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+
 
     internal static Task RunAsync()
     {
@@ -76,6 +81,8 @@ internal static class WindowsPrivateStorageSealTests
             Require(Directory.Exists(badFinal) && File.ReadAllBytes(badStage).SequenceEqual(Bytes), "Occupied directory was changed.");
             Directory.Delete(badFinal);
 
+            await VerifyOrdinaryReviewedRecordsAsync(root);
+
             foreach (var point in new[] { WindowsPrivateStorage.SealBoundary.BeforeRename, WindowsPrivateStorage.SealBoundary.AfterRename })
             {
                 string slot = NewSlot(root, point.ToString());
@@ -130,6 +137,136 @@ internal static class WindowsPrivateStorageSealTests
                 throw new AggregateException("Private seal and fixture cleanup both failed.", primary, cleanup);
             }
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task VerifyOrdinaryReviewedRecordsAsync(string root)
+    {
+        foreach (string kind in new[] { "pointer", "source" })
+        {
+            // Normal files inherit their immediate directory ACL. This test
+            // must not substitute the private file-creation primitive.
+            string exactRoot = NewSlot(root, "ordinary-" + kind);
+            string destination = OrdinaryPath(exactRoot, kind);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.WriteAllBytes(destination, OldOrdinary);
+            byte[] acl = new FileInfo(destination).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
+            RefusedOrdinary(() => ReplaceOrdinary(exactRoot, kind, Digest(NewOrdinary)));
+            Require(File.ReadAllBytes(destination).SequenceEqual(OldOrdinary), "Stale digest changed the ordinary record.");
+            using (var occupied = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.None))
+                RefusedOrdinary(() => ReplaceOrdinary(exactRoot, kind, Digest(OldOrdinary)));
+            Require(File.ReadAllBytes(destination).SequenceEqual(OldOrdinary), "Sharing failure changed ordinary record.");
+            ReplaceOrdinary(exactRoot, kind, Digest(OldOrdinary));
+            Require(File.ReadAllBytes(destination).SequenceEqual(NewOrdinary), "Exact ordinary replacement failed.");
+            Require(new FileInfo(destination).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                .GetSecurityDescriptorBinaryForm().SequenceEqual(acl), "Ordinary owner/DACL changed.");
+            RefusedOrdinary(() => ReplaceOrdinary(exactRoot, kind, Digest(OldOrdinary)));
+            Require(File.ReadAllBytes(destination).SequenceEqual(NewOrdinary), "Stale A digest rolled B back.");
+
+            // Ordinary user workspaces may inherit read/traverse access
+            // for other local users. Preserve this without relaxing parent
+            // validation to admit a non-trusted write trustee.
+            using var identity = WindowsIdentity.GetCurrent();
+            var sid = identity.User ?? throw new InvalidOperationException("Missing fixture SID.");
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            foreach (bool writable in new[] { false, true })
+            {
+                string sharedRoot = NewSlot(root, "ordinary-trust-" + kind + "-" + writable);
+                string sharedPath = OrdinaryPath(sharedRoot, kind), sharedParent = Path.GetDirectoryName(sharedPath)!;
+                Directory.CreateDirectory(sharedParent);
+                var directoryAcl = new DirectorySecurity();
+                directoryAcl.SetOwner(sid);
+                directoryAcl.SetAccessRuleProtection(true, false);
+                directoryAcl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                directoryAcl.AddAccessRule(new FileSystemAccessRule(users, writable ? FileSystemRights.Modify : FileSystemRights.ReadAndExecute,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                new DirectoryInfo(sharedParent).SetAccessControl(directoryAcl);
+                File.WriteAllBytes(sharedPath, OldOrdinary);
+                byte[] sharedAcl = new FileInfo(sharedPath).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                    .GetSecurityDescriptorBinaryForm();
+                if (writable) RefusedOrdinary(() => ReplaceOrdinary(sharedRoot, kind, Digest(OldOrdinary)));
+                else ReplaceOrdinary(sharedRoot, kind, Digest(OldOrdinary));
+                Require(File.ReadAllBytes(sharedPath).SequenceEqual(writable ? OldOrdinary : NewOrdinary) &&
+                    new FileInfo(sharedPath).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                        .GetSecurityDescriptorBinaryForm().SequenceEqual(sharedAcl), "Ordinary parent trustee policy failed.");
+            }
+
+            string missingRoot = NewSlot(root, "ordinary-missing-" + kind);
+            string missingPath = OrdinaryPath(missingRoot, kind);
+            Directory.CreateDirectory(Path.GetDirectoryName(missingPath)!);
+            RefusedOrdinary(() => ReplaceOrdinary(missingRoot, kind, Digest(OldOrdinary)));
+            Require(!File.Exists(missingPath), "Missing ordinary record was fabricated.");
+
+            string unusualRoot = NewSlot(root, "ordinary-custom-" + kind);
+            string unusualPath = OrdinaryPath(unusualRoot, kind);
+            Directory.CreateDirectory(Path.GetDirectoryName(unusualPath)!);
+            File.WriteAllBytes(unusualPath, OldOrdinary);
+            var ordinarySecurity = new FileInfo(unusualPath).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            ordinarySecurity.SetAccessRuleProtection(true, true);
+            new FileInfo(unusualPath).SetAccessControl(ordinarySecurity);
+            byte[] unusualAcl = new FileInfo(unusualPath).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
+            RefusedOrdinary(() => ReplaceOrdinary(unusualRoot, kind, Digest(OldOrdinary)));
+            Require(File.ReadAllBytes(unusualPath).SequenceEqual(OldOrdinary) &&
+                new FileInfo(unusualPath).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                    .GetSecurityDescriptorBinaryForm().SequenceEqual(unusualAcl), "Custom ordinary ACL was silently replaced.");
+
+            string aliasRoot = NewSlot(root, "ordinary-alias-" + kind);
+            string aliasPath = OrdinaryPath(aliasRoot, kind);
+            Directory.CreateDirectory(Path.GetDirectoryName(aliasPath)!);
+            File.WriteAllBytes(aliasPath, OldOrdinary);
+            string secondName = aliasPath + ".alias";
+            if (!CreateHardLinkW(secondName, aliasPath, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            RefusedOrdinary(() => ReplaceOrdinary(aliasRoot, kind, Digest(OldOrdinary)));
+            Require(File.ReadAllBytes(aliasPath).SequenceEqual(OldOrdinary) &&
+                File.ReadAllBytes(secondName).SequenceEqual(OldOrdinary), "Aliased ordinary record changed.");
+
+            foreach (var point in new[] { WindowsPrivateStorage.SealBoundary.BeforeRename, WindowsPrivateStorage.SealBoundary.AfterRename })
+            {
+                string fixture = NewSlot(root, "ordinary-" + kind + "-" + point);
+                string target = OrdinaryPath(fixture, kind);
+                string parent = Path.GetDirectoryName(target)!;
+                Directory.CreateDirectory(parent);
+                File.WriteAllBytes(target, OldOrdinary);
+                await KillAtBoundaryAsync(fixture, kind, point, ordinaryMode:true);
+                await AwaitReleasedRecordAsync(target, point);
+                bool committed = point == WindowsPrivateStorage.SealBoundary.AfterRename;
+                Require(File.ReadAllBytes(target).SequenceEqual(committed ? NewOrdinary : OldOrdinary),
+                    "Terminated ordinary record writer left a partial or wrong decision.");
+                var remnants = Directory.GetFiles(parent, ".m5-*.tmp");
+                Require(remnants.Length == (committed ? 0 : 1), "Unexpected reviewed record staging state.");
+                if (!committed)
+                {
+                    await AwaitReleasedRecordAsync(remnants[0], point);
+                    Require(File.ReadAllBytes(remnants[0]).SequenceEqual(NewOrdinary), "Previous staged bytes not preserved.");
+                    ReplaceOrdinary(fixture, kind, Digest(OldOrdinary));
+                    Require(File.Exists(remnants[0]), "Retry removed unclaimed evidence.");
+                }
+                else RefusedOrdinary(() => ReplaceOrdinary(fixture, kind, Digest(OldOrdinary)));
+                Require(File.ReadAllBytes(target).SequenceEqual(NewOrdinary), "Exact B record did not remain.");
+                Console.WriteLine("WINDOWS_NATIVE_REVIEWED_RECORD " + kind + " process interruption " + point);
+            }
+        }
+    }
+
+    private static string OrdinaryPath(string root, string kind) => kind == "pointer"
+        ? Path.Combine(root, ProjectUuid, "metadata", "published.json")
+        : Path.Combine(root, "ProjectSettings", "TeamForgeProject.json");
+
+    [SupportedOSPlatform("windows")]
+    private static void ReplaceOrdinary(string root, string kind, string digest, Action<WindowsPrivateStorage.SealBoundary>? observe = null)
+    {
+        if (kind == "pointer") WindowsPrivateStorage.ReplaceReviewedPublishedPointer(root, ProjectUuid, digest, NewOrdinary, observe);
+        else WindowsPrivateStorage.ReplaceReviewedSourceDescriptor(root, digest, NewOrdinary, observe);
+    }
+
+    private static void RefusedOrdinary(Action operation)
+    {
+        try { operation(); }
+        catch (UnauthorizedAccessException) { return; }
+        catch (IOException) { return; }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Unsafe reviewed ordinary replacement succeeded.");
     }
 
     private static bool IsTransientSharing(IOException error) =>
@@ -188,7 +325,7 @@ internal static class WindowsPrivateStorageSealTests
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task KillAtBoundaryAsync(string root, string stage, WindowsPrivateStorage.SealBoundary point, bool chunkMode=false)
+    private static async Task KillAtBoundaryAsync(string root, string stage, WindowsPrivateStorage.SealBoundary point, bool chunkMode=false, bool ordinaryMode=false)
     {
         string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Test executable unavailable.");
         var info = new ProcessStartInfo(executable)
@@ -197,7 +334,7 @@ internal static class WindowsPrivateStorageSealTests
         };
         if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             info.ArgumentList.Add(Assembly.GetEntryAssembly()!.Location);
-        info.ArgumentList.Add(chunkMode ? "--private-chunk-crash-fixture" : "--private-seal-crash-fixture");
+        info.ArgumentList.Add(ordinaryMode ? "--reviewed-record-crash-fixture" : chunkMode ? "--private-chunk-crash-fixture" : "--private-seal-crash-fixture");
         info.ArgumentList.Add(root);
         info.ArgumentList.Add(stage);
         info.ArgumentList.Add(point.ToString());
@@ -228,6 +365,20 @@ internal static class WindowsPrivateStorageSealTests
             !Enum.TryParse<WindowsPrivateStorage.SealBoundary>(point, out var boundary) ||
             !Enum.IsDefined(boundary)) return 2;
         WindowsPrivateStorage.SealCandidateRecord(root, stage, Bytes, observeBoundary: at =>
+        {
+            if (at != boundary) return;
+            Console.WriteLine("BOUNDARY:" + at);
+            Console.Out.Flush();
+            Thread.Sleep(Timeout.Infinite);
+        });
+        return 3;
+    }
+
+    internal static int RunOrdinaryChild(string root, string kind, string point)
+    {
+        if (!OperatingSystem.IsWindows() || kind is not ("pointer" or "source") ||
+            !Enum.TryParse<WindowsPrivateStorage.SealBoundary>(point, out var boundary) || !Enum.IsDefined(boundary)) return 2;
+        ReplaceOrdinary(root, kind, Digest(OldOrdinary), at =>
         {
             if (at != boundary) return;
             Console.WriteLine("BOUNDARY:" + at);
