@@ -201,6 +201,35 @@ test("ordered Prefab sources survive retries, snapshots and checkpoint restore (
   assert.throws(() => restoreRealtimeCheckpoint(stored, config), /invalid object record/);
 });
 
+test("nondefault Prefab root settings preserve explicit zero and upgrade marker through replay and checkpoint", () => {
+  const editor = connection({supportsHierarchyObjectSettings: true, supportsPrefabSourceOrder: true});
+  const {session, place} = setup(editor);
+  const fields = {
+    baseRevision: 0, prefabSourceOrderHash: "a6".repeat(32),
+    tag: "Player", layer: 0, staticFlags: 8,
+    prefabParts: [part(id("b"), rootId, 0, "Child", {tag: "Untagged", layer: 0, staticFlags: 0})],
+  };
+  const inspect = rows => {
+    const root = rows.find(row => row.objectId === rootId);
+    const child = rows.find(row => row.objectId === id("b"));
+    assert.deepEqual([root.tag, root.layer, root.staticFlags, root.objectSettingsChanged], ["Player", 0, 8, true]);
+    assert.equal(root.prefabAssetGuid, guid);
+    assert.equal(root.prefabSourceOrderHash, fields.prefabSourceOrderHash);
+    assert.deepEqual([child.tag, child.layer, child.staticFlags, child.objectSettingsChanged], ["Untagged", 0, 0, undefined]);
+    assert.equal(child.parentObjectId, rootId);
+  };
+  const f = place("configured", fields).effects.at(-1).message;
+  assert.equal(f.type, "hierarchy_applied", JSON.stringify(f));
+  inspect(f.changedObjects);
+  inspect(place("configured", fields).effects.at(-1).message.changedObjects);
+  assert.equal(place("configured", {...fields, layer: 2}).effects[0].message.code, "operation_id_conflict");
+  inspect(hierarchySnapshotMessage(session).objects);
+  const stored = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  inspect(hierarchySnapshotMessage(restoreRealtimeCheckpoint(stored, config)).objects);
+  stored.hierarchy.objects.find(row => row.objectId === rootId).objectSettingsChanged = false;
+  assert.throws(() => restoreRealtimeCheckpoint(stored, config), /invalid object record/);
+});
+
 test("only negotiated placements with children carry an ordered source hash (#1143)", () => {
   const modern = setup(connection({ supportsPrefabSourceOrder: true }));
   const legacy = setup();

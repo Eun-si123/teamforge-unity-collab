@@ -1211,13 +1211,22 @@ namespace EunSung.TeamForge.Tests
         [TestCase("root-deactivated-and-child-active")]
         [TestCase("mixed-property")]
         [TestCase("added-component")]
+        [TestCase("root-settings")]
+        [TestCase("root-settings-and-name")]
+        [TestCase("root-settings-reset-layer")]
+        [TestCase("root-settings-default-reset")]
+        [TestCase("root-settings-legacy")]
+        [TestCase("root-settings-and-child-layer")]
+        [TestCase("root-settings-and-component")]
         public void ProjectPrefabPlacementSharesOnlySupportedOverrides(string edit)
         {
             var path = $"Assets/__TeamForgePlacedPrefab_{Guid.NewGuid():N}.prefab";
             var available = Field(typeof(TeamForgeConnectionService), "<PrefabInstanceCreateAvailable>k__BackingField");
             var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
+            var settings = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
             var was = available.GetValue(null);
             var oldActive = active.GetValue(null);
+            var oldSettings = settings.GetValue(null);
             try
             {
                 using (var scenario = new SceneLifecycleScenario())
@@ -1225,8 +1234,21 @@ namespace EunSung.TeamForge.Tests
                     available.SetValue(null, true);
                     var toggle = edit.StartsWith("root-deactivated", StringComparison.Ordinal) || edit == "root-activated";
                     if (toggle) active.SetValue(null, edit != "root-deactivated-legacy");
+                    var rootSettings = edit.StartsWith("root-settings", StringComparison.Ordinal);
+                    if (rootSettings) settings.SetValue(null, edit != "root-settings-legacy");
                     var prefab = PrefabUtility.SaveAsPrefabAsset(scenario.FirstRoot, path);
                     Assert.That(prefab, Is.Not.Null);
+                    if (edit == "root-settings-reset-layer" || edit == "root-settings-default-reset")
+                    {
+                        var contents = PrefabUtility.LoadPrefabContents(path);
+                        try
+                        {
+                            contents.layer = 2;
+                            Assert.That(PrefabUtility.SaveAsPrefabAsset(contents, path), Is.Not.Null);
+                        }
+                        finally { PrefabUtility.UnloadPrefabContents(contents); }
+                        prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    }
                     if (edit == "root-activated")
                     {
                         var contents = PrefabUtility.LoadPrefabContents(path);
@@ -1242,6 +1264,30 @@ namespace EunSung.TeamForge.Tests
                     instance.transform.localPosition = new Vector3(2f, 0f, -3f);
                     Assert.That(instance.transform.childCount, Is.EqualTo(1));
                     var part = instance.transform.GetChild(0).gameObject;
+                    var assetBytes = File.ReadAllBytes(path);
+                    if (rootSettings)
+                    {
+                        if (edit == "root-settings-reset-layer" || edit == "root-settings-default-reset")
+                        {
+                            Assert.That(prefab.layer, Is.EqualTo(2));
+                            instance.layer = 0;
+                            if (edit == "root-settings-reset-layer") instance.tag = "Player";
+                        }
+                        else
+                        {
+                            instance.tag = "Player";
+                            instance.layer = 2;
+                            GameObjectUtility.SetStaticEditorFlags(instance, StaticEditorFlags.BatchingStatic);
+                        }
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
+                        if (edit == "root-settings-and-child-layer")
+                        {
+                            part.layer = 2;
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(part);
+                        }
+                        if (edit == "root-settings-and-component") Undo.AddComponent<BoxCollider>(part);
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
+                    }
                     if (toggle)
                     {
                         instance.SetActive(!prefab.activeSelf);
@@ -1261,7 +1307,7 @@ namespace EunSung.TeamForge.Tests
                         PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
                         Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
                     }
-                    if (edit == "child-name" || edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-name")
+                    if (edit == "child-name" || edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-name" || edit == "root-settings-and-name")
                     {
                         part.name = "Changed inside the instance";
                         PrefabUtility.RecordPrefabInstancePropertyModifications(part);
@@ -1277,10 +1323,17 @@ namespace EunSung.TeamForge.Tests
                     scenario.Update();
 
                     if (edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-component" ||
-                        edit == "root-activated" || edit == "root-deactivated-legacy" || edit == "root-deactivated-and-child-active")
+                        edit == "root-activated" || edit == "root-deactivated-legacy" || edit == "root-deactivated-and-child-active" ||
+                        edit == "root-settings-default-reset" || edit == "root-settings-legacy" ||
+                        edit == "root-settings-and-child-layer" || edit == "root-settings-and-component")
                     {
                         Assert.That(scenario.SentOperations, Is.Empty, "Do not publish a partial instance.");
                         Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Prefab"));
+                        Assert.That(instance != null && part != null, Is.True);
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                        if (edit == "root-settings-and-child-layer") Assert.That(part.layer, Is.EqualTo(2));
+                        if (edit == "root-settings-and-component") Assert.That(part.GetComponent<BoxCollider>(), Is.Not.Null);
+                        if (rootSettings) Assert.That(instance.layer, Is.EqualTo(edit == "root-settings-default-reset" ? 0 : 2));
                         return;
                     }
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
@@ -1299,10 +1352,26 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(new Vector3(sent.localScale.x, sent.localScale.y, sent.localScale.z), Is.EqualTo(scale));
                         Assert.That(prefab.transform.localScale, Is.EqualTo(Vector3.one));
                     }
+                    if (rootSettings)
+                    {
+                        Assert.That(sent.tag, Is.EqualTo("Player"));
+                        Assert.That(sent.layer, Is.EqualTo(edit == "root-settings-reset-layer" ? 0 : 2));
+                        Assert.That(sent.staticFlags, Is.EqualTo(edit == "root-settings-reset-layer" ? 0 : (int)StaticEditorFlags.BatchingStatic));
+                        Assert.That(prefab.tag, Is.EqualTo("Untagged"));
+                        Assert.That(prefab.layer, Is.EqualTo(edit == "root-settings-reset-layer" ? 2 : 0));
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(prefab), Is.EqualTo((StaticEditorFlags)0));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    }
                     Assert.That(sent.prefabParts, Has.Length.EqualTo(1));
                     Assert.That(sent.prefabParts[0].parentObjectId, Is.EqualTo(sent.objectId));
                     Assert.That(sent.prefabParts[0].siblingIndex, Is.Zero);
                     Assert.That(sent.prefabParts[0].name, Is.EqualTo(part.name));
+                    if (rootSettings)
+                    {
+                        Assert.That(sent.prefabParts[0].tag, Is.EqualTo(prefab.transform.GetChild(0).tag));
+                        Assert.That(sent.prefabParts[0].layer, Is.EqualTo(prefab.transform.GetChild(0).gameObject.layer));
+                        Assert.That(sent.prefabParts[0].staticFlags, Is.EqualTo((int)GameObjectUtility.GetStaticEditorFlags(prefab.transform.GetChild(0).gameObject)));
+                    }
                     Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(part, out var partId), Is.True);
                     Assert.That(sent.prefabParts[0].objectId, Is.EqualTo(partId));
                     var json = TeamForgePrimitiveHierarchyWire.SerializeOperation(sent);
@@ -1312,6 +1381,7 @@ namespace EunSung.TeamForge.Tests
             }
             finally
             {
+                settings.SetValue(null, oldSettings);
                 active.SetValue(null, oldActive);
                 available.SetValue(null, was);
                 AssetDatabase.DeleteAsset(path);
@@ -1402,6 +1472,102 @@ namespace EunSung.TeamForge.Tests
                 }
             }
             finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [TestCase("matching")]
+        [TestCase("missing-tag")]
+        [TestCase("unknown-static")]
+        [TestCase("legacy")]
+        public void TeammatesPrefabRootSettingsAreAppliedAndSavedOrRefusedBeforePlacement(string mode)
+        {
+            var path = $"Assets/__TeamForgePrefabRootSettings_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            source.layer = 2;
+            new GameObject("Child").transform.SetParent(source.transform, false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var capability = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
+            var previous = capability.GetValue(null);
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    capability.SetValue(null, mode != "legacy");
+                    var bytes = File.ReadAllBytes(path);
+                    var scene = scenario.FirstRoot.scene;
+                    var sceneBytes = File.ReadAllBytes(scene.path);
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef41";
+                    const string childId = "tf:abcdefabcdefabcdefabcdefabcdef42";
+                    var index = scenario.FirstRoot.transform.childCount;
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index,
+                        PrefabAssetGuid = AssetDatabase.AssetPathToGUID(path),
+                        Tag = mode == "missing-tag" ? "TeamForgeMissingTag_" + Guid.NewGuid().ToString("N") : "Player",
+                        Layer = 0, StaticFlags = mode == "unknown-static" ? 1 << 29 : (int)StaticEditorFlags.BatchingStatic,
+                        Transform = new TeamForgeTransformState { LocalPosition = new Vector3(2f, 3f, 4f) },
+                    }, new[]
+                    {
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = childId, Name = "Child", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 0, Transform = new TeamForgeTransformState(),
+                            Tag = "Untagged", Layer = 0, StaticFlags = 0,
+                        },
+                    });
+                    scenario.Update();
+                    if (mode != "matching")
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain(mode == "missing-tag" ? "not defined" :
+                            mode == "unknown-static" ? "Static flags unknown" : "cannot apply the shared Prefab root"));
+                        Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out _), Is.False);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out _), Is.False);
+                        Assert.That(scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(scene.path), Is.EqualTo(sceneBytes));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+
+                    void CheckInstance()
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out var child), Is.True);
+                        Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.True);
+                        Assert.That(AssetDatabase.GetAssetPath(PrefabUtility.GetCorrespondingObjectFromSource(root)), Is.EqualTo(path));
+                        Assert.That(root.tag, Is.EqualTo("Player"));
+                        Assert.That(root.layer, Is.Zero, "A reset from the source's non-default layer is explicit.");
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(root), Is.EqualTo(StaticEditorFlags.BatchingStatic));
+                        Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(2f, 3f, 4f)));
+                        Assert.That(child, Is.SameAs(root.transform.GetChild(0).gameObject));
+                        Assert.That(child.tag, Is.EqualTo("Untagged"));
+                        Assert.That(child.layer, Is.Zero);
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(child), Is.EqualTo((StaticEditorFlags)0));
+                        var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                        Assert.That(asset.tag, Is.EqualTo("Untagged"));
+                        Assert.That(asset.layer, Is.EqualTo(2));
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(asset), Is.EqualTo((StaticEditorFlags)0));
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(child), Is.EqualTo(asset.transform.GetChild(0).gameObject));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                    }
+
+                    CheckInstance();
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    scenario.ReopenFirstRoot();
+                    scenario.Update();
+                    CheckInstance();
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+            }
+            finally
+            {
+                capability.SetValue(null, previous);
+                AssetDatabase.DeleteAsset(path);
+            }
         }
 
         [TestCase("matching", false, false)]

@@ -46,8 +46,10 @@ namespace EunSung.TeamForge
                 if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
                 if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) continue;
-                if (PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) &&
-                    !HasOnlySupportedPlacementOverrides(instance, assetPath, added.ActiveState)) continue;
+                var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+                if (asset == null) continue;
+                if ((PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) || PrefabRootSettingsDifference(instance, asset) != 0) &&
+                    !HasOnlySupportedPlacementOverrides(instance, asset, added)) continue;
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
@@ -55,7 +57,7 @@ namespace EunSung.TeamForge
                 string order = null;
                 if (parts.Count > 0 && TeamForgeConnectionService.PrefabSourceOrderAvailable)
                 {
-                    order = PrefabSourceOrderHash(AssetDatabase.LoadAssetAtPath<GameObject>(assetPath));
+                    order = PrefabSourceOrderHash(asset);
                     if (order == null) continue;
                 }
                 (placements ??= new Dictionary<string, PrefabPlacement>(StringComparer.Ordinal))[added.ObjectId] =
@@ -64,9 +66,37 @@ namespace EunSung.TeamForge
             return placements;
         }
 
-        private static bool HasOnlySupportedPlacementOverrides(GameObject instance, string assetPath, string capturedActive)
+        private const int PrefabTagChanged = 1;
+        private const int PrefabLayerChanged = 2;
+        private const int PrefabStaticChanged = 4;
+
+        private static int PrefabRootSettingsDifference(GameObject instance, GameObject source) =>
+            (instance.tag != source.tag ? PrefabTagChanged : 0) |
+            (instance.layer != source.layer ? PrefabLayerChanged : 0) |
+            (TeamForgeHierarchyState.StaticFlagsOf(instance) != TeamForgeHierarchyState.StaticFlagsOf(source)
+                ? PrefabStaticChanged : 0);
+
+        private static readonly int KnownPrefabStaticFlags = KnownStaticFlagMask();
+
+        private static int KnownStaticFlagMask()
         {
-            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+            var mask = 0;
+            foreach (StaticEditorFlags flag in Enum.GetValues(typeof(StaticEditorFlags)))
+            {
+                var bit = (int)flag;
+                if (bit > 0 && (bit & (bit - 1)) == 0) mask |= bit;
+            }
+            return mask;
+        }
+
+        // The existing server stores objectSettingsChanged and excludes
+        // non-capable present/late peers only on non-default creates.
+        private static bool NonDefaultPrefabRootSettings(TeamForgeHierarchyState row) =>
+            row.TracksObjectSettings && (row.Tag != TeamForgeHierarchyState.DefaultTag ||
+                row.Layer != 0 || row.StaticFlags != 0);
+
+        private static bool HasOnlySupportedPlacementOverrides(GameObject instance, GameObject asset, TeamForgeHierarchyState captured)
+        {
             var modifications = PrefabUtility.GetPropertyModifications(instance);
             if (asset == null || modifications == null ||
                 PrefabUtility.GetAddedGameObjects(instance).Count != 0 ||
@@ -104,10 +134,23 @@ namespace EunSung.TeamForge
             // the authority bars legacy peers for inactive rows, not active ones.
             if (activeChanged && (instance.activeSelf || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
                 !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
-                capturedActive != TeamForgeHierarchyState.ActiveStateOf(instance))) return false;
-            if (renamed.Count == 0 && changedAxes == 0 && !activeChanged) return false;
+                captured.ActiveState != TeamForgeHierarchyState.ActiveStateOf(instance))) return false;
+            // A regular root's own Tag/Layer/Static overrides use the
+            // already-negotiated root create fields. If the final settings
+            // are all defaults, the existing server has no legacy-peer gate.
+            // Leave that reset local, not silently misapply it on an old peer.
+            var changedSettings = PrefabRootSettingsDifference(instance, asset);
+            if (changedSettings != 0 && (instance.transform is RectTransform ||
+                PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
+                !TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                !NonDefaultPrefabRootSettings(captured) || captured.Tag != instance.tag ||
+                captured.Layer != instance.layer || captured.StaticFlags != TeamForgeHierarchyState.StaticFlagsOf(instance) ||
+                !TeamForgeHierarchyState.IsObjectSettings(captured.Tag, captured.Layer, captured.StaticFlags) ||
+                (captured.StaticFlags & ~KnownPrefabStaticFlags) != 0)) return false;
+            if (renamed.Count == 0 && changedAxes == 0 && !activeChanged && changedSettings == 0) return false;
             var recordedActive = false;
             var recordedAxes = 0;
+            var recordedSettings = 0;
             foreach (var modification in modifications)
             {
                 if (modification == null || modification.target == null) return false;
@@ -131,6 +174,29 @@ namespace EunSung.TeamForge
                     recordedAxes |= bit;
                     continue;
                 }
+                if (modification.target == asset)
+                {
+                    var field = modification.propertyPath switch
+                    {
+                        "m_TagString" => PrefabTagChanged,
+                        "m_Layer" => PrefabLayerChanged,
+                        "m_StaticEditorFlags" => PrefabStaticChanged,
+                        _ => 0,
+                    };
+                    if (field != 0)
+                    {
+                        if ((changedSettings & field) == 0 || (recordedSettings & field) != 0 ||
+                            modification.objectReference != null) return false;
+                        if (field == PrefabTagChanged)
+                        {
+                            if (!string.Equals(modification.value, captured.Tag, StringComparison.Ordinal)) return false;
+                        }
+                        else if (!int.TryParse(modification.value, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
+                            value != (field == PrefabLayerChanged ? captured.Layer : captured.StaticFlags)) return false;
+                        recordedSettings |= field;
+                        continue;
+                    }
+                }
                 if ((modification.target == asset || modification.target == asset.transform) &&
                     PrefabUtility.IsDefaultOverride(modification)) continue;
                 if (modification.propertyPath != "m_Name" || modification.objectReference != null ||
@@ -138,7 +204,8 @@ namespace EunSung.TeamForge
                     !string.Equals(modification.value, name, StringComparison.Ordinal)) return false;
                 renamed.Remove(source);
             }
-            return renamed.Count == 0 && recordedActive == activeChanged && (recordedAxes & changedAxes) == changedAxes;
+            return renamed.Count == 0 && recordedActive == activeChanged && (recordedAxes & changedAxes) == changedAxes &&
+                recordedSettings == changedSettings;
         }
 
         private static bool TryCollectOrderedPrefabNames(Transform node, Transform source, GameObject root,
@@ -148,8 +215,14 @@ namespace EunSung.TeamForge
                 PrefabUtility.GetCorrespondingObjectFromSource(node.gameObject) != source.gameObject ||
                 node.childCount != source.childCount) return false;
 
-            if (node.gameObject != root && !string.Equals(node.name, source.name, StringComparison.Ordinal))
-                renamed.Add(source.gameObject, node.name);
+            if (node.gameObject != root)
+            {
+                // Applying layer/static to the whole hierarchy in the native
+                // Inspector must not publish just the root and drop child edits.
+                if (PrefabRootSettingsDifference(node.gameObject, source.gameObject) != 0) return false;
+                if (!string.Equals(node.name, source.name, StringComparison.Ordinal))
+                    renamed.Add(source.gameObject, node.name);
+            }
             for (var index = 0; index < node.childCount; index++)
                 if (!TryCollectOrderedPrefabNames(node.GetChild(index), source.GetChild(index), root, renamed))
                     return false;
@@ -247,6 +320,30 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
+            // Before any materialization or sibling mutation, refuse unknown
+            // tags or static bits among the Prefab rows. Do not reinterpret a
+            // serialized layer index as a named layer on a divergent Project.
+            foreach (var row in rows)
+            {
+                var rootRow = !string.IsNullOrEmpty(row.PrefabAssetGuid);
+                if (!rootRow && !row.PrefabPart) continue;
+                if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable)
+                {
+                    if (rootRow && NonDefaultPrefabRootSettings(row))
+                    {
+                        error = "This Editor cannot apply the shared Prefab root's Tag, Layer or Static settings. Update TeamForge before rejoining.";
+                        return false;
+                    }
+                    continue;
+                }
+                if (!row.TracksObjectSettings) continue;
+                if (!row.CanApplyObjectSettings(out error)) return false;
+                if ((row.StaticFlags & ~KnownPrefabStaticFlags) != 0)
+                {
+                    error = "The shared Prefab uses Static flags unknown to this Editor.";
+                    return false;
+                }
+            }
             foreach (var root in rows)
             {
                 if (string.IsNullOrEmpty(root.PrefabAssetGuid)) continue;

@@ -1265,6 +1265,92 @@ test("a placed Prefab instance asks a later older Editor to update first (#1143)
   }
 });
 
+test("Prefab root settings require present and late settings-capable Editors without partial placement (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "prefab-root-settings-session";
+  const clients = [];
+  const next = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+      assert.notEqual(message.type, "error", JSON.stringify(message));
+    }
+  };
+  async function connect(userId, settings) {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    clients.push({socket, inbox});
+    socket.send(JSON.stringify(hierarchyHello({requestId: userId + "-hello", sessionId, userId,
+      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true,
+      supportsPrefabSourceOrder: true, supportsHierarchyObjectSettings: settings})));
+    return {socket, inbox};
+  }
+  async function join(userId, settings) {
+    const client = await connect(userId, settings);
+    const ack = await next(client.inbox, "hello_ack");
+    assert.equal(ack.prefabInstanceCreateEnabled, true);
+    assert.equal(ack.prefabSourceOrderEnabled, true);
+    assert.equal(ack.hierarchyObjectSettingsEnabled === true, settings);
+    return client;
+  }
+
+  const rootId = "tf:" + "1".repeat(32), partId = "tf:" + "2".repeat(32);
+  const asset = "0123456789abcdef0123456789abcdef";
+  const witness = "a6".repeat(32);
+  try {
+    const a = await join("editor-a", true);
+    const legacy = await join("editor-b", false);
+    a.socket.send(JSON.stringify(hierarchySeed({objects: [hierarchyRecord()]})));
+    const seeded = await next(a.inbox, "hierarchy_seed_accepted");
+    const placement = hierarchyOperation("create_object", {
+      requestId: "configure-placement", operationId: "configure-placement", baseRevision: seeded.serverRevision,
+      name: "Fixture", objectId: rootId, prefabAssetGuid: asset, prefabSourceOrderHash: witness,
+      tag: "Player", layer: 0, staticFlags: 8,
+      prefabParts: [hierarchyRecord({objectId: partId, name: "Child", parentObjectId: rootId,
+        tag: "Untagged", layer: 0, staticFlags: 0})],
+    });
+    a.socket.send(JSON.stringify(placement));
+    const conflict = await next(a.inbox, "hierarchy_conflict");
+    assert.equal(conflict.reason, "hierarchy_object_settings_peer_unsupported");
+    // Independent observer sees the actual unchanged scene, not just an error reason.
+    const observer = await join("editor-observer", true);
+    const before = await next(observer.inbox, "hierarchy_snapshot");
+    assert.equal(before.serverRevision, seeded.serverRevision);
+    assert.ok(!before.objects.some(row => row.objectId === rootId || row.objectId === partId));
+    await closeWebSocket(legacy.socket);
+    await next(a.inbox, "user_left");
+
+    // Retry the exact operation with the same IDs after the incompatible peer exits.
+    a.socket.send(JSON.stringify({...placement, requestId: "configure-placement-retry"}));
+    const applied = await next(a.inbox, "hierarchy_applied");
+    const inspect = rows => {
+      const root = rows.find(row => row.objectId === rootId);
+      const child = rows.find(row => row.objectId === partId);
+      assert.equal(root.prefabAssetGuid, asset);
+      assert.equal(root.prefabSourceOrderHash, witness);
+      assert.deepEqual([root.tag, root.layer, root.staticFlags, root.objectSettingsChanged], ["Player", 0, 8, true]);
+      assert.equal(child.parentObjectId, rootId);
+      assert.equal(child.prefabPart, true);
+      assert.deepEqual([child.tag, child.layer, child.staticFlags], ["Untagged", 0, 0]);
+    };
+    assert.equal(applied.serverRevision, seeded.serverRevision + 1);
+    assert.equal(applied.changedObjects.length, 2);
+    inspect(applied.changedObjects);
+    const received = await next(observer.inbox, "hierarchy_applied");
+    assert.deepEqual(received.changedObjects, applied.changedObjects);
+    const lateLegacy = await connect("editor-c", false);
+    const refusal = await lateLegacy.inbox.next();
+    assert.equal(refusal.type, "error");
+    assert.equal(refusal.code, "hierarchy_object_settings_upgrade_required");
+    const lateModern = await join("editor-d", true);
+    const snapshot = await next(lateModern.inbox, "hierarchy_snapshot");
+    assert.equal(snapshot.serverRevision, applied.serverRevision);
+    inspect(snapshot.objects);
+  } finally {
+    for (const {socket, inbox} of clients) { inbox.dispose(); await closeWebSocket(socket); }
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";
