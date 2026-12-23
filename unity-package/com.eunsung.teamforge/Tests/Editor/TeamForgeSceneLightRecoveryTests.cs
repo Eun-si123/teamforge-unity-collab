@@ -53,6 +53,142 @@ namespace EunSung.TeamForge.Tests
             CheckOrdinaryRecovery(RecoveryEdit.CameraAndSiblingLight);
         }
 
+
+        [Test]
+        public void NativePerspectiveCameraDonorsPreserveExactIdentityAndChangeOnlyTheirOwnField()
+        {
+            var name = "__TeamForgePerspectiveDonors_" + Guid.NewGuid().ToString("N");
+            var dir = Path.Combine("Library", name);
+            var folder = "Assets/" + name;
+            var scenePath = folder + "/Scene.unity";
+            var previousSerialization = EditorSettings.serializationMode;
+            try
+            {
+                EditorSettings.serializationMode = SerializationMode.ForceText;
+                Directory.CreateDirectory(dir);
+                Assert.That(AssetDatabase.CreateFolder("Assets", name), Is.Not.Empty);
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Camera MakeCamera(float fov)
+                {
+                    var camera = new GameObject("Same Camera").AddComponent<Camera>();
+                    camera.orthographic = false;
+                    camera.usePhysicalProperties = false;
+                    camera.fieldOfView = fov;
+                    return camera;
+                }
+                var target = MakeCamera(60f);
+                var twin = MakeCamera(35f);
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                var targetId = GlobalObjectId.GetGlobalObjectIdSlow(target);
+                var twinId = GlobalObjectId.GetGlobalObjectIdSlow(twin);
+                var targetOwnerId = GlobalObjectId.GetGlobalObjectIdSlow(target.gameObject);
+                var twinOwnerId = GlobalObjectId.GetGlobalObjectIdSlow(twin.gameObject);
+                Assert.That(targetId, Is.Not.EqualTo(twinId));
+                Assert.That(targetOwnerId, Is.Not.EqualTo(twinOwnerId));
+                var guid = AssetDatabase.AssetPathToGUID(scenePath);
+                var meta = File.ReadAllBytes(scenePath + ".meta");
+                Assert.That(targetId.assetGUID.ToString(), Is.EqualTo(guid));
+                long localId = unchecked((long)targetId.targetObjectId);
+                File.Copy(scenePath, Path.Combine(dir, "Base.unity"));
+
+                Camera Resolve(GlobalObjectId componentId, GlobalObjectId ownerId)
+                {
+                    var camera = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(componentId) as Camera;
+                    Assert.That(camera, Is.Not.Null);
+                    Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(camera), Is.EqualTo(componentId));
+                    Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(camera.gameObject), Is.EqualTo(ownerId));
+                    Assert.That(camera.gameObject.activeSelf, Is.True);
+                    Assert.That(camera.orthographic, Is.False);
+                    Assert.That(camera.usePhysicalProperties, Is.False);
+                    return camera;
+                }
+                void Reopen(string donor)
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    File.Copy(Path.Combine(dir, donor), scenePath, true);
+                    AssetDatabase.ImportAsset(scenePath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                    scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                    Assert.That(AssetDatabase.AssetPathToGUID(scenePath), Is.EqualTo(guid));
+                    CollectionAssert.AreEqual(meta, File.ReadAllBytes(scenePath + ".meta"));
+                }
+                void Verify(float fov, bool enabled)
+                {
+                    var actual = Resolve(targetId, targetOwnerId);
+                    var other = Resolve(twinId, twinOwnerId);
+                    Assert.That(actual, Is.Not.EqualTo(other));
+                    Assert.That(actual.gameObject.name, Is.EqualTo(other.gameObject.name));
+                    Assert.That(actual.fieldOfView, Is.EqualTo(fov));
+                    Assert.That(actual.enabled, Is.EqualTo(enabled));
+                    Assert.That(other.fieldOfView, Is.EqualTo(35f));
+                    Assert.That(other.enabled, Is.True);
+                }
+                void Author(string donor, string property, float fov, bool enabled)
+                {
+                    Reopen("Base.unity");
+                    Verify(60f, true);
+                    using (var obj = new SerializedObject(Resolve(targetId, targetOwnerId)))
+                    {
+                        var value = obj.FindProperty(property);
+                        Assert.That(value, Is.Not.Null, property);
+                        if (property == "m_Enabled") value.boolValue = enabled;
+                        else value.floatValue = fov;
+                        Assert.That(obj.ApplyModifiedProperties(), Is.True);
+                    }
+                    Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                    File.Copy(scenePath, Path.Combine(dir, donor));
+                    Reopen(donor);
+                    Verify(fov, enabled);
+                }
+                Author("Guest.unity", "field of view", 72f, true);
+                Author("Host.unity", "m_Enabled", 60f, false);
+                Author("DivergentHost.unity", "field of view", 48f, true);
+
+                string[] CameraLines(string donor)
+                {
+                    var lines = File.ReadAllLines(Path.Combine(dir, donor));
+                    var start = Array.IndexOf(lines, "--- !u!20 &" + localId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    Assert.That(start, Is.GreaterThanOrEqualTo(0), donor);
+                    int end = start + 1;
+                    while (end < lines.Length && !lines[end].StartsWith("--- !u!", StringComparison.Ordinal)) end++;
+                    var result = new string[end - start];
+                    Array.Copy(lines, start, result, 0, result.Length);
+                    Assert.That(result[1], Is.EqualTo("Camera:"));
+                    return result;
+                }
+                var baseline = CameraLines("Base.unity");
+                foreach (var line in baseline)
+                    if (line.Contains("ProjectionMatrixMode") || line.StartsWith("  field of view:", StringComparison.Ordinal) ||
+                        line.StartsWith("  orthographic:", StringComparison.Ordinal))
+                        TestContext.WriteLine("Perspective donor baseline: " + line.Trim());
+                void OnlyChanged(string donor, string key, string expected)
+                {
+                    var lines = CameraLines(donor);
+                    Assert.That(lines.Length, Is.EqualTo(baseline.Length));
+                    int changes = 0;
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        if (lines[i] == baseline[i]) continue;
+                        changes++;
+                        TestContext.WriteLine(donor + " Camera change: " + baseline[i].Trim() + " -> " + lines[i].Trim());
+                        Assert.That(baseline[i].StartsWith("  " + key + ": ", StringComparison.Ordinal), Is.True);
+                        Assert.That(lines[i], Is.EqualTo("  " + key + ": " + expected));
+                    }
+                    Assert.That(changes, Is.EqualTo(1), donor);
+                }
+                OnlyChanged("Guest.unity", "field of view", "72");
+                OnlyChanged("Host.unity", "m_Enabled", "0");
+                OnlyChanged("DivergentHost.unity", "field of view", "48");
+                // This is native donor evidence only, not a recovery or live synchronization claim.
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                if (AssetDatabase.IsValidFolder(folder)) AssetDatabase.DeleteAsset(folder);
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                EditorSettings.serializationMode = previousSerialization;
+            }
+        }
+
         private static void CheckOrdinaryRecovery(RecoveryEdit edit)
         {
             bool editNearClip = edit == RecoveryEdit.OrthographicNearClip;
