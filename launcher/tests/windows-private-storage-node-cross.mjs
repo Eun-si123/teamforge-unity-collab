@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:net";
 import { readFile, stat, rm, rmdir, writeFile, mkdir } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
@@ -179,7 +180,8 @@ if(mode==="--bundle") {
   const childPath=path.join(first.root,slot);
   let createdSlot=false, second, slotClient, productSlot;
   const projectUuid=randomUUID(); let createdProductSlot=false;
-  const prepareUuid=randomUUID(); let createdPrepareSlot=false, prepareSlot;
+  const prepareUuid=randomUUID(); let createdPrepareSlot=false, prepareSlot, liveHost;
+  const previousRuntimeKind=process.env.TEAMFORGE_RUNTIME_KIND;
   try {
     assert.equal(path.basename(first.root),"TeamForgePrivateCheckpoints");
     await assert.rejects(first.client.inspectDirectory(slot),{code:"private_storage_refused"});
@@ -294,35 +296,76 @@ if(mode==="--bundle") {
     console.log("PASS real packaged Host UUID slot: stale and read-only missing refusal, create, seal, inspect and exact recovery");
     console.log("PASS real packaged Windows Host UUID slot prepare lease and close/reopen");
     console.log("PASS real Windows Unity-shaped signed candidate: asset chunks, empty file, exact reopened descriptor and manifest content");
-    // Exercise the actual internal Host preparation function against a
-    // real signed, approved A; the earlier fixture only exercised primitives.
+    // Begin from a real owned Coordinator and Seed publication of A.
+    // Do not manufacture the published pointer or source descriptor for A.
     const runtimeImport=name=>import(pathToFileURL(path.join(executable,"backend","project-peer","src",name)).href);
     const {prepareWindowsPrivateHostCheckpoint:prepare,reviewWindowsPrivateHostCheckpoint:review,createWindowsPrivateHostReadinessRound:createRound,reviewWindowsPrivateHostReadiness:reviewRound,exportWindowsPrivateHostCheckpoint:exportBundle}=await runtimeImport("host-private-checkpoint.mjs");
     const {ProjectPeerEngine}=await runtimeImport("project-peer.mjs");
-    const {unityProjectDescriptorFromBaseline}=await runtimeImport("unity-project-descriptor.mjs");
+    const {TeamForgeHostOrchestrator}=await runtimeImport("host-orchestrator.mjs");
+    const {CoordinatorClient}=await runtimeImport("coordinator-client.mjs");
     const work=path.join(root,"Workflow");
     const workSource=path.join(work,"Source"),workManaged=path.join(work,"Managed"),workLaunch=path.join(work,"launch.json");
     for(const folder of ["Assets","Packages","ProjectSettings"])await mkdir(path.join(workSource,folder),{recursive:true});
     await mkdir(workManaged);
     const changed=path.join(workSource,"Assets","Change.txt");
     await writeFile(changed,"approved A file");
+    const scene="saved A scene\n",sceneGuid="0123456789abcdef0123456789abcdef";
+    await writeFile(path.join(workSource,"Assets","Scene.unity"),scene);
+    await writeFile(path.join(workSource,"Assets","Scene.unity.meta"),"fileFormatVersion: 2\nguid: "+sceneGuid+"\nDefaultImporter:\n  externalObjects: {}\n");
     await writeFile(path.join(workSource,"Packages","manifest.json"),'{"dependencies":{"com.eunsung.teamforge":"0.5.1"}}');
     await writeFile(path.join(workSource,"Packages","packages-lock.json"),'{"dependencies":{}}');
     await writeFile(path.join(workSource,"ProjectSettings","ProjectVersion.txt"),"m_EditorVersion: 6000.3.21f1\n");
     const engine=new ProjectPeerEngine({managedRoot:workManaged});
-    const initial=await engine.preparePublication({projectRoot:workSource,projectId:"fixture",projectUuid:prepareUuid,baselineRevision:1});
     const sourceDescriptorPath=path.join(workSource,"ProjectSettings","TeamForgeProject.json");
     const approvedPath=engine.publishedPointerPath(prepareUuid);
-    await writeFile(sourceDescriptorPath,JSON.stringify(unityProjectDescriptorFromBaseline(initial.descriptor)));
-    const initialPointer={schemaVersion:1,projectUuid:prepareUuid,baselineRevision:1,manifestHash:initial.manifest.manifestHash,
-      descriptorHash:initial.descriptor.descriptorHash,ownerKeyId:initial.descriptor.ownerKeyId,approvedAtUnixMs:1000};
-    await writeFile(approvedPath,JSON.stringify(initialPointer));
-    const actualLaunch=Buffer.from(JSON.stringify({...JSON.parse(settings),projectUuid:prepareUuid}));
+    await writeFile(sourceDescriptorPath,JSON.stringify({schemaVersion:1,projectUuid:prepareUuid,baselineRevision:0,
+      manifestHash:"",descriptorHash:"",unityVersion:"6000.3.21f1",teamForgePackageVersion:"0.5.1",
+      realtimeProtocolVersion:1,transferProtocolVersion:1,manifestSchemaVersion:1}));
+    async function unusedPort() {
+      const listener=createServer();
+      listener.listen(0,"127.0.0.1");
+      await once(listener,"listening");
+      const port=listener.address().port;
+      await new Promise((resolve,reject)=>listener.close(error=>error?reject(error):resolve()));
+      return port;
+    }
+    const serverPort=await unusedPort(),seedPort=await unusedPort();
+    const serverAddress="http://127.0.0.1:"+serverPort;
+    const actualLaunch=Buffer.from(JSON.stringify({...JSON.parse(settings),projectUuid:prepareUuid,
+      serverAddress,coordinatorListenHost:"127.0.0.1"}));
     await writeFile(workLaunch,actualLaunch);
-    const actualInput={projectUuid:prepareUuid,revision:1,manifestHash:initial.manifest.manifestHash,
-      descriptorHash:initial.descriptor.descriptorHash,launchSettingsPath:workLaunch,
-      launchSettingsDigest:createHash("sha256").update(actualLaunch).digest("hex")};
+    const joinCode="TF1."+Buffer.from(JSON.stringify({format:"teamforge-join-v1",serverAddress,realtimePath:"ws",
+      projectId:"fixture",sessionId:"fixture",projectUuid:prepareUuid,productVersion:"0.5.1",
+      hostDisplayName:"Native storage fixture",createdUtc:new Date().toISOString(),sceneBaseline:{
+        scenePath:"Assets/Scene.unity",sceneGuid,sha256:createHash("sha256").update(scene).digest("hex")}})).toString("base64url");
+    process.env.TEAMFORGE_RUNTIME_KIND="bundled_package";
+    liveHost=new TeamForgeHostOrchestrator({workspaceRoot:path.join(executable,"backend")});
+    const plan=await liveHost.planHost({launchSettingsPath:workLaunch});
+    assert.equal(plan.state,"awaiting_publish_confirmation",JSON.stringify(plan.failure));
+    const a=await liveHost.commitHost({planId:plan.planId,reviewFingerprint:plan.reviewFingerprint,
+      confirmation:"PUBLISH",requireRealtimeBootstrap:true,realtimeJoinCode:joinCode,preferredSeedPort:seedPort});
+    assert.equal(a.state,"host_ready",JSON.stringify(a.failure));
+    assert.deepEqual([a.server.owned,a.seed.owned,a.baseline.revision],[true,true,1]);
+    const initial=await engine.loadPublication({projectId:"fixture",projectUuid:prepareUuid,
+      manifestHash:a.baseline.manifestHash,descriptorHash:a.baseline.descriptorHash,requireApproved:true});
+    const actualInput={...a.baseline,launchSettingsPath:workLaunch};
     const aDescriptor=await readFile(sourceDescriptorPath),aPointer=await readFile(approvedPath);
+    const originalCoordinator=liveHost.coordinatorHandle,originalSeed=liveHost.seedHandle;
+    const assertLiveA=async()=>{
+      assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+      assert.deepEqual(await readFile(approvedPath),aPointer);
+      assert.equal(liveHost.coordinatorHandle,originalCoordinator);
+      assert.equal(liveHost.seedHandle,originalSeed);
+      const healthy=await liveHost.health();
+      assert.equal(healthy.state,"host_ready",JSON.stringify(healthy.failure));
+      assert.equal(healthy.baseline.revision,a.baseline.revision);
+      const observer=new CoordinatorClient({serverAddress,projectId:"fixture",sessionId:"fixture",
+        userId:"windows-private-review-observer",userName:"Review observer",authenticationToken:""});
+      try { assert.equal((await observer.connect()).baseline.descriptorHash,a.baseline.descriptorHash); }
+      finally { observer.close(); }
+    };
+    await assertLiveA();
+    console.log("PASS real packaged Windows Host published A through owned Coordinator and Seed");
     prepareSlot=await slotFactory(actualInput,{...bundleArguments,create:true});
     createdPrepareSlot=prepareSlot.created;assert.equal(createdPrepareSlot,true);
     await prepareSlot.client.close();prepareSlot=null;
@@ -355,6 +398,7 @@ if(mode==="--bundle") {
     assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
     assert.deepEqual(await readFile(approvedPath),aPointer);
     assert.equal(await readFile(changed,"utf8"),"saved B for actual workflow");
+    await assertLiveA();
     console.log("PASS real packaged Windows Host preparation exact signed B intent, interrupted budget retry, stale source refusal and A preservation");
     // An explicit separate attempt allows a newer saved candidate without
     // deleting or overwriting B; project-wide prepare lease still excludes
@@ -510,6 +554,7 @@ if(mode==="--bundle") {
     // The Host export reader is now closed. These receipts must be produced
     // from each independent saved Guest stage, not from supplied booleans.
     const {signWindowsPrivateReadiness}=await runtimeImport("private-readiness.mjs");
+    await assertLiveA();
     const actualRoster=windowsAudits.map(guest=>({participantId:guest.participantId,keyId:guest.identity.keyId,
       publicKey:guest.identity.publicKey,stageId:guest.request.stageId}));
     const actualRound=await createRound(actualInput,cOptions,actualRoster);
@@ -554,11 +599,24 @@ if(mode==="--bundle") {
     } finally { await selected.client.close(); }
     assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
     assert.deepEqual(await readFile(approvedPath),aPointer);
+    await assertLiveA();
+    for(const draft of [prepared,nextPrepared]) await assert.rejects(engine.loadPublication({projectId:"fixture",projectUuid:prepareUuid,
+      manifestHash:draft.manifestHash,descriptorHash:draft.descriptorHash,requireApproved:true}),
+      {code:"baseline_not_approved"});
+    const stopped=await liveHost.stop();
+    assert.equal(stopped.state,"idle",JSON.stringify(stopped.failure));
+    assert.equal(stopped.stopped.length,2);
+    assert.ok(stopped.stopped.every(item=>item.owned&&item.stopped&&item.graceful));
+    liveHost=null;
+    console.log("PASS actual packaged Windows private candidate transport and signed Guest readiness left original live A and owned Seed unchanged; B remains unapproved");
     console.log("PASS actual packaged Windows explicit second attempt preserves B and excludes concurrent project preparation");
     console.log("PASS actual packaged Windows read-only exact candidate review, absent slot, stale B and wrong C digest refusal");
 
 
   } finally {
+    if(liveHost)await liveHost.stop().catch(()=>{});
+    if(previousRuntimeKind===undefined)delete process.env.TEAMFORGE_RUNTIME_KIND;
+    else process.env.TEAMFORGE_RUNTIME_KIND=previousRuntimeKind;
     if(productSlot)await productSlot.client.close().catch(()=>{});
     if(prepareSlot)await prepareSlot.client.close().catch(()=>{});
     if(slotClient)await slotClient.close().catch(()=>{});
