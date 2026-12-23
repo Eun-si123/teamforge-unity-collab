@@ -20,7 +20,7 @@ import { writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
-import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene, withSpectatorCamera, colliderPrefab, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene, orthoCameraScene, withSpectatorCamera, colliderPrefab, prefabGuid, prefabSource, overrideRow, instanceScene } from "./recovery-unity-text-fixture.mjs";
 
 const originalGraph = () => sceneGraphText([objectText("10","11","A"),objectText("20","21","B")],["11","21"]);
 const newGraph = () => sceneGraphText([objectText("10","11","A"),objectText("30","31","C"),objectText("20","21","B")],["11","31","21"]);
@@ -2241,6 +2241,23 @@ for(const [withCamera,range] of [[false,false],[true,false],[true,true]]) test("
   assert.equal(report.requiresUnityReview,true);
   for(const [root,expected] of [[path.join(out,"candidate"),edited("0")],[d.old.activePath,guest],[d.active.activePath,host],[d.source,host]])
     assert.equal(await readFile(path.join(root,"Assets/Instance.unity"),"utf8"),expected);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+test("signed orthographic Camera draft preserves both donors, source Prefab and Active pointer",async t=>{
+  const base=orthoCameraScene(), guest=orthoCameraScene("0"), host=orthoCameraScene("1","8.75");
+  const prefab=prefabSource(),sceneMeta=meta("4");
+  const d=await fixture(t,false,false,false,{prefab,prefabMeta:meta("8"),base,sceneMeta,guest,host});
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output,report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(x=>[x.path,x.kind]),[["Assets/Instance.unity","properties"]]);
+  assert.equal(report.requiresUnityReview,true);
+  for(const [root,expected] of [[path.join(out,"candidate"),orthoCameraScene("0","8.75")],[d.old.activePath,guest],[d.active.activePath,host],[d.source,host]]){
+    assert.equal(await readFile(path.join(root,"Assets/Instance.unity"),"utf8"),expected);
+    assert.equal(await readFile(path.join(root,"Assets/Instance.unity.meta"),"utf8"),sceneMeta);
+    assert.equal(await readFile(path.join(root,"Assets/Source.prefab"),"utf8"),prefab);
+  }
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
 

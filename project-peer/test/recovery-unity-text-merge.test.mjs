@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeUnityText, indexPlainPrefabSource, UNITY_TEXT_MERGE_LINES, UNITY_TEXT_MERGE_DOCUMENTS, UNITY_TEXT_MERGE_LINE_LENGTH } from "../src/recovery-unity-text-merge.mjs";
 
-import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene, withSpectatorCamera } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene, orthoCameraScene, withSpectatorCamera } from "./recovery-unity-text-fixture.mjs";
 const merge = (...texts) => mergeUnityText(...texts.map(t => Buffer.from(t)));
 
 test("Unity document IDs and independent object properties / vector coordinates merge without reserializing fileIDs", () => {
@@ -593,4 +593,21 @@ test("ordinary point Light range survives an independent enabled checkbox withou
     [range(base,"12"),range(base,"18")],[disabled,range(base,"18").replace("m_Type: 2","m_Type: 1")],
     [disabled.replace("m_Enabled: 0","m_Enabled: 2"),range(base,"18")]])
     assert.equal(merge(base,g,h).state,"property_conflict");
+});
+
+test("ordinary orthographic Camera enabled and size come from separate whole donors",()=>{
+  const base=orthoCameraScene(), guest=orthoCameraScene("0"),host=orthoCameraScene("1","8.75");
+  for(const [l,h] of [[guest,host],[host,guest]])
+    assert.equal(merge(base,l,h).bytes?.toString(),orthoCameraScene("0","8.75"));
+  for(const h of [orthoCameraScene("1","0"),orthoCameraScene("1","-1"),orthoCameraScene("1","1e80"),
+    orthoCameraScene("1","1e-100"),host.replace("orthographic: 1","orthographic: 0"),
+    host.replace("field of view: 60","field of view: 75")])
+    assert.notEqual(merge(base,guest,h).state,"merged");
+  assert.notEqual(merge(base,orthoCameraScene("1","6"),host).state,"merged");
+  for(const mutate of [s=>s.split("--- !u!1660057539")[0],s=>s.replace("!u!20 &22","!u!114 &22"),s=>s.replace("Camera:\n","Custom:\n"),
+    s=>s.replace("  - component: {fileID: 22}\n",""),s=>s.replace("orthographic: 1","orthographic: 0"),
+    s=>s.replace("serializedVersion: 2\n  near clip","serializedVersion: 999\n  near clip"),
+    s=>s.replace("m_PrefabAsset: {fileID: 0}","m_PrefabAsset: {fileID: 31}"),
+    s=>s.replace("  far clip plane: 1000","  near clip plane: 1")])
+    assert.notEqual(merge(...[base,guest,host].map(mutate)).state,"merged");
 });

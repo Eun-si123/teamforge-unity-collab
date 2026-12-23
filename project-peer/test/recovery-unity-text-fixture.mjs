@@ -90,3 +90,15 @@ export function withSpectatorCamera(scene) {
   return scene.replace("--- !u!1660057539",actor+camera+"--- !u!1660057539")
     .replace("  m_Roots:\n","  m_Roots:\n  - {fileID: 21}\n");
 }
+
+// Same-name ordinary scene cameras with different stable component IDs.
+export function orthoCameraScene(enabled="1",size="5") {
+  const binding=["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"]
+    .map(k=>"  "+k+": {fileID: 0}\n").join("");
+  const camera=(go,tr,id,on,zoom)=>objectText(go,tr,"View",{components:[id]})
+    .replace("GameObject:\n","GameObject:\n"+binding)+
+    "--- !u!20 &"+id+"\nCamera:\n"+binding+"  m_GameObject: {fileID: "+go+"}\n"+
+    "  m_Enabled: "+on+"\n  serializedVersion: 2\n  near clip plane: 0.3\n  far clip plane: 1000\n"+
+    "  field of view: 60\n  orthographic: 1\n  orthographic size: "+zoom+"\n";
+  return sceneGraphText([camera("20","21","22",enabled,size),camera("30","31","32","1","5")],["21","31"]);
+}

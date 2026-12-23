@@ -9,26 +9,37 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeSceneLightRecoveryTests
     {
+        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize }
+
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerIntensityWithoutChangingItsTwin()
         {
-            CheckOrdinaryLightRecovery(false);
+            CheckOrdinaryRecovery(RecoveryEdit.Intensity);
         }
 
         [Test]
         public void SignedDraftRescuesLightInSceneWithUnchangedNativeCamera()
         {
-            CheckOrdinaryLightRecovery(true);
+            CheckOrdinaryRecovery(RecoveryEdit.IntensityWithCamera);
         }
 
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerRangeWithoutChangingItsTwin()
         {
-            CheckOrdinaryLightRecovery(true, true);
+            CheckOrdinaryRecovery(RecoveryEdit.Range);
         }
 
-        private static void CheckOrdinaryLightRecovery(bool withCamera, bool editRange = false)
+        [Test]
+        public void SignedDraftReopensDisabledOrthographicCameraWithPeerSizeWithoutChangingItsTwin()
         {
+            CheckOrdinaryRecovery(RecoveryEdit.OrthographicSize);
+        }
+
+        private static void CheckOrdinaryRecovery(RecoveryEdit edit)
+        {
+            bool editOrthoCamera = edit == RecoveryEdit.OrthographicSize;
+            bool editRange = edit == RecoveryEdit.Range;
+            bool withCamera = edit != RecoveryEdit.Intensity;
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the source checkout and its staged Node test peer.");
             var name = "__TeamForgeSceneLightRecovery_" + Guid.NewGuid().ToString("N");
@@ -53,8 +64,17 @@ namespace EunSung.TeamForge.Tests
                 }
                 var lamp = MakeLight();
                 var twin = MakeLight();
-                var camera = withCamera ? new GameObject("Main Camera").AddComponent<Camera>() : null;
-                if (camera != null) camera.fieldOfView = 63.25f;
+                var camera = withCamera ? (editOrthoCamera ? lamp.gameObject : new GameObject("Main Camera")).AddComponent<Camera>() : null;
+                var twinCamera = editOrthoCamera ? twin.gameObject.AddComponent<Camera>() : null;
+                if (editOrthoCamera)
+                {
+                    foreach (var view in new[] { camera, twinCamera })
+                    {
+                        view.orthographic = true;
+                        view.orthographicSize = 5f;
+                    }
+                }
+                if (camera != null && !editOrthoCamera) camera.fieldOfView = 63.25f;
                 var source = PrefabUtility.SaveAsPrefabAsset(lamp.gameObject, prefabPath);
                 Assert.That(source, Is.Not.Null);
                 // SaveAsPrefabAsset does not connect the scene object to the asset.
@@ -63,6 +83,7 @@ namespace EunSung.TeamForge.Tests
                 var id = GlobalObjectId.GetGlobalObjectIdSlow(lamp);
                 var cameraId = withCamera ? GlobalObjectId.GetGlobalObjectIdSlow(camera) : default;
                 var twinId = GlobalObjectId.GetGlobalObjectIdSlow(twin);
+                var twinCameraId = editOrthoCamera ? GlobalObjectId.GetGlobalObjectIdSlow(twinCamera) : default;
                 Assert.That(id.targetObjectId, Is.Not.EqualTo(twinId.targetObjectId));
                 var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath);
                 File.Copy(scenePath, Path.Combine(dir, "Base.unity"));
@@ -87,9 +108,12 @@ namespace EunSung.TeamForge.Tests
                 void Edit(bool guest, string donor)
                 {
                     Reopen("Base.unity");
-                    using (var obj = new SerializedObject(Find(id)))
+                    var target = editOrthoCamera ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) : Find(id);
+                    Assert.That(target, Is.Not.Null);
+                    using (var obj = new SerializedObject(target))
                     {
                         if (guest) obj.FindProperty("m_Enabled").boolValue = false;
+                        else if (editOrthoCamera) obj.FindProperty("orthographic size").floatValue = 8.75f;
                         else if (editRange) obj.FindProperty("m_Range").floatValue = 15.75f;
                         else obj.FindProperty("m_Intensity").floatValue = 3.75f;
                         Assert.That(obj.ApplyModifiedProperties(), Is.True);
@@ -102,8 +126,8 @@ namespace EunSung.TeamForge.Tests
                 TeamForgePlacedColliderRecoveryTests.RecoverSignedDraft(name);
                 Reopen("Candidate.unity");
                 Assert.That(Find(id).type, Is.EqualTo(LightType.Point));
-                Assert.That(Find(id).enabled, Is.False);
-                Assert.That(Find(id).intensity, Is.EqualTo(editRange ? 1.5f : 3.75f));
+                Assert.That(Find(id).enabled, Is.EqualTo(editOrthoCamera));
+                Assert.That(Find(id).intensity, Is.EqualTo(editRange || editOrthoCamera ? 1.5f : 3.75f));
                 Assert.That(Find(id).range, Is.EqualTo(editRange ? 15.75f : 10f));
                 Assert.That(Find(twinId).range, Is.EqualTo(10f));
                 Assert.That(Find(twinId).enabled, Is.True);
@@ -112,7 +136,20 @@ namespace EunSung.TeamForge.Tests
                 {
                     var reopened = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) as Camera;
                     Assert.That(reopened, Is.Not.Null);
-                    Assert.That(reopened.fieldOfView, Is.EqualTo(63.25f));
+                    if (!editOrthoCamera) Assert.That(reopened.fieldOfView, Is.EqualTo(63.25f));
+                    if (editOrthoCamera)
+                    {
+                        var other = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinCameraId) as Camera;
+                        Assert.That(other, Is.Not.Null);
+                        Assert.That(other.gameObject.name, Is.EqualTo(reopened.gameObject.name));
+                        Assert.That(other, Is.Not.EqualTo(reopened));
+                        Assert.That(reopened.enabled, Is.False);
+                        Assert.That(reopened.orthographic, Is.True);
+                        Assert.That(reopened.orthographicSize, Is.EqualTo(8.75f));
+                        Assert.That(other.enabled, Is.True);
+                        Assert.That(other.orthographic, Is.True);
+                        Assert.That(other.orthographicSize, Is.EqualTo(5f));
+                    }
                 }
                 Assert.That(scene.isDirty, Is.False);
                 foreach (var suffix in new[] { "", ".meta" })
