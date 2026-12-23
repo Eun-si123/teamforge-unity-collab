@@ -1294,18 +1294,27 @@ export function prepareWindowsPrivateOfflineGeneration(input,options) {
           await check();
           let bytes=await client.readCheckpointRecord("generation",windowsGenerationLimit);
           if(!bytes){
-            const temporary=".generation-"+randomUUID()+".tmp";
-            const tmpIdentity=await client.ensureDirectory(temporary);
+            // SQLite on Windows can reject a nested path even when the
+            // native helper can create it. Put the temporary empty store
+            // under the already pinned, owner-private attempt slot rather
+            // than beneath the historical record and generation slot. The
+            // final database name and all native validation stay unchanged.
+            const temporary=".g-"+randomUUID().replaceAll("-","");
+            const tempName="g.db";
+            const tmpIdentity=await source.client.ensureDirectory(temporary);
             if(!tmpIdentity.created)windowsGenerationConflict();
-            const database=path.join(root,temporary,windowsGenerationName);
-            const store=openDurableSessionStore({filePath:database,generationDescriptorHash:descriptor.descriptorHash});
+            const database=path.join(source.root,temporary,tempName);
+            let store;
+            try{store=openDurableSessionStore({filePath:database,generationDescriptorHash:descriptor.descriptorHash});}
+            catch(error){throw Object.assign(new Error(`Unable to open the private empty generation (path length ${database.length}).`,{cause:error}),
+              {code:"private_generation_open_failed"});}
             try{if(store.loadAll().length!==0)windowsGenerationConflict();}
             finally{store.close();}
             verifyEmptyDurableSessionGeneration(database,descriptor.descriptorHash);
             // The new store has no user rows; native read still has to verify
             // its inherited owner-private ACL and file identity.
-            bytes=await client.read(temporary+"\\"+windowsGenerationName,windowsGenerationLimit);
-            const rechecked=await client.inspectDirectory(temporary);
+            bytes=await source.client.read(temporary+"\\"+tempName,windowsGenerationLimit);
+            const rechecked=await source.client.inspectDirectory(temporary);
             if(rechecked.volume!==tmpIdentity.volume||rechecked.index!==tmpIdentity.index)windowsGenerationConflict();
             await check();signal?.throwIfAborted();
             const stage=".candidate-"+randomUUID()+".tmp";

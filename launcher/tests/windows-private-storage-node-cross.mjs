@@ -691,6 +691,13 @@ if(mode==="--bundle") {
     assert.deepEqual(await readHistory(actualInput,cOptions),saved);
     console.log("WINDOWS_NATIVE_HOST_HISTORICAL_RECORD: owner-local actual fence, retained record, generation and activation blocked");
     const {prepareWindowsPrivateOfflineGeneration:prepareGeneration}=await runtimeImport("host-private-checkpoint.mjs");
+    const lengthSlot=await slotFactory(actualInput,{...bundleArguments,slotId:nextSlotId});
+    try{
+      const candidatePathLength=path.join(lengthSlot.root,".offline-transition","generation",".generation-"+"0".repeat(36)+".tmp","durable-sessions.sqlite").length;
+      const shortPathLength=path.join(lengthSlot.root,".g-"+"0".repeat(32),"g.db").length;
+      console.log(`WINDOWS_NATIVE_SQLITE_PATH_LENGTHS: prior temporary ${candidatePathLength}; short temporary ${shortPathLength}`);
+      assert.ok(shortPathLength<candidatePathLength);
+    }finally{await lengthSlot.client.close();}
     const generation=await prepareGeneration(actualInput,cOptions);
     assert.deepEqual([generation.generationPrepared,generation.historicalOnly,generation.commitPermitted,generation.editorResumePermitted],
       [true,true,false,false]);
