@@ -1216,9 +1216,9 @@ async function persistVerifiedWindowsHistoricalIntent(input,{descriptor,engine,a
   return historicalIntent(retained);
 }
 
-// The caller of the actual owner-local fence will eventually use this
-// internal path. It deliberately does not enable Windows persistence,
-// controlled shutdown, SQLite generation or any publication in the Host.
+// Only the owner-local fence records historical evidence. This path
+// does not enable complete Windows generation preparation, controlled
+// shutdown, SQLite generation or publication in the Host.
 export async function persistWindowsPrivateOfflineTransition(input,options,proof,checkpoints) {
   input={...input};options={...options};proof=structuredClone(proof);checkpoints=structuredClone(checkpoints);
   let retained;

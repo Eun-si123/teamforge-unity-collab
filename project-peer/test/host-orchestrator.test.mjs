@@ -3698,6 +3698,22 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
       assert.equal(persisted.freshOfflineCutRequired,true);
       assert.equal(persisted.commitPermitted,false);
       assert.deepEqual(persisted.checkpoints,cut.checkpoints);
+      if(finalAction==="observe") {
+        const formerSeed=host.seedHandle.handleId;
+        const rejected=await host.recordPrivateOfflineTransition({...request,confirmation:""});
+        assert.equal(rejected.state,"needs_action");
+        assert.equal(host.seedHandle.handleId,formerSeed);
+        const recorded=await host.recordPrivateOfflineTransition(request);
+        assert.equal(recorded.state,"private_offline_recorded",JSON.stringify(recorded.failure));
+        assert.deepEqual([recorded.aResumed,recorded.historicalOnly,recorded.generationPrepared,
+          recorded.commitPermitted,recorded.editorResumePermitted],[true,true,false,false,false]);
+        assert.deepEqual(await readPrivateOfflineTransition(pin,options),persisted);
+        await assert.rejects(fs.lstat(path.join(directory,".offline-transition","generation")),{code:"ENOENT"});
+        assert.equal(host.coordinatorHandle.handleId,originalCoordinator);
+        assert.notEqual(host.seedHandle.handleId,formerSeed);
+        assert.equal((await host.health()).state,"host_ready");
+        console.log("HOST_HISTORICAL_RECORD: opted-in actual fence and exact prior record, A resumed; generation not created");
+      }
       // The same private preparation also builds a *real* B SQLite
       // generation with the Coordinator schema. Kill the writer around the
       // final directory publication and recover only that exact B.

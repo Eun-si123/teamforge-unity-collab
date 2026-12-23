@@ -129,6 +129,27 @@ class AgentRegressionEvidenceTests(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertEqual(row["error"], "FileNotFoundError")
 
+    def test_host_suite_budget_is_exact_bounded_and_override_is_respected(self):
+        host = "project-peer/test/host-orchestrator.test.mjs"
+        calls = []
+        def completed(argv, **kwargs):
+            calls.append(kwargs["timeout"])
+            counts = dict(passed=1, failed=0, cancelled=0, skipped=0, todo=0)
+            return CompletedProcess(argv, 0, stdout=json.dumps(counts).encode(), stderr=b"")
+        for path, override, expected in [(host, None, 240), (host, 1, 1),
+                ("server/test/session-authority.test.mjs", None, 120),
+                ("another/" + host, None, 120)]:
+            row = run_one(path, timeout=override, executor=completed)
+            self.assertEqual(row["status"], "passed")
+            self.assertEqual(row["timeoutSeconds"], expected)
+        self.assertEqual(calls, [240, 1, 120, 120])
+        def expired(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        row = run_one(host, executor=expired)
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["failureKind"], "timeout")
+        self.assertEqual(row["timeoutSeconds"], 240)
+
     def test_timeout_does_not_claim_pass(self):
         from subprocess import TimeoutExpired
         def timeout(argv, **kwargs):

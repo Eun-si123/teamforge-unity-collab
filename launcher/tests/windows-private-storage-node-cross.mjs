@@ -629,54 +629,43 @@ if(mode==="--bundle") {
       const denied=await liveHost[method]({...cutRequest,confirmation});
       assert.equal(denied.state,"needs_action");assert.equal(denied.failure.rawCode,"checkpoint_platform_unverified");
     }
-    const invalid=await liveHost.observePrivateOfflineCut({...cutRequest,options:{...cOptions,manifestSha256:"0".repeat(64)}});
+    const invalid=await liveHost.recordPrivateOfflineTransition({...cutRequest,options:{...cOptions,manifestSha256:"0".repeat(64)}});
     assert.equal(invalid.state,"needs_action");
     assert.equal(invalid.failure.rawCode,"private_storage_runtime_unverified");
+    const incomplete=await liveHost.recordPrivateOfflineTransition({...cutRequest,proof:{...actualProof,receipts:[actualReceipts[0]]}});
+    assert.equal(incomplete.failure.rawCode,"private_readiness_invalid");
+    assert.equal(liveHost.seedHandle,originalSeed);
     await assertLiveA();
-    const busy=await liveHost.observePrivateOfflineCut(cutRequest);
+    const busy=await liveHost.recordPrivateOfflineTransition(cutRequest);
     assert.equal(busy.state,"needs_action");
     assert.equal(busy.failure.rawCode,"private_pause_project_busy");
     assert.equal(editingSocket.readyState,WebSocket.OPEN);
     assert.notEqual(liveHost.seedHandle,originalSeed);originalSeed=liveHost.seedHandle;
     await disconnectEditor();
-    // Exercise the isolated native historical-record storage with a genuine
-    // fenced observation. The Host's persistent transition/close entry
-    // points remain refused. This intercept never gives B activation authority.
-    const {persistWindowsPrivateOfflineTransition:saveHistory,readWindowsPrivateOfflineTransition:readHistory}
-      =await runtimeImport("host-private-checkpoint.mjs");
-    const actualPrepare=liveHost.lifecycle.prepareCoordinatorOfflinePause.bind(liveHost.lifecycle);
-    liveHost.lifecycle.prepareCoordinatorOfflinePause=async(handle,identity)=>{
-      const fenced=await actualPrepare(handle,identity);
-      try {
-        await assert.rejects(saveHistory(actualInput,cOptions,{...actualProof,receipts:[actualReceipts[0]]},fenced.checkpoints),
-          {code:"private_readiness_invalid"});
-        const saved=await saveHistory(actualInput,cOptions,actualProof,fenced.checkpoints);
-        assert.deepEqual([saved.historicalOnly,saved.freshOfflineCutRequired,saved.commitPermitted,saved.editorResumePermitted],
-          [true,true,false,false]);
-        assert.deepEqual(saved.checkpoints,fenced.checkpoints);
-        assert.deepEqual(await readHistory(actualInput,cOptions),saved);
-        assert.deepEqual(await saveHistory(actualInput,cOptions,actualProof,fenced.checkpoints),saved);
-        const mismatch=structuredClone(fenced.checkpoints);mismatch[0].revision++;
-        await assert.rejects(saveHistory(actualInput,cOptions,actualProof,mismatch),{code:"private_transition_intent_conflict"});
-        assert.deepEqual(await readHistory(actualInput,cOptions),saved);
-        console.log("WINDOWS_NATIVE_HISTORICAL_RECORD: signed real fenced cut, exact retry and conflict refusal; no activation");
-        return fenced;
-      } catch(error){
-        await liveHost.lifecycle.cancelCoordinatorOfflinePause(handle,{...identity,token:fenced.token});
-        throw error;
-      }
-    };
+    // The actual owner-local record path validates and saves while fenced,
+    // then resumes the exact A. Complete preparation and close stay blocked.
+    const {persistWindowsPrivateOfflineTransition:saveHistory,readWindowsPrivateOfflineTransition:readHistory}=await runtimeImport("host-private-checkpoint.mjs");
     let cut;
-    try{
-      const deadline=Date.now()+3000;
-      do {
-        cut=await liveHost.observePrivateOfflineCut(cutRequest);
-        if(cut.failure?.rawCode!=="private_pause_project_busy")break;
-        await new Promise(resolve=>setTimeout(resolve,10));
-      }while(Date.now()<deadline);
-    }finally{liveHost.lifecycle.prepareCoordinatorOfflinePause=actualPrepare;}
-    assert.equal(cut.state,"private_offline_cut_observed",JSON.stringify(cut.failure));
-    assert.deepEqual([cut.aResumed,cut.commitPermitted,cut.editorResumePermitted,cut.participants],[true,false,false,2]);
+    const deadline=Date.now()+3000;
+    do {
+      cut=await liveHost.recordPrivateOfflineTransition(cutRequest);
+      if(cut.failure?.rawCode!=="private_pause_project_busy")break;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }while(Date.now()<deadline);
+    assert.equal(cut.state,"private_offline_recorded",JSON.stringify(cut.failure));
+    assert.deepEqual([cut.aResumed,cut.commitPermitted,cut.editorResumePermitted,cut.participants,
+      cut.historicalOnly,cut.freshOfflineCutRequired,cut.generationPrepared],[true,false,false,2,true,true,false]);
+    const saved=await readHistory(actualInput,cOptions);
+    assert.deepEqual(saved.checkpoints,cut.checkpoints);
+    assert.equal(saved.candidateDescriptorHash,cut.candidateDescriptorHash);
+    assert.equal(saved.roundId,cut.roundId);
+    // Exact previous record is immutable; checking it again does not create
+    // a new cut or confer authority, even after A has resumed.
+    assert.deepEqual(await saveHistory(actualInput,cOptions,actualProof,cut.checkpoints),saved);
+    const mismatch=structuredClone(cut.checkpoints);mismatch[0].revision++;
+    await assert.rejects(saveHistory(actualInput,cOptions,actualProof,mismatch),{code:"private_transition_intent_conflict"});
+    assert.deepEqual(await readHistory(actualInput,cOptions),saved);
+    console.log("WINDOWS_NATIVE_HOST_HISTORICAL_RECORD: owner-local actual fence, retained record, generation and activation blocked");
     assert.equal(cut.previousDescriptorHash,a.baseline.descriptorHash);
     assert.equal(cut.candidateDescriptorHash,nextPrepared.descriptorHash);
     assert.equal(cut.roundId,actualRound.body.roundId);
@@ -693,7 +682,7 @@ if(mode==="--bundle") {
     await disconnectEditor();
     await assertLiveA();
     for(const guest of windowsAudits) await guest.checkGuestState();
-    console.log("WINDOWS_NATIVE_REVIEW_OBSERVATION: exact signed readiness, busy Editor refusal, A cut/cancel retains edit; persist and close blocked, no activation");
+    console.log("WINDOWS_NATIVE_REVIEW_OBSERVATION: exact signed readiness, busy Editor refusal, A recorded cut/cancel retains edit; complete prepare and close blocked, no activation");
     assert.deepEqual(await exportBundle(actualInput,exportOptions),transport);
     await writeFile(changed,"changed after transport");
     await assert.rejects(exportBundle(actualInput,exportOptions),{code:"checkpoint_source_differs"});

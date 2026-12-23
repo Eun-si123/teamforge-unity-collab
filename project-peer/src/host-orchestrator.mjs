@@ -15,7 +15,7 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
-import { persistPrivateClosedA, persistPrivateOfflineTransition, preparePrivateOfflineGeneration, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
+import { persistPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
 import { reconcilePrivateCommittedSuccessor } from "./private-successor-publication.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
@@ -984,19 +984,25 @@ export class TeamForgeHostOrchestrator {
   // Even an exact readiness set is historical evidence, not proof of saves;
   // the explicit offline confirmation does not force an Editor to disconnect.
   async observePrivateOfflineCut(request = {}) {
-    return this.#observePrivateOfflineCut(request,false);
+    return this.#observePrivateOfflineCut(request,"observe");
   }
 
   // Owner-local only. The Bridge is never able to invoke this method; the
   // constructor opt-in and explicit offline confirmation remain mandatory.
   async preparePrivateOfflineTransition(request = {}) {
-    return this.#observePrivateOfflineCut(request,true);
+    return this.#observePrivateOfflineCut(request,"prepare");
+  }
+
+  // Owner-local historical record only. Separate from complete generation
+  // preparation; a successful record never authorizes B admission.
+  async recordPrivateOfflineTransition(request = {}) {
+    return this.#observePrivateOfflineCut(request,"record");
   }
 
   // Development-only, separate explicit intent to STOP A. The B draft
   // remains unapproved and no Editor resume or publication is authorized.
   async closePrivateOfflineTransition(request = {}) {
-    return this.#observePrivateOfflineCut(request,false,true);
+    return this.#observePrivateOfflineCut(request,"close");
   }
 
   // Internal development-only stage. Start the exact B process with all
@@ -1068,19 +1074,19 @@ export class TeamForgeHostOrchestrator {
     finally{this.#transition=null;}
   }
 
-  async #observePrivateOfflineCut({confirmation, options, proof}, persist, closeA=false) {
+  async #observePrivateOfflineCut({confirmation, options, proof}, mode) {
+    const persist=mode==="prepare", closeA=mode==="close", recordOnly=mode==="record";
     const operationId=randomUUID(), operation=closeA?"closePrivateOfflineTransition":"observePrivateOfflineCut";
     const blocked=this.#transitionFailure(operationId,operation,false);
     if (blocked) return blocked;
     const context=this.healthContext, savedReady=this.ready;
-    if (confirmation!==(closeA?"CLOSE_REVIEWED_A":"ALL_PARTICIPANTS_SAVED_AND_LEFT") || !savedReady || !context?.privatePin ||
+    if (!this.#privateOfflinePauseEnabled || confirmation!==(closeA?"CLOSE_REVIEWED_A":"ALL_PARTICIPANTS_SAVED_AND_LEFT") || !savedReady || !context?.privatePin ||
         !this.coordinatorHandle?.owned || !this.seedHandle?.owned || this.rearmSeedHandle)
       return failureResult(operationId,operation,{code:"private_pause_unavailable",
         message:"An exact Owner-confirmed offline review and live owned Host are required."});
-    // Windows native storage can authenticate an inactive candidate, but
-    // cannot yet persist or close the offline cut using equivalent durable
-    // owner-private records. Keep those operations fail-closed before
-    // stopping a Seed or touching any live admission state.
+    // Windows can observe and keep the historical cut only. Complete
+    // generation preparation and controlled close still lack equivalent
+    // durable owner-private storage. Refuse before stopping the Seed.
     const windows=process.platform==="win32";
     if(windows&&(persist||closeA))
       return failureResult(operationId,operation,{code:"checkpoint_platform_unverified",
@@ -1135,6 +1141,11 @@ export class TeamForgeHostOrchestrator {
         this.#transition=null;
         return Object.freeze({...retained,...receipt,state:"private_transition_a_closed",aStopped:true,
           operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,commitPermitted:false,editorResumePermitted:false});
+      }
+      if(recordOnly) {
+        const record=windows?persistWindowsPrivateOfflineTransition:persistPrivateOfflineTransition;
+        const retained=await record(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
+        observation={...observation,...retained,state:"private_offline_recorded",generationPrepared:false};
       }
       if(persist) {
         await persistPrivateOfflineTransition(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
