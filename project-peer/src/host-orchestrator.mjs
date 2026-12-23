@@ -15,7 +15,7 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
-import { persistPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
+import { persistPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, prepareWindowsPrivateOfflineGeneration, stageWindowsPrivateManagedDraft, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
 import { reconcilePrivateCommittedSuccessor } from "./private-successor-publication.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
@@ -1084,11 +1084,11 @@ export class TeamForgeHostOrchestrator {
         !this.coordinatorHandle?.owned || !this.seedHandle?.owned || this.rearmSeedHandle)
       return failureResult(operationId,operation,{code:"private_pause_unavailable",
         message:"An exact Owner-confirmed offline review and live owned Host are required."});
-    // Windows can observe and keep the historical cut only. Complete
-    // generation preparation and controlled close still lack equivalent
-    // durable owner-private storage. Refuse before stopping the Seed.
+    // The Windows private and managed generation preparation is separate
+    // from a controlled A close. Close still needs a verified Windows
+    // receipt and startup path, so refuse it before stopping the Seed.
     const windows=process.platform==="win32";
-    if(windows&&(persist||closeA))
+    if(windows&&closeA)
       return failureResult(operationId,operation,{code:"checkpoint_platform_unverified",
         message:"Durable Windows private transition storage has not been verified."});
     this.#transition=operation;
@@ -1142,12 +1142,12 @@ export class TeamForgeHostOrchestrator {
         return Object.freeze({...retained,...receipt,state:"private_transition_a_closed",aStopped:true,
           operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,commitPermitted:false,editorResumePermitted:false});
       }
-      if(recordOnly) {
+      if(recordOnly||(windows&&persist)) {
         const record=windows?persistWindowsPrivateOfflineTransition:persistPrivateOfflineTransition;
         const retained=await record(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
         observation={...observation,...retained,state:"private_offline_recorded",generationPrepared:false};
       }
-      if(persist) {
+      if(persist&&!windows) {
         await persistPrivateOfflineTransition(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
         const preparation=await preparePrivateOfflineGeneration(context.privatePin,reviewedOptions);
         observation={...observation,...preparation};
@@ -1185,8 +1185,22 @@ export class TeamForgeHostOrchestrator {
     // Large content staging must not consume the Coordinator pause TTL.
     // A has already resumed. The retained observation cannot authorize B.
     try {
-      if(persist && !problem)
-        observation={...observation,...await stagePrivateManagedDraft(context.privatePin,reviewedOptions)};
+      if(persist && !problem) {
+        if(windows) {
+          // The actual A fence has been cancelled and the old Seed verified.
+          // Creating/re-reading B's protected empty database and transferring
+          // exact signed content can take longer than the 30s fence lease;
+          // neither operation authorizes the later activation of B.
+          const preparation=await prepareWindowsPrivateOfflineGeneration(context.privatePin,reviewedOptions);
+          const managed=await stageWindowsPrivateManagedDraft(context.privatePin,reviewedOptions);
+          if(preparation.generationPrepared!==true||managed.managedContentPrepared!==true||managed.managedGenerationPrepared!==true||
+             preparation.generationDescriptorHash!==reviewedOptions.expectedDescriptorHash||
+             managed.managedDraftDescriptorHash!==reviewedOptions.expectedDescriptorHash||
+             managed.managedDraftManifestHash!==reviewedOptions.expectedManifestHash)
+            throw new TeamForgePeerError("private_managed_draft_conflict","The exact Windows successor draft is not prepared.");
+          observation={...observation,...preparation,...managed,managedDraftPrepared:true};
+        }else observation={...observation,...await stagePrivateManagedDraft(context.privatePin,reviewedOptions)};
+      }
     } catch(error){ problem=error; }
     finally { this.#transition=null; }
     if (problem) return failureResult(operationId,operation,problem);

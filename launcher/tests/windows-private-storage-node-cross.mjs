@@ -692,11 +692,10 @@ if(mode==="--bundle") {
     for(const guest of windowsAudits) await guest.checkGuestState();
     console.log("PASS two saved Windows Guest stages independently audited and signed after export reader closed; tampered bytes and missing receipt refused, no activation");
     const cutRequest={confirmation:"ALL_PARTICIPANTS_SAVED_AND_LEFT",options:cOptions,proof:actualProof};
-    for(const [method,confirmation] of [["preparePrivateOfflineTransition","ALL_PARTICIPANTS_SAVED_AND_LEFT"],
-      ["closePrivateOfflineTransition","CLOSE_REVIEWED_A"]]){
-      const denied=await liveHost[method]({...cutRequest,confirmation});
-      assert.equal(denied.state,"needs_action");assert.equal(denied.failure.rawCode,"checkpoint_platform_unverified");
-    }
+    const denied=await liveHost.closePrivateOfflineTransition({...cutRequest,confirmation:"CLOSE_REVIEWED_A"});
+    assert.equal(denied.state,"needs_action");assert.equal(denied.failure.rawCode,"checkpoint_platform_unverified");
+    const unconfirmed=await liveHost.preparePrivateOfflineTransition({...cutRequest,confirmation:"UNCONFIRMED"});
+    assert.equal(unconfirmed.failure.rawCode,"private_pause_unavailable");
     const invalid=await liveHost.recordPrivateOfflineTransition({...cutRequest,options:{...cOptions,manifestSha256:"0".repeat(64)}});
     assert.equal(invalid.state,"needs_action");
     assert.equal(invalid.failure.rawCode,"private_storage_runtime_unverified");
@@ -804,7 +803,23 @@ if(mode==="--bundle") {
     const managedDb=path.join(workManaged,".teamforge-coordinator","generations",nextPrepared.descriptorHash,"durable-sessions.sqlite");
     assert.deepEqual(await readFile(managedDb),generationBytes);
     const managedDbIdentity=await stat(managedDb,{bigint:true});
-    assert.deepEqual(await stageDraft(actualInput,cOptions),managedDraft);
+    // Now invoke the actual owner-local Host preparation path on the same
+    // approved A and privately staged B. It must record and resume A again,
+    // then reuse the exact prepared files, not publish or start B.
+    let preparedHost;const prepareDeadline=Date.now()+3000;
+    do{
+      preparedHost=await liveHost.preparePrivateOfflineTransition(cutRequest);
+      if(preparedHost.failure?.rawCode!=="private_pause_project_busy")break;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }while(Date.now()<prepareDeadline);
+    assert.equal(preparedHost.state,"private_transition_prepared",JSON.stringify(preparedHost.failure));
+    assert.deepEqual([preparedHost.aResumed,preparedHost.generationPrepared,preparedHost.managedDraftPrepared,
+      preparedHost.managedContentPrepared,preparedHost.managedGenerationPrepared,preparedHost.commitPermitted,preparedHost.editorResumePermitted],
+      [true,true,true,true,true,false,false]);
+    assert.equal(preparedHost.managedDraftDescriptorHash,nextPrepared.descriptorHash);
+    assert.equal(preparedHost.managedDraftManifestHash,nextPrepared.manifestHash);
+    assert.deepEqual(preparedHost.checkpoints,cut.checkpoints);
+    assert.notEqual(liveHost.seedHandle,originalSeed);originalSeed=liveHost.seedHandle;
     assert.equal((await stat(managedDb,{bigint:true})).ino,managedDbIdentity.ino);
     assert.deepEqual(await readFile(managedDb),generationBytes);
     assert.deepEqual(await readFile(generationPath),generationBytes);
@@ -822,6 +837,7 @@ if(mode==="--bundle") {
     await assertLiveA();
     for(const guest of windowsAudits)await guest.checkGuestState();
     console.log("WINDOWS_NATIVE_MANAGED_GENERATION: exact protected unrouted B database and retry, A retained, no B approval");
+    console.log("WINDOWS_NATIVE_HOST_PREPARED_B: actual owner-local fenced record, A resumed, B content and generation reused; no route or approval");
 
     assert.equal(cut.previousDescriptorHash,a.baseline.descriptorHash);
     assert.equal(cut.candidateDescriptorHash,nextPrepared.descriptorHash);
@@ -839,7 +855,7 @@ if(mode==="--bundle") {
     await disconnectEditor();
     await assertLiveA();
     for(const guest of windowsAudits) await guest.checkGuestState();
-    console.log("WINDOWS_NATIVE_REVIEW_OBSERVATION: exact signed readiness, busy Editor refusal, A recorded cut/cancel retains edit; complete prepare and close blocked, no activation");
+    console.log("WINDOWS_NATIVE_REVIEW_OBSERVATION: exact signed readiness, busy Editor refusal, A recorded cut/cancel retains edit; complete prepare verified, close still blocked, no activation");
     assert.deepEqual(await exportBundle(actualInput,exportOptions),transport);
     await writeFile(changed,"changed after transport");
     await assert.rejects(exportBundle(actualInput,exportOptions),{code:"checkpoint_source_differs"});
