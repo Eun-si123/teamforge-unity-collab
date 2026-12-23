@@ -38,6 +38,9 @@ namespace EunSung.TeamForge.Tests
             // exercise hide/release unconditionally even on a runner where
             // Tools.hidden was already true before the test began.
             var originalNativeHandlesHidden = Tools.hidden;
+            var languageKey = TeamForgeEditorLanguage.PreferenceKey;
+            var hadLanguage = EditorPrefs.HasKey(languageKey);
+            var originalLanguage = EditorPrefs.GetString(languageKey);
             GameObject target = null;
             GameObject alternateParent = null;
             GameObject decoy = null;
@@ -54,6 +57,7 @@ namespace EunSung.TeamForge.Tests
 
             try
             {
+                EditorPrefs.SetString(languageKey, "English");
                 Tools.hidden = false;
                 EnsureTemporaryFolder();
                 scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
@@ -251,6 +255,11 @@ namespace EunSung.TeamForge.Tests
                 var primaryBanner = TeamForgeTransformSyncService.SceneViewForeignLockBanner(cueTarget, cueOwner);
                 Assert.That(primaryBanner, Does.Contain(target.name + " is locked by " + cueOwner));
                 Assert.That(primaryBanner, Does.Not.Contain(decoy.name));
+                EditorPrefs.SetString(languageKey, "Korean");
+                Assert.That(TeamForgeTransformSyncService.SceneViewForeignLockBanner(cueTarget, cueOwner),
+                    Does.Contain(target.name + " (잠금: " + cueOwner + ")").And.Contain("되돌려집니다"));
+                Assert.That(Tools.hidden, Is.False, "Changing display language must not affect native tools.");
+                EditorPrefs.SetString(languageKey, "English");
 
                 // Now the unlocked object is primary; the same live peer lock
                 // must still be visible on the secondary, without hiding tools.
@@ -502,6 +511,8 @@ namespace EunSung.TeamForge.Tests
                 Selection.activeObject = null;
                 TeamForgeConnectionService.Disconnect();
                 Tools.hidden = originalNativeHandlesHidden;
+                if (hadLanguage) EditorPrefs.SetString(languageKey, originalLanguage);
+                else EditorPrefs.DeleteKey(languageKey);
                 previousSettings.Restore(settings);
                 settings.SaveSettings();
 
