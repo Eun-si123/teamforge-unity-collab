@@ -749,6 +749,56 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ReopenedSceneKeepsItsPendingDeletionWhenALogicalRootIsLiveInAnotherScene()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var logicalId = "tf:" + Guid.NewGuid().ToString("N");
+                // No saved file ID is needed: the live logical ID survives an
+                // ordinary MoveGameObjectToScene, even before the destination is saved.
+                var other = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var moved = new GameObject("Local shared root");
+                try
+                {
+                    SceneManager.MoveGameObjectToScene(moved, other);
+                    Assert.That(TeamForgeHierarchyIdentityRegistry.BindLogical(logicalId, moved), Is.True);
+                    SceneManager.MoveGameObjectToScene(moved, scenario.FirstRoot.scene);
+                    var row = new TeamForgeHierarchyState {
+                        SceneId = scenario.FirstSceneId, ObjectId = logicalId, ParentObjectId = string.Empty,
+                        SiblingIndex = moved.transform.GetSiblingIndex(), Name = moved.name,
+                        Transform = TeamForgeTransformState.Capture(moved.transform)
+                    };
+                    scenario.Registry.Upsert(row.Clone());
+                    SceneManager.MoveGameObjectToScene(moved, other);
+                    scenario.CloseFirstScene();
+                    scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                    row.Name = "Remote shared root";
+                    scenario.ReceiveTeammateChange("rename_object", logicalId, row);
+                    Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                    Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, logicalId), Is.True);
+
+                    var reopened = scenario.OpenFirstScene();
+                    var child = reopened.transform.GetChild(0).gameObject;
+                    scenario.Update();
+
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("different Scene"));
+                    Assert.That(child != null, Is.True, "No earlier deletion may be applied on a refused reopen.");
+                    Assert.That(reopened.transform.GetChild(0).gameObject, Is.SameAs(child));
+                    Assert.That(reopened.scene.isDirty, Is.False);
+                    Assert.That(moved.scene, Is.EqualTo(other));
+                    Assert.That(moved.name, Is.EqualTo("Local shared root"));
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+                finally
+                {
+                    TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(logicalId);
+                    EditorSceneManager.CloseScene(other, true);
+                }
+            }
+        }
+
+        [Test]
         public void TeammateDeletionWhileTheSceneIsClosedIsAppliedWhenItReopens()
         {
             using (var scenario = new SceneLifecycleScenario())

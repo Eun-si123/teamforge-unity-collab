@@ -487,6 +487,14 @@ namespace EunSung.TeamForge
                 var exists = loaded.TryGetValue(state.ObjectId, out var target);
                 if (exists) known.Add(target);
                 else if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) return false;
+                else if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var elsewhere) &&
+                    elsewhere.scene != scene)
+                {
+                    // A logical row can be materialized only if it is genuinely missing.
+                    // Detect a live cross-Scene move before consuming this Scene's tombstones.
+                    error = "A shared object is loaded in a different Scene; the reopened Scene was left unchanged.";
+                    return false;
+                }
 
                 GameObject parent = null;
                 var parentExists = string.IsNullOrEmpty(state.ParentObjectId) ||
