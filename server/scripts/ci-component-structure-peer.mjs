@@ -960,6 +960,7 @@ try {
     placementProbe = { objectId: mover.objectId, sent: [], conflicts: [] };
     await output(name + "-ready.json", { ...identity, serverRevision: before.serverRevision, parentObjectId: request.objectId });
     const operations = [];
+    let previousRows = rows;
     const stable = ({ siblingIndex, hierarchyRevision, ...row }) => row;
     const pose = row => [row.localPosition, row.localRotation, row.localScale];
     for (let step = 0; step < 4; step++) {
@@ -990,8 +991,18 @@ try {
       assert.equal(nowMover.createdRevision, mover.createdRevision);
       assert.deepEqual(pose(nowMover), pose(accepted));
       if (step % 2 === 1) assert.deepEqual(pose(nowMover), pose(mover));
-      for (const row of rows) if (row.objectId !== mover.objectId)
-        assert.deepEqual(stable(now.find(item => item.objectId === row.objectId)), stable(row));
+      const changedIds = [mover.objectId];
+      for (const old of previousRows) if (old.objectId !== mover.objectId) {
+        const current = now.find(item => item.objectId === old.objectId);
+        assert.deepEqual(stable(current), stable(old));
+        if (current.siblingIndex !== old.siblingIndex) {
+          assert.equal(current.hierarchyRevision, revision);
+          changedIds.push(old.objectId);
+        } else assert.deepEqual(current, old);
+      }
+      assert.deepEqual(applied.changedObjects.map(row => row.objectId).sort(), changedIds.sort());
+      assert.equal(nowMover.hierarchyRevision, revision);
+      previousRows = now;
       const proof = { ...identity, operationId: applied.operationId, serverRevision: revision, parentObjectId: expectedParent };
       await output(name + "-" + step + ".json", proof);
       const observed = await waitJson(name + "-" + step + "-observed.json", value => value.operationId === applied.operationId);

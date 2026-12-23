@@ -1455,7 +1455,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
                 Debug.Log("TeamForge verified a pending native Cube rename after signed creation and Collider adoption.");
 
-                var incoming = new GameObject(existingChild.name);
+                var incoming = new GameObject(_durableReparentEnabled ? existingChild.name : "Incoming shared root");
                 if (incoming.scene != scene) SceneManager.MoveGameObjectToScene(incoming, scene);
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => TeamForgeHierarchySyncService.TrackedObjectCount == beforeSibling + 3 &&
@@ -2138,6 +2138,7 @@ namespace EunSung.TeamForge.Tests
             var originalIndex = mover.transform.GetSiblingIndex();
             var originalOtherIndex = other.transform.GetSiblingIndex();
             var originalPose = TeamForgeTransformState.Capture(mover.transform);
+            var originalWorldPosition = mover.transform.position;
             var otherPose = TeamForgeTransformState.Capture(other.transform);
             var count = CountSceneObjects(mover.scene);
             var name = "native-reparent-undo";
@@ -2150,6 +2151,7 @@ namespace EunSung.TeamForge.Tests
             var operationIds = new HashSet<string>();
             Undo.IncrementCurrentGroup();
             var group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Native Hierarchy root move");
             for (var index = 0; index < 4; index++)
             {
                 if (index == 0)
@@ -2157,6 +2159,7 @@ namespace EunSung.TeamForge.Tests
                     Undo.SetTransformParent(mover.transform, null, "Native Hierarchy root move");
                     Undo.FlushUndoRecordObjects();
                     Undo.CollapseUndoOperations(group);
+                    Undo.IncrementCurrentGroup();
                 }
                 else if (index == 2) Undo.PerformRedo();
                 else Undo.PerformUndo();
@@ -2188,6 +2191,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(other.transform.parent, Is.SameAs(parent));
                 Assert.That(TeamForgeTransformState.Capture(other.transform).ApproximatelyEquals(otherPose), Is.True);
                 Assert.That(CountSceneObjects(mover.scene), Is.EqualTo(count));
+                Assert.That(Vector3.Distance(mover.transform.position, originalWorldPosition), Is.LessThan(0.0001f));
                 if (step % 2 == 1)
                 {
                     Assert.That(mover.transform.GetSiblingIndex(), Is.EqualTo(originalIndex));
