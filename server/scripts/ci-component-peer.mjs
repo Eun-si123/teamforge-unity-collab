@@ -89,11 +89,11 @@ async function connectPeer(url, session = sessionId) {
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
     ...(session === sessionId ? {} : {
-      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true, supportsPrefabChildScale: true,
+      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true, supportsPrefabChildScale: true, supportsPrefabChildActive: true,
     }),
   }));
   assert.equal(ack.componentPropertySyncEnabled, true);
-  if (session !== sessionId) assert.equal(ack.prefabSourceOrderEnabled, true);
+  if (session !== sessionId) { assert.equal(ack.prefabSourceOrderEnabled, true); assert.equal(ack.prefabChildActiveEnabled, true); }
   return connected;
 }
 async function startOwnedRelay(upstreamUrl) {
@@ -344,7 +344,8 @@ try {
 async function exercisePrefabPlacement(url, prefabPath, assets) {
   const scenePath = prefabPath + ".unity";
   let placement;
-  for (const role of ["sender", "matching", "reordered"]) {
+  for (const role of ["active-sender", "active-matching", "sender", "matching", "reordered"]) {
+    const activeMode=role.startsWith("active-");
     await waitJson("prefab-" + role + "-start.json");
     peer.socket.terminate();
     peer = await connectPeer(url, sessionId + "-" + role);
@@ -359,19 +360,19 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
     assert.equal(join.sceneMetaSha256, sha(assets[scenePath + ".meta"]));
     const same = sha(await boundedRead(path.join(workspace, "unity-project", prefabPath), 2 * 1024 * 1024)) === sha(assets[prefabPath]);
     assert.equal(same, role !== "reordered");
-    if (role === "sender") {
+    if (role.endsWith("sender")) {
       const applied = await peer.next(row => row.type === "hierarchy_applied" && row.operationId === step.operationId);
       const commands = prefabTraffic.filter(row => row.type === "hierarchy_operation");
       assert.equal(commands.length, 1);
       [placement] = commands;
       assert.equal(placement.kind, "create_object");
-      assert.equal(placement.activeState, "inactive");
-      assert.equal(applied.changedObjects.find(row => row.objectId === placement.objectId).activeState, "inactive");
-      assert.deepEqual(placement.prefabParts.map(part => part.activeState), ["active", "inactive"]);
+      assert.equal(placement.activeState, activeMode ? "active" : "inactive");
+      assert.equal(applied.changedObjects.find(row => row.objectId === placement.objectId).activeState, placement.activeState);
+      assert.deepEqual(placement.prefabParts.map(part => part.activeState), ["active", activeMode ? "active" : "inactive"]);
       for (const part of placement.prefabParts) {
         assert.equal(applied.changedObjects.find(row => row.objectId === part.objectId).activeState, part.activeState);
       }
-      assert.deepEqual(placement.localScale, { x: 2, y: 0.5, z: 1.5 });
+      assert.deepEqual(placement.localScale, activeMode ? {x:1,y:1,z:1} : { x: 2, y: 0.5, z: 1.5 });
       assert.deepEqual(applied.changedObjects.find(row => row.objectId === placement.objectId).localScale, placement.localScale);
       assert.equal(placement.operationId, applied.operationId);
       assert.equal(placement.prefabParts.length, 2);
@@ -383,15 +384,24 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
       assert.equal(applied.changedObjects.find(row => row.objectId === placement.objectId).prefabSourceOrderHash,
         placement.prefabSourceOrderHash);
       assert.deepEqual(placement.prefabParts.map(part => part.objectId), step.ids);
-      assert.deepEqual(placement.prefabChildScaleIds, [step.ids[0]]);
-      assert.deepEqual(placement.prefabParts[0].localScale, {x:0.5,y:2,z:1.25});
-      assert.deepEqual(placement.prefabParts[1].localScale, {x:1,y:1,z:1});
-      const marked = applied.changedObjects.filter(row=>row.prefabChildScale===true);
-      assert.equal(marked.length,1);
-      assert.equal(marked[0].objectId,step.ids[0]);
-      assert.deepEqual(marked[0].localScale,placement.prefabParts[0].localScale);
+      if (activeMode) {
+        assert.deepEqual(placement.prefabChildActiveIds, [step.ids[1]]);
+        assert.equal(placement.prefabChildScaleIds,undefined);
+        const marked = applied.changedObjects.filter(row=>row.prefabChildActive===true);
+        assert.deepEqual(marked.map(row=>row.objectId),[step.ids[1]]);
+        assert.equal(marked[0].activeState,"active");
+        assert.deepEqual(placement.prefabParts.map(part=>part.localScale),[{x:1,y:1,z:1},{x:1,y:1,z:1}]);
+      } else {
+        assert.deepEqual(placement.prefabChildScaleIds, [step.ids[0]]);
+        assert.deepEqual(placement.prefabParts[0].localScale, {x:0.5,y:2,z:1.25});
+        assert.deepEqual(placement.prefabParts[1].localScale, {x:1,y:1,z:1});
+        const marked = applied.changedObjects.filter(row=>row.prefabChildScale===true);
+        assert.equal(marked.length,1);
+        assert.equal(marked[0].objectId,step.ids[0]);
+        assert.deepEqual(marked[0].localScale,placement.prefabParts[0].localScale);
+      }
       assert.equal(applied.changedObjects.length, 3);
-      await output("prefab-create.json", placement);
+      await output(activeMode ? "prefab-active-create.json" : "prefab-create.json", placement);
       continue;
     }
     assert.equal(join.sceneId, placement.sceneId);
@@ -401,7 +411,8 @@ async function exercisePrefabPlacement(url, prefabPath, assets) {
       operationId: "place-" + role, baseRevision: snapshot.serverRevision });
     assert.equal(applied.type, "hierarchy_applied", JSON.stringify(applied));
     assert.equal(applied.changedObjects.length, 3);
-    assert.deepEqual(applied.changedObjects.filter(row=>row.prefabChildScale===true).map(row=>row.objectId),placement.prefabChildScaleIds);
+    if (activeMode) assert.deepEqual(applied.changedObjects.filter(row=>row.prefabChildActive===true).map(row=>row.objectId),placement.prefabChildActiveIds);
+    else assert.deepEqual(applied.changedObjects.filter(row=>row.prefabChildScale===true).map(row=>row.objectId),placement.prefabChildScaleIds);
     await output("prefab-" + role + "-sent.json", { operationId: applied.operationId,
       signedScene: true, matchesSignedPrefab: same, serverRevision: applied.serverRevision });
   }

@@ -53,16 +53,16 @@ namespace EunSung.TeamForge.Tests
             return id;
         }
 
-        private static void CheckChild(GameObject child, string guid, long id, int side)
+        private static void CheckChild(GameObject child, string guid, long id, int side, bool activeMode = false)
         {
             var source = PrefabUtility.GetCorrespondingObjectFromSource(child);
             Assert.That(source, Is.Not.Null);
             Assert.That(SourceId(source, guid), Is.EqualTo(id), "Logical child bound to the wrong Prefab source.");
             Assert.That(source.activeSelf, Is.EqualTo(side < 0));
-            Assert.That(child.activeSelf, Is.EqualTo(source.activeSelf));
+            Assert.That(child.activeSelf, Is.EqualTo(activeMode || source.activeSelf));
             Assert.That(child.GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.right * side));
-            Assert.That(child.name, Is.EqualTo(side < 0 ? InstanceName : "Right"));
-            Assert.That(child.transform.localScale, Is.EqualTo(side < 0 ? ChildPlacementScale : Vector3.one));
+            Assert.That(child.name, Is.EqualTo(side < 0 ? (activeMode ? "Left" : InstanceName) : "Right"));
+            Assert.That(child.transform.localScale, Is.EqualTo(side < 0 && !activeMode ? ChildPlacementScale : Vector3.one));
             Assert.That(source.transform.localScale, Is.EqualTo(Vector3.one));
             Assert.That(source.name, Is.EqualTo(side < 0 ? "Left" : "Right"));
         }
@@ -78,8 +78,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(sources[0], Is.Not.EqualTo(sources[1]));
             var ids = new string[2];
             string rootId = null;
-            foreach (var role in new[] { "sender", "matching", "reordered" })
+            foreach (var role in new[] { "active-sender", "active-matching", "sender", "matching", "reordered" })
             {
+                var activeMode = role.StartsWith("active-", StringComparison.Ordinal);
+                var sender = role.EndsWith("sender", StringComparison.Ordinal);
+                var matching = role.EndsWith("matching", StringComparison.Ordinal);
                 Selection.activeObject = null;
                 Connection.Disconnect();
                 yield return Wait(() => Connection.State == TeamForgeConnectionState.Disconnected, 15, "Disconnect " + role);
@@ -119,6 +122,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scene.rootCount, Is.EqualTo(1));
                 Assert.That(Connection.PrefabSourceOrderAvailable, Is.True);
                 Assert.That(Connection.PrefabChildScaleAvailable, Is.True);
+                Assert.That(Connection.PrefabChildActiveAvailable, Is.True);
                 Assert.That(Connection.HierarchyActiveStateAvailable, Is.True);
                 var conflicts = Hierarchy.ConflictCount;
                 HierarchyAppliedMessage create = null;
@@ -131,22 +135,34 @@ namespace EunSung.TeamForge.Tests
                 Connection.HierarchyMessageReceived += Observe;
                 try
                 {
-                    if (role == "sender")
+                    if (sender)
                     {
                         var instance = (GameObject)PrefabUtility.InstantiatePrefab(Asset(), scene);
-                        Undo.RecordObject(instance, "Disable Prefab instance");
-                        instance.SetActive(false);
-                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
-                        Undo.RecordObject(instance.transform, "Scale Prefab root");
-                        instance.transform.localScale = PlacementScale;
-                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
-                        var left = instance.transform.GetChild(0).gameObject;
-                        Undo.RecordObject(left, "Rename Prefab child");
-                        left.name = InstanceName;
-                        PrefabUtility.RecordPrefabInstancePropertyModifications(left);
-                        Undo.RecordObject(left.transform, "Scale Prefab child");
-                        left.transform.localScale = ChildPlacementScale;
-                        PrefabUtility.RecordPrefabInstancePropertyModifications(left.transform);
+                        if (activeMode)
+                        {
+                            // Ordinary Inspector checkbox: enable only the originally
+                            // inactive exact right child on the fresh native instance.
+                            var right = instance.transform.GetChild(1).gameObject;
+                            Undo.RecordObject(right, "Enable Prefab child");
+                            right.SetActive(true);
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(right);
+                        }
+                        else
+                        {
+                            Undo.RecordObject(instance, "Disable Prefab instance");
+                            instance.SetActive(false);
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
+                            Undo.RecordObject(instance.transform, "Scale Prefab root");
+                            instance.transform.localScale = PlacementScale;
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
+                            var left = instance.transform.GetChild(0).gameObject;
+                            Undo.RecordObject(left, "Rename Prefab child");
+                            left.name = InstanceName;
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(left);
+                            Undo.RecordObject(left.transform, "Scale Prefab child");
+                            left.transform.localScale = ChildPlacementScale;
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(left.transform);
+                        }
                         EditorSceneManager.MarkSceneDirty(scene);
                         yield return Wait(() => create != null && !Hierarchy.HasPendingOperation, 15, "First native placement");
                         Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(instance, out rootId), Is.True);
@@ -168,13 +184,18 @@ namespace EunSung.TeamForge.Tests
                         sourceIds = sources.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray(),
                         serverRevision = TeamForgeAuthorityView.Current.SessionRevision,
                     }));
-                    if (role != "sender")
+                    if (!sender)
                     {
                         yield return Wait(() => create != null && File.Exists(prefix + "-sent.json"), 15, "Receive " + role);
                         Assert.That(create.operationId, Is.EqualTo("place-" + role));
                     }
                     Assert.That(create.changedObjects, Has.Length.EqualTo(3));
-                    Assert.That(create.changedObjects.Single(row => row.prefabChildScale).objectId, Is.EqualTo(ids[0]));
+                    if (activeMode)
+                    {
+                        Assert.That(create.changedObjects.Single(row => row.prefabChildActive).objectId, Is.EqualTo(ids[1]));
+                        Assert.That(create.changedObjects.Any(row => row.prefabChildScale), Is.False);
+                    }
+                    else Assert.That(create.changedObjects.Single(row => row.prefabChildScale).objectId, Is.EqualTo(ids[0]));
                     CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
                     if (role == "reordered")
                     {
@@ -196,23 +217,23 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(scene.rootCount, Is.EqualTo(2), Hierarchy.Status);
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
                     Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.True);
-                    Assert.That(root.activeSelf, Is.False);
+                    Assert.That(root.activeSelf, Is.EqualTo(activeMode));
                     Assert.That(Asset().activeSelf, Is.True);
                     Assert.That(root.transform.GetChild(0).gameObject.activeSelf, Is.True);
-                    Assert.That(root.transform.GetChild(0).gameObject.activeInHierarchy, Is.False);
-                    Assert.That(root.transform.localScale, Is.EqualTo(PlacementScale));
+                    Assert.That(root.transform.GetChild(0).gameObject.activeInHierarchy, Is.EqualTo(activeMode));
+                    Assert.That(root.transform.localScale, Is.EqualTo(activeMode ? Vector3.one : PlacementScale));
                     Assert.That(Asset().transform.localScale, Is.EqualTo(Vector3.one));
                     for (int i = 0; i < 2; i++)
                     {
                         Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ids[i], out var child), Is.True);
                         Assert.That(child.transform.parent, Is.EqualTo(root.transform));
-                        CheckChild(child, guid, sources[i], i == 0 ? -1 : 1);
+                        CheckChild(child, guid, sources[i], i == 0 ? -1 : 1, activeMode);
                     }
-                    if (role == "matching")
+                    if (matching)
                     {
                         // Save a copy so the signed Session Scene is untouched.
                         // Reload it independently of the live hierarchy/ID registry.
-                        var copyPath = path + ".scale-proof.unity";
+                        var copyPath = path + (activeMode ? ".active-proof.unity" : ".scale-proof.unity");
                         Assert.That(AssetDatabase.LoadAssetAtPath<SceneAsset>(copyPath), Is.Null);
                         try
                         {
@@ -221,12 +242,12 @@ namespace EunSung.TeamForge.Tests
                             try
                             {
                                 var savedRoot = preview.GetRootGameObjects().Single(PrefabUtility.IsOutermostPrefabInstanceRoot);
-                                Assert.That(savedRoot.activeSelf, Is.False);
+                                Assert.That(savedRoot.activeSelf, Is.EqualTo(activeMode));
                                 Assert.That(savedRoot.transform.GetChild(0).gameObject.activeSelf, Is.True);
-                                Assert.That(savedRoot.transform.localScale, Is.EqualTo(PlacementScale));
+                                Assert.That(savedRoot.transform.localScale, Is.EqualTo(activeMode ? Vector3.one : PlacementScale));
                                 Assert.That(SourceId(PrefabUtility.GetCorrespondingObjectFromSource(savedRoot), guid), Is.EqualTo(rootSource));
                                 for (var i = 0; i < 2; i++)
-                                    CheckChild(savedRoot.transform.GetChild(i).gameObject, guid, sources[i], i == 0 ? -1 : 1);
+                                    CheckChild(savedRoot.transform.GetChild(i).gameObject, guid, sources[i], i == 0 ? -1 : 1, activeMode);
                             }
                             finally { EditorSceneManager.ClosePreviewScene(preview); }
                         }
