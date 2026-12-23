@@ -81,7 +81,13 @@ internal static class WindowsPrivateStorageProtocolTests
             }
             EnvironmentPolicy.Scrub(info.Environment);
             using var process = Process.Start(info) ?? throw new InvalidOperationException("Pinned Node fixture did not start.");
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            // The packaged fixture now exercises a real live Host, two
+            // Guest stages, A's fenced cut and the exact closed B database.
+            // The 60s helper-only ceiling was reached by that longer flow;
+            // keep it for helper tests and give only the bundle fixture 120s.
+            // Per-operation deadlines and all assertions remain unchanged.
+            int timeoutSeconds = manifestPin is null ? 60 : 120;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
             try
             {
                 Task<string> output = process.StandardOutput.ReadToEndAsync(deadline.Token);
@@ -93,6 +99,10 @@ internal static class WindowsPrivateStorageProtocolTests
                 Require(stdout.Contains("PASS actual Windows Node to native private storage helper", StringComparison.Ordinal),
                     "Node/native helper proof was missing.");
                 Console.WriteLine(stdout.Trim());
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Node/native storage fixture exceeded its {timeoutSeconds}s deadline ({(manifestPin is null ? "helper" : "bundle")}).");
             }
             finally
             {
