@@ -582,12 +582,15 @@ internal static class WindowsPrivateStorage
             }
             void RequireFileTrust(SafeFileHandle handle, string name)
             {
-                if (successor) RequireOwnerAcl(handle, owner, requireProtected: name == dbName || name == lockName);
+                // Ordinary A is created by SQLite under the trusted ordinary
+                // filesystem boundary (including the token's default owner).
+                // Sealed B main/lock are explicitly owner-pinned; only SQLite's
+                // newly created B sidecars may use a trusted privileged owner.
+                if (!successor) RequireAppRootParentAcl(handle, owner);
+                else if (name == dbName || name == lockName)
+                    RequireOwnerAcl(handle, owner, requireProtected: true);
                 else
-                {
-                    RequireAppRootParentAcl(handle, owner);
-                    if (!Equals(ReadOwnerAndDacl(handle).Owner, owner)) Refuse("owner_sid_mismatch");
-                }
+                    RequireOwnerAcl(handle, owner, requireProtected: false, allowTrustedDefaultOwner: true);
             }
             static string Token(SafeFileHandle handle, FileIdentity identity)
             {
@@ -1049,11 +1052,16 @@ internal static class WindowsPrivateStorage
         }
     }
 
-    private static void RequireOwnerAcl(SafeFileHandle handle, SecurityIdentifier owner, bool requireProtected)
+    private static void RequireOwnerAcl(SafeFileHandle handle, SecurityIdentifier owner, bool requireProtected,
+        bool allowTrustedDefaultOwner = false)
     {
         var security = ReadOwnerAndDacl(handle);
         var dacl = security.DiscretionaryAcl;
-        if (!Equals(security.Owner, owner)) Refuse("owner_sid_mismatch");
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        if (!Equals(security.Owner, owner) &&
+            !(allowTrustedDefaultOwner && (Equals(security.Owner, system) || Equals(security.Owner, admins))))
+            Refuse("owner_sid_mismatch");
         if (dacl is null || (security.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0)
             Refuse("missing_dacl");
         if (requireProtected && (security.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0)
@@ -1061,8 +1069,6 @@ internal static class WindowsPrivateStorage
         // SYSTEM/Administrators are the Windows equivalent of a trusted
         // privileged host boundary; ordinary users/groups are not.
         bool ownerAllowed = false;
-        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         foreach (GenericAce entry in dacl!)
         {
             if (entry is not CommonAce ace || ace.IsCallback || ace.AceQualifier != AceQualifier.AccessAllowed)

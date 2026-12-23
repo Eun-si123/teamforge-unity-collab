@@ -280,6 +280,14 @@ internal static class WindowsPrivateStorageProtocolTests
         string main = Path.Combine(generation, "durable-sessions.sqlite");
         byte[] original = "synthetic closed bytes; not SQLite proof"u8.ToArray();
         File.WriteAllBytes(main, original);
+        // Do not set the owner on this ordinary SQLite-shaped file: Windows
+        // can legitimately use a privileged default owner on elevated hosts.
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
+        var actualOwner = new FileInfo(main).GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+        Require(actualOwner is SecurityIdentifier sid && (sid.Equals(owner) ||
+            sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || sid.IsWellKnown(WellKnownSidType.LocalSystemSid)),
+            "Ordinary fixture must have a trusted owner.");
         string wal = main + "-wal", shm = main + "-shm";
         var clean = Observe();
         Require(clean.DatabaseLength == original.Length && clean.WalToken is null && clean.ShmToken is null,
