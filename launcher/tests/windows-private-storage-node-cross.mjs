@@ -1002,6 +1002,7 @@ if(mode==="--bundle") {
       console.log("WINDOWS_NATIVE_CLOSED_A_RECEIPT: authenticated owned process stop, actual exact closed SQLite cut and signed receipt, B remains unrouted/unapproved");
       const priorABytes=await readFile(aDatabase);
       const successor={confirmation:"START_REVIEWED_B_BLOCKED",pin:actualInput,options:cOptions};
+      const killPointer=process.env.TEAMFORGE_TEST_POINTER_KILL==="1";
       const {inspectWindowsPrivateCommittedInterruption:inspectInterruption}=await runtimeImport("host-private-checkpoint.mjs");
       if(killPointer)await assert.rejects(inspectInterruption(actualInput,cOptions),{code:"host_checkpoint_stale"});
       const refused=await liveHost.startPrivateOfflineSuccessor({...successor,confirmation:"PUBLISH"});
@@ -1067,7 +1068,6 @@ if(mode==="--bundle") {
       assert.equal(tryWriter().status,0);
       assert.deepEqual(await readFile(aDatabase),priorABytes);
       await writeFile(changed,"explicit different C attempt");
-      const killPointer=process.env.TEAMFORGE_TEST_POINTER_KILL==="1";
       const killWitness=path.join(work,"native-pointer-kill-witness");
       const originalFork=liveHost.lifecycle.forkProcess;
       if(killPointer){
