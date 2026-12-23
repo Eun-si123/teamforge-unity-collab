@@ -68,10 +68,16 @@ function colliderGroup(row) {
   return null;
 }
 
+// A whole-value or unreadable component override makes independent axes on
+// this exact placed target/vector ambiguous, even when that row is unchanged.
+const transformVectorPath = /^(m_LocalPosition|m_LocalScale)(?:[.\[]|$)/u;
+const transformVector = row => row.kind==="Transform" ? transformVectorPath.exec(row.property)?.[1] : undefined;
+
 function overrideGroup(row, stableTagManager) {
   if(geometryTarget(row)) return colliderGroup(row);
   if (row.kind === "Transform" && row.reference === "{fileID: 0}" && number.test(row.value)) {
-    if (/^m_Local(?:Position|Scale)\.[xyz]$/u.test(row.property)) return row.property;
+    if (/^m_Local(?:Position|Scale)\.[xyz]$/u.test(row.property))
+      return Number.isFinite(Math.fround(Number(row.value))) ? row.property : null;
     if (/^(?:m_LocalRotation\.[xyzw]|m_LocalEulerAnglesHint\.[xyz])$/u.test(row.property)) return "rotation";
   }
   if (row.kind === "GameObject" && row.reference === "{fileID: 0}") {
@@ -98,9 +104,17 @@ export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagM
   // Do not interpret an axis override in isolation when another row on that
   // component could override the whole value, even if the other row is unchanged.
   const opaqueTargets=new Set();
-  for(const frame of parsed) for(const row of frame.rows.values())
+  const opaqueVectors=new Set();
+  for(const frame of parsed) for(const row of frame.rows.values()) {
     if(geometryTarget(row) && !colliderGroup(row)) opaqueTargets.add(row.target);
-  const group=row=>opaqueTargets.has(row.target) ? null : overrideGroup(row,stableTagManager);
+    const vector=transformVector(row);
+    if(vector && !overrideGroup(row,stableTagManager)) opaqueVectors.add(row.target+"\0"+vector);
+  }
+  const group=row=>{
+    const vector=transformVector(row);
+    if(opaqueTargets.has(row.target) || (vector && opaqueVectors.has(row.target+"\0"+vector))) return null;
+    return overrideGroup(row,stableTagManager);
+  };
   if (l.head!==b.head || h.head!==b.head || l.tail!==b.tail || h.tail!==b.tail) return null;
   const keys = new Set([...b.rows.keys(),...l.rows.keys(),...h.rows.keys()]);
   const changed = new Map();

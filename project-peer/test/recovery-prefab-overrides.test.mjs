@@ -19,6 +19,30 @@ test("real-format instance overrides combine independent axis edits and preserve
   assert.equal(merge(b,l,h,{}).state,"prefab_override_conflict");
 });
 
+test("placed Transform axes cannot compose through an ambiguous whole-vector or nonfinite override",()=>{
+  const axis=(target,key,dim,value)=>row(target,key+"."+dim,value);
+  for (const key of ["m_LocalPosition","m_LocalScale"]) {
+    const v=(dim,value)=>axis("11",key,dim,value);
+    const composed=(raw,a=v("x","4"),b=v("y","7"))=>{
+      const base=scene(raw), local=scene([...raw,a]), host=scene([...raw,b]);
+      for (const [l,h] of [[local,host],[host,local]]) {
+        const result=merge(base,l,h);
+        assert.equal(result.state,"prefab_override_conflict");
+        assert.equal(result.bytes,undefined);
+      }
+    };
+    composed([row("11",key,"")]); // unchanged whole-vector override on this Transform
+    composed([v("z","3.403e38")]); // untouched coordinate, finite double but not a Unity float
+    composed([],v("x","-3.403e38"));
+    const other=axis("21",key,"z","3.403e38");
+    const x=v("x","-3.4028235e38"), y=v("y","1.40129846e-45");
+    assert.equal(merge(scene([other]),scene([other,x]),scene([other,y])).bytes.toString(),scene([other,y,x]));
+    const unrelated=row("11",key==="m_LocalScale"?"m_LocalPosition":"m_LocalScale","");
+    assert.equal(merge(scene([unrelated]),scene([unrelated,x]),scene([unrelated,y])).bytes.toString(),
+      scene([unrelated,y,x]));
+  }
+});
+
 test("independent new overrides and override reverts preserve Host ordering and common removals",()=>{
   const name=row("10","m_Name","Guest");
   const active=row("20","m_IsActive","0");
