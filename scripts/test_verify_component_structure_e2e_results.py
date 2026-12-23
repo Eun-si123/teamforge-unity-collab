@@ -173,7 +173,32 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing .*durable-dirty-reopen-verified"):
             self.verify(require_durable_reparent=True)
         self.write("durable-dirty-reopen-verified.json", {**reopened, "editorHierarchyCommands": 0})
+        native = {"sourceSha": "a" * 40, "authorityEpoch": restart["newEpoch"],
+                  "durableSessionId": restart["durableSessionId"], "objectId": "tf:" + "1" * 32,
+                  "otherObjectId": "tf:" + "2" * 32}
+        self.write("native-reparent-undo-ready.json", {**native, "parentObjectId": renamed["objectId"], "serverRevision": 30})
+        steps = []
+        for i in range(4):
+            step = {**native, "operationId": f"native-op-{i}", "serverRevision": 31 + i,
+                    "parentObjectId": renamed["objectId"] if i % 2 else ""}
+            steps.append(step)
+            self.write(f"native-reparent-undo-{i}.json", step)
+            self.write(f"native-reparent-undo-{i}-observed.json", step)
+        completed = {**native, "parentObjectId": renamed["objectId"], "serverRevision": 34,
+                     "operationIds": [step["operationId"] for step in steps], "editorHierarchyCommands": 4}
+        self.write("native-reparent-undo-verified.json", completed)
         self.verify(require_durable_reparent=True)
+        for step, wrong in [(1, {"parentObjectId": ""}), (2, {"operationId": steps[1]["operationId"]}),
+                            (3, {"serverRevision": 33}), (0, {"otherObjectId": native["objectId"]})]:
+            filename = f"native-reparent-undo-{step}.json"
+            self.write(filename, {**steps[step], **wrong})
+            with self.assertRaisesRegex(ValueError, "Native reparent Undo"):
+                self.verify(require_durable_reparent=True)
+            self.write(filename, steps[step])
+        self.write("native-reparent-undo-verified.json", {**completed, "editorHierarchyCommands": 5})
+        with self.assertRaisesRegex(ValueError, "Native reparent Undo"):
+            self.verify(require_durable_reparent=True)
+        self.write("native-reparent-undo-verified.json", completed)
 
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),
                                   **dict.fromkeys(("durableRestartVerified", "durableTransformVerified",

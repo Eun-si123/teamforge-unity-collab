@@ -68,6 +68,40 @@ def verify_durable_reparent(evidence, editor, peer, source_sha, restart, renamed
     return moved
 
 
+def verify_native_reparent_undo(evidence, source_sha, restart):
+    prefix = "native-reparent-undo"
+    ready = read_object(evidence / f"{prefix}-ready.json")
+    verified = read_object(evidence / f"{prefix}-verified.json")
+    ids = (ready.get("objectId"), ready.get("otherObjectId"))
+    parent = ready.get("parentObjectId")
+    revision = ready.get("serverRevision")
+    if (any(not isinstance(value, str) or not re.fullmatch(r"tf:[0-9a-f]{32}", value) for value in ids) or
+            ids[0] == ids[1] or not isinstance(parent, str) or
+            not re.fullmatch(r"GlobalObjectId_V1-2-[0-9a-f]{32}-[1-9][0-9]{0,19}-0", parent) or
+            type(revision) is not int or revision < restart["serverRevision"]):
+        raise ValueError("Native reparent Undo baseline is invalid")
+    identity = {"sourceSha": source_sha, "authorityEpoch": restart["newEpoch"],
+                "durableSessionId": restart["durableSessionId"],
+                "objectId": ids[0], "otherObjectId": ids[1]}
+    ops = []
+    for step in range(4):
+        received = read_object(evidence / f"{prefix}-{step}.json")
+        observed = read_object(evidence / f"{prefix}-{step}-observed.json")
+        operation = received.get("operationId")
+        if (received != observed or any(received.get(key) != value for key, value in identity.items()) or
+                type(received.get("serverRevision")) is not int or received["serverRevision"] != revision + step + 1 or
+                received.get("parentObjectId") != (parent if step % 2 else "") or
+                not isinstance(operation, str) or not 1 <= len(operation) <= 128 or operation in ops):
+            raise ValueError("Native reparent Undo Editor and peer receipts are inconsistent")
+        ops.append(operation)
+    if (any(row.get(key) != value for row in (ready, verified) for key, value in identity.items()) or
+            verified.get("parentObjectId") != parent or verified.get("operationIds") != ops or
+            type(verified.get("serverRevision")) is not int or verified["serverRevision"] != revision + 4 or
+            type(verified.get("editorHierarchyCommands")) is not int or verified["editorHierarchyCommands"] != 4):
+        raise ValueError("Native reparent Undo completion is inconsistent")
+    print("PASS: ordinary native reparent, Undo, Redo and Undo received four exact independent peer receipts")
+
+
 def verify_dirty_reopen(evidence, source_sha, restart, reparented):
     prior = read_object(evidence / "durable-inflight-insertion-result.json")
     restored, closed, result, observed, verified = (
@@ -249,6 +283,7 @@ def verify(results: Path, evidence: Path, source_sha: str, expected_editor: str,
                 if require_durable_reparent:
                     reparented = verify_durable_reparent(evidence, editor, peer, source_sha, restart, renamed)
                     verify_dirty_reopen(evidence, source_sha, restart, reparented)
+                    verify_native_reparent_undo(evidence, source_sha, restart)
                     if require_durable_sibling:
                         verify_durable_sibling(evidence, editor, peer, source_sha, restart, renamed, reparented)
     print("PASS: production Collider add/edit/save-reopen/remove, conditional Undo/Redo "

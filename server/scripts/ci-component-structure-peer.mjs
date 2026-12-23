@@ -938,6 +938,72 @@ try {
       }
     }
   }
+  if (durableReparentEnabled) {
+    const name = "native-reparent-undo";
+    const phase = await waitJson("phase.json", value => value.phase === name);
+    assert.equal(phase.sceneId, request.sceneId);
+    const before = await currentSnapshot();
+    const rows = latestHierarchy.objects;
+    const mover = rows.find(row => row.objectId === phase.objectId);
+    const other = rows.find(row => row.objectId === phase.otherObjectId);
+    assert(mover && other && mover.objectId !== other.objectId);
+    assert.equal(mover.name, other.name);
+    assert.equal(mover.parentObjectId, request.objectId);
+    assert.equal(other.parentObjectId, request.objectId);
+    const order = (all, parent) => all.filter(row => row.sceneId === request.sceneId && row.parentObjectId === parent)
+      .sort((a, b) => a.siblingIndex - b.siblingIndex).map(row => row.objectId);
+    const originalRoots = order(rows, ""), originalChildren = order(rows, request.objectId);
+    const nextRoots = [...originalRoots, mover.objectId];
+    const nextChildren = originalChildren.filter(id => id !== mover.objectId);
+    const identity = { sourceSha, authorityEpoch: peer.authorityEpoch, durableSessionId: peer.durableSessionId,
+      objectId: mover.objectId, otherObjectId: other.objectId };
+    placementProbe = { objectId: mover.objectId, sent: [], conflicts: [] };
+    await output(name + "-ready.json", { ...identity, serverRevision: before.serverRevision, parentObjectId: request.objectId });
+    const operations = [];
+    const stable = ({ siblingIndex, hierarchyRevision, ...row }) => row;
+    const pose = row => [row.localPosition, row.localRotation, row.localScale];
+    for (let step = 0; step < 4; step++) {
+      const revision = before.serverRevision + step + 1;
+      const applied = await peer.next(value => value.type === "hierarchy_applied" &&
+        value.serverRevision >= revision);
+      assert.equal(applied.serverRevision, revision);
+      assert.equal(applied.kind, "reparent_object");
+      assert.equal(applied.objectId, mover.objectId);
+      assert.equal(applied.userId, "ci-m2-unity");
+      assert(!operations.includes(applied.operationId));
+      operations.push(applied.operationId);
+      const expectedParent = step % 2 === 0 ? "" : request.objectId;
+      const accepted = applied.changedObjects.find(row => row.objectId === mover.objectId);
+      assert.equal(accepted?.parentObjectId, expectedParent);
+      const after = await currentSnapshot();
+      assert.equal(after.serverRevision, revision);
+      assert.deepEqual(after.components, before.components);
+      assert.deepEqual(after.properties, before.properties);
+      assert.deepEqual(after.tombstones, before.tombstones);
+      const now = latestHierarchy.objects;
+      assert.deepEqual(now.map(row => row.objectId).sort(), rows.map(row => row.objectId).sort());
+      assert.deepEqual(order(now, ""), step % 2 === 0 ? nextRoots : originalRoots);
+      assert.deepEqual(order(now, request.objectId), step % 2 === 0 ? nextChildren : originalChildren);
+      const nowMover = now.find(row => row.objectId === mover.objectId);
+      assert.equal(nowMover.parentObjectId, expectedParent);
+      assert.equal(nowMover.name, mover.name);
+      assert.equal(nowMover.createdRevision, mover.createdRevision);
+      assert.deepEqual(pose(nowMover), pose(accepted));
+      if (step % 2 === 1) assert.deepEqual(pose(nowMover), pose(mover));
+      for (const row of rows) if (row.objectId !== mover.objectId)
+        assert.deepEqual(stable(now.find(item => item.objectId === row.objectId)), stable(row));
+      const proof = { ...identity, operationId: applied.operationId, serverRevision: revision, parentObjectId: expectedParent };
+      await output(name + "-" + step + ".json", proof);
+      const observed = await waitJson(name + "-" + step + "-observed.json", value => value.operationId === applied.operationId);
+      assert.deepEqual(observed, proof);
+    }
+    assert.deepEqual(placementProbe.sent.map(row => row.operationId), operations);
+    assert(placementProbe.sent.every(row => row.kind === "reparent_object" && row.objectId === mover.objectId));
+    assert.equal(placementProbe.conflicts.length, 0);
+    placementProbe = undefined;
+    await output(name + "-verified.json", { ...identity, operationIds: operations,
+      serverRevision: before.serverRevision + 4, parentObjectId: request.objectId, editorHierarchyCommands: 4 });
+  }
   if (durableReparentEnabled) for (const inFlight of [false, true]) {
     const phaseName = inFlight ? "durable-inflight-insertion" : "durable-held-insertion";
     const hold = await waitJson("phase.json", value => value.phase === phaseName);
