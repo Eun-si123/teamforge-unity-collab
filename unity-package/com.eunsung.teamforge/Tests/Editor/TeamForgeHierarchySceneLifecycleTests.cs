@@ -1413,7 +1413,17 @@ namespace EunSung.TeamForge.Tests
         [TestCase("matching", false, true)]
         [TestCase("unpacked", false, true)]
         [TestCase("different-source", true, true)]
-        public void AlreadyBoundPrefabRequiresItsSharedAssetGuidOnRejoin(string localState, bool witnessed, bool mixedTombstone)
+        public void AlreadyBoundPrefabRequiresItsSharedAssetGuidOnRejoin(string localState, bool witnessed, bool mixedTombstone) =>
+            CheckBoundPrefabSourceAndTombstone(localState, witnessed, mixedTombstone, reopen: false);
+
+        [TestCase("matching", false)]
+        [TestCase("matching", true)]
+        [TestCase("unpacked", false)]
+        [TestCase("different-source", true)]
+        public void ReopenedBoundPrefabChecksSourceBeforeUnrelatedLeafDeletion(string localState, bool witnessed) =>
+            CheckBoundPrefabSourceAndTombstone(localState, witnessed, mixedTombstone: true, reopen: true);
+
+        private static void CheckBoundPrefabSourceAndTombstone(string localState, bool witnessed, bool mixedTombstone, bool reopen)
         {
             var path = $"Assets/__TeamForgeBoundPrefabGuid_{Guid.NewGuid():N}.prefab";
             var replacementPath = $"Assets/__TeamForgeReplacementPrefab_{Guid.NewGuid():N}.prefab";
@@ -1438,11 +1448,12 @@ namespace EunSung.TeamForge.Tests
                         .Replace("-", string.Empty).ToLowerInvariant() : string.Empty;
                     const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef31";
                     const string partId = "tf:abcdefabcdefabcdefabcdefabcdef32";
-                    var before = scenario.FirstRoot.transform.childCount;
+                    var firstRoot = scenario.FirstRoot;
+                    var before = reopen ? firstRoot.scene.rootCount : firstRoot.transform.childCount;
                     scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
                     {
                         SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Lamp", PrefabAssetGuid = guid,
-                        PrefabSourceOrderHash = witness, ParentObjectId = scenario.FirstRootId, SiblingIndex = before,
+                        PrefabSourceOrderHash = witness, ParentObjectId = reopen ? string.Empty : scenario.FirstRootId, SiblingIndex = before,
                         Transform = new TeamForgeTransformState { LocalPosition = new Vector3(1f, 2f, 3f) },
                     }, new[]
                     {
@@ -1488,19 +1499,53 @@ namespace EunSung.TeamForge.Tests
                     var sceneBytes = File.ReadAllBytes(root.scene.path);
                     var assetBytes = File.ReadAllBytes(path);
                     var replacementBytes = swap ? File.ReadAllBytes(replacementPath) : null;
-                    var unrelatedScene = scenario.SecondRoot.scene;
+                    var unrelatedScene = reopen ? root.scene : scenario.SecondRoot.scene;
                     var unrelatedBytes = File.ReadAllBytes(unrelatedScene.path);
-                    var unrelated = scenario.SecondRoot;
-                    var tombstones = mixedTombstone ? new[] { new TeamForgeHierarchyTombstoneRecord
+                    var unrelated = reopen ? firstRoot.transform.GetChild(0).gameObject : scenario.SecondRoot;
+                    if (reopen)
                     {
-                        sceneId = scenario.SecondSceneId, objectId = scenario.SecondRootId, deletedRevision = 2,
-                    } } : Array.Empty<TeamForgeHierarchyTombstoneRecord>();
-                    scenario.ReceiveFirstSnapshot(refuse ? "no longer uses the shared Prefab" : null, tombstones);
+                        // Real clean close/open, not a synthetic snapshot call.
+                        // The Prefab is a separate root: this leaf deletion does
+                        // not shift any of the Prefab rows' sibling indices.
+                        scenario.CloseFirstScene();
+                        scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                        Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                        firstRoot = scenario.OpenFirstScene();
+                        unrelatedScene = firstRoot.scene;
+                        unrelated = firstRoot.transform.GetChild(0).gameObject;
+                        Assert.That(unrelated != null, Is.True, "The authoritative deletion must still be pending in the reopened Scene.");
+                        Assert.That(TeamForgeObjectIdentity.TryGetCanonicalObjectId(unrelated, null, out var victimId), Is.True);
+                        Assert.That(victimId, Is.EqualTo(scenario.FirstChildId));
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out bulb), Is.True);
+                        Assert.That(root.scene, Is.EqualTo(unrelatedScene));
+                        Assert.That(bulb.scene, Is.EqualTo(unrelatedScene));
+                        Assert.That(root.transform.parent, Is.Null);
+                        Assert.That(root.transform.GetSiblingIndex(), Is.EqualTo(before));
+                        Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                        Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpack));
+                        if (!unpack) Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
+                        Assert.That(root.scene.isDirty, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(1));
+                        scenario.Update();
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.EqualTo(!refuse),
+                            TeamForgeHierarchySyncService.Status);
+                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(refuse ? 1 : 0));
+                        if (refuse) Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("no longer uses the shared Prefab"));
+                    }
+                    else
+                    {
+                        var tombstones = mixedTombstone ? new[] { new TeamForgeHierarchyTombstoneRecord
+                        {
+                            sceneId = scenario.SecondSceneId, objectId = scenario.SecondRootId, deletedRevision = 2,
+                        } } : Array.Empty<TeamForgeHierarchyTombstoneRecord>();
+                        scenario.ReceiveFirstSnapshot(refuse ? "no longer uses the shared Prefab" : null, tombstones);
+                    }
                     if (mixedTombstone)
                     {
                         if (refuse)
                         {
-                            Assert.That(unrelated != null, Is.True, "Do not apply another Scene's tombstone before known Prefab refusal.");
+                            Assert.That(unrelated != null, Is.True, "Do not apply an unrelated tombstone before known Prefab refusal.");
                             Assert.That(unrelatedScene.isDirty, Is.False);
                             Assert.That(File.ReadAllBytes(unrelatedScene.path), Is.EqualTo(unrelatedBytes));
                         }
@@ -1516,7 +1561,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                     Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpack));
                     if (!unpack) Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
-                    Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(before + 1));
+                    Assert.That(reopen ? root.scene.rootCount : firstRoot.transform.childCount, Is.EqualTo(before + 1));
                     Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
                     if (swap) Assert.That(File.ReadAllBytes(replacementPath), Is.EqualTo(replacementBytes));
                     if (refuse)
