@@ -1118,6 +1118,80 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void SnapshotArrivingBeforeCrossSceneScanKeepsUnrelatedDeletionAndLocalMove(
+            bool initial, bool unsavedDestination)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                var id = "tf:" + Guid.NewGuid().ToString("N");
+                var row = new TeamForgeHierarchyState
+                {
+                    SceneId = scenario.FirstSceneId, ObjectId = id, Name = "Shared leaf",
+                    ParentObjectId = string.Empty, SiblingIndex = scenario.FirstRoot.scene.rootCount,
+                    CreatedRevision = TeamForgeAuthorityView.Current.SessionRevision + 1,
+                    Transform = new TeamForgeTransformState(),
+                };
+                try
+                {
+                    scenario.ReceiveTeammateChange("create_object", id, row);
+                    scenario.Update();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var leaf), Is.True);
+                    Assert.That(EditorSceneManager.SaveScene(leaf.scene), Is.True);
+                    TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(leaf.scene);
+                    var alias = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(id);
+                    Assert.That(alias, Is.Not.Empty);
+                    var unrelated = scenario.FirstRoot.transform.GetChild(0).gameObject;
+                    var destination = unsavedDestination
+                        ? EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive)
+                        : scenario.SecondRoot.scene;
+                    SceneManager.MoveGameObjectToScene(leaf, destination);
+                    // No Update/scan: exercise the snapshot entry first, including
+                    // the first-snapshot path that normally applies tombstones early.
+                    if (initial) Field(service, "_receivedSnapshot").SetValue(null, false);
+                    var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                    var states = scenario.Registry.Snapshot();
+                    states.RemoveAll(item => item.ObjectId == scenario.FirstChildId);
+                    var message = new HierarchySnapshotMessage
+                    {
+                        type = "hierarchy_snapshot", serverRevision = revision,
+                        sceneIds = new[] { scenario.FirstSceneId, scenario.SecondSceneId },
+                        objects = states.ConvertAll(item => item.ToRecord()).ToArray(),
+                        tombstones = new[] { new TeamForgeHierarchyTombstoneRecord
+                        {
+                            sceneId = scenario.FirstSceneId, objectId = scenario.FirstChildId, deletedRevision = revision,
+                        }},
+                    };
+                    var receive = service.GetMethod("OnHierarchyMessageReceived", BindingFlags.Static | BindingFlags.NonPublic);
+                    receive.Invoke(null, new object[] { "hierarchy_snapshot", TeamForgeProtocol.Serialize(message) });
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("logical object"));
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Hierarchy is paused"));
+                    Assert.That(unrelated != null, Is.True);
+                    Assert.That(leaf.scene, Is.EqualTo(destination));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var mapped), Is.True);
+                    Assert.That(mapped, Is.SameAs(leaf));
+                    Assert.That(TeamForgeHierarchyIdentityRegistry.SavedAliasFor(id), Is.EqualTo(alias));
+                    Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, id), Is.True);
+                    Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                    Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.False);
+                    // Even a later correct Scene membership must not bypass review.
+                    SceneManager.MoveGameObjectToScene(leaf, scenario.FirstRoot.scene);
+                    message.serverRevision++;
+                    receive.Invoke(null, new object[] { "hierarchy_snapshot", TeamForgeProtocol.Serialize(message) });
+                    scenario.Update();
+                    Assert.That(unrelated != null, Is.True);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                }
+                finally { TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(id); }
+            }
+        }
+
         [Test]
         public void LogicalScopeConflictKeepsTheUnsavedNativePlacementForReview()
         {

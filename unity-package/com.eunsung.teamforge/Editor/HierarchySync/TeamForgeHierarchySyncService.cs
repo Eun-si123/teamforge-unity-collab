@@ -470,6 +470,22 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            // A native cross-Scene move may precede the next local scan. Check
+            // known logical targets before either initial or later snapshot
+            // paths apply unrelated tombstones or restore authoritative rows.
+            foreach (var state in states)
+            {
+                if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) ||
+                    !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null)
+                    continue;
+                if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != state.SceneId)
+                {
+                    RejectSnapshot("A Session logical object is loaded in a different or unsaved Scene. Local objects were kept.",
+                        pauseForReview: true);
+                    return;
+                }
+            }
+
             if (states.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
                 Array.Exists(snapshot.tombstones, item =>
                     TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(item.sceneId, item.objectId)))
