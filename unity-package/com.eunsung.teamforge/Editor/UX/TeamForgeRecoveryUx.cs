@@ -50,6 +50,13 @@ namespace EunSung.TeamForge
                         "Collaboration service is already using this port",
                         "The listener was not terminated because TeamForge could not prove ownership. Close its owning application or choose another port, then retry.",
                         "Retry");
+                case "durable_store_busy":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Session storage is busy",
+                        "If a previous Host is still using this Project, stop that Host normally. " +
+                        "Changing ports does not release the storage. Keep the Session files and choose Start Collaboration again to review and retry.",
+                        "Retry");
                 case "lifecycle_identity_mismatch":
                     return new TeamForgeRecoveryPresentation(
                         code,

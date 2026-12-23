@@ -68,6 +68,22 @@ namespace EunSung.TeamForge
         }
 
         [Test]
+        public void BusySessionStoragePreservesFilesAndReturnsToReview()
+        {
+            var busy = TeamForgeRecoveryUx.FromStableCode("durable_store_busy");
+            Assert.That(busy.Code, Is.EqualTo("durable_store_busy"));
+            Assert.That(busy.Title, Is.EqualTo("Session storage is busy"));
+            Assert.That(busy.Message, Does.Contain("stop that Host normally"));
+            Assert.That(busy.Message, Does.Contain("Changing ports does not release the storage"));
+            Assert.That(busy.Message, Does.Contain("Keep the Session files"));
+            Assert.That(busy.Message, Does.Contain("Start Collaboration again to review and retry"));
+            Assert.That(busy.PrimaryAction, Is.EqualTo("Retry"));
+            var generic = TeamForgeRecoveryUx.FromStableCode("lifecycle_child_exited");
+            Assert.That(generic.Title, Is.EqualTo("TeamForge needs attention"));
+            Assert.That(generic.PrimaryAction, Is.EqualTo("Copy Diagnostics"));
+        }
+
+        [Test]
         public void ConfirmedPortConflictRetainsItsSpecificRecovery()
         {
             var conflict = TeamForgeRecoveryUx.FromStableCode("port_conflict");
