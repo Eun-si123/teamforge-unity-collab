@@ -1063,11 +1063,100 @@ if(mode==="--bundle") {
       assert.equal(tryWriter().status,0);
       assert.deepEqual(await readFile(aDatabase),priorABytes);
       await writeFile(changed,"explicit different C attempt");
-      const restarted=await liveHost.startPrivateOfflineSuccessor(successor);
+      const killPointer=process.env.TEAMFORGE_TEST_POINTER_KILL==="1";
+      const killWitness=path.join(work,"native-pointer-kill-witness");
+      const originalFork=liveHost.lifecycle.forkProcess;
+      if(killPointer){
+        // Test child only: call the actual packaged native helper and
+        // terminate after its verified pointer replacement response, before
+        // the caller can replace the source or create a route. No production
+        // hooks or changes to the manifest-verified Runtime bytes.
+        const preload=path.join(work,"kill-after-native-pointer.mjs");
+        const clientUrl=pathToFileURL(path.join(executable,"backend","project-peer","src","windows-private-storage-client.mjs")).href;
+        await writeFile(preload,'import {WindowsPrivateStorageClient} from '+JSON.stringify(clientUrl)+';'+
+          'import {writeFileSync} from "node:fs";'+
+          'const original=WindowsPrivateStorageClient.prototype.replaceReviewedPointer;'+
+          'WindowsPrivateStorageClient.prototype.replaceReviewedPointer=async function(...args){'+
+          'const result=await original.apply(this,args);'+
+          'if(args[0].toLowerCase()==='+JSON.stringify(workManaged.toLowerCase())+'&&args[1]==='+JSON.stringify(prepareUuid)+'&&args[4]?.validateOnly!==true)'+
+          '{writeFileSync('+JSON.stringify(killWitness)+',"native pointer replacement verified",{flag:"wx"});process.kill(process.pid,"SIGKILL");}return result;};');
+        liveHost.lifecycle.forkProcess=(modulePath,args,config)=>originalFork(modulePath,args,
+          {...config,execArgv:[...(config.execArgv??[]),"--import",pathToFileURL(preload).href]});
+      }
+      let restarted;
+      try{restarted=await liveHost.startPrivateOfflineSuccessor(successor);}
+      finally{liveHost.lifecycle.forkProcess=originalFork;}
       assert.equal(restarted.state,"private_successor_started_blocked",JSON.stringify(restarted.failure));
       await assertBlocked();
       assert.equal(tryWriter().status,23);
+      const committingChild=liveHost.lifecycle.records.get(liveHost.coordinatorHandle.handleId).child;
       const committed=await liveHost.commitPrivateOfflineSuccessor(commit);
+      if(killPointer){
+        assert.equal(committed.state,"needs_action",JSON.stringify(committed.failure));
+        assert.equal(committed.commitOutcomeUnconfirmed,true);
+        assert.equal(committed.editorResumePermitted,false);
+        assert.equal(committed.failure.rawCode,"lifecycle_child_exited");
+        assert.equal(await readFile(killWitness,"utf8"),"native pointer replacement verified");
+        assert.ok(committingChild.signalCode==="SIGKILL"||Number.isInteger(committingChild.exitCode)&&committingChild.exitCode!==0,
+          "Owned Coordinator must have terminated before commit acknowledgement");
+        const selected=JSON.parse(await readFile(approvedPath,"utf8"));
+        assert.deepEqual([selected.descriptorHash,selected.manifestHash,selected.baselineRevision],
+          [nextPrepared.descriptorHash,nextPrepared.manifestHash,2]);
+        const committedPointer=await readFile(approvedPath);
+        assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+        await assert.rejects(stat(route),{code:"ENOENT"});
+        const snapshotDatabases=async()=>{
+          const result=[];
+          for(const db of [aDatabase,managedDb])for(const suffix of ["","-wal","-shm","-journal"]){
+            const filename=db+suffix;
+            try{result.push({filename,bytes:await readFile(filename)});}
+            catch(error){if(error.code!=="ENOENT")throw error;}
+          }
+          return result;
+        };
+        const aftermath=await snapshotDatabases();
+        assert.deepEqual(await readFile(aDatabase),priorABytes);
+        assert.deepEqual(await readFile(managedDb),generationBytes);
+        for(const guest of windowsAudits)await guest.checkGuestState();
+        assert.equal((await liveHost.stop()).state,"idle");
+        assert.equal(liveHost.coordinatorHandle,null);
+        assert.equal(liveHost.seedHandle,null);
+        // The owned Coordinator died without advancing the source/route.
+        // A normal plan must not reopen A or admit B from an incomplete cut.
+        const premature=await liveHost.planHost({launchSettingsPath:workLaunch});
+        assert.equal(premature.state,"needs_action",JSON.stringify(premature));
+        assert.ok(["baseline_not_approved","owner_metadata_mismatch"].includes(premature.failure.rawCode),JSON.stringify(premature.failure));
+        assert.equal((await liveHost.stop()).state,"idle");
+        assert.deepEqual(await readFile(approvedPath),committedPointer);
+        assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+        await assert.rejects(stat(route),{code:"ENOENT"});
+        assert.deepEqual(await snapshotDatabases(),aftermath);
+        const recovered=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
+        const sidecars=aftermath.filter(item=>item.filename!==aDatabase&&item.filename!==managedDb);
+        if(sidecars.length){
+          assert.equal(recovered.state,"needs_action",JSON.stringify(recovered.failure));
+          assert.ok(["private_closed_a_conflict","private_managed_generation_conflict","private_successor_conflict"].includes(recovered.failure.rawCode),JSON.stringify(recovered.failure));
+          assert.deepEqual(await snapshotDatabases(),aftermath);
+          assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+          await assert.rejects(stat(route),{code:"ENOENT"});
+        }else{
+          assert.equal(recovered.state,"private_successor_reconciled",JSON.stringify(recovered.failure));
+          assert.equal(recovered.descriptorHash,nextPrepared.descriptorHash);
+          assert.equal(recovered.editorResumePermitted,false);
+          assert.equal(JSON.parse(await readFile(sourceDescriptorPath,"utf8")).descriptorHash,nextPrepared.descriptorHash);
+          assert.equal((await stat(route)).isDirectory(),true);
+        }
+        assert.deepEqual(await readFile(approvedPath),committedPointer);
+        assert.deepEqual(await readFile(aDatabase),priorABytes);
+        assert.deepEqual(await readFile(managedDb),generationBytes);
+        assert.deepEqual(await readFile(generationPath),generationBytes);
+        for(const guest of windowsAudits)await guest.checkGuestState();
+        assert.equal((await liveHost.stop()).state,"idle");
+        liveHost=null;
+        console.log("WINDOWS_NATIVE_POINTER_PROCESS_KILL: actual native B decision, killed owned Coordinator before source/route; old A and both Guest edits preserved; sidecars="+
+          sidecars.map(({filename,bytes})=>path.basename(filename)+":"+bytes.length).join(",")+"; "+
+          (sidecars.length?"explicit recovery refused unchanged":"clean explicit recovery passed"));
+      }else{
       assert.equal(committed.state,"private_successor_committed_blocked",JSON.stringify(committed.failure));
       assert.deepEqual([committed.published,committed.admissionBlocked,committed.editorResumePermitted],[true,true,false]);
       assert.equal(committed.descriptorHash,nextPrepared.descriptorHash);
@@ -1231,6 +1320,7 @@ if(mode==="--bundle") {
       liveHost=null;
       console.log("WINDOWS_NATIVE_BLOCKED_B: exact A writer lease blocked B admission, stale attempt refused, graceful stop releases A");
       console.log("WINDOWS_NATIVE_COMMITTED_B_BLOCKED: explicit exact B pointer/source/protected route, A and two Guest copies retained, 503 and old writer excluded until stop");
+      }
     }else{
     // Simulate an unavailable final Seed health observation after real B
     // staging. The first health result remains real; the second is refused.

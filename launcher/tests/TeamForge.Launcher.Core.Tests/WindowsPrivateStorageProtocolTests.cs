@@ -21,11 +21,18 @@ internal static class WindowsPrivateStorageProtocolTests
         await RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin);
         // Close really stops A. Use a fresh disposable actual packaged
         // fixture so the independent live-health refusal test is retained.
-        if (manifestPin is not null) await RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin, verifyClose: true);
+        if (manifestPin is not null)
+        {
+            await RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin, verifyClose: true);
+            // A real owned Coordinator interruption cannot reuse the normal-B
+            // fixture: its committed pointer and potential WAL aftermath must
+            // remain untouched until the independent assertions finish.
+            await RunNodeCrossOnWindowsAsync(publishedHelper, packagedNode, manifestPin, verifyClose: true, verifyPointerKill: true);
+        }
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper, string? packagedNode, string? manifestPin, bool verifyClose = false)
+    private static async Task RunNodeCrossOnWindowsAsync(string? publishedHelper, string? packagedNode, string? manifestPin, bool verifyClose = false, bool verifyPointerKill = false)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var owner = identity.User ?? throw new InvalidOperationException("No current user SID.");
@@ -83,7 +90,10 @@ internal static class WindowsPrivateStorageProtocolTests
                 info.ArgumentList.Add(root);
             }
             EnvironmentPolicy.Scrub(info.Environment);
+            info.Environment.Remove("TEAMFORGE_TEST_CLOSED_A");
+            info.Environment.Remove("TEAMFORGE_TEST_POINTER_KILL");
             if (verifyClose) info.Environment["TEAMFORGE_TEST_CLOSED_A"] = "1";
+            if (verifyPointerKill) info.Environment["TEAMFORGE_TEST_POINTER_KILL"] = "1";
             using var process = Process.Start(info) ?? throw new InvalidOperationException("Pinned Node fixture did not start.");
             // The packaged fixture now exercises a real live Host, two
             // Guest stages, A's fenced cut and the exact closed B database.
@@ -102,6 +112,8 @@ internal static class WindowsPrivateStorageProtocolTests
                 if (process.ExitCode != 0) throw new InvalidOperationException("Node/native storage cross test failed: " + stderr);
                 Require(stdout.Contains("PASS actual Windows Node to native private storage helper", StringComparison.Ordinal),
                     "Node/native helper proof was missing.");
+                if (verifyPointerKill) Require(stdout.Contains("WINDOWS_NATIVE_POINTER_PROCESS_KILL:", StringComparison.Ordinal),
+                    "Native pointer process-kill proof was missing.");
                 Console.WriteLine(stdout.Trim());
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
