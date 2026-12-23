@@ -3215,6 +3215,120 @@ test("real Host generations, reviewed Guest update and Core preserve both A hist
     }
   });
 
+// Cross-platform prerequisite for M5: authenticate the actual owned
+// Coordinator child, retain A's durable edits through a cancel and exact
+// controlled shutdown, then reopen the same A. No private B approval,
+// filesystem transition, or Editor launch is involved in this test.
+test("M5 owned Coordinator pause cancel and controlled close preserve A across restart", {timeout:90_000}, async t=>{
+  const root=await temporaryRoot("teamforge-owned-pause-restart-");
+  const previousDatabase=process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+  const host=new TeamForgeHostOrchestrator({workspaceRoot,enablePrivateOfflinePause:true});
+  const reopenedHost=new TeamForgeHostOrchestrator({workspaceRoot});
+  let editor,blocked,resumed,reopened;
+  const closeEditor=async client=>{
+    if(client?.socket.readyState===WebSocket.OPEN) {
+      const closed=once(client.socket,"close");
+      client.socket.close();
+      await closed;
+    }
+  };
+  try {
+    const fixture=await hostFixture(root);
+    const start=async(target,allowPortRetry=false)=>{
+      let ready;
+      for(let attempt=0;attempt<(allowPortRetry?3:1);attempt++){
+        if(attempt>0){
+          fixture.serverPort=await unusedPort();
+          const settings=JSON.parse(await readFile(fixture.launchPath,"utf8"));
+          settings.serverAddress="http://127.0.0.1:"+fixture.serverPort;
+          await writeFile(fixture.launchPath,JSON.stringify(settings));
+        }
+        const plan=await target.planHost({launchSettingsPath:fixture.launchPath});
+        assert.equal(plan.state,"awaiting_publish_confirmation",JSON.stringify(plan.failure));
+        ready=await target.commitHost({planId:plan.planId,reviewFingerprint:plan.reviewFingerprint,confirmation:"PUBLISH",
+          realtimeJoinCode:sessionJoinCode(fixture),requireRealtimeBootstrap:true});
+        if(ready.state!=="needs_action" || ready.failure?.rawCode!=="port_conflict" || ready.failure?.stage!=="start_coordinator")break;
+      }
+      assert.equal(ready.state,"host_ready",JSON.stringify(ready.failure));
+      return ready;
+    };
+    const a=await start(host,true);
+    const identity={projectId:fixture.projectId,descriptorHash:a.baseline.descriptorHash};
+    const pointerPath=path.join(fixture.projectRoot,"TeamForgeProjects",fixture.projectUuid,"metadata","published.json");
+    const pointer=await readFile(pointerPath);
+    editor=await durableEditor(fixture);
+    const first=await confirmUnsavedHostMove(editor);
+    const epoch=editor.ack.authorityEpoch,lineage=editor.ack.durableSessionId;
+    const handle=host.coordinatorHandle;
+    assert.equal(handle.owned,true);
+    await assert.rejects(host.lifecycle.prepareCoordinatorOfflinePause({...handle,handleId:"forged"},identity),{code:"private_pause_unavailable"});
+    await assert.rejects(host.lifecycle.prepareCoordinatorOfflinePause(handle,{...identity,descriptorHash:"f".repeat(64)}),{code:"private_pause_unavailable"});
+    await assert.rejects(host.lifecycle.prepareCoordinatorOfflinePause(handle,identity),{code:"private_pause_project_busy"});
+    assert.equal(editor.socket.readyState,WebSocket.OPEN);
+    await closeEditor(editor);
+    const seedStopped=await host.lifecycle.stopSeed(host.seedHandle);
+    assert.deepEqual([seedStopped.stopped,seedStopped.owned],[true,true]);
+    host.seedHandle=null;
+    const prepare=async()=>{
+      const deadline=Date.now()+3000;
+      while(true){
+        try {return await host.lifecycle.prepareCoordinatorOfflinePause(handle,identity);}
+        catch(error){if(error.code!=="private_pause_project_busy"||Date.now()>=deadline)throw error;await new Promise(r=>setTimeout(r,10));}
+      }
+    };
+    const pause=await prepare();
+    assert.deepEqual([pause.checkpoints.length,pause.checkpoints[0].revision,pause.checkpoints[0].epoch,pause.checkpoints[0].lineageId,
+      pause.commitPermitted,pause.editorResumePermitted],[1,first.serverRevision,epoch,lineage,false,false]);
+    blocked=await durableEditor(fixture,"blocked-during-pause");
+    assert.equal(blocked.ack.code,"private_project_paused");
+    await closeEditor(blocked);
+    assert.equal(await host.lifecycle.cancelCoordinatorOfflinePause(handle,{...identity,token:randomUUID()}),false);
+    assert.equal(await host.lifecycle.cancelCoordinatorOfflinePause(handle,{...identity,token:pause.token}),true);
+    assert.equal(await host.lifecycle.cancelCoordinatorOfflinePause(handle,{...identity,token:pause.token}),false);
+    resumed=await durableEditor(fixture);
+    assert.equal(resumed.ack.authorityEpoch,epoch);
+    assert.equal(resumed.ack.durableSessionId,lineage);
+    const snapshot=await resumed.snapshot("hierarchy_snapshot");
+    assert.equal(snapshot.serverRevision,first.serverRevision);
+    assert.deepEqual(snapshot.objects[0].localPosition,first.localPosition);
+    const target={userId:"host-editor",sceneId:FIXTURE_SCENE_GUID,authorityEpoch:epoch,
+      objectId:`GlobalObjectId_V1-2-${FIXTURE_SCENE_GUID}-10-0`};
+    assert.equal((await resumed.request("lock_request",target)).type,"lock_granted");
+    const position={x:19,y:20,z:21};
+    const second=await resumed.request("transform_update",{...target,operationId:"after-pause-cancel",baseRevision:snapshot.serverRevision,
+      localPosition:position,localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}});
+    assert.equal(second.type,"transform_applied");
+    assert.equal(second.serverRevision,first.serverRevision+1);
+    await closeEditor(resumed);
+    const cut=await prepare();
+    assert.equal(cut.checkpoints[0].revision,second.serverRevision);
+    const stopped=await host.lifecycle.stopCoordinatorOfflinePause(handle,{...identity,token:cut.token,checkpoints:cut.checkpoints});
+    assert.deepEqual([stopped.stopped,stopped.owned,stopped.graceful,stopped.exitCode],[true,true,true,0]);
+    host.coordinatorHandle=null;
+    await host.stop();
+    assert.deepEqual(await readFile(pointerPath),pointer);
+    const ready=await start(reopenedHost);
+    assert.equal(ready.baseline.descriptorHash,a.baseline.descriptorHash);
+    assert.deepEqual(await readFile(pointerPath),pointer);
+    reopened=await durableEditor(fixture);
+    assert.equal(reopened.ack.type,"hello_ack");
+    assert.equal(reopened.ack.durableSessionId,lineage);
+    assert.notEqual(reopened.ack.authorityEpoch,epoch);
+    const after=await reopened.snapshot("hierarchy_snapshot");
+    assert.equal(after.serverRevision,second.serverRevision);
+    assert.deepEqual(after.objects[0].localPosition,position);
+    console.log("OWNED_A_CUT: authenticated child pause/cancel, exact close, and A reopened with its acknowledged edits; no B activation");
+  }finally{
+    for(const client of [editor,blocked,resumed,reopened])client?.socket.terminate();
+    await host.stop().catch(()=>{});
+    await reopenedHost.stop().catch(()=>{});
+    if(previousDatabase===undefined)delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    else process.env.TEAMFORGE_DURABLE_SESSION_DB=previousDatabase;
+    await cleanup(root);
+  }
+});
+
 // M5 prerequisite: staging a signed candidate while A is live must not
 // publish it, revoke existing authority, or make later saves go unnoticed.
 for (const finalAction of ["observe","close","lost-close","expired-close","commit-pointer-kill","commit-source-kill","commit-route-kill"]) test("live Host privately stages B while A continues editing; stale B is refused: "+finalAction,
