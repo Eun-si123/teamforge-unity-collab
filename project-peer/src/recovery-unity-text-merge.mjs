@@ -69,11 +69,16 @@ function parse(bytes) {
 
 // Split only canonical root mapping properties. Nested blocks, lists, object
 // references, and multiline scalar payloads remain indivisible values.
-function fields(doc) {
+// Native Camera YAML uses these legacy root keys with spaces. Recognize them
+// only for graph validation of a byte-identical spectator Camera, never to
+// combine Camera edits, rewrite references, or broaden structural recovery.
+const cameraProperty = new RegExp("^  (near clip plane|far clip plane|field of view|orthographic size): ("+number+")$","u");
+function fields(doc, spectatorCamera = false) {
   const result = new Map();
   let key;
   for (const line of doc.lines.slice(1)) {
-    const m = property.exec(line);
+    const m = property.exec(line) ?? (spectatorCamera && cameraProperty.exec(line));
+    if (m && m[2] !== undefined && !finiteScalar(m[2],false)) return null;
     if (m) {
       key = m[1];
       if (result.has(key)) return null;
@@ -270,13 +275,13 @@ function referenceList(fields, key) {
   return new Set(refs).size === refs.length ? refs : null;
 }
 
-function graph(docs) {
+function graph(docs, spectatorCameras) {
   const nodes = new Map();
   for (const doc of docs) {
     // Stripped Prefab documents and instance modifications have a distinct
     // ownership model. They require native Unity-aware structural validation.
     if (doc.header.endsWith(" stripped") || classId(doc) === "1001") return null;
-    const values = fields(doc);
+    const values = fields(doc,spectatorCameras?.has(doc.id));
     if (!values) return null;
     nodes.set(doc.id, { doc, values });
   }
@@ -769,8 +774,13 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
     let componentIds;
     function ordinaryComponent(id) {
       if (!componentIds) {
+        const cameras = new Set();
+        for (const [i,doc] of base.docs.entries()) {
+          if (classId(doc)==="20" && doc.lines[0]==="Camera:" &&
+              doc.text===local.docs[i].text && doc.text===host.docs[i].text) cameras.add(doc.id);
+        }
         for (const input of [base,local,host]) {
-          const nodes=graph(input.docs);
+          const nodes=graph(input.docs,cameras);
           const current=new Set();
           if (nodes) for(const [candidate,{doc,values}] of nodes) {
             if (componentIds && !componentIds.has(candidate)) continue;

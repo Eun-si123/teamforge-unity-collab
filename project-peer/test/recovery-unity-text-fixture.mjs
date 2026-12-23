@@ -82,3 +82,11 @@ export function pointLightScene(enabled="1", intensity="1.5") {
     "  m_Type: 2\n  m_Intensity: "+intensity+"\n  m_Range: 10\n";
   return sceneGraphText([actor,light],["11"]);
 }
+
+// Native Camera serializes projection settings with legacy spaced root keys.
+export function withSpectatorCamera(scene) {
+  const actor=objectText("20","21","Main Camera",{components:["22"]});
+  const camera="--- !u!20 &22\nCamera:\n  m_GameObject: {fileID: 20}\n  near clip plane: 0.3\n  far clip plane: 1000\n  field of view: 60\n  orthographic size: 5\n";
+  return scene.replace("--- !u!1660057539",actor+camera+"--- !u!1660057539")
+    .replace("  m_Roots:\n","  m_Roots:\n  - {fileID: 21}\n");
+}

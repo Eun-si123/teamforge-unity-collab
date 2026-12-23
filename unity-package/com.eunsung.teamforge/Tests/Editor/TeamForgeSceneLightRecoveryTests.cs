@@ -12,6 +12,17 @@ namespace EunSung.TeamForge.Tests
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerIntensityWithoutChangingItsTwin()
         {
+            CheckOrdinaryLightRecovery(false);
+        }
+
+        [Test]
+        public void SignedDraftRescuesLightInSceneWithUnchangedNativeCamera()
+        {
+            CheckOrdinaryLightRecovery(true);
+        }
+
+        private static void CheckOrdinaryLightRecovery(bool withCamera)
+        {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the source checkout and its staged Node test peer.");
             var name = "__TeamForgeSceneLightRecovery_" + Guid.NewGuid().ToString("N");
@@ -35,12 +46,15 @@ namespace EunSung.TeamForge.Tests
                 }
                 var lamp = MakeLight();
                 var twin = MakeLight();
+                var camera = withCamera ? new GameObject("Main Camera").AddComponent<Camera>() : null;
+                if (camera != null) camera.fieldOfView = 63.25f;
                 var source = PrefabUtility.SaveAsPrefabAsset(lamp.gameObject, prefabPath);
                 Assert.That(source, Is.Not.Null);
                 // SaveAsPrefabAsset does not connect the scene object to the asset.
                 Assert.That(PrefabUtility.IsPartOfPrefabInstance(lamp), Is.False);
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                 var id = GlobalObjectId.GetGlobalObjectIdSlow(lamp);
+                var cameraId = withCamera ? GlobalObjectId.GetGlobalObjectIdSlow(camera) : default;
                 var twinId = GlobalObjectId.GetGlobalObjectIdSlow(twin);
                 Assert.That(id.targetObjectId, Is.Not.EqualTo(twinId.targetObjectId));
                 var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath);
@@ -84,6 +98,12 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Find(id).intensity, Is.EqualTo(3.75f));
                 Assert.That(Find(twinId).enabled, Is.True);
                 Assert.That(Find(twinId).intensity, Is.EqualTo(1.5f));
+                if (withCamera)
+                {
+                    var reopened = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) as Camera;
+                    Assert.That(reopened, Is.Not.Null);
+                    Assert.That(reopened.fieldOfView, Is.EqualTo(63.25f));
+                }
                 Assert.That(scene.isDirty, Is.False);
                 foreach (var suffix in new[] { "", ".meta" })
                     CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(dir, "Source.prefab" + suffix)), File.ReadAllBytes(prefabPath + suffix));

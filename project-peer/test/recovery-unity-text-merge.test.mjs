@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeUnityText, indexPlainPrefabSource, UNITY_TEXT_MERGE_LINES, UNITY_TEXT_MERGE_DOCUMENTS, UNITY_TEXT_MERGE_LINE_LENGTH } from "../src/recovery-unity-text-merge.mjs";
 
-import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene } from "./recovery-unity-text-fixture.mjs";
+import { unityText, objectText, sceneGraphText, colliderScene, pointLightScene, withSpectatorCamera } from "./recovery-unity-text-fixture.mjs";
 const merge = (...texts) => mergeUnityText(...texts.map(t => Buffer.from(t)));
 
 test("Unity document IDs and independent object properties / vector coordinates merge without reserializing fileIDs", () => {
@@ -569,4 +569,16 @@ test("ordinary point Light toggle and intensity preserve both Inspector donors, 
     s=>s.replace("m_Type: 2","m_Type: 1"),s=>s.replace("  - component: {fileID: 12}\n",""),
     s=>s.replaceAll("m_PrefabAsset: {fileID: 0}","m_PrefabAsset: {fileID: 11}")])
     assert.notEqual(merge(...[base,guest,host].map(mutate)).state,"merged");
+});
+
+test("a spectator Camera in a Scene must not block recovery of unrelated native Inspector edits",()=>{
+  const inputs=[pointLightScene(),pointLightScene("0"),pointLightScene("1","3.75")].map(withSpectatorCamera);
+  for (const [l,h] of [[1,2],[2,1]]) assert.equal(merge(inputs[0],inputs[l],inputs[h]).bytes?.toString(),withSpectatorCamera(pointLightScene("0","3.75")));
+  for (const mutate of [
+    s=>s.replace("!u!20 &22","!u!114 &22"), s=>s.replace("Camera:\n","CustomCamera:\n"),
+    s=>s.replace("  near clip plane: 0.3","  foreign field: 5"), s=>s.replace("  far clip plane:","  near clip plane:"),
+    s=>s.replace("near clip plane: 0.3","near clip plane: 1e80"),
+    s=>s.replace("  - component: {fileID: 22}\n",""), s=>s.replace("  orthographic size: 5","  orthographic size: {fileID: 99}")
+  ]) assert.notEqual(merge(...inputs.map(mutate)).state,"merged");
+  assert.notEqual(merge(inputs[0],inputs[1].replace("field of view: 60","field of view: 65"),inputs[2]).state,"merged");
 });
