@@ -91,7 +91,7 @@ namespace EunSung.TeamForge.Tests
                 long localId = unchecked((long)targetId.targetObjectId);
                 File.Copy(scenePath, Path.Combine(dir, "Base.unity"));
 
-                Camera Resolve(GlobalObjectId componentId, GlobalObjectId ownerId)
+                Camera Resolve(GlobalObjectId componentId, GlobalObjectId ownerId, bool physical = false)
                 {
                     var camera = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(componentId) as Camera;
                     Assert.That(camera, Is.Not.Null);
@@ -99,7 +99,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(camera.gameObject), Is.EqualTo(ownerId));
                     Assert.That(camera.gameObject.activeSelf, Is.True);
                     Assert.That(camera.orthographic, Is.False);
-                    Assert.That(camera.usePhysicalProperties, Is.False);
+                    Assert.That(camera.usePhysicalProperties, Is.EqualTo(physical));
                     return camera;
                 }
                 void Reopen(string donor)
@@ -155,9 +155,38 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(result[1], Is.EqualTo("Camera:"));
                     return result;
                 }
+                // Compare the actual serialized projection marker to a physical
+                // Camera authored from the same baseline, not an assumed enum value.
+                Reopen("Base.unity");
+                var physical = Resolve(targetId, targetOwnerId);
+                physical.usePhysicalProperties = true;
+                EditorSceneManager.MarkSceneDirty(scene);
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                File.Copy(scenePath, Path.Combine(dir, "Physical.unity"));
+                Reopen("Physical.unity");
+                Resolve(targetId, targetOwnerId, true);
+                var untouchedTwin = Resolve(twinId, twinOwnerId);
+                Assert.That(untouchedTwin.fieldOfView, Is.EqualTo(35f));
+                Assert.That(untouchedTwin.enabled, Is.True);
+
+                string ProjectionLine(string donor)
+                {
+                    var hits = Array.FindAll(CameraLines(donor), line =>
+                        line.StartsWith("  ", StringComparison.Ordinal) &&
+                        !line.StartsWith("   ", StringComparison.Ordinal) &&
+                        line.IndexOf("projectionmatrixmode:", StringComparison.OrdinalIgnoreCase) >= 0);
+                    Assert.That(hits.Length, Is.EqualTo(1), donor);
+                    return hits[0];
+                }
+                var implicitMode = ProjectionLine("Base.unity");
+                var physicalMode = ProjectionLine("Physical.unity");
+                TestContext.WriteLine("Native projection contrast: " + implicitMode.Trim() + " -> " + physicalMode.Trim());
+                Assert.That(implicitMode, Is.Not.EqualTo(physicalMode));
+                foreach (var donor in new[] { "Guest.unity", "Host.unity", "DivergentHost.unity" })
+                    Assert.That(ProjectionLine(donor), Is.EqualTo(implicitMode), donor);
                 var baseline = CameraLines("Base.unity");
                 foreach (var line in baseline)
-                    if (line.Contains("ProjectionMatrixMode") || line.StartsWith("  field of view:", StringComparison.Ordinal) ||
+                    if (line.IndexOf("ProjectionMatrixMode", StringComparison.OrdinalIgnoreCase) >= 0 || line.StartsWith("  field of view:", StringComparison.Ordinal) ||
                         line.StartsWith("  orthographic:", StringComparison.Ordinal))
                         TestContext.WriteLine("Perspective donor baseline: " + line.Trim());
                 void OnlyChanged(string donor, string key, string expected)
