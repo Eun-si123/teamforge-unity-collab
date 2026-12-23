@@ -153,7 +153,7 @@ export class WindowsPrivateStorageClient {
 
   async readCheckpointRecord(record, maximumBytes) {
     this.#requireBind();
-    if (!["intent","candidate"].includes(record) || !Number.isSafeInteger(maximumBytes) ||
+    if (!["intent","candidate","generation"].includes(record) || !Number.isSafeInteger(maximumBytes) ||
         maximumBytes < 1 || maximumBytes > MAX_RECORD_BYTES) throw error("private_storage_invalid_data");
     const result=await this.#call("readCheckpointRecord",{record,maximumBytes},["missing","read"],["data"]);
     try {
@@ -178,6 +178,15 @@ export class WindowsPrivateStorageClient {
     if(typeof relative!=="string" || !/^\.prepare-intent-[0-9a-f-]{36}\.tmp$/u.test(relative) || typeof recover!=="boolean")
       throw error("private_storage_invalid_data");
     const result=await this.#call("sealPrepareIntent",{path:relative,data:recordBytes(data).toString("base64"),recover},
+      recover?["sealed","alreadySealed"]:"sealed");
+    return result.state;
+  }
+
+  async sealGeneration(relative,data,{recover=false}={}) {
+    this.#requireBind();
+    if(typeof relative!=="string" || !/^\.candidate-[0-9a-f-]{36}\.tmp$/u.test(relative) || typeof recover!=="boolean")
+      throw error("private_storage_invalid_data");
+    const result=await this.#call("sealGeneration",{path:relative,data:recordBytes(data).toString("base64"),recover},
       recover?["sealed","alreadySealed"]:"sealed");
     return result.state;
   }

@@ -70,11 +70,19 @@ internal static class WindowsPrivateStorage
 
     // Missing is distinguished only at the exact final file open; a missing
     // ancestor, malformed ACL, sharing error or other refusal is not absence.
-    internal static byte[]? ReadCheckpointRecord(string privateRoot, bool intent, int maximumBytes, RootIdentity expectedRoot)
+    internal static byte[]? ReadCheckpointRecord(string privateRoot, bool intent, int maximumBytes, RootIdentity expectedRoot) =>
+        ReadExactOptionalRecord(privateRoot, intent ? ".prepare-intent.json" : "candidate.json", maximumBytes, expectedRoot);
+
+    // The only additional fixed name is a closed, not-yet-selected SQLite
+    // generation. This native layer validates bytes and ownership, not schema.
+    internal static byte[]? ReadGenerationRecord(string privateRoot, int maximumBytes, RootIdentity expectedRoot) =>
+        ReadExactOptionalRecord(privateRoot, "durable-sessions.sqlite", maximumBytes, expectedRoot);
+
+    private static byte[]? ReadExactOptionalRecord(string privateRoot, string name, int maximumBytes, RootIdentity expectedRoot)
     {
         if (maximumBytes < 1 || maximumBytes > MaxRecordBytes)
             throw new ArgumentOutOfRangeException(nameof(maximumBytes));
-        return WithPrivateParent(privateRoot, Path.Combine(privateRoot, intent ? ".prepare-intent.json" : "candidate.json"), (file, owner, _) =>
+        return WithPrivateParent(privateRoot, Path.Combine(privateRoot, name), (file, owner, _) =>
         {
             SafeFileHandle handle;
             try { handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false); }
@@ -239,6 +247,11 @@ internal static class WindowsPrivateStorage
     internal static SealResult SealPrepareIntent(string privateRoot, string stagingFilename, byte[] expectedBytes,
         bool recoverAfterInterruption, RootIdentity expectedRoot) =>
         SealExactStagedFile(privateRoot, stagingFilename, expectedBytes, ".prepare-intent.json", ".prepare-intent-",
+            recoverAfterInterruption, null, expectedRoot);
+
+    internal static SealResult SealGenerationRecord(string privateRoot, string stagingFilename, byte[] expectedBytes,
+        bool recoverAfterInterruption, RootIdentity expectedRoot) =>
+        SealExactStagedFile(privateRoot, stagingFilename, expectedBytes, "durable-sessions.sqlite", ".candidate-",
             recoverAfterInterruption, null, expectedRoot);
 
     private static SealResult SealExactStagedFile(string privateRoot, string stagingFilename, byte[] expectedBytes,

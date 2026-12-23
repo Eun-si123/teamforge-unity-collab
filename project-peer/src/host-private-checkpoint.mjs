@@ -1166,10 +1166,11 @@ export async function reviewWindowsHostReadinessInSlot(input,options,proof) {
 async function withWindowsOfflineRecordSlot(source,options,create,use) {
   const name=".offline-transition";
   const identity=await source.client[create?"ensureDirectory":"inspectDirectory"](name);
+  const root=path.join(source.root,name);
   const client=await openBundledWindowsPrivateStorage({runtimeRoot:options.runtimeRoot,
-    manifestSha256:options.manifestSha256,privateRoot:path.join(source.root,name),expectedRoot:identity});
+    manifestSha256:options.manifestSha256,privateRoot:root,expectedRoot:identity});
   let primary;
-  try { return await use(client); }
+  try { return await use(client,root); }
   catch(error){primary=error;throw error;}
   finally{try{await client.close();}catch(error){if(!primary)throw error;}}
 }
@@ -1244,6 +1245,80 @@ export function readWindowsPrivateOfflineTransition(input,options) {
         const retained=await readWindowsHistoricalRecord(client,verified.descriptor,pin);
         if(!retained)intentFailure();
         return historicalIntent(retained);
+      })));
+}
+
+// A closed, unselected SQLite generation is a distinct fixed child of the
+// signed historical record. No managed-generation route, Host shutdown,
+// publication, or activation follows from its presence.
+const windowsGenerationLimit=1024*1024;
+const windowsGenerationName="durable-sessions.sqlite";
+function windowsGenerationConflict() {
+  fail("private_generation_conflict","The private Windows successor Session generation is unavailable or not empty.");
+}
+export function prepareWindowsPrivateOfflineGeneration(input,options) {
+  input={...input};options={...options};
+  return withWindowsPrivateHostSlot(input,options,(pin,source)=>
+    withVerifiedWindowsHostCheckpoint(pin,source,verified=>
+      withWindowsOfflineRecordSlot(source,options,false,async (history,historyRoot)=>{
+        const {descriptor,assertFresh,signal}=verified;
+        const initial=await readWindowsHistoricalRecord(history,descriptor,pin);
+        if(!initial||await history.readCheckpointRecord("intent",transitionLimit))intentFailure();
+        const name="generation";
+        const identity=await history.ensureDirectory(name);
+        const root=path.join(historyRoot,name);
+        const client=await openBundledWindowsPrivateStorage({runtimeRoot:options.runtimeRoot,
+          manifestSha256:options.manifestSha256,privateRoot:root,expectedRoot:identity});
+        let primary;
+        try{
+          await client.acquirePrepareLease();
+          if(await client.readCheckpointRecord("intent",transitionLimit)||
+              await client.readCheckpointRecord("candidate",transitionLimit))windowsGenerationConflict();
+          const {openDurableSessionStore,verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
+          const check=async()=>{
+            await assertFresh();
+            if(!isDeepStrictEqual(await readWindowsHistoricalRecord(history,descriptor,pin),initial)||
+                await history.readCheckpointRecord("intent",transitionLimit))intentFailure();
+          };
+          const verify=async bytes=>{
+            if(!bytes||!bytes.length||bytes.length>windowsGenerationLimit)windowsGenerationConflict();
+            // Native read checks exact owner, ACL, regular file and bytes.
+            // SQLite read-only inspection verifies the real schema and B
+            // descriptor binding, and refuses sidecars. Re-read afterward.
+            if(!(await client.readCheckpointRecord("generation",windowsGenerationLimit))?.equals(bytes))windowsGenerationConflict();
+            try{verifyEmptyDurableSessionGeneration(path.join(root,windowsGenerationName),descriptor.descriptorHash);}
+            catch{windowsGenerationConflict();}
+            if(!(await client.readCheckpointRecord("generation",windowsGenerationLimit))?.equals(bytes))windowsGenerationConflict();
+            await check();
+          };
+          await check();
+          let bytes=await client.readCheckpointRecord("generation",windowsGenerationLimit);
+          if(!bytes){
+            const temporary=".generation-"+randomUUID()+".tmp";
+            const tmpIdentity=await client.ensureDirectory(temporary);
+            if(!tmpIdentity.created)windowsGenerationConflict();
+            const database=path.join(root,temporary,windowsGenerationName);
+            const store=openDurableSessionStore({filePath:database,generationDescriptorHash:descriptor.descriptorHash});
+            try{if(store.loadAll().length!==0)windowsGenerationConflict();}
+            finally{store.close();}
+            verifyEmptyDurableSessionGeneration(database,descriptor.descriptorHash);
+            // The new store has no user rows; native read still has to verify
+            // its inherited owner-private ACL and file identity.
+            bytes=await client.read(temporary+"\\"+windowsGenerationName,windowsGenerationLimit);
+            const rechecked=await client.inspectDirectory(temporary);
+            if(rechecked.volume!==tmpIdentity.volume||rechecked.index!==tmpIdentity.index)windowsGenerationConflict();
+            await check();signal?.throwIfAborted();
+            const stage=".candidate-"+randomUUID()+".tmp";
+            await client.writeStage(stage,bytes);
+            if(!(await client.read(stage,windowsGenerationLimit)).equals(bytes))windowsGenerationConflict();
+            await check();signal?.throwIfAborted();
+            try{await client.sealGeneration(stage,bytes);await verify(bytes);}
+            catch(error){throw Object.assign(new Error("Private Windows generation seal or verification is unconfirmed.",{cause:error}),
+              {code:"private_generation_unconfirmed"});}
+          }else await verify(bytes);
+          return {...historicalIntent(initial),generationPrepared:true,generationDescriptorHash:descriptor.descriptorHash};
+        }catch(error){primary=error;throw error;}
+        finally{try{await client.close();}catch(error){if(!primary)throw error;}}
       })));
 }
 

@@ -105,9 +105,11 @@ internal static class WindowsPrivateStorageProtocol
                         case "readCheckpointRecord":
                             Exact(fields, "v", "id", "op", "record", "maximumBytes");
                             string record = String(fields, "record", 16);
-                            if (record is not ("intent" or "candidate")) throw new InvalidDataException("Invalid private record kind.");
-                            byte[]? optionalRecord = WindowsPrivateStorage.ReadCheckpointRecord(root, record == "intent",
-                                Integer(fields, "maximumBytes", 1, WindowsPrivateStorage.MaxRecordBytes), pin);
+                            if (record is not ("intent" or "candidate" or "generation")) throw new InvalidDataException("Invalid private record kind.");
+                            int maximumRecord = Integer(fields, "maximumBytes", 1, WindowsPrivateStorage.MaxRecordBytes);
+                            byte[]? optionalRecord = record == "generation"
+                                ? WindowsPrivateStorage.ReadGenerationRecord(root, maximumRecord, pin)
+                                : WindowsPrivateStorage.ReadCheckpointRecord(root, record == "intent", maximumRecord, pin);
                             result = new { state = optionalRecord is null ? "missing" : "read",
                                 data = optionalRecord is null ? "" : Convert.ToBase64String(optionalRecord) };
                             break;
@@ -162,6 +164,14 @@ internal static class WindowsPrivateStorageProtocol
                             Exact(fields, "v", "id", "op", "path", "data");
                             WindowsPrivateStorage.WriteNewStagedRecord(root, target, Bytes(fields), pin);
                             result = new { state = "staged" };
+                            break;
+                        case "sealGeneration":
+                            if (prepareLease is null || !string.Equals(Path.GetDirectoryName(target), root, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("Private generation prepare lease required.");
+                            Exact(fields, "v", "id", "op", "path", "data", "recover");
+                            var sealedGeneration = WindowsPrivateStorage.SealGenerationRecord(root, target, Bytes(fields),
+                                Boolean(fields, "recover"), pin);
+                            result = new { state = sealedGeneration == WindowsPrivateStorage.SealResult.Sealed ? "sealed" : "alreadySealed" };
                             break;
                         case "seal":
                             Exact(fields, "v", "id", "op", "path", "data", "recover");

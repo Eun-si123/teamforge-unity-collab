@@ -45,6 +45,11 @@ process.stdin.on("data", chunk=>{
      result=intents.has(q.record)?{state:"read",data:intents.get(q.record)}:{state:"missing",data:mode==="bad-missing"?"QQ==":""};break;
     case "writePrepareIntent":intents.set("stage",q.data);result={state:"staged"};break;
     case "sealPrepareIntent":intents.set("intent",q.data);result={state:"sealed"};break;
+    case "sealGeneration":
+     if(!locked || (intents.has("generation") && (!q.recover || intents.get("generation")!==q.data))){
+       frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;
+     }
+     result={state:intents.has("generation")?"alreadySealed":"sealed"};intents.set("generation",q.data);break;
     case "createDirectory":result={state:"created"};break;
     case "putChunk":{
       const exists=chunks.has(q.hash);chunks.set(q.hash,q.data);
@@ -203,6 +208,23 @@ test("private optional record reply distinguishes exact absence from malformed s
   const malformed=child(t,"bad-missing").client;
   await malformed.bind("C:\\private");
   await assert.rejects(malformed.readCheckpointRecord("candidate",1024),{code:"private_storage_invalid_reply"});
+});
+
+test("private generation seal is a fixed record with explicit retry and a lease",async t=>{
+  const {client}=child(t,"normal");
+  await client.bind("C:\\private");
+  const bytes=Buffer.from("closed SQLite fixture bytes"), stage=".candidate-00000000-0000-0000-0000-000000000001.tmp";
+  assert.equal(await client.readCheckpointRecord("generation",1024),null);
+  await assert.rejects(client.sealGeneration(stage,bytes),{code:"private_storage_refused"});
+  await client.acquirePrepareLease();
+  await assert.rejects(client.sealGeneration("elsewhere\\.candidate-00000000-0000-0000-0000-000000000001.tmp",bytes),{code:"private_storage_invalid_data"});
+  await client.writeStage(stage,bytes);
+  assert.equal(await client.sealGeneration(stage,bytes),"sealed");
+  assert.deepEqual(await client.readCheckpointRecord("generation",1024),bytes);
+  assert.equal(await client.sealGeneration(stage,bytes,{recover:true}),"alreadySealed");
+  await assert.rejects(client.sealGeneration(stage,Buffer.from("other"),{recover:true}),{code:"private_storage_refused"});
+  assert.equal(await client.readCheckpointRecord("candidate",1024),null);
+  assert.deepEqual(await client.readCheckpointRecord("generation",1024),bytes);
 });
 
 test("Windows private attempt slot accepts only an explicit canonical UUID",()=>{

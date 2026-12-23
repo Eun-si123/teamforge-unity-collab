@@ -122,6 +122,30 @@ if(mode!=="--bundle") {
     console.log("PASS actual Windows killed helper preserves exact preparation intent without committing candidate");
     assert.equal(await retry.client.readCheckpointRecord("candidate",1024),null);
 
+    // Validate the new fixed native generation name and exclusive lease with
+    // actual independent Windows helper processes. Schema is tested below
+    // through the packaged Node generation path.
+    await admin.client.createDirectory("lease-generation");
+    const genRoot=path.join(root,"lease-generation");
+    const gen=await newBound(genRoot);
+    const genRival=await newBound(genRoot);
+    const genBytes=Buffer.from("closed generation fixture");
+    const genStage=".candidate-"+randomUUID()+".tmp";
+    assert.equal(await gen.client.readCheckpointRecord("generation",1024),null);
+    await gen.client.writeStage(genStage,genBytes);
+    await assert.rejects(gen.client.sealGeneration(genStage,genBytes),{code:"private_storage_refused"});
+    await gen.client.acquirePrepareLease();
+    await assert.rejects(genRival.client.acquirePrepareLease(),{code:"private_storage_refused"});
+    assert.equal(await gen.client.sealGeneration(genStage,genBytes),"sealed");
+    const genExited=once(gen.child,"exit");gen.child.kill("SIGKILL");await genExited;
+    await genRival.client.acquirePrepareLease();
+    assert.deepEqual(await genRival.client.readCheckpointRecord("generation",1024),genBytes);
+    assert.equal(await genRival.client.sealGeneration(genStage,genBytes,{recover:true}),"alreadySealed");
+    await assert.rejects(genRival.client.sealGeneration(genStage,Buffer.from("wrong"),{recover:true}),{code:"private_storage_refused"});
+    assert.equal(await genRival.client.readCheckpointRecord("candidate",1024),null);
+    assert.deepEqual(await genRival.client.readCheckpointRecord("generation",1024),genBytes);
+    console.log("PASS actual Windows fixed generation seal and helper restart; candidate unchanged");
+
     const unsafe=path.join(root,"lease-unsafe");
     const marker=path.join(unsafe,".prepare.windows.lock");
     await writeFile(marker,"unrecognized marker",{flag:"wx"});
@@ -666,6 +690,31 @@ if(mode==="--bundle") {
     await assert.rejects(saveHistory(actualInput,cOptions,actualProof,mismatch),{code:"private_transition_intent_conflict"});
     assert.deepEqual(await readHistory(actualInput,cOptions),saved);
     console.log("WINDOWS_NATIVE_HOST_HISTORICAL_RECORD: owner-local actual fence, retained record, generation and activation blocked");
+    const {prepareWindowsPrivateOfflineGeneration:prepareGeneration}=await runtimeImport("host-private-checkpoint.mjs");
+    const generation=await prepareGeneration(actualInput,cOptions);
+    assert.deepEqual([generation.generationPrepared,generation.historicalOnly,generation.commitPermitted,generation.editorResumePermitted],
+      [true,true,false,false]);
+    assert.equal(generation.generationDescriptorHash,nextPrepared.descriptorHash);
+    const generationSlot=await slotFactory(actualInput,{...bundleArguments,slotId:nextSlotId});
+    let generationPath,generationBytes;
+    try{
+      generationPath=path.join(generationSlot.root,".offline-transition","generation","durable-sessions.sqlite");
+      generationBytes=await readFile(generationPath);
+      assert.equal(generationBytes.subarray(0,16).toString(),"SQLite format 3\0");
+    }finally{await generationSlot.client.close();}
+    assert.deepEqual(await prepareGeneration(actualInput,cOptions),generation);
+    assert.deepEqual(await readFile(generationPath),generationBytes);
+    const {DatabaseSync}=await import("node:sqlite");
+    const generationUri=pathToFileURL(generationPath);generationUri.searchParams.set("mode","ro");generationUri.searchParams.set("immutable","1");
+    const generationDb=new DatabaseSync(generationUri.href,{readOnly:true});
+    try{
+      assert.equal(generationDb.prepare("SELECT count(*) AS n FROM session_checkpoints").get().n,0);
+      assert.equal(generationDb.prepare("SELECT count(*) AS n FROM operation_results").get().n,0);
+    }finally{generationDb.close();}
+    assert.deepEqual(await readFile(generationPath),generationBytes);
+    await assertLiveA();
+    console.log("WINDOWS_NATIVE_EMPTY_GENERATION: exact empty closed SQLite B, reused bytes, A still active, no activation");
+
     assert.equal(cut.previousDescriptorHash,a.baseline.descriptorHash);
     assert.equal(cut.candidateDescriptorHash,nextPrepared.descriptorHash);
     assert.equal(cut.roundId,actualRound.body.roundId);
