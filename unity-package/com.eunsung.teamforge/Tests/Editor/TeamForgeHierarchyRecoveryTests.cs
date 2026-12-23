@@ -295,9 +295,11 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach)
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach, bool receive)
         {
             using (var scenario = new RecoveryScene())
             {
@@ -338,14 +340,15 @@ namespace EunSung.TeamForge.Tests
                 var twinPose = TeamForgeTransformState.Capture(twin);
                 var original = unrelated.transform.localPosition;
                 var edited = original + new Vector3(3, 5, 7);
+                // Select before recording the edit: Unity can record a selection
+                // group separately from the Transform edit. The no-receipt
+                // variants prove the native Undo baseline by the same procedure.
+                Selection.activeGameObject = unrelated;
                 Undo.IncrementCurrentGroup();
-                var group = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("Independent local edit");
                 Undo.RegisterCompleteObjectUndo(unrelated.transform, "Independent local edit");
                 unrelated.transform.localPosition = edited;
                 Undo.FlushUndoRecordObjects();
-                Undo.CollapseUndoOperations(group);
-                Undo.IncrementCurrentGroup();
-                Selection.activeGameObject = unrelated;
 
                 var apply = typeof(TeamForgeHierarchySyncService).GetMethod("ApplyRemoteAppliedMessage",
                     BindingFlags.NonPublic | BindingFlags.Static);
@@ -362,28 +365,42 @@ namespace EunSung.TeamForge.Tests
                         sceneId = scenario.SceneId, objectId = scenario.TargetId, kind = "reparent_object",
                         deletedObjectIds = Array.Empty<string>(), baseRevision = 1, serverRevision = 2,
                     }, new List<TeamForgeHierarchyState> { accepted }, null };
-                    Assert.That((bool)apply.Invoke(null, args), Is.True, (string)args[2]);
-                    scenario.Registry.Upsert(accepted);
-                    // Do not clear or seed the Undo history after the remote move.
-                    for (var step = 0; step < 3; step++)
+                    if (receive)
                     {
-                        if (step == 1) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
-                        if (step == 2) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformRedo();
-                        Assert.That(unrelated.transform.localPosition, Is.EqualTo(step == 1 ? original : edited));
-                        Assert.That(Selection.activeGameObject, Is.SameAs(unrelated));
-                        Assert.That(mover.parent, Is.SameAs(detach ? null : parent));
-                        Assert.That(mover.GetSiblingIndex(), Is.EqualTo(accepted.SiblingIndex));
-                        Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(accepted.Transform), Is.True);
-                        Assert.That(Vector3.Distance(mover.position, world), Is.LessThan(0.0001f));
-                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.TargetId, out var live), Is.True);
-                        Assert.That(live, Is.SameAs(mover.gameObject));
-                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(twinId, out var liveTwin), Is.True);
-                        Assert.That(liveTwin, Is.SameAs(twin.gameObject));
-                        Assert.That(twin.name, Is.EqualTo(mover.name));
-                        Assert.That(twin.parent, Is.Null);
-                        Assert.That(twin.GetSiblingIndex(), Is.EqualTo(1));
-                        Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
+                        Assert.That((bool)apply.Invoke(null, args), Is.True, (string)args[2]);
+                        scenario.Registry.Upsert(accepted);
                     }
+                    var settled = receive ? accepted : before;
+                    var settledParent = (detach != receive) ? parent : null;
+                    // Do not clear or seed the Undo history after the remote move.
+                    var directions = new List<bool>();
+                    void Observe(in UndoRedoInfo info) => directions.Add(info.isRedo);
+                    Undo.undoRedoEvent += Observe;
+                    try
+                    {
+                        for (var step = 0; step < 3; step++)
+                        {
+                            if (step == 1) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                            if (step == 2) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformRedo();
+                            Assert.That(unrelated.transform.localPosition, Is.EqualTo(step == 1 ? original : edited),
+                                $"step={step}, receive={receive}, group={Undo.GetCurrentGroup()}, name={Undo.GetCurrentGroupName()}, events={string.Join(",", directions)}");
+                            Assert.That(Selection.activeGameObject, Is.SameAs(unrelated));
+                            Assert.That(mover.parent, Is.SameAs(settledParent));
+                            Assert.That(mover.GetSiblingIndex(), Is.EqualTo(settled.SiblingIndex));
+                            Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(settled.Transform), Is.True);
+                            Assert.That(Vector3.Distance(mover.position, world), Is.LessThan(0.0001f));
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.TargetId, out var live), Is.True);
+                            Assert.That(live, Is.SameAs(mover.gameObject));
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(twinId, out var liveTwin), Is.True);
+                            Assert.That(liveTwin, Is.SameAs(twin.gameObject));
+                            Assert.That(twin.name, Is.EqualTo(mover.name));
+                            Assert.That(twin.parent, Is.Null);
+                            Assert.That(twin.GetSiblingIndex(), Is.EqualTo(1));
+                            Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
+                        }
+                        Assert.That(directions, Is.EqualTo(new[] { false, true }));
+                    }
+                    finally { Undo.undoRedoEvent -= Observe; }
                 }
                 finally
                 {
