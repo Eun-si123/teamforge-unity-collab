@@ -879,6 +879,35 @@ if(mode==="--bundle") {
     for(const draft of [prepared,nextPrepared]) await assert.rejects(engine.loadPublication({projectId:"fixture",projectUuid:prepareUuid,
       manifestHash:draft.manifestHash,descriptorHash:draft.descriptorHash,requireApproved:true}),
       {code:"baseline_not_approved"});
+    // Simulate an unavailable final Seed health observation after real B
+    // staging. The first health result remains real; the second is refused.
+    // This does not terminate the fixture Seed, so normal owned Stop remains
+    // independently verifiable below.
+    const originalStatus=liveHost.lifecycle.seedStatus.bind(liveHost.lifecycle);
+    let healthCalls=0;
+    liveHost.lifecycle.seedStatus=async(...args)=>{
+      const observed=await originalStatus(...args);
+      return ++healthCalls===2?{...observed,coordinatorConnected:false}:observed;
+    };
+    let rejectedReady;
+    try{
+      const retryDeadline=Date.now()+3000;
+      do{
+        rejectedReady=await liveHost.preparePrivateOfflineTransition(cutRequest);
+        if(rejectedReady.failure?.rawCode!=="private_pause_project_busy")break;
+        healthCalls=0;await new Promise(resolve=>setTimeout(resolve,10));
+      }while(Date.now()<retryDeadline);
+    }finally{liveHost.lifecycle.seedStatus=originalStatus;}
+    assert.equal(healthCalls,2);
+    assert.equal(rejectedReady.state,"needs_action");assert.equal(rejectedReady.failure.rawCode,"private_prepared_a_unavailable");
+    assert.equal(liveHost.ready,null);
+    assert.equal(liveHost.coordinatorHandle,originalCoordinator);
+    assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+    assert.deepEqual(await readFile(approvedPath),aPointer);
+    assert.deepEqual(await readFile(managedDb),generationBytes);
+    await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
+    for(const guest of windowsAudits)await guest.checkGuestState();
+    console.log("WINDOWS_NATIVE_PREPARE_FINAL_HEALTH_REFUSAL: injected lost readiness after actual B preparation, A pointer and B bytes retained, no approval");
     const stopped=await liveHost.stop();
     assert.equal(stopped.state,"idle",JSON.stringify(stopped.failure));
     assert.equal(stopped.stopped.length,2);

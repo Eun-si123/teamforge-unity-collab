@@ -1191,6 +1191,7 @@ export class TeamForgeHostOrchestrator {
           // Creating/re-reading B's protected empty database and transferring
           // exact signed content can take longer than the 30s fence lease;
           // neither operation authorizes the later activation of B.
+          const reboundSeed=this.seedHandle;
           const preparation=await prepareWindowsPrivateOfflineGeneration(context.privatePin,reviewedOptions);
           const managed=await stageWindowsPrivateManagedDraft(context.privatePin,reviewedOptions);
           if(preparation.generationPrepared!==true||managed.managedContentPrepared!==true||managed.managedGenerationPrepared!==true||
@@ -1198,6 +1199,17 @@ export class TeamForgeHostOrchestrator {
              managed.managedDraftDescriptorHash!==reviewedOptions.expectedDescriptorHash||
              managed.managedDraftManifestHash!==reviewedOptions.expectedManifestHash)
             throw new TeamForgePeerError("private_managed_draft_conflict","The exact Windows successor draft is not prepared.");
+          // A may have failed during the now-unfenced, potentially long B
+          // staging. Do not report that A resumed from a stale observation.
+          // Recheck the exact rebound owned Seed and Coordinator without
+          // rearming, terminating, or authorizing a B transition.
+          const finalHealth=await this.#healthReady(true);
+          if(finalHealth.state!=="host_ready"||finalHealth.server?.owned!==true||
+             finalHealth.baseline?.revision!==context.descriptor.baselineRevision||
+             this.coordinatorHandle!==coordinator||this.seedHandle!==reboundSeed||!reboundSeed?.owned||this.healthContext!==context) {
+            this.ready=null;this.#requiresStop=true;
+            throw new TeamForgePeerError("private_prepared_a_unavailable","The exact A Host is no longer verified Ready after B preparation.");
+          }
           observation={...observation,...preparation,...managed,managedDraftPrepared:true};
         }else observation={...observation,...await stagePrivateManagedDraft(context.privatePin,reviewedOptions)};
       }
