@@ -141,6 +141,18 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(twin, Is.Not.Null);
                     Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor }));
                     var roots = b.GetRootGameObjects();
+                    // Record the independent native identities and poses before any
+                    // positional assertion can stop the witness. A changed root
+                    // order and an ID resolving to the wrong object are distinct.
+                    TestContext.WriteLine("Native reopen old A=" + oldId + " live-after-save=" + liveAfterSaveId +
+                        " expected B anchor=" + bAnchorId + " expected B twin=" + twinId +
+                        " resolved twin position=" + twin.transform.position.ToString("F3"));
+                    for (int i = 0; i < roots.Length; i++)
+                        TestContext.WriteLine("Native B root[" + i + "] identity=" +
+                            GlobalObjectId.GetGlobalObjectIdSlow(roots[i]) +
+                            " sibling=" + roots[i].transform.GetSiblingIndex() +
+                            " position=" + roots[i].transform.position.ToString("F3") +
+                            " expected twin=" + (roots[i] == twin));
                     Assert.That(roots.Length, Is.EqualTo(3));
                     Assert.That(roots[0], Is.SameAs(bAnchor));
                     Assert.That(roots[1], Is.SameAs(twin));
