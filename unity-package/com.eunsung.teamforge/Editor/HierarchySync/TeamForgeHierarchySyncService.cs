@@ -2507,6 +2507,10 @@ namespace EunSung.TeamForge
             if (changed.Count == 0) return true;
             var deleted = new HashSet<string>(message.deletedObjectIds, StringComparer.Ordinal);
             var seen = new HashSet<string>(StringComparer.Ordinal);
+            // The normal exact sibling-shift path preserves independent native
+            // name/flag edits. If its proof is missing, do not destroy the
+            // earlier sibling and then overwrite a still-unsent survivor edit.
+            var exactShift = LiveSiblingShift(message, changed) == -1;
             foreach (var row in changed)
             {
                 if (row.SceneId != message.sceneId || !seen.Add(row.ObjectId) || deleted.Contains(row.ObjectId) ||
@@ -2536,6 +2540,33 @@ namespace EunSung.TeamForge
                 {
                     error = "A surviving object's settings cannot be applied before a shared deletion: " + settingsError + " No local objects were deleted.";
                     return false;
+                }
+                if (!ParentLockedByOther(row.SceneId, row.ObjectId) &&
+                    Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var prior) &&
+                    prior.CreatedRevision == row.CreatedRevision)
+                {
+                    var localName = prior.Name == row.Name && target.name != row.Name;
+                    var localActive = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                        prior.ActiveState == row.ActiveState &&
+                        TeamForgeHierarchyState.TryGetActiveSelf(row.ActiveState, out var desiredActive) &&
+                        target.activeSelf != desiredActive;
+                    var localSettings = TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
+                        prior.TracksObjectSettings && row.TracksObjectSettings &&
+                        prior.Tag == row.Tag && prior.Layer == row.Layer && prior.StaticFlags == row.StaticFlags &&
+                        row.ObjectSettingsDiffer(target);
+                    if (localName || localActive || localSettings)
+                    {
+                        var pose = TeamForgeTransformState.Capture(target.transform);
+                        // Same acceptance condition that EnsureAndApplyObjectCore
+                        // uses after deletion; a changed pose or unavailable
+                        // legacy capability cannot prove this disjoint projection.
+                        if (!exactShift || pose == null || !pose.ApproximatelyEquals(row.Transform) ||
+                            !OnlyShiftedSibling(row, target, -1, keepSavedPrefabFlags: !localName && !pose.HasRectLayout))
+                        {
+                            error = "A surviving object has independent local edits that cannot be safely preserved during this deletion. No local objects were deleted.";
+                            return false;
+                        }
+                    }
                 }
             }
             return true;

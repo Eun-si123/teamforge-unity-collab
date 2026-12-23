@@ -4755,6 +4755,10 @@ namespace EunSung.TeamForge.Tests
         [TestCase("cross-scene")]
         [TestCase("reparented")]
         [TestCase("missing-tag")]
+        [TestCase("local-name-pose")]
+        [TestCase("local-active-pose")]
+        [TestCase("local-settings-pose")]
+        [TestCase("legacy-local-name")]
         public void OrdinaryRemoteDeletePreflightsSurvivingRowsBeforeRemovingAnything(string mode)
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -4762,9 +4766,13 @@ namespace EunSung.TeamForge.Tests
                 var service = typeof(TeamForgeHierarchySyncService);
                 var capability = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
                 var previous = capability.GetValue(null);
+                var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
+                var previousActive = active.GetValue(null);
+                var localEdit = mode.StartsWith("local-", StringComparison.Ordinal) || mode == "legacy-local-name";
                 try
                 {
                     capability.SetValue(null, true);
+                    if (localEdit) active.SetValue(null, mode != "legacy-local-name");
                     var removed = scenario.AddSavedFirstRoot("Peer deleted root");
                     var other = scenario.AddSavedFirstRoot("First surviving root");
                     var survivor = scenario.AddSavedFirstRoot("Last surviving root");
@@ -4773,6 +4781,15 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(survivor, out var survivorId), Is.True);
                     Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, otherId, out var otherRow), Is.True);
                     Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, survivorId, out var survivorRow), Is.True);
+                    if (localEdit)
+                    {
+                        foreach (var (row, target) in new[] { (otherRow, other), (survivorRow, survivor) })
+                        {
+                            row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                            row.CaptureObjectSettings(target);
+                            scenario.Registry.Upsert(row);
+                        }
+                    }
                     var priorIndex = survivor.transform.GetSiblingIndex();
                     var otherIndex = other.transform.GetSiblingIndex();
                     Assert.That(otherIndex, Is.EqualTo(removed.transform.GetSiblingIndex() + 1));
@@ -4785,6 +4802,13 @@ namespace EunSung.TeamForge.Tests
                     if (mode == "missing") Object.DestroyImmediate(survivor);
                     else if (mode == "cross-scene") SceneManager.MoveGameObjectToScene(survivor, scenario.SecondRoot.scene);
                     else if (mode == "reparented") survivor.transform.SetParent(scenario.FirstRoot.transform, false);
+                    if (localEdit)
+                    {
+                        if (mode != "legacy-local-name") survivor.transform.localPosition = new Vector3(4f, 5f, 6f);
+                        if (mode == "local-name-pose" || mode == "legacy-local-name") survivor.name = "Unsent name";
+                        if (mode == "local-active-pose") survivor.SetActive(false);
+                        if (mode == "local-settings-pose") survivor.layer = 2;
+                    }
                     var savedBytes = File.ReadAllBytes(scenario.FirstRoot.scene.path);
                     scenario.ReceiveTeammateChange("delete_object", removedId, firstShifted, new[] { shifted }, removedId);
                     if (mode == "matching")
@@ -4810,11 +4834,20 @@ namespace EunSung.TeamForge.Tests
                     if (mode == "cross-scene") Assert.That(survivor.scene, Is.EqualTo(scenario.SecondRoot.scene));
                     if (mode == "reparented") Assert.That(survivor.transform.parent, Is.EqualTo(scenario.FirstRoot.transform));
                     if (mode == "missing-tag") Assert.That(survivor.tag, Is.EqualTo("Untagged"));
+                    if (localEdit)
+                    {
+                        Assert.That(survivor != null, Is.True);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("independent local edits"));
+                        if (mode != "legacy-local-name") Assert.That(survivor.transform.localPosition, Is.EqualTo(new Vector3(4f, 5f, 6f)));
+                        if (mode == "local-name-pose" || mode == "legacy-local-name") Assert.That(survivor.name, Is.EqualTo("Unsent name"));
+                        if (mode == "local-active-pose") Assert.That(survivor.activeSelf, Is.False);
+                        if (mode == "local-settings-pose") Assert.That(survivor.layer, Is.EqualTo(2));
+                    }
                     Assert.That(File.ReadAllBytes(scenario.FirstRoot.scene.path), Is.EqualTo(savedBytes));
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Is.Empty);
                 }
-                finally { capability.SetValue(null, previous); }
+                finally { active.SetValue(null, previousActive); capability.SetValue(null, previous); }
             }
         }
 
