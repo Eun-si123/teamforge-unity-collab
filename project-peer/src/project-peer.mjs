@@ -286,7 +286,9 @@ export class ProjectPeerEngine {
         // committed decision, never permission to roll it back.
         const data=Buffer.from(`${JSON.stringify(pointer,null,2)}\n`,"utf8");
         const request={...windowsRuntime,managedRoot:this.managedRoot,projectUuid:project.projectUuid,oldSha256:previousNative.digest,data};
-        if(!alreadyApproved)await replaceBundledWindowsReviewedPointer({...request,validateOnly:true});
+        // Forward-only repair still has to re-establish native trust in
+        // the already-approved B pointer, without replacing its bytes.
+        await replaceBundledWindowsReviewedPointer({...request,validateOnly:true});
         await replaceWindowsReviewedUnityProjectDescriptor({...descriptorSource,baselineDescriptor:descriptor,windowsRuntime,
           beforeReplace:async()=>{
             await approve?.();

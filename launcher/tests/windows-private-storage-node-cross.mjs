@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { readFile, stat, rm, rmdir, writeFile, mkdir, rename, readdir } from "node:fs/promises";
+import { readFile, stat, rm, rmdir, writeFile, mkdir, rename, readdir, unlink } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1095,12 +1095,45 @@ if(mode==="--bundle") {
       assert.equal(tryWriter().status,0);assert.deepEqual(await readFile(aDatabase),priorABytes);
       assert.deepEqual(await readFile(managedDb),generationBytes);
       assert.deepEqual(await readFile(generationPath),generationBytes);
-      const reconcile=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
-      assert.equal(reconcile.failure.rawCode,"private_successor_unavailable");
+      const reconciliation={...successor,confirmation:"RECONCILE_COMMITTED_B"};
+      const pointerBBytes=await readFile(approvedPath),sourceBBytes=await readFile(sourceDescriptorPath);
+      const already=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+      assert.equal(already.state,"private_successor_reconciled",JSON.stringify(already.failure));
+      assert.equal(already.alreadyReconciled,true);
+      assert.deepEqual(await readFile(managedDb),generationBytes);
+      // Construct the exact incomplete-decision state only inside this
+      // disposable fixture: B pointer committed, old source, absent route.
+      // This is not an end-to-end process kill or zero-WAL recovery proof.
+      await rmdir(route);
+      await writeFile(sourceDescriptorPath,aDescriptor);
+      const wal=managedDb+"-wal",sidecar=Buffer.from("fixture unverified WAL");
+      await writeFile(wal,sidecar,{flag:"wx"});
+      try{
+        const refused=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+        assert.equal(refused.state,"needs_action");
+        assert.deepEqual(await readFile(wal),sidecar);
+        assert.deepEqual(await readFile(approvedPath),pointerBBytes);
+        assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+        assert.deepEqual(await readFile(aDatabase),priorABytes);
+        assert.deepEqual(await readFile(managedDb),generationBytes);
+        await assert.rejects(stat(route),{code:"ENOENT"});
+      }finally{
+        // Only the artificial test sidecar introduced above is removed.
+        await unlink(wal);
+      }
+      assert.equal((await liveHost.stop()).state,"idle");
+      const repaired=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+      assert.equal(repaired.state,"private_successor_reconciled",JSON.stringify(repaired.failure));
+      assert.equal(repaired.descriptorHash,nextPrepared.descriptorHash);
+      assert.equal(repaired.editorResumePermitted,false);
+      assert.deepEqual(await readFile(approvedPath),pointerBBytes);
+      assert.deepEqual(await readFile(sourceDescriptorPath),sourceBBytes);
+      assert.deepEqual(await readFile(aDatabase),priorABytes);
+      assert.deepEqual(await readFile(managedDb),generationBytes);
+      const repeated=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+      assert.equal(repeated.alreadyReconciled,true,JSON.stringify(repeated.failure));
       for(const guest of windowsAudits)await guest.checkGuestState();
-      // A failed private reconciliation is not an activation. Stop/reset
-      // the failed attempted operation, then only use the ordinary Host
-      // plan/confirmation path against the already fully committed B route.
+      console.log("WINDOWS_NATIVE_CLEAN_RECONCILIATION: fixture partial B decision repaired forward, nonempty WAL refused unchanged, exact B and prior A retained");
       assert.equal((await liveHost.stop()).state,"idle");
       const startApprovedB=async()=>{
         const planB=await liveHost.planHost({launchSettingsPath:workLaunch});
@@ -1143,6 +1176,15 @@ if(mode==="--bundle") {
         localPosition:bPosition,localRotation:rotation,localScale:scale});
       assert.equal(bEdit.type,"transform_applied");
       assert.equal(bEdit.serverRevision,bSeed.serverRevision+1);
+      // Independent owner-local reader must report an already-routed
+      // decision without acquiring the live B store or stopping its Host.
+      const independentRecovery=new TeamForgeHostOrchestrator({workspaceRoot:path.join(executable,"backend"),enablePrivateOfflinePause:true});
+      const liveNoOp=await independentRecovery.reconcilePrivateOfflineSuccessor(reconciliation);
+      assert.equal(liveNoOp.alreadyReconciled,true,JSON.stringify(liveNoOp.failure));
+      assert.equal(independentRecovery.coordinatorHandle,null);
+      assert.equal((await liveHost.health()).state,"host_ready");
+      assert.deepEqual(await readFile(approvedPath),pointerBBytes);
+      assert.deepEqual(await readFile(sourceDescriptorPath),sourceBBytes);
       await disconnectEditor();
       const staleId="stale-a-editor";
       const staleAck=await connectEditor(staleId);
@@ -1177,6 +1219,13 @@ if(mode==="--bundle") {
       assert.equal((await liveHost.stop()).state,"idle");
       assert.deepEqual(await readFile(aDatabase),priorABytes);
       assert.deepEqual(await readFile(generationPath),generationBytes);
+      const editedB=await readFile(managedDb);
+      assert.notDeepEqual(editedB,generationBytes);
+      const postEdit=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+      assert.equal(postEdit.alreadyReconciled,true,JSON.stringify(postEdit.failure));
+      assert.deepEqual(await readFile(managedDb),editedB);
+      assert.deepEqual(await readFile(approvedPath),pointerBBytes);
+      assert.deepEqual(await readFile(sourceDescriptorPath),sourceBBytes);
       for(const guest of windowsAudits)await guest.checkGuestState();
       console.log("WINDOWS_NATIVE_NORMAL_B: actual owned Host B, signed fresh Guest download, new B edit and restart retain it; stale A lock refused; A DB and both Guest Active edits retained");
       liveHost=null;

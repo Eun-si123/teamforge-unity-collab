@@ -1348,7 +1348,13 @@ export function stageWindowsPrivateManagedDraft(input,options) {
   return stageWindowsPrivateManaged(input,options,true);
 }
 
-function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=false) {
+// The committed path is verification-only: B is already selected, but
+// must remain unrouted. It never writes/recreates content or a generation.
+export function verifyWindowsPrivateCommittedUnrouted(input,options) {
+  return stageWindowsPrivateManaged(input,options,true,true,true);
+}
+function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=false,committed=false) {
+  if(committed&&!verifyOnly)windowsGenerationConflict();
   input={...input};options={...options};
   return withWindowsPrivateHostSlot(input,options,(pin,source)=>
     withVerifiedWindowsHostCheckpoint(pin,source,verified=>
@@ -1390,7 +1396,7 @@ function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=f
           return result;
         }catch(error){primary=error;throw error;}
         finally{try{await client.close();}catch(error){if(!primary)throw error;}}
-      })));
+      }),{committed}));
 }
 
 // The ordinary managed parents are never adopted as private or repaired.
@@ -1511,7 +1517,7 @@ export function readWindowsPrivateClosedA(input,options){
   return withVerifiedWindowsClosedReceipt(input,options,({result})=>result);
 }
 
-function withVerifiedWindowsClosedReceipt(input,options,use,heldReview){
+function withVerifiedWindowsClosedReceipt(input,options,use,heldReview,committed=heldReview?.committed??false){
   return withWindowsClosedAReceipt(input,options,null,false,async({pin,descriptor,manifest,launch,source,published,intent,client,check})=>{
     await check();
     if(await client.readCheckpointRecord("intent",transitionLimit))windowsClosedAConflict();
@@ -1521,7 +1527,17 @@ function withVerifiedWindowsClosedReceipt(input,options,use,heldReview){
     const value=await use({result,pin,descriptor,manifest,launch,source,published,intent,record:JSON.parse(raw)});
     if(!(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
     await check();return value;
-  },heldReview);
+  },heldReview,committed);
+}
+
+// Initial closed verification for an already approved B. No override of the
+// held-review check, receipt creation or normal startup is permitted.
+export function readWindowsPrivateCommittedSuccessor(input,options){
+  return withVerifiedWindowsClosedReceipt(input,options,({result,pin,descriptor,manifest,launch,source,published,record})=>({
+    descriptor,manifest,launch,source,published,record,body:record.body,closedReceiptHash:result.closedReceiptHash,
+    cut:{projectId:descriptor.projectId,candidateDescriptorHash:descriptor.descriptorHash,previousDescriptorHash:pin.descriptorHash,
+      checkpoints:record.body.checkpoints,closedReceiptHash:result.closedReceiptHash,reviewBinding:windowsPrivateSuccessorReviewBinding(input,options)}
+  }),undefined,true);
 }
 
 // Live owner-local commit uses a historical receipt reader under the A lease
@@ -1534,7 +1550,7 @@ export function readWindowsPrivateSuccessorHeld(input,options,{cut,authorize,com
   if(expected.reviewBinding!==windowsPrivateSuccessorReviewBinding(input,options))windowsClosedAConflict();
   return withVerifiedWindowsClosedReceipt(input,options,({result,descriptor,manifest,launch,source,published,record})=>{
     if(result.closedReceiptHash!==expected.closedReceiptHash)windowsClosedAConflict();
-    return {descriptor,manifest,launch,source,published,record,body:record.body};
+    return {descriptor,manifest,launch,source,published,record,body:record.body,closedReceiptHash:result.closedReceiptHash};
   },{cut:expected,authorize,committed});
 }
 
@@ -1558,8 +1574,8 @@ export function verifyWindowsPrivateSuccessorStart(input,options){
   });
 }
 
-function withWindowsClosedAReceipt(input,options,checkpoints,create,use,heldReview){
-  if(create&&heldReview!==undefined)windowsClosedAConflict();
+function withWindowsClosedAReceipt(input,options,checkpoints,create,use,heldReview,committed=heldReview?.committed??false){
+  if(create&&(heldReview!==undefined||committed))windowsClosedAConflict();
   input={...input};options={...options};checkpoints=checkpoints===null?null:structuredClone(checkpoints);
   return withWindowsPrivateHostSlot(input,options,(pin,source)=>
     withVerifiedWindowsHostCheckpoint(pin,source,verified=>
@@ -1593,7 +1609,7 @@ function withWindowsClosedAReceipt(input,options,checkpoints,create,use,heldRevi
         try{return await use({pin,descriptor,manifest,launch,source:sourceDescriptor,published,intent,engine,client,check,signal});}
         catch(error){primary=error;throw error;}
         finally{try{await client.close();}catch(error){if(!primary)throw error;}}
-      }),{committed:heldReview?.committed??false}));
+      }),{committed}));
 }
 
 // Logical adapter test entry: it still validates the exact saved candidate

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { link, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, initializeReservedEmptyDurableSessionGeneration, verifyEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
+import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, initializeReservedEmptyDurableSessionGeneration, verifyEmptyDurableSessionGeneration, holdClosedEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
 const scope = Object.freeze({
@@ -830,4 +830,37 @@ test("private recovery refuses an orphan SHM even if its size is ordinary",async
   assert.deepEqual(await readFile(f.filePath),exact);
   assert.deepEqual(await readFile(shm),orphan);
   await assert.rejects(stat(wal),{code:"ENOENT"});
+});
+
+
+test("clean private successor query-only lease excludes another process and never repairs missing or occupied data",async t=>{
+  const descriptorHash="a".repeat(64);
+  const f=await fixture(t,{generationDescriptorHash:descriptorHash});
+  assert.throws(()=>holdClosedEmptyDurableSessionGeneration(f.filePath,descriptorHash),{code:"ENOENT"});
+  await assert.rejects(stat(f.filePath),{code:"ENOENT"});
+  f.open().close();
+  const exact=await readFile(f.filePath);
+  const uri=new URL("../src/durable-session-store.mjs",import.meta.url).href;
+  const tryWriter=()=>spawnSync(process.execPath,["--input-type=module","-e",
+    'import {openDurableSessionStore} from '+JSON.stringify(uri)+';try{openDurableSessionStore({filePath:process.argv[1],existingOnly:true,generationDescriptorHash:process.argv[2]}).close();console.log("OPEN")}catch(e){console.log(e.code,e.cause?.errcode);process.exitCode=23}',
+    f.filePath,descriptorHash],{encoding:"utf8",timeout:10000});
+  const lease=holdClosedEmptyDurableSessionGeneration(f.filePath,descriptorHash);
+  try{
+    const blocked=tryWriter();
+    assert.equal(blocked.status,23,blocked.stdout);
+    assert.match(blocked.stdout,/STORAGE_ERROR (5|6)\b/u);
+  }finally{lease.close();lease.close();}
+  assert.deepEqual(await readFile(f.filePath),exact);
+  assert.equal(tryWriter().status,0);
+  assert.deepEqual(await readFile(f.filePath),exact);
+  const wal=f.filePath+"-wal",unverified=Buffer.from("unverified fixture WAL");
+  await writeFile(wal,unverified,{flag:"wx"});
+  expectStoreError(()=>holdClosedEmptyDurableSessionGeneration(f.filePath,descriptorHash),"STORAGE_ERROR");
+  assert.deepEqual(await readFile(wal),unverified);
+  assert.deepEqual(await readFile(f.filePath),exact);
+  await rm(wal); // only the test's artificial sidecar
+  const edited=f.open({existingOnly:true});edited.commit(intent(1));edited.close();
+  const occupied=await readFile(f.filePath);
+  expectStoreError(()=>holdClosedEmptyDurableSessionGeneration(f.filePath,descriptorHash),"SCOPE_CONFLICT");
+  assert.deepEqual(await readFile(f.filePath),occupied);
 });

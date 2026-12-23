@@ -331,12 +331,13 @@ function inspectClosedDurableSessionGeneration(filePath, descriptorHash, inspect
   return result;
 }
 
+function inspectEmptyGeneration(db) {
+  if (db.prepare('SELECT 1 FROM session_checkpoints LIMIT 1').get() ||
+      db.prepare('SELECT 1 FROM operation_results LIMIT 1').get())
+    refuse('SCOPE_CONFLICT', 'A private successor Session generation must be empty.');
+}
 export function verifyEmptyDurableSessionGeneration(filePath,descriptorHash) {
-  inspectClosedDurableSessionGeneration(filePath,descriptorHash,db=>{
-    if (db.prepare('SELECT 1 FROM session_checkpoints LIMIT 1').get() ||
-        db.prepare('SELECT 1 FROM operation_results LIMIT 1').get())
-      refuse('SCOPE_CONFLICT', 'A private successor Session generation must be empty.');
-  });
+  inspectClosedDurableSessionGeneration(filePath,descriptorHash,inspectEmptyGeneration);
 }
 
 // A confirmed close is checked against the actual old database without
@@ -375,7 +376,17 @@ export function verifyClosedDurableSessionCut(filePath,descriptorHash,expected) 
 // Acquire the same SQLite writer exclusion required by ordinary Host startup.
 // Revalidate the exact old cut inside the transaction, with no writes to A.
 export function holdClosedDurableSessionCut(filePath,descriptorHash,expected) {
-  verifyClosedDurableSessionCut(filePath,descriptorHash,expected);
+  return holdClosedGeneration(filePath,descriptorHash,db=>inspectExpectedCut(db,descriptorHash,expected));
+}
+
+// Same writer exclusion for a previously verified, existing empty B.
+// Reconciliation only needs a query-only lease; no writable store pragmas
+// or checkpoint operations are required to hold it.
+export function holdClosedEmptyDurableSessionGeneration(filePath,descriptorHash) {
+  return holdClosedGeneration(filePath,descriptorHash,inspectEmptyGeneration);
+}
+function holdClosedGeneration(filePath,descriptorHash,inspect) {
+  inspectClosedDurableSessionGeneration(filePath,descriptorHash,inspect);
   const before=lstatSync(filePath,{bigint:true});
   const {DatabaseSync}=require('node:sqlite');
   const uri=pathToFileURL(filePath);
@@ -385,7 +396,7 @@ export function holdClosedDurableSessionCut(filePath,descriptorHash,expected) {
     db=new DatabaseSync(uri.href);
     db.exec('PRAGMA busy_timeout=100; PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; PRAGMA query_only=ON;');
     validateExistingDatabase(db,DatabaseSync,descriptorHash,CREATE_SCHEMA+CREATE_GENERATION_BINDING);
-    inspectExpectedCut(db,descriptorHash,expected);
+    inspect(db);
     const after=lstatSync(filePath,{bigint:true});
     if(!after.isFile() || after.nlink!==1n || before.dev!==after.dev || before.ino!==after.ino ||
        before.size!==after.size || before.mtimeNs!==after.mtimeNs)

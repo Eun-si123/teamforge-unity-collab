@@ -1064,7 +1064,7 @@ export class TeamForgeHostOrchestrator {
     const operation="reconcilePrivateOfflineSuccessor",operationId=randomUUID();
     const blocked=this.#transitionFailure(operationId,operation,false);
     if(blocked)return blocked;
-    if(process.platform==="win32"||!this.#privateOfflinePauseEnabled||confirmation!=="RECONCILE_COMMITTED_B"||
+    if(!this.#privateOfflinePauseEnabled||confirmation!=="RECONCILE_COMMITTED_B"||
        this.coordinatorHandle||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext||
        [...(this.lifecycle.records?.values()??[])].some(record=>record.owned))
       return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"Stop the owned Host before explicitly reconciling committed B."});

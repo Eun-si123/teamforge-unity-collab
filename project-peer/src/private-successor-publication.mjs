@@ -11,11 +11,12 @@ import { ManagedProjectStore } from "./managed-project.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
-import { readClosedPrivateSuccessor, readWindowsPrivateSuccessorHeld, matchesPrivateBaselinePin as matches,
+import { readClosedPrivateSuccessor, readWindowsPrivateSuccessorHeld, readWindowsPrivateCommittedSuccessor,
+  verifyWindowsPrivateCommittedUnrouted, matchesPrivateBaselinePin as matches,
   inspectPrivatePathEntry as entryOrMissing } from "./host-private-checkpoint.mjs";
 import { isOwnerStorageDirectory, isOwnerStorageFile, openPrivateStorageRead,
   syncPrivateStorageDirectory as syncDirectory } from "./private-storage-policy.mjs";
-import { openBundledWindowsManagedRoute } from "./windows-private-storage-bundle.mjs";
+import { openBundledWindowsManagedRoute, openBundledWindowsManagedGeneration } from "./windows-private-storage-bundle.mjs";
 
 // Invoked only by the owned *live* gated B child, while its previous A
 // database lease is held and B is empty and unreachable over WebSocket.
@@ -24,14 +25,16 @@ import { openBundledWindowsManagedRoute } from "./windows-private-storage-bundle
 async function selectPrivateCommit({input,options,cut,managedRoot,authorize,committed=false}){
   const reject=()=>fail("private_successor_conflict","The exact fenced review changed or the successor route is occupied.");
   const windows=process.platform==="win32";
-  const selected=windows?await readWindowsPrivateSuccessorHeld(input,options,{cut,authorize,committed})
+  const selected=windows?(committed&&!authorize?await readWindowsPrivateCommittedSuccessor(input,options)
+    :await readWindowsPrivateSuccessorHeld(input,options,{cut,authorize,committed}))
     :await readClosedPrivateSuccessor(input,options,{committed});
   const {descriptor,manifest,launch,body}=selected;
   const canonicalRoot=await assertNoRedirectedDirectorySegments(launch.managedRoot);
   const checkedRoot=windows?await realpath(canonicalRoot):canonicalRoot;
   if(checkedRoot!==managedRoot ||
      descriptor.projectId!==cut.projectId || descriptor.descriptorHash!==cut.candidateDescriptorHash ||
-     body.previousDescriptorHash!==cut.previousDescriptorHash || !isDeepStrictEqual(body.checkpoints,cut.checkpoints))reject();
+     body.previousDescriptorHash!==cut.previousDescriptorHash || !isDeepStrictEqual(body.checkpoints,cut.checkpoints)||
+     (windows&&selected.closedReceiptHash!==cut.closedReceiptHash))reject();
   const stored=await loadStoredPublication({managedRoot,projectId:descriptor.projectId,projectUuid:descriptor.projectUuid,
     manifestHash:descriptor.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:committed});
   if(!isDeepStrictEqual(stored.descriptor,descriptor)||!isDeepStrictEqual(stored.manifest,manifest))reject();
@@ -126,7 +129,7 @@ async function finalizePrivateSuccessorRoute({first,pointer,managedRoot,authoriz
 // opening an active/nonempty database. For partial decisions, hold both
 // databases and only reconcile the byte-identical empty successor.
 export async function reconcilePrivateCommittedSuccessor(input,options){
-  if(process.platform==="win32")fail("private_successor_unavailable","Windows forward-only reconciliation has not been verified.");
+  if(process.platform==="win32")return reconcileWindowsPrivateCommittedSuccessor(input,options);
   const initial=await readClosedPrivateSuccessor(input,options,{committed:true});
   const {descriptor,body,launch}=initial;
   const managedRoot=await assertNoRedirectedDirectorySegments(launch.managedRoot);
@@ -185,6 +188,86 @@ export async function reconcilePrivateCommittedSuccessor(input,options){
         if(latest.alreadyRouted||!isDeepStrictEqual(latest.selected.record,initial.record)||latest.selected.source.digest!==source.digest)reject();
       }});
     return await finalizePrivateSuccessorRoute({first:fresh,pointer,managedRoot,authorize:()=>{}});
+  }finally{
+    try{newGuard?.close();}finally{oldGuard.close();}
+  }
+}
+
+
+// Windows clean-store-only repair. Unlike the Linux zero-WAL path, it
+// does not attempt to recover an interrupted SQLite sidecar. Never create
+// a missing generation, infer an ACL from POSIX mode, or publish from A.
+async function reconcileWindowsPrivateCommittedSuccessor(input,options){
+  const initial=await readWindowsPrivateCommittedSuccessor(input,options);
+  const {descriptor,launch,cut}=initial;
+  const managedRoot=await realpath(await assertNoRedirectedDirectorySegments(launch.managedRoot));
+  const windowsRuntime={runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256};
+  const reject=()=>fail("private_successor_conflict","The exact clean committed Windows successor is required for recovery.");
+  const select=authorize=>selectPrivateCommit({input,options,cut,managedRoot,committed:true,authorize});
+  const first=await select();
+  const generations=path.join(managedRoot,".teamforge-coordinator","generations");
+  const previousDb=path.join(generations,cut.previousDescriptorHash,"durable-sessions.sqlite");
+  const successorDir=path.join(generations,descriptor.descriptorHash),successorDb=path.join(successorDir,"durable-sessions.sqlite");
+  const inspectDatabase=async file=>{
+    await assertNoRedirectedDirectorySegments(path.dirname(file));
+    const info=await lstat(file,{bigint:true});
+    if(!info.isFile()||info.isSymbolicLink()||info.nlink!==1n||info.ino<=0n||info.size<=0n)reject();
+    return info;
+  };
+  const inspectNativeRoot=async()=>{
+    const native=await openBundledWindowsManagedGeneration({...windowsRuntime,managedRoot,descriptorHash:descriptor.descriptorHash,create:false});
+    try{if(native.created||native.root.toLowerCase()!==successorDir.toLowerCase())reject();}
+    finally{await native.client.close();}
+    return inspectDatabase(successorDb);
+  };
+  if(first.alreadyRouted){
+    // The native route and generation root are checked, but do not open
+    // or read the potentially active database merely to report a no-op.
+    await inspectNativeRoot();
+    const latest=await select();
+    if(!latest.alreadyRouted||latest.route!==first.route||!isDeepStrictEqual(latest.selected.record,initial.record)||
+       latest.selected.source.digest!==first.selected.source.digest)reject();
+    return {published:true,descriptorHash:descriptor.descriptorHash,manifestHash:descriptor.manifestHash,
+      revision:descriptor.baselineRevision,alreadyReconciled:true,editorResumePermitted:false};
+  }
+  const {holdClosedDurableSessionCut,holdClosedEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
+  // Verify the private signed generation against the existing native
+  // protected managed generation before taking any writable SQLite handle.
+  const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.birthtimeNs===b.birthtimeNs&&a.size===b.size&&a.mtimeNs===b.mtimeNs;
+  const newInfo=await inspectNativeRoot();
+  await verifyWindowsPrivateCommittedUnrouted(input,options);
+  if(!same(newInfo,await inspectNativeRoot()))reject();
+  const oldInfo=await inspectDatabase(previousDb);
+  const refuseSidecars=async file=>{
+    for(const suffix of ["-wal","-shm","-journal"])if(await entryOrMissing(file+suffix))reject();
+  };
+  await refuseSidecars(previousDb);
+  await refuseSidecars(successorDb);
+  const oldGuard=holdClosedDurableSessionCut(previousDb,cut.previousDescriptorHash,cut.checkpoints);
+  let newGuard;
+  try{
+    // The exact empty existing DB may now be held by SQLite. Check file
+    // identities again after opening; do not read DB bytes via a second
+    // SQLite connection while the kernel writer leases are active.
+    await refuseSidecars(successorDb);
+    newGuard=holdClosedEmptyDurableSessionGeneration(successorDb,descriptor.descriptorHash);
+    const authorize=async()=>{
+      if(!newGuard||!same(oldInfo,await inspectDatabase(previousDb))||
+         !same(newInfo,await inspectNativeRoot()))reject();
+    };
+    await authorize();
+    const fresh=await select(authorize);
+    if(fresh.alreadyRouted||fresh.route!==first.route||!isDeepStrictEqual(fresh.selected.record,initial.record))reject();
+    const source=fresh.selected.source;
+    const engine=new ProjectPeerEngine({managedRoot});
+    const pointer=await engine.reconcilePrivateSuccessorPublication({publication:fresh.stored,windowsRuntime,
+      descriptorSource:{projectRoot:launch.sourceProjectRoot,explicitPath:source.destination,expectedDigest:source.digest},
+      authorize:async()=>{
+        const latest=await select(authorize);
+        if(latest.alreadyRouted||!isDeepStrictEqual(latest.selected.record,initial.record)||latest.selected.source.digest!==source.digest)reject();
+        await authorize();
+      }});
+    return await finalizePrivateSuccessorRoute({first:fresh,pointer,managedRoot,authorize,windowsRuntime});
   }finally{
     try{newGuard?.close();}finally{oldGuard.close();}
   }
