@@ -231,6 +231,7 @@ jobs:
         run: |
           set -euo pipefail
           args=(--require-method EunSung.TeamForge.Tests.TeamForgeHostBridgeRestartTests.HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration)
+          args+=(--require-method EunSung.TeamForge.Tests.TeamForgePlacedColliderRecoveryTests.SignedDraftReopensBothInspectorEditsOnTheSamePlacedCollider)
           args+=(--require-method EunSung.TeamForge.Tests.TeamForgeConnectionPlayModeTests.PrivatePlayKeepsRuntimeNameAndRestoresLatestPeerRenameBeforeNextLocalEdit)
           for shape in Plane Quad; do
             args+=(--require-case "EunSung.TeamForge.Tests.TeamForgeConfiguredPrimitivePipelineTests.NativeSurfaceDefaultsSurviveSceneRoundTripWithoutTemplateAdmission($shape)")

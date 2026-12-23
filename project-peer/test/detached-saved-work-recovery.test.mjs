@@ -129,7 +129,7 @@ RectTransform:
 `);
   const span=b=>{const s=b.toString().split('--- !u!224 &202')[1]; return 100*(Number(s.match(/m_AnchorMax: \{x: ([^,]+)/)[1])-Number(s.match(/m_AnchorMin: \{x: ([^,]+)/)[1]));};
 
-async function fixture(t, extra = false, guidCases = false, semantic = false) {
+async function fixture(t, extra = false, guidCases = false, semantic = false, editorDonors = null) {
   const remapFormat = ["obj-remap","obj-importer-replaced"].includes(semantic) ? "obj" : "fbx";
   const remapCase = remapFormat === "obj" || semantic === "model-remap";
   const modelFormat = semantic === "obj-model-sources" ? "obj" : "fbx";
@@ -244,6 +244,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
         "Assets/Target.asset": unityText(), "Assets/Target.asset.meta": meta("2"),
       } : semantic === "oversized-id" ? {
         "Assets/Rig.unity": oversizedIdScene(), "Assets/Rig.unity.meta": meta("7"),
+      } : editorDonors ? {
+        "Assets/Source.prefab":editorDonors.prefab, "Assets/Source.prefab.meta":editorDonors.prefabMeta,
+        "Assets/Instance.unity":editorDonors.base, "Assets/Instance.unity.meta":editorDonors.sceneMeta,
       } : semantic === "placed-collider" ? {
         "Assets/Source.prefab":colliderPrefab("Box"), "Assets/Source.prefab.meta":meta("8"),
         "Assets/Competing.unity":instanceScene([]), "Assets/Competing.unity.meta":meta("6"),
@@ -513,6 +516,9 @@ async function fixture(t, extra = false, guidCases = false, semantic = false) {
   } else if (semantic === "oversized-id") {
     await edit(old.activePath,"Rig.unity",oversizedIdScene("3"));
     await edit(source,"Rig.unity",oversizedIdScene("0","4"));
+  } else if (editorDonors) {
+    await edit(old.activePath,"Instance.unity",editorDonors.guest);
+    await edit(source,"Instance.unity",editorDonors.host);
   } else if (semantic === "placed-collider") {
     await edit(source,"Competing.unity",instanceScene([overrideRow("12","m_Size.x","9")]));
     await edit(old.activePath,"Competing.unity",instanceScene([overrideRow("12","m_Size.y","8")]));
@@ -2213,4 +2219,39 @@ test("signed Guest draft rescues disjoint native Collider overrides on one place
     assert.equal(await readFile(path.join(root,"Assets/Source.prefab"),"utf8"),colliderPrefab("Box"));
   }
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});
+
+// Called by the existing native EditMode lane. The three independent scenes
+// are Editor saves of the SAME Scene (same meta), never generated YAML.
+const nativeColliderFixture = process.env.TEAMFORGE_CI_COLLIDER_RECOVERY;
+test("Editor-authored placed Collider signed draft", {skip:!nativeColliderFixture}, async t=>{
+  assert.match(nativeColliderFixture,/^__TeamForgeColliderRecovery_[a-f0-9]{32}$/u);
+  const dir=path.join("Library",nativeColliderFixture);
+  for (const parent of ["Library",dir]) assert.ok((await fs.lstat(parent)).isDirectory());
+  async function donor(name) {
+    const file=path.join(dir,name), stat=await fs.lstat(file);
+    assert.ok(stat.isFile() && stat.size>0 && stat.size<=1024*1024);
+    return readFile(file);
+  }
+  const [prefab,prefabMeta,base,sceneMeta,guest,host]=await Promise.all(
+    ["Source.prefab","Source.prefab.meta","Base.unity","Instance.unity.meta","Guest.unity","Host.unity"].map(donor));
+  assert.notDeepEqual(guest,base); assert.notDeepEqual(host,base); assert.notDeepEqual(guest,host);
+  const d=await fixture(t,false,false,false,{prefab,prefabMeta,base,sceneMeta,guest,host});
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const {output}=frame.result;
+  const report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.merged.map(x=>[x.path,x.kind]),[["Assets/Instance.unity","prefab_overrides"]]);
+  assert.equal(report.requiresUnityReview,true);
+  const candidate=path.join(output,"candidate");
+  for (const root of [candidate,d.old.activePath,d.active.activePath,d.source]) {
+    assert.deepEqual(await readFile(path.join(root,"Assets/Source.prefab")),prefab);
+    assert.deepEqual(await readFile(path.join(root,"Assets/Instance.unity.meta")),sceneMeta);
+  }
+  for(const [root,expected] of [[d.old.activePath,guest],[d.active.activePath,host],[d.source,host]])
+    assert.deepEqual(await readFile(path.join(root,"Assets/Instance.unity")),expected);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+  const bytes=await readFile(path.join(candidate,"Assets/Instance.unity"));
+  assert.notDeepEqual(bytes,guest); assert.notDeepEqual(bytes,host);
+  await writeFile(path.join(dir,"Candidate.unity"),bytes,{flag:"wx"});
 });
