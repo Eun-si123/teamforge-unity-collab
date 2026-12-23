@@ -25,7 +25,7 @@ import { loadStoredPublication, readPublishedBaseline } from "./stored-publicati
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 import { openWindowsHostCheckpointSlot, openWindowsHostBundleSlot, validateWindowsCheckpointSlotId } from "./windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
-import { openBundledWindowsPrivateStorage } from "./windows-private-storage-bundle.mjs";
+import { openBundledWindowsPrivateStorage, openBundledWindowsManagedGeneration } from "./windows-private-storage-bundle.mjs";
 import { requireLinuxPrivateStorage, isOwnedStorageEntry, isOwnerStorageDirectory, isOwnerStorageFile,
   openPrivateStorageRead, PrivateCheckpointChunkStore, syncPrivateStorageDirectory as syncDirectory } from "./private-storage-policy.mjs";
 
@@ -1339,6 +1339,16 @@ export function prepareWindowsPrivateOfflineGeneration(input,options) {
 // B's protected empty SQLite generation stays in the native private slot;
 // this operation cannot install a managed generation, route, or approval.
 export function stageWindowsPrivateManagedContent(input,options) {
+  return stageWindowsPrivateManaged(input,options,false);
+}
+
+// Separate owner-local stage that may install the exact empty B database.
+// No managed route, Host close, approval or activation is granted.
+export function stageWindowsPrivateManagedDraft(input,options) {
+  return stageWindowsPrivateManaged(input,options,true);
+}
+
+function stageWindowsPrivateManaged(input,options,installGeneration) {
   input={...input};options={...options};
   return withWindowsPrivateHostSlot(input,options,(pin,source)=>
     withVerifiedWindowsHostCheckpoint(pin,source,verified=>
@@ -1370,7 +1380,8 @@ export function stageWindowsPrivateManagedContent(input,options) {
             signal?.throwIfAborted();
           };
           await check();
-          const result=await stageExactManagedDraftContent({managedRoot:launch.managedRoot,pin,descriptor,manifest,store,signal,assertFresh:check});
+          const result=await stageExactManagedDraftContent({managedRoot:launch.managedRoot,pin,descriptor,manifest,store,signal,assertFresh:check,
+            ...(installGeneration?{afterContent:recheck=>installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal})}:{})});
           const staged=await loadStoredPublication({managedRoot:launch.managedRoot,projectId:descriptor.projectId,
             projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:false});
           if(!isDeepStrictEqual(staged.descriptor,descriptor)||!isDeepStrictEqual(staged.manifest,manifest))
@@ -1380,6 +1391,64 @@ export function stageWindowsPrivateManagedContent(input,options) {
         }catch(error){primary=error;throw error;}
         finally{try{await client.close();}catch(error){if(!primary)throw error;}}
       })));
+}
+
+// The ordinary managed parents are never adopted as private or repaired.
+// The native helper creates/reopens only the descriptor-addressed protected
+// child after checking the existing parent owner/trust, then seals exact B
+// bytes with its root-bound lease. Cooperating publication/activation locks
+// are held by the caller; no SQLite writer or B route is started here.
+async function installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal}){
+  const {verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
+  const namespace=path.join(launch.managedRoot,".teamforge-coordinator","generations");
+  const reject=()=>fail("private_managed_generation_conflict","Managed Session generation differs from the exact empty staged B or has a route.");
+  await assertNoRedirectedDirectorySegments(namespace);
+  const parent=await lstat(namespace,{bigint:true});
+  if(!parent.isDirectory()||parent.isSymbolicLink()||parent.ino<=0n)reject();
+  const assertParent=async()=>{
+    await assertNoRedirectedDirectorySegments(namespace);
+    if(!sameDirectory(parent,await lstat(namespace,{bigint:true})))reject();
+    await recheck();signal?.throwIfAborted();
+  };
+  await assertParent();
+  const {root,client}=await openBundledWindowsManagedGeneration({runtimeRoot:options.runtimeRoot,
+    manifestSha256:options.manifestSha256,managedRoot:launch.managedRoot,descriptorHash:descriptor.descriptorHash,create:true});
+  let primary;
+  try{
+    await client.acquirePrepareLease();
+    // Deterministic private staging name for this exact B: an interrupted
+    // completed staging write can be sealed again; never replace bad bytes.
+    const id=descriptor.descriptorHash.slice(0,32).replace(/^(........)(....)(....)(....)(............)$/u,"$1-$2-$3-$4-$5");
+    const stage=".candidate-"+id+".tmp";
+    const inspect=async(finalExpected)=>{
+      await assertParent();
+      const names=new Set();
+      for await(const entry of await opendir(root)){
+        if(!entry.isFile()||![".prepare.windows.lock",windowsGenerationName,stage].includes(entry.name))reject();
+        names.add(entry.name);
+      }
+      if(!names.has(".prepare.windows.lock")|| (finalExpected&&(!names.has(windowsGenerationName)||names.has(stage))) ||
+         (names.has(windowsGenerationName)&&names.has(stage)))reject();
+      return names;
+    };
+    const verify=async()=>{
+      await inspect(true);
+      if(!(await client.readCheckpointRecord("generation",windowsGenerationLimit))?.equals(bytes))reject();
+      try{verifyEmptyDurableSessionGeneration(path.join(root,windowsGenerationName),descriptor.descriptorHash);}catch{reject();}
+      if(!(await client.readCheckpointRecord("generation",windowsGenerationLimit))?.equals(bytes))reject();
+      await assertParent();
+    };
+    const names=await inspect(false);
+    const prior=await client.readCheckpointRecord("generation",windowsGenerationLimit);
+    if(prior){if(!prior.equals(bytes))reject();await verify();return;}
+    if(names.has(windowsGenerationName))reject();
+    if(!names.has(stage))await client.writeStage(stage,bytes);
+    if(!(await client.read(stage,windowsGenerationLimit)).equals(bytes))reject();
+    await assertParent();
+    await client.sealGeneration(stage,bytes);
+    await verify();
+  }catch(error){primary=error;throw error;}
+  finally{try{await client.close();}catch(error){if(!primary)throw error;}}
 }
 
 // Logical adapter test entry: it still validates the exact saved candidate

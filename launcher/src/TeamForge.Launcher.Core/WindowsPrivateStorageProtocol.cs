@@ -40,6 +40,8 @@ internal static class WindowsPrivateStorageProtocol
     private static int RunWindowsSession(Stream input, Stream output, ref WindowsPrivateStorage.PrepareLease? prepareLease)
     {
         string? root = null;
+        string? managedGenerationStage = null;
+        bool managedGenerationWritable = false;
         WindowsPrivateStorage.RootIdentity pin = default;
         int lastId = 0;
         while (true)
@@ -79,6 +81,19 @@ internal static class WindowsPrivateStorageProtocol
                     root=candidate;
                     result=new {state="bound"};
                 }
+                else if (operation == "bindManagedGeneration")
+                {
+                    Exact(fields, "v", "id", "op", "managedRoot", "descriptorHash", "create");
+                    if (root is not null) throw new InvalidDataException("Private storage already bound.");
+                    string descriptorHash = String(fields, "descriptorHash", 64);
+                    managedGenerationWritable = Boolean(fields, "create");
+                    var generation = WindowsPrivateStorage.EnsureManagedGenerationRoot(
+                        String(fields, "managedRoot", MaximumPathChars), descriptorHash, managedGenerationWritable);
+                    managedGenerationStage = ".candidate-" + Guid.ParseExact(descriptorHash[..32], "N").ToString("D") + ".tmp";
+                    root = generation.Path;
+                    pin = generation.Identity;
+                    result = new { state = "bound", root, created = generation.Created };
+                }
                 else if (operation is "bindAppRoot" or "bindExistingAppRoot")
                 {
                     Exact(fields, "v", "id", "op");
@@ -91,6 +106,19 @@ internal static class WindowsPrivateStorageProtocol
                 else
                 {
                     if (root is null) throw new InvalidDataException("Private storage not bound.");
+                    if (managedGenerationStage is not null)
+                    {
+                        // This binding is intentionally narrower than an
+                        // app-private slot: only the exact B generation and
+                        // its deterministic staging file may be accessed.
+                        if (operation is not ("acquirePrepareLease" or "readCheckpointRecord" or "read" or "writeStage" or "sealGeneration") ||
+                            (!managedGenerationWritable && operation is not ("readCheckpointRecord" or "read")) ||
+                            (operation == "readCheckpointRecord" && String(fields, "record", 16) != "generation") ||
+                            (operation is "read" or "writeStage" or "sealGeneration" &&
+                             String(fields, "path", MaximumPathChars) != managedGenerationStage) ||
+                            (operation is "writeStage" or "sealGeneration" && prepareLease is null))
+                            throw new InvalidDataException("Managed generation operation is outside its fixed target.");
+                    }
                     // Hash operations derive their own fixed private layout;
                     // every other operation must name a relative target.
                     string target = operation is "putChunk" or "readChunk" or "acquirePrepareLease" or "readCheckpointRecord" ? root : Target(root, String(fields, "path", MaximumPathChars));

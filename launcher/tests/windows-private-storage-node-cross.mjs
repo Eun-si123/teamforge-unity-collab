@@ -79,12 +79,13 @@ try {
 // kernel-owned, not inferred from PID, a timestamp, or a stale marker.
 if(mode!=="--bundle") {
   const children=[];
-  async function newBound(directory) {
+  function newUnbound() {
     const child=spawn(executable,[],{stdio:["pipe","pipe","ignore"],windowsHide:true,shell:false,env});
     const client=new WindowsPrivateStorageClient(child);
-    children.push({child,client});
-    await client.bind(directory);
-    return {child,client};
+    children.push({child,client});return {child,client};
+  }
+  async function newBound(directory) {
+    const bound=newUnbound();await bound.client.bind(directory);return bound;
   }
   try {
     const admin=await newBound(root);
@@ -152,6 +153,39 @@ if(mode!=="--bundle") {
     assert.equal(await genRival.client.readCheckpointRecord("candidate",1024),null);
     assert.deepEqual(await genRival.client.readCheckpointRecord("generation",1024),genBytes);
     console.log("PASS actual Windows fixed generation seal and helper restart; candidate unchanged");
+
+    // A managed generation binds a strictly narrower protected leaf under
+    // an existing trusted parent. A killed helper can leave the exact stage
+    // for the next native owner without granting arbitrary slot operations.
+    await admin.client.createDirectory("managed-fixture");
+    await admin.client.createDirectory("managed-fixture\\.teamforge-coordinator");
+    await admin.client.createDirectory("managed-fixture\\.teamforge-coordinator\\generations");
+    const managedFixture=path.join(root,"managed-fixture"), hash="a".repeat(64);
+    const expectedStage=".candidate-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.tmp";
+    const managedFirst=newUnbound();
+    assert.equal((await managedFirst.client.bindManagedGeneration(managedFixture,hash,{create:true})).created,true);
+    await assert.rejects(managedFirst.client.writeStage(expectedStage,genBytes),{code:"private_storage_refused"});
+    await managedFirst.client.acquirePrepareLease();
+    await assert.rejects(managedFirst.client.writeStage(genStage,genBytes),{code:"private_storage_refused"});
+    await assert.rejects(managedFirst.client.createDirectory("foreign"),{code:"private_storage_refused"});
+    await managedFirst.client.writeStage(expectedStage,genBytes);
+    const managedExit=once(managedFirst.child,"exit");managedFirst.child.kill("SIGKILL");await managedExit;
+    const managedRetry=newUnbound();
+    assert.equal((await managedRetry.client.bindManagedGeneration(managedFixture,hash,{create:true})).created,false);
+    await managedRetry.client.acquirePrepareLease();
+    assert.deepEqual(await managedRetry.client.read(expectedStage,1024),genBytes);
+    assert.equal(await managedRetry.client.sealGeneration(expectedStage,genBytes),"sealed");
+    await managedRetry.client.close();
+    const managedRead=newUnbound();
+    assert.equal((await managedRead.client.bindManagedGeneration(managedFixture,hash)).created,false);
+    assert.deepEqual(await managedRead.client.readCheckpointRecord("generation",1024),genBytes);
+    await assert.rejects(managedRead.client.acquirePrepareLease(),{code:"private_storage_refused"});
+    await assert.rejects(managedRead.client.readCheckpointRecord("candidate",1024),{code:"private_storage_refused"});
+    await managedRead.client.close();
+    const absent=newUnbound();
+    await assert.rejects(absent.client.bindManagedGeneration(managedFixture,"b".repeat(64)),{code:"private_storage_refused"});
+    await assert.rejects(stat(path.join(managedFixture,".teamforge-coordinator","generations","b".repeat(64))),{code:"ENOENT"});
+    console.log("PASS managed protected generation exact stage survives killed helper; read-only binding refuses writes");
 
     const unsafe=path.join(root,"lease-unsafe");
     const marker=path.join(unsafe,".prepare.windows.lock");
@@ -759,6 +793,32 @@ if(mode==="--bundle") {
     await assertLiveA();
     for(const guest of windowsAudits)await guest.checkGuestState();
     console.log("WINDOWS_NATIVE_MANAGED_CONTENT_DRAFT: exact signed chunks/metadata staged and retried, A retained, no managed B DB/route/approval");
+
+    const {stageWindowsPrivateManagedDraft:stageDraft}=await runtimeImport("host-private-checkpoint.mjs");
+    const managedDraft=await stageDraft(actualInput,cOptions);
+    assert.deepEqual([managedDraft.managedContentPrepared,managedDraft.managedGenerationPrepared,managedDraft.shared,
+      managedDraft.commitPermitted,managedDraft.editorResumePermitted],[true,true,false,false,false]);
+    const managedDb=path.join(workManaged,".teamforge-coordinator","generations",nextPrepared.descriptorHash,"durable-sessions.sqlite");
+    assert.deepEqual(await readFile(managedDb),generationBytes);
+    const managedDbIdentity=await stat(managedDb,{bigint:true});
+    assert.deepEqual(await stageDraft(actualInput,cOptions),managedDraft);
+    assert.equal((await stat(managedDb,{bigint:true})).ino,managedDbIdentity.ino);
+    assert.deepEqual(await readFile(managedDb),generationBytes);
+    assert.deepEqual(await readFile(generationPath),generationBytes);
+    const {openBundledWindowsManagedGeneration:openManagedGeneration}=await runtimeImport("windows-private-storage-bundle.mjs");
+    const inspected=await openManagedGeneration({...bundleArguments,managedRoot:workManaged,descriptorHash:nextPrepared.descriptorHash,create:false});
+    try{
+      assert.equal(inspected.created,false);
+      assert.deepEqual(await inspected.client.readCheckpointRecord("generation",1024*1024),generationBytes);
+      await assert.rejects(inspected.client.acquirePrepareLease(),{code:"private_storage_refused"});
+      await assert.rejects(inspected.client.createDirectory("unexpected"),{code:"private_storage_refused"});
+      await assert.rejects(inspected.client.readCheckpointRecord("candidate",1024),{code:"private_storage_refused"});
+    }finally{await inspected.client.close();}
+    await assert.rejects(stat(path.join(workManaged,".teamforge-coordinator","generation-routes",prepareUuid,nextPrepared.descriptorHash)),{code:"ENOENT"});
+    await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
+    await assertLiveA();
+    for(const guest of windowsAudits)await guest.checkGuestState();
+    console.log("WINDOWS_NATIVE_MANAGED_GENERATION: exact protected unrouted B database and retry, A retained, no B approval");
 
     assert.equal(cut.previousDescriptorHash,a.baseline.descriptorHash);
     assert.equal(cut.candidateDescriptorHash,nextPrepared.descriptorHash);

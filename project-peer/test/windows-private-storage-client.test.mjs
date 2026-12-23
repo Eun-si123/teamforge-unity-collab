@@ -31,6 +31,9 @@ process.stdin.on("data", chunk=>{
     case "bindExistingAppRoot":
      if(Object.keys(q).length!==3)process.exit(6);
      result={state:"bound",root:mode==="bad-app-root"?"C:\\private\\..\\TeamForgePrivateCheckpoints":"C:\\Users\\fixture\\TeamForgePrivateCheckpoints",created:q.op==="bindAppRoot"||mode==="bad-inspect"};break;
+    case "bindManagedGeneration":
+     if(Object.keys(q).length!==6)process.exit(6);
+     result={state:"bound",root:q.managedRoot+"\\.teamforge-coordinator\\generations\\"+(mode==="bad-generation-root"?"other":q.descriptorHash),created:q.create};break;
     case "bindVerifiedRoot":
      if(q.volume!=="c0ffee00"||q.index!=="0000000000001234") {frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
      result={state:"bound"};break;
@@ -239,6 +242,16 @@ test("Windows SQLite scratch reservation uses one exact short name and cannot re
     await assert.rejects(client.reserveGenerationScratch(bad),{code:"private_storage_invalid_path"});
   assert.equal(await client.reserveGenerationScratch(scratch),"reserved");
   await assert.rejects(client.reserveGenerationScratch(scratch),{code:"private_storage_refused"});
+});
+
+test("managed generation binding accepts only descriptor-addressed managed root replies",async t=>{
+  const {client}=child(t,"normal");
+  const root="C:\\managed",hash="a".repeat(64);
+  for(const bad of ["..",hash.toUpperCase(),hash+"x"])await assert.rejects(client.bindManagedGeneration(root,bad),{code:"private_storage_invalid_root"});
+  await assert.rejects(client.bindManagedGeneration(root+"\\..",hash),{code:"private_storage_invalid_root"});
+  assert.deepEqual(await client.bindManagedGeneration(root,hash,{create:true}),{root:root+"\\.teamforge-coordinator\\generations\\"+hash,created:true});
+  const wrong=child(t,"bad-generation-root").client;
+  await assert.rejects(wrong.bindManagedGeneration(root,hash),{code:"private_storage_invalid_reply"});
 });
 
 test("Windows private attempt slot accepts only an explicit canonical UUID",()=>{

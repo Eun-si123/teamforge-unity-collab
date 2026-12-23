@@ -92,3 +92,16 @@ test("managed content cannot replace an existing different active pointer",async
   await assert.rejects(stat(f.destination),{code:"ENOENT"});
   assert.deepEqual(await readFile(f.pointer),f.initial);
 });
+
+
+test("separate generation installer executes while publication and activation locks are still held",async t=>{
+  const f=await fixture(t);let entered=false;
+  const result=await stageExactManagedDraftContent({...f.options,afterContent:async recheck=>{
+    entered=true;await recheck();
+    await assert.rejects(withProcessBoundLock(path.join(f.metadata,"published.lock"),()=>assert.fail("publication lock was not held"),{busyCode:"busy",busyMessage:"busy"}),{code:"busy"});
+    await assert.rejects(withProcessBoundLock(path.join(f.metadata,"activation.lock"),()=>assert.fail("activation lock was not held"),{busyCode:"busy",busyMessage:"busy"}),{code:"busy"});
+    await assert.rejects(f.approval(),{code:"baseline_not_approved"});
+  }});
+  assert.equal(entered,true);assert.equal(result.managedGenerationPrepared,true);
+  assert.deepEqual(await readFile(f.pointer),f.initial);
+});

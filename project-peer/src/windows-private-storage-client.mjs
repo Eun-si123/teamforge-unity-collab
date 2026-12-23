@@ -143,6 +143,23 @@ export class WindowsPrivateStorageClient {
     return Object.freeze({root:result.root,created:result.created});
   }
 
+  // A native managed-generation target has a fixed descriptor-addressed
+  // layout beneath the reviewed managed root; it is never a generic path.
+  async bindManagedGeneration(managedRoot,descriptorHash,{create=false}={}) {
+    if(this.#bound||typeof managedRoot!=="string"||managedRoot.length>32767||managedRoot.includes("\u0000")||
+        !/^[A-Za-z]:\\/u.test(managedRoot)||path.win32.normalize(managedRoot)!==managedRoot||
+        typeof descriptorHash!=="string"||!/^[a-f0-9]{64}$/u.test(descriptorHash)||typeof create!=="boolean")
+      throw error("private_storage_invalid_root");
+    const expected=path.win32.join(managedRoot,".teamforge-coordinator","generations",descriptorHash);
+    const result=await this.#call("bindManagedGeneration",{managedRoot,descriptorHash,create},"bound",["root","created"]);
+    if(typeof result.root!=="string"||result.root.toLowerCase()!==expected.toLowerCase()||
+        typeof result.created!=="boolean"||(!create&&result.created)){
+      this.#abort();throw error("private_storage_invalid_reply");
+    }
+    this.#bound=true;
+    return Object.freeze({root:result.root,created:result.created});
+  }
+
   // No caller-provided lock path; the native helper owns the fixed slot lease.
   // The lease is released only when this child exits.
   async acquirePrepareLease() {

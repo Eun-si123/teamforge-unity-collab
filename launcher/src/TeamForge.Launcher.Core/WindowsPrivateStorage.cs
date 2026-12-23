@@ -466,10 +466,25 @@ internal static class WindowsPrivateStorage
 
     // Shared with the disposable fixture. This is not a protocol path
     // override: the external operation calls EnsureAppPrivateRoot only.
-    internal static AppRoot EnsurePrivateRootUnderOwnedParent(string existingParent, bool create = true)
+    internal static AppRoot EnsurePrivateRootUnderOwnedParent(string existingParent, bool create = true) =>
+        EnsureProtectedChildUnderOwnedParent(existingParent, AppRootName, create);
+
+    // The internal managed database path is derived from the reviewed
+    // managed root and exact signed descriptor, never a caller-chosen leaf.
+    // Existing ordinary parents are inspected, not modified. The new
+    // generation directory receives an explicit protected owner-only ACL.
+    internal static AppRoot EnsureManagedGenerationRoot(string managedRoot, string descriptorHash, bool create)
+    {
+        if (descriptorHash.Length != 64 || descriptorHash.Any(c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')))
+            Refuse("invalid_managed_generation_hash");
+        string root = OrdinaryPath(managedRoot);
+        return EnsureProtectedChildUnderOwnedParent(Path.Combine(root, ".teamforge-coordinator", "generations"), descriptorHash, create);
+    }
+
+    private static AppRoot EnsureProtectedChildUnderOwnedParent(string existingParent, string child, bool create)
     {
         string parent = OrdinaryPath(existingParent);
-        string root = Path.Combine(parent, AppRootName);
+        string root = Path.Combine(parent, child);
         string volume = Path.GetPathRoot(parent)!;
         var drive = new DriveInfo(volume);
         if (drive.DriveType != DriveType.Fixed || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))

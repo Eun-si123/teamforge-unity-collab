@@ -96,3 +96,11 @@ export function openBundledWindowsPrivateStorageForAppRoot({runtimeRoot,manifest
     return Object.freeze({client,...appRoot});
   });
 }
+
+// Separate owner-local native generation binding; no public bridge routing.
+export function openBundledWindowsManagedGeneration({runtimeRoot,manifestSha256,managedRoot,descriptorHash,create=false}) {
+  return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
+    const generation=await client.bindManagedGeneration(managedRoot,descriptorHash,{create});
+    return Object.freeze({client,...generation});
+  });
+}
