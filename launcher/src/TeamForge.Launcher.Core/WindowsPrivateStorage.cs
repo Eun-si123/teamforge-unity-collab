@@ -198,19 +198,25 @@ internal static class WindowsPrivateStorage
     internal static void WritePrepareIntent(string privateRoot, string filename, byte[] bytes, RootIdentity expectedRoot) =>
         WriteNewStagedFile(privateRoot, filename, bytes, ".prepare-intent-", expectedRoot);
 
-    private static void WriteNewStagedFile(string privateRoot, string filename, byte[] bytes, string prefix, RootIdentity? expectedRoot)
+    // A descriptor-addressed managed root already supplies the unique
+    // namespace. Use a fixed short staging leaf to avoid long Win32 paths.
+    internal static void WriteManagedGenerationStage(string privateRoot, string filename, byte[] bytes, RootIdentity expectedRoot) =>
+        WriteNewStagedFile(privateRoot, filename, bytes, ".g.tmp", expectedRoot, fixedName: true);
+
+    private static void WriteNewStagedFile(string privateRoot, string filename, byte[] bytes, string prefix, RootIdentity? expectedRoot, bool fixedName = false)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length < 1 || bytes.Length > MaxRecordBytes) throw new ArgumentOutOfRangeException(nameof(bytes));
         byte[] snapshot = bytes.ToArray();
         WithPrivateParent(privateRoot, filename, (file, owner, _) =>
         {
-            RequireStagingName(file, prefix);
+            if (fixedName) { if (Path.GetFileName(file) != prefix) Refuse("invalid_staging_name"); }
+            else RequireStagingName(file, prefix);
 
             using SafeFileHandle handle = WithOwnerSecurity(owner, directory: false, attributes =>
                 CreateFileW(file, GenericRead | GenericWrite | ReadControl, 0, attributes, CreateNew,
                     OpenReparsePoint | WriteThrough, IntPtr.Zero));
-            if (handle.IsInvalid) throw new IOException("Could not exclusively create private record staging.");
+            if (handle.IsInvalid) throw new IOException("Could not exclusively create private record staging.", new Win32Exception(Marshal.GetLastWin32Error()));
             var before = Inspect(handle, file, isDirectory: false);
             RequireOwnerAcl(handle, owner, requireProtected: true);
             if (before.Length != 0) Refuse("new_staging_not_empty");
@@ -284,8 +290,13 @@ internal static class WindowsPrivateStorage
         SealExactStagedFile(privateRoot, stagingFilename, expectedBytes, "durable-sessions.sqlite", ".candidate-",
             recoverAfterInterruption, null, expectedRoot);
 
+    internal static SealResult SealManagedGenerationRecord(string privateRoot, string stagingFilename, byte[] expectedBytes,
+        bool recoverAfterInterruption, RootIdentity expectedRoot) =>
+        SealExactStagedFile(privateRoot, stagingFilename, expectedBytes, "durable-sessions.sqlite", ".g.tmp",
+            recoverAfterInterruption, null, expectedRoot, fixedName: true);
+
     private static SealResult SealExactStagedFile(string privateRoot, string stagingFilename, byte[] expectedBytes,
-        string finalName, string prefix, bool recoverAfterInterruption, Action<SealBoundary>? observeBoundary, RootIdentity? expectedRoot)
+        string finalName, string prefix, bool recoverAfterInterruption, Action<SealBoundary>? observeBoundary, RootIdentity? expectedRoot, bool fixedName = false)
     {
         ArgumentNullException.ThrowIfNull(expectedBytes);
         if (expectedBytes.Length < 1 || expectedBytes.Length > MaxRecordBytes)
@@ -293,7 +304,8 @@ internal static class WindowsPrivateStorage
         byte[] snapshot = expectedBytes.ToArray();
         return WithPrivateParent(privateRoot, stagingFilename, (file, owner, revalidateParents) =>
         {
-            RequireStagingName(file, prefix);
+            if (fixedName) { if (Path.GetFileName(file) != prefix) Refuse("invalid_staging_name"); }
+            else RequireStagingName(file, prefix);
             string final = Path.Combine(Path.GetDirectoryName(file)!, finalName);
             SafeFileHandle handle;
             try

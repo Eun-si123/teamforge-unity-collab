@@ -89,7 +89,7 @@ internal static class WindowsPrivateStorageProtocol
                     managedGenerationWritable = Boolean(fields, "create");
                     var generation = WindowsPrivateStorage.EnsureManagedGenerationRoot(
                         String(fields, "managedRoot", MaximumPathChars), descriptorHash, managedGenerationWritable);
-                    managedGenerationStage = ".candidate-" + Guid.ParseExact(descriptorHash[..32], "N").ToString("D") + ".tmp";
+                    managedGenerationStage = ".g.tmp";
                     root = generation.Path;
                     pin = generation.Identity;
                     result = new { state = "bound", root, created = generation.Created };
@@ -190,7 +190,8 @@ internal static class WindowsPrivateStorageProtocol
                             break;
                         case "writeStage":
                             Exact(fields, "v", "id", "op", "path", "data");
-                            WindowsPrivateStorage.WriteNewStagedRecord(root, target, Bytes(fields), pin);
+                            if (managedGenerationStage is null) WindowsPrivateStorage.WriteNewStagedRecord(root, target, Bytes(fields), pin);
+                            else WindowsPrivateStorage.WriteManagedGenerationStage(root, target, Bytes(fields), pin);
                             result = new { state = "staged" };
                             break;
                         case "reserveGenerationScratch":
@@ -202,8 +203,9 @@ internal static class WindowsPrivateStorageProtocol
                             if (prepareLease is null || !string.Equals(Path.GetDirectoryName(target), root, StringComparison.OrdinalIgnoreCase))
                                 throw new InvalidDataException("Private generation prepare lease required.");
                             Exact(fields, "v", "id", "op", "path", "data", "recover");
-                            var sealedGeneration = WindowsPrivateStorage.SealGenerationRecord(root, target, Bytes(fields),
-                                Boolean(fields, "recover"), pin);
+                            var sealedGeneration = managedGenerationStage is null
+                                ? WindowsPrivateStorage.SealGenerationRecord(root, target, Bytes(fields), Boolean(fields,"recover"), pin)
+                                : WindowsPrivateStorage.SealManagedGenerationRecord(root, target, Bytes(fields), Boolean(fields,"recover"), pin);
                             result = new { state = sealedGeneration == WindowsPrivateStorage.SealResult.Sealed ? "sealed" : "alreadySealed" };
                             break;
                         case "seal":

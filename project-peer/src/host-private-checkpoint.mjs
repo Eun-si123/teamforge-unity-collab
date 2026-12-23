@@ -1418,8 +1418,7 @@ async function installWindowsManagedGeneration({launch,descriptor,bytes,options,
     await client.acquirePrepareLease();
     // Deterministic private staging name for this exact B: an interrupted
     // completed staging write can be sealed again; never replace bad bytes.
-    const id=descriptor.descriptorHash.slice(0,32).replace(/^(........)(....)(....)(....)(............)$/u,"$1-$2-$3-$4-$5");
-    const stage=".candidate-"+id+".tmp";
+    const stage=".g.tmp"; // the descriptor-addressed root is already unique
     const inspect=async(finalExpected)=>{
       await assertParent();
       const names=new Set();
@@ -1445,7 +1444,7 @@ async function installWindowsManagedGeneration({launch,descriptor,bytes,options,
     if(!names.has(stage))await client.writeStage(stage,bytes);
     if(!(await client.read(stage,windowsGenerationLimit)).equals(bytes))reject();
     await assertParent();
-    await client.sealGeneration(stage,bytes);
+    await client.sealManagedGeneration(bytes);
     await verify();
   }catch(error){primary=error;throw error;}
   finally{try{await client.close();}catch(error){if(!primary)throw error;}}

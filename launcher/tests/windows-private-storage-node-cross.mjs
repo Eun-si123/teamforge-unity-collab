@@ -161,7 +161,10 @@ if(mode!=="--bundle") {
     await admin.client.createDirectory("managed-fixture\\.teamforge-coordinator");
     await admin.client.createDirectory("managed-fixture\\.teamforge-coordinator\\generations");
     const managedFixture=path.join(root,"managed-fixture"), hash="a".repeat(64);
-    const expectedStage=".candidate-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.tmp";
+    const expectedStage=".g.tmp";
+    const longStageLength=path.join(managedFixture,".teamforge-coordinator","generations",hash,".candidate-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.tmp").length;
+    const shortStageLength=path.join(managedFixture,".teamforge-coordinator","generations",hash,expectedStage).length;
+    console.log(`WINDOWS_NATIVE_MANAGED_STAGE_PATH_LENGTHS: prior ${longStageLength}; short ${shortStageLength}`);
     const managedFirst=newUnbound();
     assert.equal((await managedFirst.client.bindManagedGeneration(managedFixture,hash,{create:true})).created,true);
     await assert.rejects(managedFirst.client.writeStage(expectedStage,genBytes),{code:"private_storage_refused"});
@@ -174,7 +177,7 @@ if(mode!=="--bundle") {
     assert.equal((await managedRetry.client.bindManagedGeneration(managedFixture,hash,{create:true})).created,false);
     await managedRetry.client.acquirePrepareLease();
     assert.deepEqual(await managedRetry.client.read(expectedStage,1024),genBytes);
-    assert.equal(await managedRetry.client.sealGeneration(expectedStage,genBytes),"sealed");
+    assert.equal(await managedRetry.client.sealManagedGeneration(genBytes),"sealed");
     await managedRetry.client.close();
     const managedRead=newUnbound();
     assert.equal((await managedRead.client.bindManagedGeneration(managedFixture,hash)).created,false);

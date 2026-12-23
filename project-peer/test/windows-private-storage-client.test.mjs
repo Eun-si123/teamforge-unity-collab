@@ -250,6 +250,10 @@ test("managed generation binding accepts only descriptor-addressed managed root 
   for(const bad of ["..",hash.toUpperCase(),hash+"x"])await assert.rejects(client.bindManagedGeneration(root,bad),{code:"private_storage_invalid_root"});
   await assert.rejects(client.bindManagedGeneration(root+"\\..",hash),{code:"private_storage_invalid_root"});
   assert.deepEqual(await client.bindManagedGeneration(root,hash,{create:true}),{root:root+"\\.teamforge-coordinator\\generations\\"+hash,created:true});
+  const bytes=Buffer.from("exact B");await client.acquirePrepareLease();
+  await client.writeStage(".g.tmp",bytes);
+  assert.equal(await client.sealManagedGeneration(bytes),"sealed");
+  assert.deepEqual(await client.readCheckpointRecord("generation",1024),bytes);
   const wrong=child(t,"bad-generation-root").client;
   await assert.rejects(wrong.bindManagedGeneration(root,hash),{code:"private_storage_invalid_reply"});
 });

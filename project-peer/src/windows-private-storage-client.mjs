@@ -216,6 +216,14 @@ export class WindowsPrivateStorageClient {
     return result.state;
   }
 
+  async sealManagedGeneration(data,{recover=false}={}) {
+    this.#requireBind();
+    if(typeof recover!=="boolean")throw error("private_storage_invalid_data");
+    const result=await this.#call("sealGeneration",{path:".g.tmp",data:recordBytes(data).toString("base64"),recover},
+      recover?["sealed","alreadySealed"]:"sealed");
+    return result.state;
+  }
+
   async read(relative, maximumBytes) {
     this.#requireBind();
     if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > MAX_RECORD_BYTES)
