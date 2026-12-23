@@ -72,6 +72,101 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void NativeCrossSceneRootMoveChangesSavedIdentityAndPreservesLaterEdit()
+        {
+            // Native Editor observation only. No TeamForge cross-Scene operation is enabled.
+            EnsureTemporaryFolder();
+            var aPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var bPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var initial = new Vector3(2f, 3f, 5f);
+            var rotation = Quaternion.Euler(15f, 30f, 45f);
+            var scale = new Vector3(2f, 4f, 8f);
+            var twinPosition = new Vector3(-3f, -5f, -7f);
+            var later = new Vector3(17f, 29f, 43f);
+            try
+            {
+                var a = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var aAnchor = new GameObject("A anchor");
+                var target = new GameObject("Same name");
+                target.transform.SetPositionAndRotation(initial, rotation);
+                target.transform.localScale = scale;
+                Assert.That(EditorSceneManager.SaveScene(a, aPath), Is.True);
+                var oldId = GlobalObjectId.GetGlobalObjectIdSlow(target);
+                var aAnchorId = GlobalObjectId.GetGlobalObjectIdSlow(aAnchor);
+                Assert.That(oldId.assetGUID.ToString(), Is.EqualTo(AssetDatabase.AssetPathToGUID(aPath)));
+
+                var b = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var bAnchor = new GameObject("B anchor");
+                if (bAnchor.scene != b) SceneManager.MoveGameObjectToScene(bAnchor, b);
+                var twin = new GameObject("Same name");
+                if (twin.scene != b) SceneManager.MoveGameObjectToScene(twin, b);
+                twin.transform.position = twinPosition;
+                Assert.That(EditorSceneManager.SaveScene(b, bPath), Is.True);
+                var bAnchorId = GlobalObjectId.GetGlobalObjectIdSlow(bAnchor);
+                var twinId = GlobalObjectId.GetGlobalObjectIdSlow(twin);
+                Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor, target }));
+                Assert.That(b.GetRootGameObjects(), Is.EqualTo(new[] { bAnchor, twin }));
+
+                var instanceId = target.GetInstanceID();
+                SceneManager.MoveGameObjectToScene(target, b);
+                Assert.That(target.GetInstanceID(), Is.EqualTo(instanceId));
+                Assert.That(target.scene, Is.EqualTo(b));
+                Assert.That(target.transform.parent, Is.Null);
+                Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor }));
+                Assert.That(b.GetRootGameObjects(), Is.EqualTo(new[] { bAnchor, twin, target }));
+                Assert.That(target.transform.position, Is.EqualTo(initial));
+                Assert.That(Quaternion.Angle(target.transform.rotation, rotation), Is.LessThan(0.01f));
+                Assert.That(target.transform.localScale, Is.EqualTo(scale));
+                Assert.That(EditorSceneManager.SaveScene(a), Is.True);
+                Assert.That(EditorSceneManager.SaveScene(b), Is.True);
+                var newId = GlobalObjectId.GetGlobalObjectIdSlow(target);
+                Assert.That(newId, Is.Not.EqualTo(oldId));
+                Assert.That(newId.assetGUID.ToString(), Is.EqualTo(AssetDatabase.AssetPathToGUID(bPath)));
+                Assert.That(newId, Is.Not.EqualTo(twinId));
+                Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId), Is.SameAs(target));
+
+                void ReopenAndVerify(Vector3 expected)
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    a = EditorSceneManager.OpenScene(aPath, OpenSceneMode.Single);
+                    b = EditorSceneManager.OpenScene(bPath, OpenSceneMode.Additive);
+                    target = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId) as GameObject;
+                    aAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(aAnchorId) as GameObject;
+                    bAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(bAnchorId) as GameObject;
+                    twin = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinId) as GameObject;
+                    Assert.That(target, Is.Not.Null);
+                    Assert.That(aAnchor, Is.Not.Null);
+                    Assert.That(bAnchor, Is.Not.Null);
+                    Assert.That(twin, Is.Not.Null);
+                    Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(oldId), Is.Null);
+                    Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor }));
+                    Assert.That(b.GetRootGameObjects(), Is.EqualTo(new[] { bAnchor, twin, target }));
+                    Assert.That(target.name, Is.EqualTo(twin.name));
+                    Assert.That(target.transform.position, Is.EqualTo(expected));
+                    Assert.That(Quaternion.Angle(target.transform.rotation, rotation), Is.LessThan(0.01f));
+                    Assert.That(target.transform.localScale, Is.EqualTo(scale));
+                    Assert.That(twin.transform.position, Is.EqualTo(twinPosition));
+                    Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(target), Is.EqualTo(newId));
+                }
+
+                ReopenAndVerify(initial);
+                target.transform.position = later;
+                EditorSceneManager.MarkSceneDirty(b);
+                Assert.That(EditorSceneManager.SaveScene(b), Is.True);
+                ReopenAndVerify(later);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(aPath);
+                AssetDatabase.DeleteAsset(bPath);
+                if (AssetDatabase.IsValidFolder(TemporaryFolder) &&
+                    AssetDatabase.FindAssets(string.Empty, new[] { TemporaryFolder }).Length == 0)
+                    AssetDatabase.DeleteAsset(TemporaryFolder);
+            }
+        }
+
+        [Test]
         public void SavedSameTypeComponentsKeepDistinctGlobalObjectIdsAcrossSceneReload()
         {
             EnsureTemporaryFolder();
