@@ -593,16 +593,20 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            if (ownPending && OrdinaryReplyOverdue(_pendingOperation, EditorApplication.timeSinceStartup) &&
-                (message.requestId != _pendingOperation.RequestId || message.sceneId != _pendingOperation.SceneId ||
-                 message.objectId != _pendingOperation.ObjectId || message.kind != _pendingOperation.Kind ||
-                 message.userId != TeamForgeConnectionService.Settings.UserId.Trim() ||
-                 !PendingIdentityIsCurrent(_pendingOperation) || message.serverRevision < _appliedHierarchyRevision))
+            if (ownPending && IsTrackedOrdinaryOperation(_pendingOperation) &&
+                (message.serverRevision < _appliedHierarchyRevision ||
+                 (OrdinaryReplyOverdue(_pendingOperation, EditorApplication.timeSinceStartup) &&
+                  (message.requestId != _pendingOperation.RequestId || message.sceneId != _pendingOperation.SceneId ||
+                   message.objectId != _pendingOperation.ObjectId || message.kind != _pendingOperation.Kind ||
+                   message.userId != TeamForgeConnectionService.Settings.UserId.Trim() ||
+                   !PendingIdentityIsCurrent(_pendingOperation)))))
             {
                 // A delayed ordinary acknowledgement may be historical. An
                 // exact review against current authority is safer than replaying
                 // an older row, even for a request whose outcome is now known.
-                PauseHierarchyRecovery("The delayed Hierarchy reply does not match the current request or authoritative revision.");
+                PauseHierarchyRecovery(OrdinaryReplyOverdue(_pendingOperation, EditorApplication.timeSinceStartup)
+                    ? "The delayed Hierarchy reply does not match the current request or authoritative revision."
+                    : "The Hierarchy reply is older than the current shared revision.");
                 return;
             }
 
@@ -823,6 +827,22 @@ namespace EunSung.TeamForge
             }
             if (PendingByRequestId.TryGetValue(message.requestId, out var pending))
             {
+                // Unlike a Hierarchy conflict, a generic error has no Scene,
+                // object or revision. A recorded receipt is positive history,
+                // not a refusal of the original edit. Never roll back native
+                // work (or clear its Undo) on an ambiguous correlation.
+                if (_recoveryBlocked) return;
+                if (IsTrackedOrdinaryOperation(pending) &&
+                    (!ReferenceEquals(_pendingOperation, pending) || !PendingIdentityIsCurrent(pending) ||
+                     OrdinaryReplyOverdue(pending, EditorApplication.timeSinceStartup) ||
+                     message.code == "operation_already_recorded" || message.code == "operation_id_conflict" ||
+                     message.code == "durable_storage_unavailable" || string.IsNullOrWhiteSpace(message.code)))
+                {
+                    PauseHierarchyRecovery(message.code == "operation_already_recorded"
+                        ? "The Coordinator already recorded this Hierarchy edit. Its current shared state must be reviewed."
+                        : "The Hierarchy error cannot establish the current edit's outcome. Local work was kept.");
+                    return;
+                }
                 PendingByRequestId.Remove(message.requestId);
                 if (_pendingOperation?.RequestId == message.requestId)
                 {
@@ -2024,9 +2044,11 @@ namespace EunSung.TeamForge
             Authority.ConnectionId == pending.SentConnectionId &&
             (TeamForgeConnectionService.AuthorityEpoch ?? string.Empty) == pending.SentAuthorityEpoch;
 
+        private static bool IsTrackedOrdinaryOperation(TeamForgePendingHierarchyOperation pending) =>
+            pending != null && !pending.AuthorityBeforeLocalMutation && !double.IsNaN(pending.SentAt);
+
         private static bool OrdinaryReplyOverdue(TeamForgePendingHierarchyOperation pending, double now) =>
-            pending != null && !pending.AuthorityBeforeLocalMutation &&
-            !double.IsNaN(pending.SentAt) && now - pending.SentAt >= OperationReplyDelaySeconds;
+            IsTrackedOrdinaryOperation(pending) && now - pending.SentAt >= OperationReplyDelaySeconds;
 
         private static void CheckOperationReplyDelay(double now)
         {
