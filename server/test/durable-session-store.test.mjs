@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, initializeReservedEmptyDurableSessionGeneration, verifyEmptyDurableSessionGeneration, holdClosedEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
+import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, initializeReservedEmptyDurableSessionGeneration, verifyEmptyDurableSessionGeneration, holdClosedEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration, inspectPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
 const scope = Object.freeze({
@@ -863,4 +863,58 @@ test("clean private successor query-only lease excludes another process and neve
   const occupied=await readFile(f.filePath);
   expectStoreError(()=>holdClosedEmptyDurableSessionGeneration(f.filePath,descriptorHash),"SCOPE_CONFLICT");
   assert.deepEqual(await readFile(f.filePath),occupied);
+});
+
+test("read-only interrupted generation proof preserves every byte and never weakens clean startup",async t=>{
+  const descriptorHash="a".repeat(64), f=await fixture(t,{generationDescriptorHash:descriptorHash});
+  f.open().close();
+  const exact=await readFile(f.filePath), wal=f.filePath+"-wal",shm=f.filePath+"-shm",journal=f.filePath+"-journal";
+  const proof=(bytes=exact)=>inspectPrivateZeroWalGeneration(f.filePath,descriptorHash,{expectedBytes:bytes});
+  const unchanged=async()=>assert.deepEqual(await readFile(f.filePath),exact);
+  proof();await unchanged();
+  expectStoreError(()=>inspectPrivateZeroWalGeneration(f.filePath,descriptorHash,{}),"INVALID_INPUT");
+  expectStoreError(()=>inspectPrivateZeroWalGeneration(f.filePath,descriptorHash,{expectedBytes:exact,expectedCut:[]}),"INVALID_INPUT");
+  await writeFile(wal,Buffer.alloc(0));await writeFile(shm,Buffer.alloc(4));
+  expectStoreError(proof,"STORAGE_ERROR");assert.equal((await stat(shm)).size,4);
+  await rm(wal);await rm(shm);
+  if(process.platform!=="win32"){
+    const alias=path.join(f.root,"empty-sidecar");
+    await writeFile(alias,Buffer.alloc(0));await symlink(alias,wal);
+    expectStoreError(proof,"STORAGE_ERROR");await rm(wal);
+    await link(alias,wal);expectStoreError(proof,"STORAGE_ERROR");await rm(wal);
+    assert.equal((await stat(alias)).size,0);await rm(alias);
+  }
+  await writeFile(shm,Buffer.alloc(32768,0x5a));
+  expectStoreError(proof,"STORAGE_ERROR");
+  await writeFile(wal,Buffer.alloc(0));
+  const snap=await stat(shm,{bigint:true});
+  proof();expectStoreError(()=>verifyEmptyDurableSessionGeneration(f.filePath,descriptorHash),"STORAGE_ERROR");
+  expectStoreError(()=>proof(Buffer.alloc(exact.length)),"STORAGE_ERROR");
+  expectStoreError(()=>inspectPrivateZeroWalGeneration(f.filePath,"b".repeat(64),{expectedBytes:exact}),"SCOPE_CONFLICT");
+  await unchanged();assert.equal((await stat(shm,{bigint:true})).mtimeNs,snap.mtimeNs);
+  assert.deepEqual(await readFile(shm),Buffer.alloc(32768,0x5a));assert.equal((await stat(wal)).size,0);
+  await writeFile(journal,"retained");
+  expectStoreError(proof,"STORAGE_ERROR");assert.equal(await readFile(journal,"utf8"),"retained");
+  await rm(journal);await writeFile(wal,"committed frames may exist");
+  expectStoreError(proof,"STORAGE_ERROR");assert.equal(await readFile(wal,"utf8"),"committed frames may exist");
+  await unchanged();
+});
+
+test("read-only interrupted A verifies exact historical cut with zero-byte WAL, not another revision",async t=>{
+  const descriptorHash="a".repeat(64),f=await fixture(t,{generationDescriptorHash:descriptorHash});
+  const store=f.open(), lineageId="previous-lineage";
+  const saved=store.commit(intent(1,{checkpoint:{...checkpoint(1),lineageId,
+    project:{descriptorHash,projectUuid:scope.projectUuid},realtime:{revision:1}}}));
+  store.close();
+  const exact=await readFile(f.filePath);
+  const expectedCut=[{scope,epoch,lineageId,revision:1,checksum:saved.checksum}];
+  const wal=f.filePath+"-wal",shm=f.filePath+"-shm";
+  await writeFile(wal,Buffer.alloc(0));await writeFile(shm,Buffer.alloc(32768,0xa5));
+  assert.deepEqual(inspectPrivateZeroWalGeneration(f.filePath,descriptorHash,{expectedCut}),expectedCut);
+  expectStoreError(()=>inspectPrivateZeroWalGeneration(f.filePath,descriptorHash,
+    {expectedCut:[{...expectedCut[0],revision:2}]}),"SCOPE_CONFLICT");
+  expectStoreError(()=>inspectPrivateZeroWalGeneration(f.filePath,descriptorHash,
+    {expectedCut:[{...expectedCut[0],lineageId:"another-lineage"}]}),"SCOPE_CONFLICT");
+  assert.deepEqual(await readFile(f.filePath),exact);assert.deepEqual(await readFile(shm),Buffer.alloc(32768,0xa5));
+  assert.equal((await stat(wal)).size,0);
 });

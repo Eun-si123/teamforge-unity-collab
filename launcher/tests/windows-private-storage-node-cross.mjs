@@ -1002,6 +1002,8 @@ if(mode==="--bundle") {
       console.log("WINDOWS_NATIVE_CLOSED_A_RECEIPT: authenticated owned process stop, actual exact closed SQLite cut and signed receipt, B remains unrouted/unapproved");
       const priorABytes=await readFile(aDatabase);
       const successor={confirmation:"START_REVIEWED_B_BLOCKED",pin:actualInput,options:cOptions};
+      const {inspectWindowsPrivateCommittedInterruption:inspectInterruption}=await runtimeImport("host-private-checkpoint.mjs");
+      if(killPointer)await assert.rejects(inspectInterruption(actualInput,cOptions),{code:"host_checkpoint_stale"});
       const refused=await liveHost.startPrivateOfflineSuccessor({...successor,confirmation:"PUBLISH"});
       assert.equal(refused.state,"needs_action");assert.equal(liveHost.coordinatorHandle,null);
       const recover=await liveHost.startPrivateOfflineSuccessor({...successor,confirmation:"RECOVER_REVIEWED_B_BLOCKED"});
@@ -1148,6 +1150,43 @@ if(mode==="--bundle") {
         assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
         await assert.rejects(stat(route),{code:"ENOENT"});
         assert.deepEqual(await snapshotDatabases(),aftermath);
+        // Historical signed receipt and the approved B pointer, both native
+        // observations, exact old cut and retained empty staged B image.
+        // This is NOT a successful recovery; no SQLite sidecar is cleaned.
+        const observed=await inspectInterruption(actualInput,cOptions);
+        assert.deepEqual(observed,{
+          interruptedGenerationsObserved:true,historicalOnly:true,
+          descriptorHash:nextPrepared.descriptorHash,previousDescriptorHash:a.baseline.descriptorHash,
+          closedReceiptHash:closed.closedReceiptHash,
+          previousWal:aftermath.some(entry=>entry.filename===aDatabase+"-wal"),
+          successorWal:aftermath.some(entry=>entry.filename===managedDb+"-wal"),
+          commitPermitted:false,editorResumePermitted:false
+        });
+        assert.deepEqual(await snapshotDatabases(),aftermath);
+        assert.deepEqual(await readFile(approvedPath),committedPointer);
+        assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+        await assert.rejects(stat(route),{code:"ENOENT"});
+        for(const guest of windowsAudits)await guest.checkGuestState();
+        // Introduce a nonempty B WAL only in this disposable fixture. It
+        // must be refused by the complete wrapper without touching either
+        // generation, pointer or route; restore the original fixture afterward.
+        const walFile=managedDb+"-wal",priorWal=aftermath.find(entry=>entry.filename===walFile);
+        const unsafeWal=Buffer.from("fixture nonempty B WAL");
+        await writeFile(walFile,unsafeWal,{flag:priorWal?"w":"wx"});
+        try{
+          await assert.rejects(inspectInterruption(actualInput,cOptions),{code:"private_storage_refused"});
+          assert.deepEqual(await readFile(walFile),unsafeWal);
+          assert.deepEqual((await snapshotDatabases()).filter(entry=>entry.filename!==walFile),
+            aftermath.filter(entry=>entry.filename!==walFile));
+          assert.deepEqual(await readFile(approvedPath),committedPointer);
+          assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+          await assert.rejects(stat(route),{code:"ENOENT"});
+        }finally{
+          if(priorWal)await writeFile(walFile,priorWal.bytes);
+          else await unlink(walFile);
+        }
+        assert.deepEqual(await snapshotDatabases(),aftermath);
+        console.log("WINDOWS_NATIVE_LOGICAL_ZERO_WAL_PREFLIGHT: signed history, exact A cut and retained B image; native observations bracket immutable reads; nonempty B WAL refused; all bytes and route unchanged");
         console.log("WINDOWS_NATIVE_BEGIN_POINTER_RECOVERY");
         const recovered=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
         const sidecars=aftermath.filter(item=>item.filename!==aDatabase&&item.filename!==managedDb);

@@ -312,6 +312,20 @@ function inspectClosedDurableSessionGeneration(filePath, descriptorHash, inspect
     }
   }
   refuseSidecars();
+  const result = inspectImmutableGeneration(filePath, descriptorHash, inspect);
+  refuseSidecars();
+  const after = lstatSync(filePath, { bigint: true });
+  if (!sameGenerationFile(before, after))
+    refuse('STORAGE_ERROR', 'The private Session generation changed during verification.');
+  return result;
+}
+
+function sameGenerationFile(a,b) {
+  return a.isFile() && b.isFile() && a.nlink === 1n && b.nlink === 1n &&
+    a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
+}
+
+function inspectImmutableGeneration(filePath,descriptorHash,inspect) {
   const { DatabaseSync } = require('node:sqlite');
   const uri = pathToFileURL(filePath);
   uri.searchParams.set('mode', 'ro');
@@ -323,11 +337,6 @@ function inspectClosedDurableSessionGeneration(filePath, descriptorHash, inspect
     validateExistingDatabase(db, DatabaseSync, descriptorHash, CREATE_SCHEMA + CREATE_GENERATION_BINDING);
     result=inspect(db);
   } finally { db.close(); }
-  refuseSidecars();
-  const after = lstatSync(filePath, { bigint: true });
-  if (!after.isFile() || after.nlink !== 1n || before.dev !== after.dev ||
-      before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs)
-    refuse('STORAGE_ERROR', 'The private Session generation changed during verification.');
   return result;
 }
 
@@ -371,6 +380,60 @@ function inspectExpectedCut(db,descriptorHash,expected) {
 
 export function verifyClosedDurableSessionCut(filePath,descriptorHash,expected) {
   return inspectClosedDurableSessionGeneration(filePath,descriptorHash,db=>inspectExpectedCut(db,descriptorHash,expected));
+}
+
+// Logical read-only preflight for an already verified, unrouted interrupted
+// generation. The caller MUST hold the owner/publication fencing and obtain
+// native filesystem/ACL observations before and after this check on Windows.
+// This function is never proof of ownership, exclusion, or route authority.
+export function inspectPrivateZeroWalGeneration(filePath,descriptorHash,{expectedCut,expectedBytes}={}) {
+  if ((expectedCut===undefined)===(expectedBytes===undefined) ||
+      (expectedBytes!==undefined && (!Buffer.isBuffer(expectedBytes) || !expectedBytes.length ||
+       expectedBytes.length>16*1024*1024)) || !/^[a-f0-9]{64}$/u.test(descriptorHash??''))
+    refuse('INVALID_INPUT','An exact previous cut or empty staged generation image is required.');
+  const unsafe=()=>refuse('STORAGE_ERROR','Interrupted generation does not match an immutable zero-WAL observation.');
+  const observe=()=>{
+    checkPath(filePath,true);
+    const result=new Map();
+    for(const suffix of ['', '-wal','-shm','-journal']){
+      let info;
+      try{info=lstatSync(filePath+suffix,{bigint:true});}
+      catch(error){if(error.code==='ENOENT'&&suffix!=='')continue;throw error;}
+      if(!info.isFile()||info.nlink!==1n||info.ino<=0n||suffix==='-journal'||
+          (suffix===''&&info.size<=0n)||(suffix==='-wal'&&info.size!==0n)||
+          (suffix==='-shm'&&info.size!==32768n))unsafe();
+      result.set(suffix,info);
+    }
+    if(result.has('-shm')&&!result.has('-wal'))unsafe();
+    return result;
+  };
+  const before=observe(), main=before.get('');
+  const compare=()=>{
+    const after=observe();
+    if(before.size!==after.size||[...before].some(([name,info])=>
+      !after.has(name)||!sameGenerationFile(info,after.get(name))))unsafe();
+  };
+  const exact=()=>{
+    if(expectedBytes===undefined)return;
+    if(main.size!==BigInt(expectedBytes.length))unsafe();
+    // Native Windows observations are a separate prerequisite. POSIX
+    // additionally refuses following any final symlink at open time.
+    const fd=openSync(filePath,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK));
+    try{
+      if(!sameGenerationFile(main,fstatSync(fd,{bigint:true})))unsafe();
+      const bytes=Buffer.alloc(expectedBytes.length);
+      let offset=0;
+      while(offset<bytes.length){const count=readSync(fd,bytes,offset,bytes.length-offset,offset);if(!count)break;offset+=count;}
+      if(offset!==bytes.length||!bytes.equals(expectedBytes)||!sameGenerationFile(main,fstatSync(fd,{bigint:true})))unsafe();
+    }finally{closeSync(fd);}
+  };
+  exact();compare();
+  // A zero-byte WAL has no committed frames. Immutable SQLite cannot
+  // reconstruct SHM, checkpoint, create sidecars, or repair the main DB.
+  const result=inspectImmutableGeneration(filePath,descriptorHash,expectedCut===undefined?
+    inspectEmptyGeneration:db=>inspectExpectedCut(db,descriptorHash,expectedCut));
+  compare();exact();compare();
+  return result;
 }
 
 // Acquire the same SQLite writer exclusion required by ordinary Host startup.

@@ -128,6 +128,8 @@ internal static class WindowsPrivateStorageProtocolTests
                         "Native pointer process-kill proof was missing.");
                     Require(stdout.Contains("WINDOWS_NATIVE_ZERO_WAL_PREFLIGHT:", StringComparison.Ordinal),
                         "Native interrupted-generation observation proof was missing.");
+                    Require(stdout.Contains("WINDOWS_NATIVE_LOGICAL_ZERO_WAL_PREFLIGHT:", StringComparison.Ordinal),
+                        "Immutable signed interrupted-generation logical proof was missing.");
                 }
                 Console.WriteLine(stdout.Trim());
             }
@@ -167,7 +169,7 @@ internal static class WindowsPrivateStorageProtocolTests
                 "WINDOWS_NATIVE_CLOSED_A_RECEIPT" or "WINDOWS_NATIVE_CLEAN_RECONCILIATION" or
                 "WINDOWS_NATIVE_NORMAL_B" or "WINDOWS_NATIVE_BLOCKED_B" or
                 "WINDOWS_NATIVE_COMMITTED_B_BLOCKED" or "WINDOWS_NATIVE_POINTER_PROCESS_KILL" or
-                "WINDOWS_NATIVE_PREPARE_FINAL_HEALTH_REFUSAL" or "WINDOWS_NATIVE_ZERO_WAL_PREFLIGHT")
+                "WINDOWS_NATIVE_PREPARE_FINAL_HEALTH_REFUSAL" or "WINDOWS_NATIVE_ZERO_WAL_PREFLIGHT" or "WINDOWS_NATIVE_LOGICAL_ZERO_WAL_PREFLIGHT")
                 progress(stage);
         }
         return output.ToString();

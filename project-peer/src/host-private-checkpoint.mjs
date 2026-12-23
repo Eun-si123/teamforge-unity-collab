@@ -25,7 +25,7 @@ import { loadStoredPublication, readPublishedBaseline } from "./stored-publicati
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 import { openWindowsHostCheckpointSlot, openWindowsHostBundleSlot, validateWindowsCheckpointSlotId, windowsPrivateSuccessorReviewBinding } from "./windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
-import { openBundledWindowsPrivateStorage, openBundledWindowsManagedGeneration, openBundledWindowsManagedRoute } from "./windows-private-storage-bundle.mjs";
+import { openBundledWindowsPrivateStorage, openBundledWindowsManagedGeneration, openBundledWindowsManagedRoute, inspectBundledWindowsZeroWalGeneration } from "./windows-private-storage-bundle.mjs";
 import { requireLinuxPrivateStorage, isOwnedStorageEntry, isOwnerStorageDirectory, isOwnerStorageFile,
   openPrivateStorageRead, PrivateCheckpointChunkStore, syncPrivateStorageDirectory as syncDirectory } from "./private-storage-policy.mjs";
 
@@ -1353,8 +1353,14 @@ export function stageWindowsPrivateManagedDraft(input,options) {
 export function verifyWindowsPrivateCommittedUnrouted(input,options) {
   return stageWindowsPrivateManaged(input,options,true,true,true);
 }
-function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=false,committed=false) {
-  if(committed&&!verifyOnly)windowsGenerationConflict();
+// Internal evidence-only recovery preflight. A historical receipt no longer
+// requires a clean current A merely to be authenticated; neither generation
+// is admitted or repaired by this function. No public Bridge operation.
+export function inspectWindowsPrivateCommittedInterruption(input,options) {
+  return stageWindowsPrivateManaged(input,options,false,true,true,true);
+}
+function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=false,committed=false,inspectInterrupted=false) {
+  if((committed&&!verifyOnly)||(inspectInterrupted&&(!committed||!verifyOnly||installGeneration)))windowsGenerationConflict();
   input={...input};options={...options};
   return withWindowsPrivateHostSlot(input,options,(pin,source)=>
     withVerifiedWindowsHostCheckpoint(pin,source,verified=>
@@ -1386,17 +1392,64 @@ function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=f
             signal?.throwIfAborted();
           };
           await check();
+          let interruption;
           const result=await stageExactManagedDraftContent({managedRoot:launch.managedRoot,pin,descriptor,manifest,store,signal,assertFresh:check,verifyOnly,
-            ...(installGeneration?{afterContent:recheck=>installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal,verifyOnly})}:{})});
+            ...(inspectInterrupted?{afterContent:async recheck=>{
+              interruption=await inspectWindowsCommittedGenerationPair({launch,pin,descriptor,intent:initial,history,historyRoot,bytes,options,recheck});
+            }}:installGeneration?{afterContent:recheck=>installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal,verifyOnly})}:{})});
           const staged=await loadStoredPublication({managedRoot:launch.managedRoot,projectId:descriptor.projectId,
-            projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:false});
+            projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:inspectInterrupted});
           if(!isDeepStrictEqual(staged.descriptor,descriptor)||!isDeepStrictEqual(staged.manifest,manifest))
             fail("private_managed_draft_conflict","Managed candidate storage differs from the exact reviewed draft.");
           await check();
-          return result;
+          return inspectInterrupted?interruption:result;
         }catch(error){primary=error;throw error;}
         finally{try{await client.close();}catch(error){if(!primary)throw error;}}
       }),{committed}));
+}
+
+// Both native observations bracket both independent logical observations.
+// Caller holds the existing publication and activation mutexes. This is
+// evidence of the observed bytes only, not continuing SQLite exclusion or
+// authorization for cleanup or admission. It must be repeated under actual
+// writer exclusion before any future recovery mutation.
+async function inspectWindowsCommittedGenerationPair({launch,pin,descriptor,intent,history,historyRoot,bytes,options,recheck}) {
+  const slot="closed-a",identity=await history.inspectDirectory(slot);
+  const runtime={runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256};
+  const client=await openBundledWindowsPrivateStorage({...runtime,privateRoot:path.join(historyRoot,slot),expectedRoot:identity});
+  let primary;
+  try{
+    const raw=await client.readCheckpointRecord("candidate",transitionLimit);
+    const receipt=verifyWindowsClosedReceipt(raw,pin,descriptor,intent);
+    const verifyHistoryAndRoute=async()=>{
+      await recheck();
+      if(await client.readCheckpointRecord("intent",transitionLimit)||
+         !(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
+      const route=await openBundledWindowsManagedRoute({...runtime,managedRoot:launch.managedRoot,
+        projectUuid:descriptor.projectUuid,descriptorHash:descriptor.descriptorHash,mode:"absent"});
+      await route.client.close();
+    };
+    const inspect=(descriptorHash,successor)=>inspectBundledWindowsZeroWalGeneration({...runtime,
+      managedRoot:launch.managedRoot,descriptorHash,successor});
+    const db=descriptorHash=>path.join(launch.managedRoot,".teamforge-coordinator","generations",descriptorHash,windowsGenerationName);
+    const {inspectPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
+    await verifyHistoryAndRoute();
+    const previous=await inspect(pin.descriptorHash,false),successor=await inspect(descriptor.descriptorHash,true);
+    if(successor.databaseLength!==bytes.length)windowsGenerationConflict();
+    try{
+      inspectPrivateZeroWalGeneration(db(pin.descriptorHash),pin.descriptorHash,{expectedCut:intent.checkpoints});
+      inspectPrivateZeroWalGeneration(db(descriptor.descriptorHash),descriptor.descriptorHash,{expectedBytes:bytes});
+    }catch{windowsGenerationConflict();}
+    const checkedPrevious=await inspect(pin.descriptorHash,false),checkedSuccessor=await inspect(descriptor.descriptorHash,true);
+    if(!isDeepStrictEqual(previous,checkedPrevious)||!isDeepStrictEqual(successor,checkedSuccessor))windowsGenerationConflict();
+    await verifyHistoryAndRoute();
+    return Object.freeze({interruptedGenerationsObserved:true,historicalOnly:true,
+      descriptorHash:descriptor.descriptorHash,previousDescriptorHash:pin.descriptorHash,
+      closedReceiptHash:receipt.closedReceiptHash,
+      previousWal:previous.walToken!==null,successorWal:successor.walToken!==null,
+      commitPermitted:false,editorResumePermitted:false});
+  }catch(error){primary=error;throw error;}
+  finally{try{await client.close();}catch(error){if(!primary)throw error;}}
 }
 
 // The ordinary managed parents are never adopted as private or repaired.
