@@ -412,7 +412,7 @@ namespace EunSung.TeamForge
 
             var states = new List<TeamForgeHierarchyState>();
             var keys = new HashSet<string>(StringComparer.Ordinal);
-            var logicalIds = new HashSet<string>(StringComparer.Ordinal);
+            var logicalScenes = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var record in snapshot.objects)
             {
                 if (!TeamForgeHierarchyState.TryFromRecord(record, out var state, out var error))
@@ -431,7 +431,7 @@ namespace EunSung.TeamForge
                     RejectSnapshot("Hierarchy snapshot contains a duplicate Scene/Object identity.");
                     return;
                 }
-                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && !logicalIds.Add(state.ObjectId))
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && !logicalScenes.TryAdd(state.ObjectId, state.SceneId))
                 {
                     RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical identity across Scenes.", pauseForReview: true);
                     return;
@@ -456,7 +456,7 @@ namespace EunSung.TeamForge
                     RejectSnapshot("Hierarchy snapshot contains a live/tombstone identity collision.");
                     return;
                 }
-                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(tombstone.objectId) && !logicalIds.Add(tombstone.objectId))
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(tombstone.objectId) && !logicalScenes.TryAdd(tombstone.objectId, tombstone.sceneId.Trim()))
                 {
                     RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical live/tombstone identity across Scenes.", pauseForReview: true);
                     return;
@@ -470,15 +470,28 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            // A native cross-Scene move may precede the next local scan. Check
-            // known logical targets before either initial or later snapshot
-            // paths apply unrelated tombstones or restore authoritative rows.
-            foreach (var state in states)
+            // Neither a new snapshot nor a local native move authorizes
+            // cross-Scene migration of a previously accepted logical identity.
+            if (Authoritative.ConflictsWithLogicalSnapshotScopes(logicalScenes))
             {
-                if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) ||
-                    !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null)
-                    continue;
-                if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != state.SceneId)
+                RejectSnapshot("A Session logical identity changed Scene without migration. Local objects were kept.",
+                    pauseForReview: true);
+                return;
+            }
+            // A native move may precede the next local scan. Check live AND
+            // deleted targets before initial or later snapshots write anything.
+            foreach (var pair in logicalScenes)
+            {
+                var alias = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(pair.Key);
+                if (!string.IsNullOrEmpty(alias) &&
+                    (!GlobalObjectId.TryParse(alias, out var parsed) || parsed.assetGUID.ToString() != pair.Value))
+                {
+                    RejectSnapshot("A Session logical object's saved Scene differs from the snapshot. Local objects were kept.",
+                        pauseForReview: true);
+                    return;
+                }
+                if (TeamForgeObjectIdentity.TryResolveGameObject(pair.Key, out var target) && target != null &&
+                    (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != pair.Value))
                 {
                     RejectSnapshot("A Session logical object is loaded in a different or unsaved Scene. Local objects were kept.",
                         pauseForReview: true);

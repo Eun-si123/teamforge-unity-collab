@@ -1118,12 +1118,18 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(false, false)]
-        [TestCase(false, true)]
-        [TestCase(true, false)]
-        [TestCase(true, true)]
+        [TestCase(false, false, "move")]
+        [TestCase(false, true, "move")]
+        [TestCase(true, false, "move")]
+        [TestCase(true, true, "move")]
+        [TestCase(false, false, "tombstone")]
+        [TestCase(true, false, "tombstone")]
+        [TestCase(false, false, "inverse")]
+        [TestCase(true, false, "inverse")]
+        [TestCase(false, false, "control")]
+        [TestCase(true, false, "control")]
         public void SnapshotArrivingBeforeCrossSceneScanKeepsUnrelatedDeletionAndLocalMove(
-            bool initial, bool unsavedDestination)
+            bool initial, bool unsavedDestination, string mode)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -1149,35 +1155,69 @@ namespace EunSung.TeamForge.Tests
                     var destination = unsavedDestination
                         ? EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive)
                         : scenario.SecondRoot.scene;
-                    SceneManager.MoveGameObjectToScene(leaf, destination);
+                    if (mode != "control") SceneManager.MoveGameObjectToScene(leaf, destination);
                     // No Update/scan: exercise the snapshot entry first, including
                     // the first-snapshot path that normally applies tombstones early.
                     if (initial) Field(service, "_receivedSnapshot").SetValue(null, false);
                     var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
                     var states = scenario.Registry.Snapshot();
                     states.RemoveAll(item => item.ObjectId == scenario.FirstChildId);
+                    var deleted = new List<TeamForgeHierarchyTombstoneRecord>
+                    {
+                        new TeamForgeHierarchyTombstoneRecord
+                        {
+                            sceneId = scenario.FirstSceneId, objectId = scenario.FirstChildId, deletedRevision = revision,
+                        },
+                    };
+                    if (mode == "tombstone")
+                    {
+                        states.RemoveAll(item => item.ObjectId == id);
+                        deleted.Add(new TeamForgeHierarchyTombstoneRecord
+                        {
+                            sceneId = scenario.FirstSceneId, objectId = id, deletedRevision = revision,
+                        });
+                    }
+                    else if (mode == "inverse")
+                    {
+                        var moved = states.Find(item => item.ObjectId == id);
+                        moved.SceneId = scenario.SecondSceneId;
+                        moved.SiblingIndex = leaf.transform.GetSiblingIndex();
+                        // On a fresh connection the previous registry has been
+                        // cleared. The saved origin alias still proves the scope.
+                        if (initial) scenario.Registry.Clear();
+                    }
                     var message = new HierarchySnapshotMessage
                     {
                         type = "hierarchy_snapshot", serverRevision = revision,
                         sceneIds = new[] { scenario.FirstSceneId, scenario.SecondSceneId },
                         objects = states.ConvertAll(item => item.ToRecord()).ToArray(),
-                        tombstones = new[] { new TeamForgeHierarchyTombstoneRecord
-                        {
-                            sceneId = scenario.FirstSceneId, objectId = scenario.FirstChildId, deletedRevision = revision,
-                        }},
+                        tombstones = deleted.ToArray(),
                     };
                     var receive = service.GetMethod("OnHierarchyMessageReceived", BindingFlags.Static | BindingFlags.NonPublic);
                     receive.Invoke(null, new object[] { "hierarchy_snapshot", TeamForgeProtocol.Serialize(message) });
+                    if (mode == "control")
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                        Assert.That(unrelated == null, Is.True);
+                        Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                        Assert.That(leaf.scene, Is.EqualTo(scenario.FirstRoot.scene));
+                        return;
+                    }
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("logical object"));
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("logical"));
                     Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Hierarchy is paused"));
                     Assert.That(unrelated != null, Is.True);
                     Assert.That(leaf.scene, Is.EqualTo(destination));
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var mapped), Is.True);
                     Assert.That(mapped, Is.SameAs(leaf));
                     Assert.That(TeamForgeHierarchyIdentityRegistry.SavedAliasFor(id), Is.EqualTo(alias));
-                    Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, id), Is.True);
-                    Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                    if (initial && mode == "inverse")
+                        Assert.That(scenario.Registry.Count, Is.Zero);
+                    else
+                    {
+                        Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, id), Is.True);
+                        Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                    }
                     Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.False);
                     // Even a later correct Scene membership must not bypass review.
                     SceneManager.MoveGameObjectToScene(leaf, scenario.FirstRoot.scene);

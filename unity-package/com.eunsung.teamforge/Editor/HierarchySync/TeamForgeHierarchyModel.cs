@@ -329,6 +329,22 @@ namespace EunSung.TeamForge
             return false;
         }
 
+        // Compare a replacement snapshot with the previous accepted scopes
+        // in one pass; do not make large additive Scenes quadratic.
+        internal bool ConflictsWithLogicalSnapshotScopes(IReadOnlyDictionary<string, string> incoming)
+        {
+            if (incoming.Count == 0) return false;
+            foreach (var state in _objects.Values)
+                if (incoming.TryGetValue(state.ObjectId, out var sceneId) && sceneId != state.SceneId) return true;
+            foreach (var key in _tombstones)
+            {
+                var split = key.LastIndexOf('\n');
+                if (split >= 0 && incoming.TryGetValue(key.Substring(split + 1), out var incomingTombstoneScene) &&
+                    !string.Equals(key.Substring(0, split), incomingTombstoneScene, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
         public void Upsert(TeamForgeHierarchyState state)
         {
             if (state == null || string.IsNullOrWhiteSpace(state.SceneId) || string.IsNullOrWhiteSpace(state.ObjectId))
