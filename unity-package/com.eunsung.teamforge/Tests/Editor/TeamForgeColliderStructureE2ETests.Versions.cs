@@ -164,8 +164,44 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeGuestHandoff.TryParseConsumedHandoff(bytes, out var guest, out var parseError),
                 Is.True, parseError);
             Assert.That(guest.activeProjectPath, Is.EqualTo(clone));
+            // The normal startup handoff must have validated and opened the
+            // signed Scene and joined the server before this test may do anything.
+            // EditMode Test Runner starts its cases in a new empty Scene; its
+            // normal Scene isolation may close the already-admitted Scene.
             yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
-                Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Cold Editor joins B");
+                TeamForgeVerifiedGuestReconnect.Matches(guest) &&
+                TeamForgeDiagnostics.Snapshot().Contains("Guest Ready at verified Baseline revision 2;"),
+                "Cold Editor accepts signed B at process startup");
+            RequireControlsConsumed();
+            Assert.That(Connection.DurableSessionId, Is.EqualTo(b.durableSessionId));
+            Assert.That(Connection.AuthorityEpoch, Is.EqualTo(b.authorityEpoch));
+            var startupConnection = Connection.ConnectionId;
+            Assert.That(startupConnection, Is.Not.Null.And.Not.Empty);
+            if (SceneManager.GetActiveScene().path != seed.scenePath)
+            {
+                Assert.That(TeamForgeColliderSyncService.Status,
+                    Does.Contain("Shared Collider Scene closed"), "Only restore an already admitted, clean Scene isolated by the runner.");
+                var blank = SceneManager.GetActiveScene();
+                Assert.That(SceneManager.sceneCount, Is.EqualTo(1));
+                Assert.That(blank.IsValid() && blank.isLoaded && !blank.isDirty && string.IsNullOrEmpty(blank.path) &&
+                    !EditorSceneManager.IsPreviewScene(blank), Is.True,
+                    "Do not replace an existing, preview, or modified Scene.");
+                // The framework may use its default Camera/Light template,
+                // rather than a literally empty Scene, during EditMode tests.
+                Assert.That(TeamForgeJoinCode.TryParse(guest.sessionJoinCode, out var join, out var joinError), Is.True, joinError);
+                Assert.That(join.sceneBaseline, Is.Not.Null);
+                Assert.That(join.sceneBaseline.scenePath, Is.EqualTo(seed.scenePath));
+                Assert.That(join.sceneBaseline.sceneGuid, Is.EqualTo(seed.sceneId));
+                Assert.That(AssetDatabase.AssetPathToGUID(seed.scenePath), Is.EqualTo(seed.sceneId));
+                Assert.That(FileHash(clone, seed.scenePath), Is.EqualTo(join.sceneBaseline.sha256));
+                // Ordinary Scene reopen: no handoff re-read, no settings write,
+                // no fresh Connect. Require the same live authority to refresh.
+                EditorSceneManager.OpenScene(seed.scenePath, OpenSceneMode.Single);
+                TestContext.Progress.WriteLine("Cold B: reopened the admitted signed Scene after EditMode isolation.");
+            }
+            yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
+                Connection.ConnectionId == startupConnection && Hierarchy.SnapshotReady &&
+                TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Cold B Scene ready after runner isolation");
             RequireControlsConsumed();
             Assert.That(TeamForgeVerifiedGuestReconnect.Matches(guest), Is.True);
             var settings = Connection.Settings;

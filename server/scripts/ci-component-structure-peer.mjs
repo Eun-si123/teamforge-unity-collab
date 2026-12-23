@@ -2,7 +2,7 @@
 // lifecycle collaboration. This fixture does not establish two-Editor proof.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -67,6 +67,12 @@ async function boundedRead(file, maximum) {
 async function output(name, value) {
   const file = path.join(evidence, name);
   await writeFile(file + ".tmp", JSON.stringify(value));
+  // This function emits only the already-published, synthetic top-level
+  // fixture evidence. The cold Editor wrapper uses umask 077 for private
+  // handoffs; ensure the host runner can read these two public receipts
+  // without changing the private nested fixture or the process umask.
+  if (versionB && (name === "version-b-ready.json" || name === "version-b-result.json"))
+    await chmod(file + ".tmp", 0o644);
   await rename(file + ".tmp", file);
 }
 
