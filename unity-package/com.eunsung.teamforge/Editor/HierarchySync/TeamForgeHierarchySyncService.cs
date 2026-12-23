@@ -447,6 +447,18 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            // Initial and later snapshots can carry unrelated authoritative
+            // tombstones. Check loaded Prefab identity before either path
+            // destroys anything. Retain the existing materialization check
+            // afterward because native delete callbacks can change live state.
+            if (snapshot.tombstones.Length != 0 &&
+                states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid)) &&
+                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _)), out var prefabError))
+            {
+                RejectSnapshot(prefabError);
+                return;
+            }
+
             if (states.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
                 Array.Exists(snapshot.tombstones, item =>
                     TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(item.sceneId, item.objectId)))

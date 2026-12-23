@@ -252,14 +252,21 @@ namespace EunSung.TeamForge
                 if (string.IsNullOrEmpty(root.PrefabAssetGuid)) continue;
                 if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
                 {
-                    // Capability rows retain the placement witness after reconnect.
-                    // Keep legacy rows on their existing path; the separate #1548
-                    // draft further checks their already-bound asset identity.
-                    if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
+                    // A logical ID alone is not proof that the local instance
+                    // still uses the shared asset (including legacy rows).
                     var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
                         ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
-                    var existingAsset = string.IsNullOrEmpty(existingPath)
-                        ? null : AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+                    if (string.IsNullOrEmpty(existingPath) ||
+                        !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
+                    {
+                        error = $"Local object '{existing.name}' no longer uses the shared Prefab ({ShortId(root.PrefabAssetGuid)}). " +
+                            "Keep a copy of local edits, then open a Scene with the matching Prefab instance before rejoining.";
+                        return false;
+                    }
+                    // Modern rows additionally retain the source-order witness
+                    // from placement, so a same-GUID reorder still fails closed.
+                    if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
+                    var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
                     if (existingAsset == null ||
                         PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash)
                     {

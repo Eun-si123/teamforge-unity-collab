@@ -1404,6 +1404,135 @@ namespace EunSung.TeamForge.Tests
             finally { AssetDatabase.DeleteAsset(path); }
         }
 
+        [TestCase("matching", false, false)]
+        [TestCase("unpacked", false, false)]
+        [TestCase("different-source", false, false)]
+        [TestCase("matching", true, false)]
+        [TestCase("unpacked", true, false)]
+        [TestCase("different-source", true, false)]
+        [TestCase("matching", false, true)]
+        [TestCase("unpacked", false, true)]
+        [TestCase("different-source", true, true)]
+        public void AlreadyBoundPrefabRequiresItsSharedAssetGuidOnRejoin(string localState, bool witnessed, bool mixedTombstone)
+        {
+            var path = $"Assets/__TeamForgeBoundPrefabGuid_{Guid.NewGuid():N}.prefab";
+            var replacementPath = $"Assets/__TeamForgeReplacementPrefab_{Guid.NewGuid():N}.prefab";
+            var original = new GameObject("Lamp");
+            new GameObject("Bulb").transform.SetParent(original.transform, false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(original, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(original); }
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string rootGuid, out long rootFile), Is.True);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset.transform.GetChild(0).gameObject,
+                        out string childGuid, out long childFile), Is.True);
+                    Assert.That(rootGuid, Is.EqualTo(guid));
+                    Assert.That(childGuid, Is.EqualTo(guid));
+                    var order = FormattableString.Invariant($"{guid}:{rootFile}:1\n{guid}:{childFile}:0\n");
+                    using var sha = System.Security.Cryptography.SHA256.Create();
+                    var witness = witnessed ? BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(order)))
+                        .Replace("-", string.Empty).ToLowerInvariant() : string.Empty;
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef31";
+                    const string partId = "tf:abcdefabcdefabcdefabcdefabcdef32";
+                    var before = scenario.FirstRoot.transform.childCount;
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Lamp", PrefabAssetGuid = guid,
+                        PrefabSourceOrderHash = witness, ParentObjectId = scenario.FirstRootId, SiblingIndex = before,
+                        Transform = new TeamForgeTransformState { LocalPosition = new Vector3(1f, 2f, 3f) },
+                    }, new[]
+                    {
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = partId, Name = "Bulb", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 0, Transform = new TeamForgeTransformState(),
+                        },
+                    });
+                    scenario.Update();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var bulb), Is.True);
+                    Assert.That(bulb, Is.SameAs(root.transform.GetChild(0).gameObject));
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, rootId, out var placed), Is.True);
+                    Assert.That(placed.PrefabSourceOrderHash ?? string.Empty, Is.EqualTo(witness));
+                    var unpack = localState == "unpacked";
+                    var swap = localState == "different-source";
+                    if (unpack)
+                        PrefabUtility.UnpackPrefabInstance(root, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                    if (swap)
+                    {
+                        Assert.That(AssetDatabase.CopyAsset(path, replacementPath), Is.True);
+                        Assert.That(AssetDatabase.AssetPathToGUID(replacementPath), Is.Not.Empty.And.Not.EqualTo(guid));
+                        PrefabUtility.ReplacePrefabAssetOfPrefabInstance(root, AssetDatabase.LoadAssetAtPath<GameObject>(replacementPath),
+                            new PrefabReplacingSettings { objectMatchMode = ObjectMatchMode.ByHierarchy }, InteractionMode.AutomatedAction);
+                    }
+                    var refuse = unpack || swap;
+                    if (refuse)
+                    {
+                        root.name = "Saved local Lamp";
+                        if (!unpack) PrefabUtility.RecordPrefabInstancePropertyModifications(root);
+                    }
+                    var expectedSource = swap ? replacementPath : path;
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpack));
+                    if (!unpack) Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
+                    Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                    Assert.That(EditorSceneManager.SaveScene(root.scene), Is.True);
+                    TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var beforeRejoin), Is.True);
+                    Assert.That(beforeRejoin, Is.SameAs(root), "The already-bound logical root must survive the source change.");
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var beforePart), Is.True);
+                    Assert.That(beforePart, Is.SameAs(bulb));
+                    var sceneBytes = File.ReadAllBytes(root.scene.path);
+                    var assetBytes = File.ReadAllBytes(path);
+                    var replacementBytes = swap ? File.ReadAllBytes(replacementPath) : null;
+                    var unrelatedScene = scenario.SecondRoot.scene;
+                    var unrelatedBytes = File.ReadAllBytes(unrelatedScene.path);
+                    var unrelated = scenario.SecondRoot;
+                    var tombstones = mixedTombstone ? new[] { new TeamForgeHierarchyTombstoneRecord
+                    {
+                        sceneId = scenario.SecondSceneId, objectId = scenario.SecondRootId, deletedRevision = 2,
+                    } } : Array.Empty<TeamForgeHierarchyTombstoneRecord>();
+                    scenario.ReceiveFirstSnapshot(refuse ? "no longer uses the shared Prefab" : null, tombstones);
+                    if (mixedTombstone)
+                    {
+                        if (refuse)
+                        {
+                            Assert.That(unrelated != null, Is.True, "Do not apply another Scene's tombstone before known Prefab refusal.");
+                            Assert.That(unrelatedScene.isDirty, Is.False);
+                            Assert.That(File.ReadAllBytes(unrelatedScene.path), Is.EqualTo(unrelatedBytes));
+                        }
+                        else Assert.That(unrelated == null, Is.True, "A matching Prefab must not prevent an authoritative deletion.");
+                    }
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var afterRejoin), Is.True);
+                    Assert.That(afterRejoin, Is.SameAs(root));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var afterPart), Is.True);
+                    Assert.That(afterPart, Is.SameAs(bulb));
+                    Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                    Assert.That(root.name, Is.EqualTo(refuse ? "Saved local Lamp" : "Lamp"));
+                    Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpack));
+                    if (!unpack) Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
+                    Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(before + 1));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    if (swap) Assert.That(File.ReadAllBytes(replacementPath), Is.EqualTo(replacementBytes));
+                    if (refuse)
+                    {
+                        Assert.That(root.scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(root.scene.path), Is.EqualTo(sceneBytes));
+                    }
+                }
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(replacementPath);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void AlreadyBoundPrefabChecksPlacementSourceOrderOnRejoin(bool reorderSource)
@@ -4844,16 +4973,19 @@ namespace EunSung.TeamForge.Tests
                 Registry.Upsert(state);
             }
 
-            internal void ReceiveFirstSnapshot(string expectedRefusal = null)
+            internal void ReceiveFirstSnapshot(string expectedRefusal = null, TeamForgeHierarchyTombstoneRecord[] tombstones = null)
             {
                 var incoming = Registry.SceneSnapshot(FirstSceneId);
                 incoming.AddRange(Registry.SceneSnapshot(SecondSceneId));
+                tombstones ??= Array.Empty<TeamForgeHierarchyTombstoneRecord>();
+                incoming.RemoveAll(row => Array.Exists(tombstones, tombstone =>
+                    row.SceneId == tombstone.sceneId && row.ObjectId == tombstone.objectId));
                 var message = new HierarchySnapshotMessage
                 {
                     type = "hierarchy_snapshot", serverRevision = 3,
                     sceneIds = new[] { FirstSceneId, SecondSceneId },
                     objects = incoming.ConvertAll(state => state.ToRecord()).ToArray(),
-                    tombstones = Array.Empty<TeamForgeHierarchyTombstoneRecord>(),
+                    tombstones = tombstones,
                 };
                 Registry.ReplaceAll(Array.Empty<TeamForgeHierarchyState>(), message.tombstones);
                 var service = typeof(TeamForgeHierarchySyncService);
