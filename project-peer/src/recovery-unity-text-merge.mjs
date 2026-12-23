@@ -646,7 +646,7 @@ export function indexPlainPrefabSource(bytes) {
     const geometry=extent
       ? values.get("serializedVersion")==="  serializedVersion: 3" && validColliderGeometry(values,extent)
       : validCapsuleGeometry(doc,values);
-    if(!geometry) return "opaque";
+    if(!geometry || !/^  m_Enabled: [01]$/u.test(values.get("m_Enabled")??"")) return "opaque";
     const owner=nodes.get(reference(values,"m_GameObject"));
     return owner && isGameObject(owner.doc) && plainPrefabBindings(owner.values) ? doc.lines[0].slice(0,-1) : "opaque";
   }

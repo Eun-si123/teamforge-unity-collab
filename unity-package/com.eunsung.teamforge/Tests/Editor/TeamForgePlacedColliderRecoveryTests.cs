@@ -35,6 +35,12 @@ namespace EunSung.TeamForge.Tests
             ReopenSignedInspectorEdits(capsule: true, directScene: true, guestTogglesEnabled: true);
         }
 
+        [Test]
+        public void SignedDraftReopensDisabledPlacedCapsuleWithHostGeometryWithoutChangingItsTwinOrSource()
+        {
+            ReopenSignedInspectorEdits(capsule: true, directScene: false, guestTogglesEnabled: true);
+        }
+
         private static void ReopenSignedInspectorEdits(bool capsule, bool directScene = false, bool guestTogglesEnabled = false)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)

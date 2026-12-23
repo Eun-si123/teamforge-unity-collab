@@ -234,6 +234,8 @@ jobs:
           args+=(--require-method EunSung.TeamForge.Tests.TeamForgePlacedColliderRecoveryTests.SignedDraftReopensBothInspectorEditsOnTheSamePlacedCollider)
           args+=(--require-method EunSung.TeamForge.Tests.TeamForgePlacedColliderRecoveryTests.SignedDraftReopensCapsuleCenterAndCompleteShapeOnTheSameInstance)
           args+=(--require-method EunSung.TeamForge.Tests.TeamForgePlacedColliderRecoveryTests.SignedDraftReopensOrdinarySceneCapsuleWithoutChangingItsTwin)
+          args+=(--require-method EunSung.TeamForge.Tests.TeamForgePlacedColliderRecoveryTests.SignedDraftReopensDisabledSceneCapsuleWithHostGeometryWithoutChangingItsTwin)
+          args+=(--require-method EunSung.TeamForge.Tests.TeamForgePlacedColliderRecoveryTests.SignedDraftReopensDisabledPlacedCapsuleWithHostGeometryWithoutChangingItsTwinOrSource)
           args+=(--require-method EunSung.TeamForge.Tests.TeamForgeConnectionPlayModeTests.PrivatePlayKeepsRuntimeNameAndRestoresLatestPeerRenameBeforeNextLocalEdit)
           for shape in Plane Quad; do
             args+=(--require-case "EunSung.TeamForge.Tests.TeamForgeConfiguredPrimitivePipelineTests.NativeSurfaceDefaultsSurviveSceneRoundTripWithoutTemplateAdmission($shape)")

@@ -209,7 +209,7 @@ test("instance Collider center and shape are separate atomic Inspector groups, n
     assert.equal(attempt([center],[size]).bytes?.toString(),scene([size,center]));
     assert.equal(attempt([size],[center]).bytes?.toString(),scene([center,size]));
     assert.equal(attempt([],[center,size],source,[center]).bytes?.toString(),scene([size]));
-    for(const bad of [row("12","m_Center.y","1"),row("12","m_Center.x","4"),row("12","m_Enabled","0"),
+    for(const bad of [row("12","m_Center.y","1"),row("12","m_Center.x","4"),row("12","m_Enabled","2"),
       row("12",type==="Box"?"m_Size.y":"m_Radius","-1"),row("12","m_Size.y","1e400"),
       row("12","m_Size.y","","{fileID: 101}")]){
       assert.equal(attempt([center],[bad]).state,"prefab_override_conflict");
@@ -241,4 +241,32 @@ test("placed CapsuleCollider v2: center is independent; radius, height and axis 
     source.replace("m_Direction: 1","m_Direction: 3"),source.replace("m_Height: 2","m_Height: -2"),
     source.replace("m_Radius: 0.5","m_Radius: 1e39"),source.replace("  m_Height: 2\n","")])
     assert.equal(attempt([center],shape,bad).state,"prefab_override_conflict");
+});
+
+test("placed Collider checkbox overrides apply and revert beside the other donor's intact geometry",()=>{
+  for(const type of ["Box","Sphere","Capsule"]) {
+    const source=type==="Capsule"?colliderPrefab("Sphere").replace("!u!135","!u!136").replace("SphereCollider:","CapsuleCollider:")
+      .replace("serializedVersion: 3","serializedVersion: 2").replace("  m_Radius: 1","  m_Radius: 1\n  m_Height: 3\n  m_Direction: 1"):colliderPrefab(type);
+    const checked=row("12","m_Enabled","1"), unchecked=row("12","m_Enabled","0");
+    const center=row("12","m_Center.x","-0.5"), size=row("12",type==="Box"?"m_Size.y":"m_Radius","2");
+    const geometry=[center,size,...(type==="Capsule"?[row("12","m_Height","4"),row("12","m_Direction","2")]:[])];
+    const attempt=(base,l,h,src=source)=>merge(scene(base),scene(l),scene(h),{
+      prefabSources:new Map([[prefabGuid,indexPlainPrefabSource(Buffer.from(src))]])});
+    for(const [src,flag] of [[source,unchecked],[source.replace("m_Enabled: 1","m_Enabled: 0"),checked]]) {
+      for (const [l,h] of [[[flag],geometry],[geometry,[flag]]])
+        assert.equal(attempt([],l,h,src).bytes?.toString(),scene([...h,...l]),type);
+      for (const [l,h] of [[[],[flag,...geometry]],[[flag,...geometry],[]]])
+        assert.equal(attempt([flag],l,h,src).bytes?.toString(),scene(geometry),type+" revert");
+    }
+    for(const invalid of [row("12","m_Enabled","true"),row("12","m_Enabled","01"),row("12","m_Enabled","","{fileID: 101}"),
+      row("12","m_IsTrigger","1")])
+      assert.equal(attempt([],[invalid],geometry).state,"prefab_override_conflict");
+    for(const src of [source.replace("m_Enabled: 1","m_Enabled: 9"),source.replace("  m_Enabled: 1\n","")])
+      assert.equal(attempt([],[unchecked],geometry,src).state,"prefab_override_conflict");
+    // Preserve a competing group and reject splitting a donor's compound checkbox+geometry edit.
+    assert.equal(attempt([],[unchecked,center],[size]).state,"prefab_override_conflict");
+    assert.equal(attempt([],geometry,[row("12","m_Center.y","1"),unchecked]).state,"prefab_override_conflict");
+    const opaque=row("12","m_Center","");
+    assert.equal(attempt([opaque],[opaque,unchecked],[opaque,...geometry]).state,"prefab_override_conflict");
+  }
 });

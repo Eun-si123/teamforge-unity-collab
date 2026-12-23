@@ -61,6 +61,7 @@ const geometryTarget = row => row.kind === "BoxCollider" || row.kind === "Sphere
 function colliderGroup(row) {
   if(row.reference !== "{fileID: 0}" || row.value.length>64 || !number.test(row.value) ||
       !Number.isFinite(Math.fround(Number(row.value)))) return null;
+  if(row.property==="m_Enabled") return /^[01]$/u.test(row.value) ? "colliderEnabled" : null;
   if(/^m_Center\.[xyz]$/u.test(row.property)) return "center";
   if(row.kind==="CapsuleCollider" && row.property==="m_Direction") return /^[012]$/u.test(row.value) ? "shape" : null;
   if(Number(row.value)>=0 && (row.kind==="BoxCollider" ? /^m_Size\.[xyz]$/u.test(row.property)
@@ -142,6 +143,10 @@ export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagM
   // per target/group. Identical edits alone do not cause a conflict.
   for (const rows of changed.values()) {
     const left = rows.filter(r=>r.left&&!r.equal),right = rows.filter(r=>r.right&&!r.equal);
+    // Treat a checkbox-only change (including Revert to source) independently
+    // of the other donor's complete geometry; do not split a compound edit.
+    if (left.length && right.length && [left,right].some(side=>
+        side.length>1 && side.some(r=>r.group==="colliderEnabled"))) return null;
     if (left.length && right.length &&
         (left.some(r=>!r.group)||right.some(r=>!r.group)||
           left.some(r=>right.some(other=>other.group===r.group)))) return null;
