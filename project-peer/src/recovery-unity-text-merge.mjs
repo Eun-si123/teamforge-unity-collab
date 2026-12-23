@@ -131,6 +131,15 @@ function colliderExtentKey(doc) {
   if (classId(doc)==="135" && doc.lines[0]==="SphereCollider:") return "m_Radius";
   return null;
 }
+// Capsule source assets use v2 (Box/Sphere use v3). This is intentionally
+// confined to placed Prefab overrides: direct Capsule component edits stay opaque.
+function validPlacedCapsule(doc,values) {
+  return classId(doc)==="136" && doc.lines[0]==="CapsuleCollider:" &&
+    values.get("serializedVersion")==="  serializedVersion: 2" &&
+    validColliderGeometry(values,"m_Radius") &&
+    validDimension(values.get("m_Height"),heightLine) &&
+    /^  m_Direction: [012]$/u.test(values.get("m_Direction")??"");
+}
 function independentColliderShape(maps, extent) {
   const [base,local,host]=maps;
   if (base.get("serializedVersion")!=="  serializedVersion: 3") return false;
@@ -140,12 +149,14 @@ function independentColliderShape(maps, extent) {
       !(left[0]==="m_Center" && right[0]===extent || left[0]===extent && right[0]==="m_Center")) return false;
   return maps.every(values=>validColliderGeometry(values,extent));
 }
+const heightLine = new RegExp("^  m_Height: ("+number+")$","u");
+const finiteScalar=(raw,dimensions)=>raw!==undefined && raw.length<=64 &&
+  Number.isFinite(Math.fround(Number(raw))) && (!dimensions || Number(raw)>=0);
+const validDimension=(line,pattern)=>finiteScalar(pattern.exec(line??"")?.[1],true);
 function validColliderGeometry(values,extent) {
-  const finiteScalar=(raw,dimensions)=>raw!==undefined && raw.length<=64 &&
-    Number.isFinite(Math.fround(Number(raw))) && (!dimensions || Number(raw)>=0);
   return ["m_Center",extent].every(key=>{
     const field=values.get(key)??"";
-    if(key==="m_Radius") return finiteScalar(radiusLine.exec(field)?.[1],true);
+    if(key==="m_Radius") return validDimension(field,radiusLine);
     const vector=numericFlow(field,key);
     return vector!==null && [...vector.values()].every(v=>finiteScalar(v,key===extent));
   });
@@ -617,8 +628,11 @@ export function indexPlainPrefabSource(bytes) {
     if(isGameObject(doc)) return "GameObject";
     if(classId(doc)==="4" && isTransform(doc)) return "Transform";
     const extent=colliderExtentKey(doc), values=nodes.get(doc.id).values;
-    if(!extent || values.get("serializedVersion")!=="  serializedVersion: 3" || !plainPrefabBindings(values) ||
-        !validColliderGeometry(values,extent)) return "opaque";
+    if(!plainPrefabBindings(values)) return "opaque";
+    const geometry=extent
+      ? values.get("serializedVersion")==="  serializedVersion: 3" && validColliderGeometry(values,extent)
+      : validPlacedCapsule(doc,values);
+    if(!geometry) return "opaque";
     const owner=nodes.get(reference(values,"m_GameObject"));
     return owner && isGameObject(owner.doc) && plainPrefabBindings(owner.values) ? doc.lines[0].slice(0,-1) : "opaque";
   }

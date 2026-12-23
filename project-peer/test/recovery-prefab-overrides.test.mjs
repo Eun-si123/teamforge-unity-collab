@@ -197,3 +197,24 @@ test("instance Collider center and shape are separate atomic Inspector groups, n
       assert.equal(attempt([center],[size],malformed).state,"prefab_override_conflict");
   }
 });
+
+test("placed CapsuleCollider v2: center is independent; radius, height and axis are one shape",()=>{
+  // Layout checked against Unity's 6000.3.22f1 CharacterControllerSamples BasicCharacter.prefab.
+  const source=colliderPrefab("Sphere").replace("!u!135","!u!136").replace("SphereCollider:","CapsuleCollider:")
+    .replace("serializedVersion: 3","serializedVersion: 2").replace("  m_Radius: 1","  m_Radius: 0.5\n  m_Height: 2\n  m_Direction: 1");
+  const center=row("12","m_Center.x","-1.25");
+  const shape=[row("12","m_Radius","0.75"),row("12","m_Height","4"),row("12","m_Direction","2")];
+  const attempt=(l,h,src=source)=>merge(scene([]),scene(l),scene(h),{
+    prefabSources:new Map([[prefabGuid,indexPlainPrefabSource(Buffer.from(src))]])});
+  for(const [a,b] of [[[center],shape],[shape,[center]]])
+    assert.equal(attempt(a,b).bytes?.toString(),scene([...b,...a]));
+  for(const a of shape) for(const b of shape) if(a!==b)
+    assert.equal(attempt([a],[b]).state,"prefab_override_conflict");
+  for(const bad of [row("12","m_Direction","3"),row("12","m_Direction","1.0"),row("12","m_Height","-1"),
+    row("12","m_Radius","1e39"),row("12","m_Size.y","2"),row("12","m_Height","","{fileID: 101}")])
+    assert.equal(attempt([center],[bad]).state,"prefab_override_conflict");
+  for(const bad of [source.replace("!u!136","!u!135"),source.replace("serializedVersion: 2\n  m_Center","serializedVersion: 3\n  m_Center"),
+    source.replace("m_Direction: 1","m_Direction: 3"),source.replace("m_Height: 2","m_Height: -2"),
+    source.replace("m_Radius: 0.5","m_Radius: 1e39"),source.replace("  m_Height: 2\n","")])
+    assert.equal(attempt([center],shape,bad).state,"prefab_override_conflict");
+});

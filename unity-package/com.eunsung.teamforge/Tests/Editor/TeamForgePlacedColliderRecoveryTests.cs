@@ -14,6 +14,17 @@ namespace EunSung.TeamForge.Tests
         [Test]
         public void SignedDraftReopensBothInspectorEditsOnTheSamePlacedCollider()
         {
+            ReopenSignedInspectorEdits(false);
+        }
+
+        [Test]
+        public void SignedDraftReopensCapsuleCenterAndCompleteShapeOnTheSameInstance()
+        {
+            ReopenSignedInspectorEdits(true);
+        }
+
+        private static void ReopenSignedInspectorEdits(bool capsule)
+        {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the source checkout and its staged Node test peer.");
 
@@ -30,15 +41,22 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(AssetDatabase.CreateFolder("Assets", name), Is.Not.Empty);
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 var original = new GameObject("Source");
-                original.AddComponent<BoxCollider>();
+                if (capsule)
+                {
+                    var c = original.AddComponent<CapsuleCollider>();
+                    c.radius = 0.5f;
+                    c.height = 2f;
+                    c.direction = 1;
+                }
+                else original.AddComponent<BoxCollider>();
                 var source = PrefabUtility.SaveAsPrefabAsset(original, prefabPath);
                 Assert.That(source, Is.Not.Null);
                 UnityEngine.Object.DestroyImmediate(original);
                 var instance = (GameObject)PrefabUtility.InstantiatePrefab(source, scene);
                 var sibling = (GameObject)PrefabUtility.InstantiatePrefab(source, scene);
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
-                var id = GlobalObjectId.GetGlobalObjectIdSlow(instance.GetComponent<BoxCollider>());
-                var otherId = GlobalObjectId.GetGlobalObjectIdSlow(sibling.GetComponent<BoxCollider>());
+                var id = GlobalObjectId.GetGlobalObjectIdSlow(instance.GetComponent<Collider>());
+                var otherId = GlobalObjectId.GetGlobalObjectIdSlow(sibling.GetComponent<Collider>());
                 Assert.That(id.targetPrefabId, Is.Not.Zero);
                 Assert.That(otherId.targetPrefabId, Is.Not.EqualTo(id.targetPrefabId));
                 var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath);
@@ -49,12 +67,12 @@ namespace EunSung.TeamForge.Tests
                 var center = new Vector3(-1.25f, 0f, 0f);
                 var size = new Vector3(1f, 4f, 1f);
 
-                BoxCollider Lookup(GlobalObjectId expected)
+                Collider Lookup(GlobalObjectId expected)
                 {
-                    var obj = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(expected) as BoxCollider;
+                    var obj = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(expected) as Collider;
                     Assert.That(obj, Is.Not.Null);
                     Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(obj), Is.EqualTo(expected));
-                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(obj), Is.EqualTo(source.GetComponent<BoxCollider>()));
+                    Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(obj), Is.EqualTo(source.GetComponent<Collider>()));
                     return obj;
                 }
                 void Reopen(string saved)
@@ -65,31 +83,52 @@ namespace EunSung.TeamForge.Tests
                     scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
                     Assert.That(AssetDatabase.AssetPathToGUID(scenePath), Is.EqualTo(sceneGuid));
                 }
-                void Edit(string field, Vector3 value, string output)
+                void Check(Collider collider, bool edited)
+                {
+                    var expectedCenter = edited ? center : Vector3.zero;
+                    if (capsule)
+                    {
+                        var c = (CapsuleCollider)collider;
+                        Assert.That(c.center, Is.EqualTo(expectedCenter));
+                        Assert.That(c.radius, Is.EqualTo(edited ? 0.75f : 0.5f));
+                        Assert.That(c.height, Is.EqualTo(edited ? 4f : 2f));
+                        Assert.That(c.direction, Is.EqualTo(edited ? 2 : 1));
+                    }
+                    else
+                    {
+                        var box = (BoxCollider)collider;
+                        Assert.That(box.center, Is.EqualTo(expectedCenter));
+                        Assert.That(box.size, Is.EqualTo(edited ? size : Vector3.one));
+                    }
+                }
+                void Edit(bool guest, string output)
                 {
                     Reopen("Base.unity");
-                    var box = Lookup(id);
-                    Assert.That(box.center, Is.EqualTo(Vector3.zero));
-                    Assert.That(box.size, Is.EqualTo(Vector3.one));
-                    using (var inspector = new SerializedObject(box))
+                    var collider = Lookup(id);
+                    Check(collider, false);
+                    using (var inspector = new SerializedObject(collider))
                     {
-                        inspector.FindProperty(field).vector3Value = value;
+                        if (guest) inspector.FindProperty("m_Center").vector3Value = center;
+                        else if (capsule)
+                        {
+                            inspector.FindProperty("m_Radius").floatValue = 0.75f;
+                            inspector.FindProperty("m_Height").floatValue = 4f;
+                            inspector.FindProperty("m_Direction").intValue = 2;
+                        }
+                        else inspector.FindProperty("m_Size").vector3Value = size;
                         Assert.That(inspector.ApplyModifiedProperties(), Is.True);
                     }
-                    PrefabUtility.RecordPrefabInstancePropertyModifications(box);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(collider);
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                     File.Copy(scenePath, Path.Combine(staging, output));
                 }
-                Edit("m_Center", center, "Guest.unity");
-                Edit("m_Size", size, "Host.unity");
+                Edit(true, "Guest.unity");
+                Edit(false, "Host.unity");
                 RecoverSignedDraft(name);
                 Reopen("Candidate.unity");
-                Assert.That(Lookup(id).center, Is.EqualTo(center));
-                Assert.That(Lookup(id).size, Is.EqualTo(size));
-                Assert.That(Lookup(otherId).center, Is.EqualTo(Vector3.zero));
-                Assert.That(Lookup(otherId).size, Is.EqualTo(Vector3.one));
-                Assert.That(source.GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.zero));
-                Assert.That(source.GetComponent<BoxCollider>().size, Is.EqualTo(Vector3.one));
+                Check(Lookup(id), true);
+                Check(Lookup(otherId), false);
+                Check(source.GetComponent<Collider>(), false);
                 CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(staging,"Source.prefab")), File.ReadAllBytes(prefabPath));
                 CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(staging,"Instance.unity.meta")), File.ReadAllBytes(scenePath+".meta"));
                 Assert.That(scene.isDirty, Is.False);

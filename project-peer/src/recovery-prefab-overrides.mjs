@@ -57,13 +57,14 @@ function readInstance(text, sources, localIds) {
   return {head:lines.slice(0,6).join("\n"),tail:tail.join("\n"),rows};
 }
 
-const geometryTarget = row => row.kind === "BoxCollider" || row.kind === "SphereCollider";
+const geometryTarget = row => row.kind === "BoxCollider" || row.kind === "SphereCollider" || row.kind === "CapsuleCollider";
 function colliderGroup(row) {
   if(row.reference !== "{fileID: 0}" || row.value.length>64 || !number.test(row.value) ||
       !Number.isFinite(Math.fround(Number(row.value)))) return null;
   if(/^m_Center\.[xyz]$/u.test(row.property)) return "center";
+  if(row.kind==="CapsuleCollider" && row.property==="m_Direction") return /^[012]$/u.test(row.value) ? "shape" : null;
   if(Number(row.value)>=0 && (row.kind==="BoxCollider" ? /^m_Size\.[xyz]$/u.test(row.property)
-    : row.property==="m_Radius")) return "shape";
+    : row.property==="m_Radius" || (row.kind==="CapsuleCollider" && row.property==="m_Height"))) return "shape";
   return null;
 }
 
