@@ -9,7 +9,7 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeSceneLightRecoveryTests
     {
-        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize }
+        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip }
 
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerIntensityWithoutChangingItsTwin()
@@ -35,9 +35,16 @@ namespace EunSung.TeamForge.Tests
             CheckOrdinaryRecovery(RecoveryEdit.OrthographicSize);
         }
 
+        [Test]
+        public void SignedDraftReopensDisabledOrthographicCameraWithPeerNearClipWithoutChangingItsTwin()
+        {
+            CheckOrdinaryRecovery(RecoveryEdit.OrthographicNearClip);
+        }
+
         private static void CheckOrdinaryRecovery(RecoveryEdit edit)
         {
-            bool editOrthoCamera = edit == RecoveryEdit.OrthographicSize;
+            bool editNearClip = edit == RecoveryEdit.OrthographicNearClip;
+            bool editOrthoCamera = edit == RecoveryEdit.OrthographicSize || editNearClip;
             bool editRange = edit == RecoveryEdit.Range;
             bool withCamera = edit != RecoveryEdit.Intensity;
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
@@ -72,6 +79,8 @@ namespace EunSung.TeamForge.Tests
                     {
                         view.orthographic = true;
                         view.orthographicSize = 5f;
+                        view.nearClipPlane = 0.3f;
+                        view.farClipPlane = 1000f;
                     }
                 }
                 if (camera != null && !editOrthoCamera) camera.fieldOfView = 63.25f;
@@ -113,6 +122,7 @@ namespace EunSung.TeamForge.Tests
                     using (var obj = new SerializedObject(target))
                     {
                         if (guest) obj.FindProperty("m_Enabled").boolValue = false;
+                        else if (editNearClip) obj.FindProperty("near clip plane").floatValue = 1.25f;
                         else if (editOrthoCamera) obj.FindProperty("orthographic size").floatValue = 8.75f;
                         else if (editRange) obj.FindProperty("m_Range").floatValue = 15.75f;
                         else obj.FindProperty("m_Intensity").floatValue = 3.75f;
@@ -145,7 +155,11 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(other, Is.Not.EqualTo(reopened));
                         Assert.That(reopened.enabled, Is.False);
                         Assert.That(reopened.orthographic, Is.True);
-                        Assert.That(reopened.orthographicSize, Is.EqualTo(8.75f));
+                        Assert.That(reopened.orthographicSize, Is.EqualTo(editNearClip ? 5f : 8.75f));
+                        Assert.That(reopened.nearClipPlane, Is.EqualTo(editNearClip ? 1.25f : 0.3f));
+                        Assert.That(reopened.farClipPlane, Is.EqualTo(1000f));
+                        Assert.That(other.nearClipPlane, Is.EqualTo(0.3f));
+                        Assert.That(other.farClipPlane, Is.EqualTo(1000f));
                         Assert.That(other.enabled, Is.True);
                         Assert.That(other.orthographic, Is.True);
                         Assert.That(other.orthographicSize, Is.EqualTo(5f));

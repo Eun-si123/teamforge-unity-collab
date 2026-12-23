@@ -611,3 +611,19 @@ test("ordinary orthographic Camera enabled and size come from separate whole don
     s=>s.replace("  far clip plane: 1000","  near clip plane: 1")])
     assert.notEqual(merge(...[base,guest,host].map(mutate)).state,"merged");
 });
+
+test("orthographic Camera near clip and checkbox require an ordered finite float32 interval",()=>{
+  const scene=(enabled="1",near="0.3",far="1000")=>orthoCameraScene(enabled)
+    .replace("near clip plane: 0.3","near clip plane: "+near).replace("far clip plane: 1000","far clip plane: "+far);
+  const base=scene(),off=scene("0"),near=scene("1","1.25");
+  for (const [l,h] of [[off,near],[near,off]]) assert.equal(merge(base,l,h).bytes?.toString(),scene("0","1.25"));
+  for (const bad of ["0","-1","1e-100","1e80","1000","999.99999","1001","nan"])
+    assert.notEqual(merge(base,off,scene("1",bad)).state,"merged",bad);
+  for (const bad of [scene("1","1.25","128"),near.replace("orthographic size: 5","orthographic size: 8"),
+    near.replace("orthographic: 1","orthographic: 0"),near.replace("near clip plane: 1.25","near clip plane: 1.25\n  near clip plane: 1.26")])
+    assert.notEqual(merge(base,off,bad).state,"merged");
+  for (const change of [s=>s.replace("far clip plane: 1000","far clip plane: 0.2"),
+    s=>s.replace("!u!20 &22","!u!114 &22"),s=>s.split("--- !u!1660057539")[0]])
+    assert.notEqual(merge(...[base,off,near].map(change)).state,"merged");
+  assert.notEqual(merge(base,scene("1","2"),near).state,"merged");
+});

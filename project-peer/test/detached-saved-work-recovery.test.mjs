@@ -2244,8 +2244,10 @@ for(const [withCamera,range] of [[false,false],[true,false],[true,true]]) test("
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
 
-test("signed orthographic Camera draft preserves both donors, source Prefab and Active pointer",async t=>{
-  const base=orthoCameraScene(), guest=orthoCameraScene("0"), host=orthoCameraScene("1","8.75");
+for (const edit of ["size","near clip"]) test("signed orthographic Camera "+edit+" draft preserves both donors, source Prefab and Active pointer",async t=>{
+  const edited=enabled=>edit==="size"?orthoCameraScene(enabled,"8.75"):
+    orthoCameraScene(enabled).replace("near clip plane: 0.3","near clip plane: 1.25");
+  const base=orthoCameraScene(), guest=orthoCameraScene("0"), host=edited("1");
   const prefab=prefabSource(),sceneMeta=meta("4");
   const d=await fixture(t,false,false,false,{prefab,prefabMeta:meta("8"),base,sceneMeta,guest,host});
   const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
@@ -2253,7 +2255,7 @@ test("signed orthographic Camera draft preserves both donors, source Prefab and 
   const out=frame.result.output,report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
   assert.deepEqual(report.semanticReview.merged.map(x=>[x.path,x.kind]),[["Assets/Instance.unity","properties"]]);
   assert.equal(report.requiresUnityReview,true);
-  for(const [root,expected] of [[path.join(out,"candidate"),orthoCameraScene("0","8.75")],[d.old.activePath,guest],[d.active.activePath,host],[d.source,host]]){
+  for(const [root,expected] of [[path.join(out,"candidate"),edited("0")],[d.old.activePath,guest],[d.active.activePath,host],[d.source,host]]){
     assert.equal(await readFile(path.join(root,"Assets/Instance.unity"),"utf8"),expected);
     assert.equal(await readFile(path.join(root,"Assets/Instance.unity.meta"),"utf8"),sceneMeta);
     assert.equal(await readFile(path.join(root,"Assets/Source.prefab"),"utf8"),prefab);

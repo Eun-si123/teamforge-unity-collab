@@ -70,7 +70,7 @@ function parse(bytes) {
 // Split only canonical root mapping properties. Nested blocks, lists, object
 // references, and multiline scalar payloads remain indivisible values.
 // Native Camera YAML uses these legacy root keys with spaces. Recognize them
-// only for a native spectator or a qualified Camera checkbox/size pair, never
+// only for a native spectator or a qualified Camera checkbox/lens pair, never
 // for general Camera edits, reference changes, or structural recovery.
 const cameraProperty = new RegExp("^  (near clip plane|far clip plane|field of view|orthographic size): ("+number+")$","u");
 function fields(doc, nativeCamera = false) {
@@ -204,6 +204,16 @@ function independentPointLightFields(maps) {
 
 const isCamera=doc=>classId(doc)==="20" && doc.lines[0]==="Camera:";
 const orthoSizeLine=new RegExp("^  orthographic size: ("+number+")$","u");
+const nearClipLine=new RegExp("^  near clip plane: ("+number+")$","u");
+const farClipLine=new RegExp("^  far clip plane: ("+number+")$","u");
+function positiveCameraClipInterval(values) {
+  const scalar=(key,pattern)=>{
+    const raw=pattern.exec(values.get(key)??"")?.[1];
+    return finiteScalar(raw,true)?Math.fround(Number(raw)):NaN;
+  };
+  const near=scalar("near clip plane",nearClipLine),far=scalar("far clip plane",farClipLine);
+  return near>0 && near<far;
+}
 function cameraEditMaps(base,local,host) {
   const docs=[base,local,host];
   if (!docs.every(isCamera) || local.text===base.text || host.text===base.text || local.text===host.text) return null;
@@ -215,8 +225,11 @@ function cameraEditMaps(base,local,host) {
   const keys=[...maps[0].keys()];
   if(!maps.every(v=>[...v.keys()].join("\0")===keys.join("\0"))) return null;
   const sides=maps.slice(1).map(v=>keys.filter(k=>v.get(k)!==maps[0].get(k)));
-  return sides.every(a=>a.length===1) &&
-    sides.flat().sort().join(",")==="m_Enabled,orthographic size" ? maps : null;
+  if (!sides.every(a=>a.length===1)) return null;
+  const pair=sides.flat().sort().join(",");
+  // Never synthesize a clip interval out of different near and far donors.
+  if (pair==="m_Enabled,near clip plane" && maps.every(positiveCameraClipInterval)) return maps;
+  return pair==="m_Enabled,orthographic size" ? maps : null;
 }
 
 function mergeDocument(base, local, host, ordinaryComponent) {
