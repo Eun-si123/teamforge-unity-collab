@@ -227,6 +227,126 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void NativeNonCollidingRootMoveKeepsUnchangedRootIdentities()
+        {
+            // Independent positive control: a root-only, tail-to-tail move
+            // whose before-image does not have the destination ID collision.
+            // This is a native Editor witness, not a TeamForge live operation.
+            EnsureTemporaryFolder();
+            var aPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var bPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var moverPosition = new Vector3(11f, 13f, 17f);
+            var twinPosition = new Vector3(-11f, -13f, -17f);
+            var laterPosition = new Vector3(19f, 23f, 29f);
+            try
+            {
+                var a = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var aFirst = new GameObject("A first");
+                var aSecond = new GameObject("A second");
+                var mover = new GameObject("Same name");
+                mover.transform.position = moverPosition;
+                Assert.That(EditorSceneManager.SaveScene(a, aPath), Is.True);
+
+                var b = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(SceneManager.SetActiveScene(b), Is.True);
+                var bFirst = new GameObject("B first");
+                var twin = new GameObject("Same name");
+                twin.transform.position = twinPosition;
+                Assert.That(EditorSceneManager.SaveScene(b, bPath), Is.True);
+                var aIds = new[] { aFirst, aSecond, mover }.Select(obj => GlobalObjectId.GetGlobalObjectIdSlow(obj)).ToArray();
+                var bIds = new[] { bFirst, twin }.Select(obj => GlobalObjectId.GetGlobalObjectIdSlow(obj)).ToArray();
+                Assert.That(aIds.All(id => id.assetGUID.ToString() == AssetDatabase.AssetPathToGUID(aPath) && id.targetObjectId != 0UL), Is.True);
+                Assert.That(bIds.All(id => id.assetGUID.ToString() == AssetDatabase.AssetPathToGUID(bPath) && id.targetObjectId != 0UL), Is.True);
+                Assert.That(aIds.Distinct().Count(), Is.EqualTo(3));
+                Assert.That(bIds.Distinct().Count(), Is.EqualTo(2));
+
+                void Reopen()
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    a = EditorSceneManager.OpenScene(aPath, OpenSceneMode.Single);
+                    b = EditorSceneManager.OpenScene(bPath, OpenSceneMode.Additive);
+                }
+
+                GameObject Resolve(GlobalObjectId id)
+                {
+                    var obj = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as GameObject;
+                    Assert.That(obj, Is.Not.Null, id.ToString());
+                    Assert.That(GlobalObjectId.GetGlobalObjectIdSlow(obj), Is.EqualTo(id));
+                    Assert.That(obj.transform.childCount, Is.Zero);
+                    Assert.That(obj.GetComponents<Component>(), Has.Length.EqualTo(1));
+                    return obj;
+                }
+
+                Reopen();
+                var source = aIds.Select(Resolve).ToArray();
+                var destination = bIds.Select(Resolve).ToArray();
+                Assert.That(a.GetRootGameObjects(), Is.EqualTo(source));
+                Assert.That(b.GetRootGameObjects(), Is.EqualTo(destination));
+                mover = source[2];
+                twin = destination[1];
+                Assert.That(mover.transform.position, Is.EqualTo(moverPosition));
+                Assert.That(twin.transform.position, Is.EqualTo(twinPosition));
+                TestContext.WriteLine("Native noncollision initial A=" + string.Join(",", aIds.Select(id => id.ToString())) +
+                    " B=" + string.Join(",", bIds.Select(id => id.ToString())));
+                Assert.That(bIds.All(id => id.targetObjectId != aIds[2].targetObjectId), Is.True,
+                    "This positive fixture must start with distinct destination local IDs.");
+
+                var liveObjects = source.Concat(destination).ToArray();
+                var entities = liveObjects.Select(obj => obj.GetEntityId()).ToArray();
+                SceneManager.MoveGameObjectToScene(mover, b);
+                Assert.That(a.GetRootGameObjects(), Is.EqualTo(source.Take(2).ToArray()));
+                Assert.That(b.GetRootGameObjects(), Is.EqualTo(destination.Concat(new[] { mover }).ToArray()));
+                Assert.That(EditorSceneManager.SaveScene(a), Is.True);
+                Assert.That(EditorSceneManager.SaveScene(b), Is.True);
+                Assert.That(liveObjects.Select(obj => obj.GetEntityId()).ToArray(), Is.EqualTo(entities));
+                var liveIds = liveObjects.Select(obj => GlobalObjectId.GetGlobalObjectIdSlow(obj)).ToArray();
+                TestContext.WriteLine("Native noncollision after save=" + string.Join(",", liveIds.Select(id => id.ToString())));
+                Assert.That(liveIds[0], Is.EqualTo(aIds[0]));
+                Assert.That(liveIds[1], Is.EqualTo(aIds[1]));
+                Assert.That(liveIds[3], Is.EqualTo(bIds[0]));
+                Assert.That(liveIds[4], Is.EqualTo(bIds[1]));
+
+                Reopen();
+                var aRoots = a.GetRootGameObjects();
+                var bRoots = b.GetRootGameObjects();
+                Assert.That(aRoots, Is.EqualTo(aIds.Take(2).Select(Resolve).ToArray()));
+                Assert.That(bRoots.Length, Is.EqualTo(3));
+                Assert.That(bRoots.Take(2).ToArray(), Is.EqualTo(bIds.Select(Resolve).ToArray()));
+                // Authored order/pose identify the known fixture root only;
+                // product identity resolution must not use either heuristic.
+                mover = bRoots[2];
+                Assert.That(mover.transform.position, Is.EqualTo(moverPosition));
+                var movedId = GlobalObjectId.GetGlobalObjectIdSlow(mover);
+                Assert.That(movedId.assetGUID.ToString(), Is.EqualTo(AssetDatabase.AssetPathToGUID(bPath)));
+                Assert.That(movedId.targetObjectId, Is.Not.EqualTo(0UL));
+                Assert.That(bIds.Contains(movedId), Is.False);
+                Assert.That(Resolve(movedId), Is.SameAs(mover));
+                Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(aIds[2]), Is.Null);
+                Assert.That(Resolve(bIds[1]).transform.position, Is.EqualTo(twinPosition));
+                TestContext.WriteLine("Native noncollision saved moved=" + movedId +
+                    " liveMatchesSaved=" + liveIds[2].Equals(movedId));
+
+                mover.transform.position = laterPosition;
+                EditorSceneManager.MarkSceneDirty(b);
+                Assert.That(EditorSceneManager.SaveScene(b), Is.True);
+                Reopen();
+                Assert.That(a.GetRootGameObjects(), Is.EqualTo(aIds.Take(2).Select(Resolve).ToArray()));
+                Assert.That(b.GetRootGameObjects(), Is.EqualTo(bIds.Concat(new[] { movedId }).Select(Resolve).ToArray()));
+                Assert.That(Resolve(movedId).transform.position, Is.EqualTo(laterPosition));
+                Assert.That(Resolve(bIds[1]).transform.position, Is.EqualTo(twinPosition));
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(aPath);
+                AssetDatabase.DeleteAsset(bPath);
+                if (AssetDatabase.IsValidFolder(TemporaryFolder) &&
+                    AssetDatabase.FindAssets(string.Empty, new[] { TemporaryFolder }).Length == 0)
+                    AssetDatabase.DeleteAsset(TemporaryFolder);
+            }
+        }
+
+        [Test]
         public void SavedSameTypeComponentsKeepDistinctGlobalObjectIdsAcrossSceneReload()
         {
             EnsureTemporaryFolder();
