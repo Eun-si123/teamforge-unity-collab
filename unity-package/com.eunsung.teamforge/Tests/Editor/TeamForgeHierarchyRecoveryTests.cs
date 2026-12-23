@@ -298,12 +298,35 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, "none", true)]
         [TestCase(false, "remote", true)]
         [TestCase(true, "none", true)]
-        [TestCase(true, "remote", true)]
-        [TestCase(true, "native", true)]
+        [TestCase(false, "none", false)]
+        [TestCase(false, "native", false)]
+        [TestCase(false, "remote", false)]
         [TestCase(true, "none", false)]
         [TestCase(true, "native", false)]
         [TestCase(true, "remote", false)]
         public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach, string delivery, bool completeUndo)
+        {
+            ExerciseIndependentUndo(detach, delivery, completeUndo, false);
+        }
+
+        [Test]
+        public void CompleteObjectUndoRootOrderLimitationMatchesNativeControl()
+        {
+            // Unity's full-object Undo restores root order as well as position.
+            // Actual 6.3 LTS native-only and receiving fixtures both reproduced
+            // the drift after moving a different object to the root tail.
+            // This is a characterization, NOT proof the resulting order is
+            // collaboration-safe. Ordinary RecordObject tests above remain strict.
+            var native = ExerciseIndependentUndo(true, "native", true, true);
+            var remote = ExerciseIndependentUndo(true, "remote", true, true);
+            Assert.That(native, Has.Length.EqualTo(3));
+            Assert.That(native[0], Is.EqualTo("parent,twin,independent,mover"));
+            Assert.That(native[1], Is.EqualTo("parent,twin,mover,independent"));
+            Assert.That(remote, Is.EqualTo(native),
+                "The full-object remote path must not add any divergence beyond the measured Unity behavior.");
+        }
+
+        private static string[] ExerciseIndependentUndo(bool detach, string delivery, bool completeUndo, bool characterizeRootOrder)
         {
             using (var scenario = new RecoveryScene())
             {
@@ -408,6 +431,7 @@ namespace EunSung.TeamForge.Tests
                     var settledParent = (detach != receive) ? parent : null;
                     // Do not clear or seed the Undo history after the remote move.
                     var directions = new List<bool>();
+                    var rootOrders = new List<string>();
                     void Observe(in UndoRedoInfo info) => directions.Add(info.isRedo);
                     Undo.undoRedoEvent += Observe;
                     try
@@ -420,8 +444,17 @@ namespace EunSung.TeamForge.Tests
                                 $"step={step}, receive={receive}, group={Undo.GetCurrentGroup()}, name={Undo.GetCurrentGroupName()}, events={string.Join(",", directions)}");
                             Assert.That(Selection.activeGameObject, Is.SameAs(unrelated));
                             Assert.That(mover.parent, Is.SameAs(settledParent));
-                            Assert.That(mover.GetSiblingIndex(), Is.EqualTo(settled.SiblingIndex),
-                                $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={RootOrder()}");
+                            var order = RootOrder();
+                            rootOrders.Add(order);
+                            if (!characterizeRootOrder || step == 0)
+                                Assert.That(mover.GetSiblingIndex(), Is.EqualTo(settled.SiblingIndex),
+                                    $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={order}");
+                            else
+                            {
+                                // Record native order after Undo/Redo without
+                                // treating that order drift as intended sharing.
+                                Assert.That(order.Split(','), Is.EquivalentTo(new[] { "parent", "twin", "independent", "mover" }));
+                            }
                             Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(settled.Transform), Is.True);
                             Assert.That(Vector3.Distance(mover.position, world), Is.LessThan(0.0001f));
                             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.TargetId, out var live), Is.True);
@@ -431,11 +464,13 @@ namespace EunSung.TeamForge.Tests
                             Assert.That(twin.name, Is.EqualTo(mover.name));
                             Assert.That(twin.parent, Is.Null);
                             Assert.That(twin.GetSiblingIndex(), Is.EqualTo(1));
-                            Assert.That(unrelated.transform.GetSiblingIndex(), Is.EqualTo(2),
-                                $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={RootOrder()}");
+                            if (!characterizeRootOrder || step == 0)
+                                Assert.That(unrelated.transform.GetSiblingIndex(), Is.EqualTo(2),
+                                    $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={order}");
                             Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
                         }
                         Assert.That(directions, Is.EqualTo(new[] { false, true }));
+                        return rootOrders.ToArray();
                     }
                     finally { Undo.undoRedoEvent -= Observe; }
                 }
