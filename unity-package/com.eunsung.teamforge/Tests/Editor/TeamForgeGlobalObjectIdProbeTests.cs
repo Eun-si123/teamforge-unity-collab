@@ -124,9 +124,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(twin.transform.position, Is.EqualTo(twinPosition));
                 TestContext.WriteLine("Native baseline roundtrip A=" + oldId + " B twin=" + twinId);
 
-                var instanceId = target.GetInstanceID();
+                var entityId = target.GetEntityId();
                 SceneManager.MoveGameObjectToScene(target, b);
-                Assert.That(target.GetInstanceID(), Is.EqualTo(instanceId));
+                Assert.That(target.GetEntityId(), Is.EqualTo(entityId));
                 Assert.That(target.scene, Is.EqualTo(b));
                 Assert.That(target.transform.parent, Is.Null);
                 Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor }));
