@@ -4076,13 +4076,51 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
             // Explicit recovery refuses a nonempty WAL without removing it,
             // then lets SQLite reconcile the exact zero-byte aftermath.
             const recovery={...successor,confirmation:"RECOVER_REVIEWED_B_BLOCKED"};
+            const snapshotPrior=()=>Promise.all(["","-wal","-shm","-journal"].map(async suffix=>{
+              try{return {suffix,bytes:await readFile(adb+suffix)};}
+              catch(error){if(error.code==="ENOENT")return {suffix,bytes:null};throw error;}
+            }));
+            const priorBeforeRecovery=await snapshotPrior();
+            const {acquireOwnedGenerationWriterFences}=await import("../src/owned-generation-writer-fence.mjs");
+            const recoveryFence=await acquireOwnedGenerationWriterFences(managedRoot,[first.baseline.descriptorHash]);
+            try{
+              const busyRecovery=await host.startPrivateOfflineSuccessor(recovery);
+              assert.equal(busyRecovery.state,"needs_action");
+              assert.deepEqual(await snapshotPrior(),priorBeforeRecovery);
+              assert.deepEqual(await readdir(managedGeneration),filesBefore);
+              assert.deepEqual(await Promise.all(filesBefore.map(name=>readFile(path.join(managedGeneration,name)))),bytesBefore);
+              assert.deepEqual(await readFile(publicPath),approved);
+              await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+            }finally{await recoveryFence.close();}
+            assert.equal((await host.stop()).state,"idle");
+            // Explicit recovery is verification-only: a missing B store is
+            // not restaged or recreated, and A is not cleaned on that refusal.
+            for(const missing of [managedGeneration,managedDb,chunkPath]){
+              // Keep the retained DB outside the generation so the missing
+              // main-file case is distinct from an unexpected directory entry.
+              const retained=path.join(root,"retained-recovery-"+randomUUID());
+              await fs.rename(missing,retained);
+              try{
+                const refusedMissing=await host.startPrivateOfflineSuccessor(recovery);
+                assert.equal(refusedMissing.state,"needs_action");
+                await assert.rejects(fs.lstat(missing),{code:"ENOENT"});
+                assert.deepEqual(await snapshotPrior(),priorBeforeRecovery);
+                assert.deepEqual(await readFile(publicPath),approved);
+                await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+              }finally{await fs.rename(retained,missing);}
+              assert.equal((await host.stop()).state,"idle");
+            }
             const wal=managedDb+"-wal";
             assert.equal((await readFile(wal)).length,0);
             await writeFile(wal,"unverified committed bytes");
             const rejectedWal=await host.startPrivateOfflineSuccessor(recovery);
             assert.equal(rejectedWal.state,"needs_action");
             assert.equal(await readFile(wal,"utf8"),"unverified committed bytes");
+            assert.deepEqual(await snapshotPrior(),priorBeforeRecovery);
+            assert.deepEqual(await readFile(publicPath),approved);
+            await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
             await writeFile(wal,Buffer.alloc(0));
+            assert.equal((await host.stop()).state,"idle");
             const recovered=await host.startPrivateOfflineSuccessor(recovery);
             assert.equal(recovered.state,"private_successor_started_blocked",JSON.stringify(recovered.failure));
             await rejected();

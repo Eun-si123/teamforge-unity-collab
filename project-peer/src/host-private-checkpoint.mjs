@@ -737,7 +737,10 @@ export async function preparePrivateOfflineGeneration(input,options) {
 // Stage the exact signed B in the managed cache after the offline observation.
 // This operation does not select, approve, seed or activate B. A historical
 // observation is only provenance; a subsequent cutover needs fresh authority.
-export async function stagePrivateManagedDraft(input, options, {recoverZeroWal=false}={}) {
+export async function stagePrivateManagedDraft(input, options) {
+  return stageLinuxPrivateManagedDraft(input,options);
+}
+async function stageLinuxPrivateManagedDraft(input, options, recovery) {
   input={...input}; options={...options};
   const {descriptor,manifest,store,root,launch}=await readCandidate(input,options,"export");
   const {directory:intent,info:intentInfo}=await intentDirectory(root,false);
@@ -763,7 +766,8 @@ export async function stagePrivateManagedDraft(input, options, {recoverZeroWal=f
     }
     options.signal?.throwIfAborted();
   };
-  const lockOptions={busyCode:"published_pointer_busy",busyMessage:"Another approved Baseline pointer update is in progress."};
+  const lockOptions={busyCode:"published_pointer_busy",busyMessage:"Another approved Baseline pointer update is in progress.",
+    requireCrashReleasedMutex:Boolean(recovery)};
   await checkDirectories();
   for(const lock of [path.join(metadata,"published.lock"),managed.activationLockPath]){
     const entry=await entryOrMissing(lock);
@@ -781,6 +785,7 @@ export async function stagePrivateManagedDraft(input, options, {recoverZeroWal=f
       if(!sameDirectory(intentInfo,await lstat(intent)) ||
          !isDeepStrictEqual(initialIntent,await readIntentRecord(intent,descriptor,input))) intentFailure();
       await checkDirectories();
+      await recovery?.recheck();
     };
     await recheck();
     // Never repair or replace a pre-existing managed chunk here. Write a
@@ -790,9 +795,10 @@ export async function stagePrivateManagedDraft(input, options, {recoverZeroWal=f
       await checkDirectories();
       const destination=target.pathForHash(hash),bucket=path.dirname(destination);
       await assertNoRedirectedDirectorySegments(bucket);
-      await mkdir(bucket,{recursive:true,mode:0o700});
+      if(!recovery)await mkdir(bucket,{recursive:true,mode:0o700});
       await assertNoRedirectedDirectorySegments(bucket);
       if(!await entryOrMissing(destination)){
+        if(recovery)conflict();
         const bytes=await store.read(hash,size);
         const temporary=path.join(bucket,`.draft-${randomUUID()}.tmp`);
         const handle=await open(temporary,"wx",0o600);
@@ -806,8 +812,10 @@ export async function stagePrivateManagedDraft(input, options, {recoverZeroWal=f
       await target.read(hash,size);
       buckets.add(bucket);
     }
-    for(const bucket of buckets) await syncDirectory(bucket);
-    await syncDirectory(target.root);
+    if(!recovery){
+      for(const bucket of buckets) await syncDirectory(bucket);
+      await syncDirectory(target.root);
+    }
     // A full-file hash catches inconsistent manifest references even when
     // all independently content-addressed chunks were already present.
     for(const file of manifest.files){
@@ -822,29 +830,34 @@ export async function stagePrivateManagedDraft(input, options, {recoverZeroWal=f
     await recheck();
     const manifestPath=path.join(metadata,"manifests",manifest.manifestHash+".json");
     const descriptorPath=path.join(metadata,"descriptors",descriptor.descriptorHash+".json");
-    await writePublicationMetadata(manifestPath,manifest);
-    await syncDirectory(path.dirname(manifestPath));
+    if(!recovery){
+      await writePublicationMetadata(manifestPath,manifest);
+      await syncDirectory(path.dirname(manifestPath));
+    }
     const verified=await readCandidate(input,options,"export");
     if(!isDeepStrictEqual(verified.descriptor,descriptor) || !isDeepStrictEqual(verified.manifest,manifest) || verified.root!==root) stale();
     await recheck();
-    await writePublicationMetadata(descriptorPath,descriptor);
-    await syncDirectory(path.dirname(descriptorPath));
-    await syncDirectory(metadata);
+    if(!recovery){
+      await writePublicationMetadata(descriptorPath,descriptor);
+      await syncDirectory(path.dirname(descriptorPath));
+      await syncDirectory(metadata);
+    }
     const staged=await loadStoredPublication({managedRoot:launch.managedRoot,projectId:descriptor.projectId,
       projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:false});
     if(!isDeepStrictEqual(staged.descriptor,descriptor) || !isDeepStrictEqual(staged.manifest,manifest)) conflict();
     await recheck();
-    await installUnroutedManagedGeneration({root,launch,descriptor,recheck,signal:options.signal,recoverZeroWal});
+    await installUnroutedManagedGeneration({root,launch,descriptor,recheck,signal:options.signal,recovery});
     return {managedDraftPrepared:true,managedDraftDescriptorHash:descriptor.descriptorHash,
       managedDraftManifestHash:manifest.manifestHash,managedGenerationPrepared:true,
       shared:false,commitPermitted:false,editorResumePermitted:false};
-  },{busyCode:"activation_busy",busyMessage:"Another Project activation is already in progress."}),lockOptions);
+  },{busyCode:"activation_busy",busyMessage:"Another Project activation is already in progress.",
+    requireCrashReleasedMutex:Boolean(recovery)}),lockOptions);
 }
 
 // Copy the verified closed B store into the descriptor-addressed Host
 // generation location, while deliberately leaving the route absent. The
 // published/activation locks are held by the caller; no B writer is started.
-async function installUnroutedManagedGeneration({root,launch,descriptor,recheck,signal,recoverZeroWal}){
+async function installUnroutedManagedGeneration({root,launch,descriptor,recheck,signal,recovery}){
   const {verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
   const databaseName="durable-sessions.sqlite";
   const privateDirectory=path.join(root,".offline-transition","generation");
@@ -900,21 +913,45 @@ async function installUnroutedManagedGeneration({root,launch,descriptor,recheck,
   }
   await routeAbsent();
   const source=await verifiedBytes(privateDirectory);
-  if(recoverZeroWal && await entryOrMissing(generation)){
-    await routeAbsent();
-    await assertNoRedirectedDirectorySegments(generation);
-    const info=await lstat(generation);
-    if(!isOwnerStorageDirectory(info))reject();
-    for await(const entry of await opendir(generation)){
-      if(!entry.isFile() || ![databaseName,databaseName+"-wal",databaseName+"-shm"].includes(entry.name))reject();
+  if(recovery){
+    // The explicit interrupted-start retry is verification-only and can
+    // never create a missing B. Its caller owns both descriptor fences and
+    // strict publication/activation locks before entering this callback.
+    const previousDir=path.join(namespace,recovery.previousDescriptorHash);
+    const folders=[previousDir,generation];
+    const identities=[];
+    for(const folder of folders){
+      await assertNoRedirectedDirectorySegments(folder);
+      const info=await lstat(folder,{bigint:true});
+      if(!isOwnerStorageDirectory(info))reject();
+      identities.push(info);
+      for await(const entry of await opendir(folder)){
+        if(!entry.isFile()||![databaseName,databaseName+"-wal",databaseName+"-shm"].includes(entry.name))reject();
+        if(!isOwnerStorageFile(await lstat(path.join(folder,entry.name),{bigint:true})))reject();
+      }
     }
-    const {recoverPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
-    try{recoverPrivateZeroWalGeneration(path.join(generation,databaseName),descriptor.descriptorHash,{expectedBytes:source});}
-    catch{reject();}
-    if(!sameDirectory(info,await lstat(generation)))reject();
-    await routeAbsent();
+    const checkPair=async()=>{
+      await routeAbsent();await recovery.recheckFence();
+      for(let i=0;i<folders.length;i++){
+        const info=await lstat(await assertNoRedirectedDirectorySegments(folders[i]),{bigint:true});
+        if(!sameDirectory(identities[i],info)||info.birthtimeNs!==identities[i].birthtimeNs)reject();
+      }
+    };
+    const prior=path.join(previousDir,databaseName),candidate=path.join(generation,databaseName);
+    const {inspectPrivateZeroWalGeneration,recoverPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
+    await checkPair();
+    try{
+      inspectPrivateZeroWalGeneration(prior,recovery.previousDescriptorHash,{expectedCut:recovery.checkpoints});
+      inspectPrivateZeroWalGeneration(candidate,descriptor.descriptorHash,{expectedBytes:source});
+      await checkPair();
+      recoverPrivateZeroWalGeneration(prior,recovery.previousDescriptorHash,{expectedCut:recovery.checkpoints});
+      await checkPair();
+      recoverPrivateZeroWalGeneration(candidate,descriptor.descriptorHash,{expectedBytes:source});
+    }catch{reject();}
+    await checkPair();
   }
   if(!await entryOrMissing(generation)){
+    if(recovery)reject();
     const staging=path.join(namespace,`.private-generation-${randomUUID()}.tmp`);
     await mkdir(staging,{mode:0o700});
     const destination=await open(path.join(staging,databaseName),"wx",0o600);
@@ -998,28 +1035,57 @@ async function readClosedPrivateSuccessor(input,options,{committed=false}={}){
     fail("private_closed_a_conflict","The exact signed historical closed A receipt is missing or invalid.");
   await assertNoRedirectedDirectorySegments(directory);
   if(!sameDirectory(info,await lstat(directory)))intentFailure();
-  return {descriptor,manifest,root,launch,source,published,directory,record,body};
+  return {descriptor,manifest,root,launch,source,published,directory,record,body,intent};
 }
 
 export async function verifyPrivateSuccessorStart(input,options,{recoverZeroWal=false}={}){
-  const {descriptor,manifest,root,launch,directory,record,body}=await readClosedPrivateSuccessor(input,options);
-  const {verifyClosedDurableSessionCut,recoverPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
+  const {descriptor,manifest,root,launch,directory,record,body,source,published,intent}=await readClosedPrivateSuccessor(input,options);
+  const {verifyClosedDurableSessionCut}=await import("../../server/src/durable-session-store.mjs");
   const rootPath=await assertNoRedirectedDirectorySegments(launch.managedRoot);
   const generations=path.join(rootPath,".teamforge-coordinator","generations");
   const prior=path.join(generations,input.descriptorHash,"durable-sessions.sqlite");
-  if(recoverZeroWal)recoverPrivateZeroWalGeneration(prior,input.descriptorHash,{expectedCut:body.checkpoints});
-  else verifyClosedDurableSessionCut(prior,input.descriptorHash,body.checkpoints);
-  // Idempotent readback of the exact detached metadata, chunks and empty B
-  // store; existing approved pointer A and source descriptor must still match.
-  await stagePrivateManagedDraft(input,options,{recoverZeroWal});
-  const current=await readCandidate(input,options,"export");
-  if(!isDeepStrictEqual(current.descriptor,descriptor)||!isDeepStrictEqual(current.manifest,manifest))stale();
-  const after=await readPrivateTransitionRecord(path.join(directory,"closed-a.json"));
-  if(!isDeepStrictEqual(record,after))intentFailure();
-  verifyClosedDurableSessionCut(prior,input.descriptorHash,body.checkpoints);
-  return {launch,descriptor,database:path.join(generations,descriptor.descriptorHash,"durable-sessions.sqlite"),
-    cut:{projectId:descriptor.projectId,previousDescriptorHash:input.descriptorHash,
-      candidateDescriptorHash:descriptor.descriptorHash,checkpoints:body.checkpoints}};
+  let fence;
+  try{
+    if(recoverZeroWal){
+      fence=await acquireOwnedGenerationWriterFences(rootPath,[input.descriptorHash,descriptor.descriptorHash]);
+      const directoryIdentity=await lstat(directory,{bigint:true});
+      const initialIntent=await readIntentRecord(directory,descriptor,input);
+      if(!isDeepStrictEqual(initialIntent,intent))intentFailure();
+      const recheck=async()=>{
+        await fence.recheck();
+        const fresh=await readPinned(input,input);
+        if(!isDeepStrictEqual(fresh.published,published)||fresh.source.digest!==source.digest)stale();
+        await assertNoRedirectedDirectorySegments(directory);
+        const info=await lstat(directory,{bigint:true});
+        if(!sameDirectory(directoryIdentity,info)||info.birthtimeNs!==directoryIdentity.birthtimeNs||
+           !isDeepStrictEqual(await readPrivateTransitionRecord(path.join(directory,"closed-a.json")),record)||
+           !isDeepStrictEqual(await readIntentRecord(directory,descriptor,input),initialIntent))intentFailure();
+      };
+      // Linux's content-addressed managed chunks may retain a valid hard
+      // link from a killed stage. Reuse its existing hash policy, rather than
+      // the native Windows single-link cache policy; only read existing bytes.
+      await stageLinuxPrivateManagedDraft(input,options,{previousDescriptorHash:input.descriptorHash,
+        checkpoints:body.checkpoints,recheckFence:fence.recheck,recheck});
+    }else{
+      verifyClosedDurableSessionCut(prior,input.descriptorHash,body.checkpoints);
+      // Normal staging path is unchanged. Explicit interrupted recovery
+      // never repairs missing content or creates a new managed generation.
+      await stagePrivateManagedDraft(input,options);
+    }
+    const current=await readCandidate(input,options,"export");
+    if(!isDeepStrictEqual(current.descriptor,descriptor)||!isDeepStrictEqual(current.manifest,manifest))stale();
+    const after=await readPrivateTransitionRecord(path.join(directory,"closed-a.json"));
+    if(!isDeepStrictEqual(record,after))intentFailure();
+    await fence?.recheck();
+    verifyClosedDurableSessionCut(prior,input.descriptorHash,body.checkpoints);
+    return {launch,descriptor,database:path.join(generations,descriptor.descriptorHash,"durable-sessions.sqlite"),
+      cut:{projectId:descriptor.projectId,previousDescriptorHash:input.descriptorHash,
+        candidateDescriptorHash:descriptor.descriptorHash,checkpoints:body.checkpoints}};
+  }catch(error){
+    if(["durable_generation_fence_busy","durable_generation_fence_unverified"].includes(error?.code))
+      fail("private_successor_conflict","The reviewed Session generations are busy or their exclusion could not be verified.");
+    throw error;
+  }finally{await fence?.close();}
 }
 
 // Internal shared definitions for the separately owned successor commit.
