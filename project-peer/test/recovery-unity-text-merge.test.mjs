@@ -640,3 +640,19 @@ test("orthographic Camera far clip plus checkbox preserves the full clip interva
     [off,far.replace("far clip plane: 128.5","far clip plane: 128.5\n  far clip plane: 129")]])
     assert.notEqual(merge(base,l,h).state,"merged");
 });
+
+test("ordinary Camera checkbox and a separate Scene document edit retain exact IDs in either donor order",()=>{
+  for(const mode of ["0","1"]) {
+    const scene=(enabled="1")=>orthoCameraScene(enabled).replaceAll("orthographic: 1","orthographic: "+mode);
+    const rename=s=>s.replace("m_Name: View","m_Name: Closeup");
+    const base=scene(),off=scene("0"),peer=rename(base);
+    for (const [g,h] of [[off,peer],[peer,off]]) assert.equal(merge(base,g,h).bytes?.toString(),rename(off));
+    for (const bad of [off.replace("field of view: 60","field of view: 65"),scene("2"),
+      off.replace("orthographic size: 5","orthographic size: 9"),off.replace("serializedVersion: 2\n  near clip","serializedVersion: 1\n  near clip")])
+      assert.notEqual(merge(base,bad,peer).state,"merged");
+    for (const mutate of [s=>s.split("--- !u!1660057539")[0],s=>s.replace("  - component: {fileID: 22}\n",""),
+      s=>s.replace("  m_PrefabInstance: {fileID: 0}","  m_PrefabInstance: {fileID: 30}"),
+      s=>s.replace("near clip plane: 0.3","near clip plane: 1000"),s=>s.replace("orthographic: "+mode,"orthographic: 2")])
+      assert.notEqual(merge(...[base,off,peer].map(mutate)).state,"merged");
+  }
+});

@@ -2244,8 +2244,9 @@ for(const [withCamera,range] of [[false,false],[true,false],[true,true]]) test("
   assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
 });
 
-for (const edit of ["size","near clip","far clip"]) test("signed orthographic Camera "+edit+" draft preserves both donors, source Prefab and Active pointer",async t=>{
-  const edited=enabled=>edit==="size"?orthoCameraScene(enabled,"8.75"):
+for (const edit of ["size","near clip","far clip","peer object rename"]) test("signed orthographic Camera "+edit+" draft preserves both donors, source Prefab and Active pointer",async t=>{
+  const edited=enabled=>edit==="peer object rename"?orthoCameraScene(enabled).replace("m_Name: View","m_Name: Closeup"):
+    edit==="size"?orthoCameraScene(enabled,"8.75"):
     edit==="near clip"?orthoCameraScene(enabled).replace("near clip plane: 0.3","near clip plane: 1.25"):
     orthoCameraScene(enabled).replace("far clip plane: 1000","far clip plane: 128.5");
   const base=orthoCameraScene(), guest=orthoCameraScene("0"), host=edited("1");

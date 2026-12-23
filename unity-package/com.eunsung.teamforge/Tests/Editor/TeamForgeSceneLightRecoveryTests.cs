@@ -9,7 +9,7 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeSceneLightRecoveryTests
     {
-        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip }
+        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip, CameraAndSiblingLight }
 
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerIntensityWithoutChangingItsTwin()
@@ -47,11 +47,19 @@ namespace EunSung.TeamForge.Tests
             CheckOrdinaryRecovery(RecoveryEdit.OrthographicFarClip);
         }
 
+        [Test]
+        public void SignedDraftReopensDisabledPerspectiveCameraAndPeerLightOnSameObjectWithoutChangingItsTwin()
+        {
+            CheckOrdinaryRecovery(RecoveryEdit.CameraAndSiblingLight);
+        }
+
         private static void CheckOrdinaryRecovery(RecoveryEdit edit)
         {
             bool editNearClip = edit == RecoveryEdit.OrthographicNearClip;
             bool editFarClip = edit == RecoveryEdit.OrthographicFarClip;
             bool editOrthoCamera = edit == RecoveryEdit.OrthographicSize || editNearClip || editFarClip;
+            bool siblingLight = edit == RecoveryEdit.CameraAndSiblingLight;
+            bool editCamera = editOrthoCamera || siblingLight;
             bool editRange = edit == RecoveryEdit.Range;
             bool withCamera = edit != RecoveryEdit.Intensity;
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
@@ -78,8 +86,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 var lamp = MakeLight();
                 var twin = MakeLight();
-                var camera = withCamera ? (editOrthoCamera ? lamp.gameObject : new GameObject("Main Camera")).AddComponent<Camera>() : null;
-                var twinCamera = editOrthoCamera ? twin.gameObject.AddComponent<Camera>() : null;
+                var camera = withCamera ? (editCamera ? lamp.gameObject : new GameObject("Main Camera")).AddComponent<Camera>() : null;
+                var twinCamera = editCamera ? twin.gameObject.AddComponent<Camera>() : null;
                 if (editOrthoCamera)
                 {
                     foreach (var view in new[] { camera, twinCamera })
@@ -99,7 +107,7 @@ namespace EunSung.TeamForge.Tests
                 var id = GlobalObjectId.GetGlobalObjectIdSlow(lamp);
                 var cameraId = withCamera ? GlobalObjectId.GetGlobalObjectIdSlow(camera) : default;
                 var twinId = GlobalObjectId.GetGlobalObjectIdSlow(twin);
-                var twinCameraId = editOrthoCamera ? GlobalObjectId.GetGlobalObjectIdSlow(twinCamera) : default;
+                var twinCameraId = editCamera ? GlobalObjectId.GetGlobalObjectIdSlow(twinCamera) : default;
                 Assert.That(id.targetObjectId, Is.Not.EqualTo(twinId.targetObjectId));
                 var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath);
                 File.Copy(scenePath, Path.Combine(dir, "Base.unity"));
@@ -124,7 +132,7 @@ namespace EunSung.TeamForge.Tests
                 void Edit(bool guest, string donor)
                 {
                     Reopen("Base.unity");
-                    var target = editOrthoCamera ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) : Find(id);
+                    var target = (editOrthoCamera || (siblingLight && guest)) ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) : Find(id);
                     Assert.That(target, Is.Not.Null);
                     using (var obj = new SerializedObject(target))
                     {
@@ -144,7 +152,7 @@ namespace EunSung.TeamForge.Tests
                 TeamForgePlacedColliderRecoveryTests.RecoverSignedDraft(name);
                 Reopen("Candidate.unity");
                 Assert.That(Find(id).type, Is.EqualTo(LightType.Point));
-                Assert.That(Find(id).enabled, Is.EqualTo(editOrthoCamera));
+                Assert.That(Find(id).enabled, Is.EqualTo(editCamera));
                 Assert.That(Find(id).intensity, Is.EqualTo(editRange || editOrthoCamera ? 1.5f : 3.75f));
                 Assert.That(Find(id).range, Is.EqualTo(editRange ? 15.75f : 10f));
                 Assert.That(Find(twinId).range, Is.EqualTo(10f));
@@ -155,6 +163,17 @@ namespace EunSung.TeamForge.Tests
                     var reopened = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) as Camera;
                     Assert.That(reopened, Is.Not.Null);
                     if (!editOrthoCamera) Assert.That(reopened.fieldOfView, Is.EqualTo(63.25f));
+                    if (siblingLight)
+                    {
+                        var other = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinCameraId) as Camera;
+                        Assert.That(other, Is.Not.Null);
+                        Assert.That(other.gameObject, Is.EqualTo(Find(twinId).gameObject));
+                        Assert.That(reopened.gameObject, Is.EqualTo(Find(id).gameObject));
+                        Assert.That(other.gameObject.name, Is.EqualTo(reopened.gameObject.name));
+                        Assert.That(reopened.orthographic, Is.False);
+                        Assert.That(reopened.enabled, Is.False);
+                        Assert.That(other.enabled, Is.True);
+                    }
                     if (editOrthoCamera)
                     {
                         var other = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinCameraId) as Camera;

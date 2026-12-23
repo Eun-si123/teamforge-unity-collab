@@ -216,16 +216,23 @@ function positiveCameraClipInterval(values) {
 }
 function cameraEditMaps(base,local,host) {
   const docs=[base,local,host];
-  if (!docs.every(isCamera) || local.text===base.text || host.text===base.text || local.text===host.text) return null;
+  if (!docs.every(isCamera) || local.text===host.text) return null;
   const maps=docs.map(d=>fields(d,true));
   if(!maps.every(v=>v && v.get("serializedVersion")==="  serializedVersion: 2" &&
-      v.get("orthographic")==="  orthographic: 1" && /^  m_Enabled: [01]$/u.test(v.get("m_Enabled")??"") &&
+      /^  orthographic: [01]$/u.test(v.get("orthographic")??"") && /^  m_Enabled: [01]$/u.test(v.get("m_Enabled")??"") &&
       validDimension(v.get("orthographic size"),orthoSizeLine) &&
       Math.fround(Number(orthoSizeLine.exec(v.get("orthographic size"))[1]))>0)) return null;
   const keys=[...maps[0].keys()];
   if(!maps.every(v=>[...v.keys()].join("\0")===keys.join("\0"))) return null;
   const sides=maps.slice(1).map(v=>keys.filter(k=>v.get(k)!==maps[0].get(k)));
-  if (!sides.every(a=>a.length===1)) return null;
+  // One side toggled this Camera while the other edited another document.
+  // The three ownership graphs must still agree; do not generally admit
+  // changes to projection settings, scripts, or one-sided Camera documents.
+  if (sides.some(a=>a.length===0)) {
+    const changes=sides.flat();
+    return changes.length===1 && changes[0]==="m_Enabled" && maps.every(positiveCameraClipInterval) ? maps : null;
+  }
+  if (!maps.every(v=>v.get("orthographic")==="  orthographic: 1") || !sides.every(a=>a.length===1)) return null;
   const pair=sides.flat().sort().join(",");
   // Never synthesize a clip interval out of different near and far donors.
   if ((pair==="m_Enabled,near clip plane" || pair==="far clip plane,m_Enabled") &&
@@ -239,6 +246,10 @@ function mergeDocument(base, local, host, ordinaryComponent) {
   // edits could conflict with another object's changes elsewhere in the file.
   if (local.text === host.text) return local.text;
   const cameraMaps=cameraEditMaps(base,local,host);
+  if (cameraMaps && (local.text===base.text || host.text===base.text)) {
+    if (!ordinaryComponent?.(base.id)) return null;
+    return local.text===base.text ? host.text : local.text;
+  }
   const maps = cameraMaps ?? [base, local, host].map(d=>fields(d));
   if (maps.some(m => !m)) return null;
   const keys = [...maps[0].keys()];
