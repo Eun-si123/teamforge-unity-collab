@@ -322,7 +322,7 @@ function inspectClosedDurableSessionGeneration(filePath, descriptorHash, inspect
 
 function sameGenerationFile(a,b) {
   return a.isFile() && b.isFile() && a.nlink === 1n && b.nlink === 1n &&
-    a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
+    a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.uid === b.uid;
 }
 
 function inspectImmutableGeneration(filePath,descriptorHash,inspect) {
@@ -400,8 +400,7 @@ export function inspectPrivateZeroWalGeneration(filePath,descriptorHash,{expecte
       try{info=lstatSync(filePath+suffix,{bigint:true});}
       catch(error){if(error.code==='ENOENT'&&suffix!=='')continue;throw error;}
       if(!info.isFile()||info.nlink!==1n||info.ino<=0n||suffix==='-journal'||
-          (suffix===''&&info.size<=0n)||(suffix==='-wal'&&info.size!==0n)||
-          (suffix==='-shm'&&info.size!==32768n))unsafe();
+          (suffix===''&&info.size<=0n)||(suffix!==''&&!eligibleZeroWalSidecar(info,suffix,result.get(''))))unsafe();
       result.set(suffix,info);
     }
     if(result.has('-shm')&&!result.has('-wal'))unsafe();
@@ -472,6 +471,13 @@ function holdClosedGeneration(filePath,descriptorHash,inspect) {
   return Object.freeze({close(){ if(db){ const connection=db;db=null;connection.close(); } }});
 }
 
+// Identical sidecar eligibility in immutable preflight and cleanup.
+// Windows still requires independent native ownership/ACL observations.
+function eligibleZeroWalSidecar(info,suffix,main){
+  return info.isFile()&&info.nlink===1n&&info.ino>0n&&info.uid===main.uid&&
+    ((suffix==='-wal'&&info.size===0n)||(suffix==='-shm'&&info.size===32768n));
+}
+
 // Only the zero-byte WAL aftermath of an interrupted *blocked* successor
 // is eligible for reconciliation. A nonempty WAL may carry committed edits
 // and is never repaired here. SQLite itself owns sidecar cleanup on close;
@@ -484,15 +490,13 @@ export function recoverPrivateZeroWalGeneration(filePath,descriptorHash,{expecte
     refuse('INVALID_INPUT','An exact Session generation binding is required.');
   checkPath(filePath,true);
   const before=lstatSync(filePath,{bigint:true});
-  const same=(a,b)=>a.isFile()&&b.isFile()&&a.nlink===1n&&b.nlink===1n&&a.dev===b.dev&&a.ino===b.ino&&
-    a.size===b.size&&a.mtimeNs===b.mtimeNs;
+  const same=sameGenerationFile;
   const unsafe=()=>refuse('STORAGE_ERROR','Only an unchanged generation with an empty SQLite WAL can be reconciled.');
   function checkZeroWal(){
     let foundWal=false,foundShm=false;
     for(const suffix of ['-journal','-wal','-shm']){
       let e;try{e=lstatSync(filePath+suffix,{bigint:true});}catch(error){if(error.code==='ENOENT')continue;throw error;}
-      if(!e.isFile()||e.nlink!==1n||e.uid!==before.uid||suffix==='-journal'||
-         (suffix==='-wal'&&e.size!==0n)||(suffix==='-shm'&&e.size!==32768n))unsafe();
+      if(!eligibleZeroWalSidecar(e,suffix,before))unsafe();
       if(suffix==='-wal')foundWal=true;
       if(suffix==='-shm')foundShm=true;
     }

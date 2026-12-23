@@ -6,6 +6,8 @@ import { lstat, mkdir, opendir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fail } from "./errors.mjs";
+import { withOwnedGenerationWriterFences } from "./owned-generation-writer-fence.mjs";
+import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
@@ -95,6 +97,14 @@ async function finalizePrivateSuccessorRoute({first,pointer,managedRoot,authoriz
   const {descriptor,launch}=first.selected;
   const reject=()=>fail("private_successor_conflict","The approved successor source or route could not be verified.");
   if(!matches(pointer,first.next))reject();
+  const lock=path.join(new ProjectPeerEngine({managedRoot}).metadataRoot(descriptor.projectUuid),"published.lock");
+  await assertNoRedirectedDirectorySegments(path.dirname(lock));
+  const lockInfo=await entryOrMissing(lock);
+  if(lockInfo&&(!lockInfo.isFile()||lockInfo.isSymbolicLink()||lockInfo.ino<=0n||lockInfo.size>4096n))reject();
+  return withProcessBoundLock(lock,async()=>{
+  // The engine's CAS has released its lock. Reacquire it before route
+  // creation; an independent publication may have advanced meanwhile.
+  if(!isDeepStrictEqual(await readPublishedBaseline({managedRoot,projectUuid:descriptor.projectUuid}),pointer))reject();
   const actual=await readUnityProjectDescriptor(launch.sourceProjectRoot,{explicitPath:launch.projectDescriptorPath,
     expectedProjectUuid:descriptor.projectUuid,required:true});
   if(!matches(actual.descriptor,first.next))reject();
@@ -121,6 +131,21 @@ async function finalizePrivateSuccessorRoute({first,pointer,managedRoot,authoriz
   if(!isDeepStrictEqual(approved,pointer))reject();
   return {published:true,descriptorHash:descriptor.descriptorHash,manifestHash:descriptor.manifestHash,
     revision:descriptor.baselineRevision,admissionBlocked:true,editorResumePermitted:false};
+  },{busyCode:"private_successor_conflict",busyMessage:"The reviewed publication changed or is busy.",requireCrashReleasedMutex:true});
+}
+
+// Reconciliation is also a cooperating owned writer, even when SQLite
+// only performs journal housekeeping. Hold both descriptor fences until
+// the old/new SQLite leases and route finalization have completed.
+async function withReconciliationFences(managedRoot,cut,work){
+  try{
+    return await withOwnedGenerationWriterFences(managedRoot,
+      [cut.previousDescriptorHash,cut.candidateDescriptorHash],work);
+  }catch(error){
+    if(["durable_generation_fence_busy","durable_generation_fence_unverified"].includes(error?.code))
+      fail("private_successor_conflict","The reviewed Session generations are busy or their exclusion could not be verified.");
+    throw error;
+  }
 }
 
 // Forward-only reconciliation after the approved pointer already selected B.
@@ -146,12 +171,17 @@ export async function reconcilePrivateCommittedSuccessor(input,options){
     return {published:true,descriptorHash:descriptor.descriptorHash,manifestHash:descriptor.manifestHash,
       revision:descriptor.baselineRevision,alreadyReconciled:true,editorResumePermitted:false};
   }
+  return withReconciliationFences(managedRoot,cut,async recheckFence=>{
+  const fenced=await select();
+  if(fenced.alreadyRouted||fenced.route!==first.route||
+    !isDeepStrictEqual(fenced.selected.record,initial.record)||fenced.selected.source.digest!==first.selected.source.digest)
+    fail("private_successor_conflict","The committed recovery selection changed while acquiring the Session fences.");
   const generations=path.join(managedRoot,".teamforge-coordinator","generations");
   const previousDb=path.join(generations,cut.previousDescriptorHash,"durable-sessions.sqlite");
   const successorDir=path.join(generations,descriptor.descriptorHash),successorDb=path.join(successorDir,"durable-sessions.sqlite");
   const sourceDir=path.join(initial.directory,"generation"),sourceDb=path.join(sourceDir,"durable-sessions.sqlite");
   const reject=()=>fail("private_successor_conflict","An exact empty committed successor and old cut are required for recovery.");
-  const {recoverPrivateZeroWalGeneration,holdClosedDurableSessionCut,verifyEmptyDurableSessionGeneration,openDurableSessionStore}=await import("../../server/src/durable-session-store.mjs");
+  const {inspectPrivateZeroWalGeneration,recoverPrivateZeroWalGeneration,holdClosedDurableSessionCut,verifyEmptyDurableSessionGeneration,holdClosedEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
   await assertNoRedirectedDirectorySegments(sourceDir);
   const sourceInfo=await lstat(sourceDb);
   if(!isOwnerStorageFile(sourceInfo)||sourceInfo.size<=0||sourceInfo.size>16*1024*1024)reject();
@@ -166,31 +196,56 @@ export async function reconcilePrivateCommittedSuccessor(input,options){
     const after=await file.stat();if(!isOwnerStorageFile(after)||offset!==sourceInfo.size||after.mtimeMs!==opened.mtimeMs||after.size!==opened.size)reject();
     bytes=bytes.subarray(0,offset);
   }finally{await file.close();}
-  recoverPrivateZeroWalGeneration(previousDb,cut.previousDescriptorHash,{expectedCut:cut.checkpoints});
-  const oldGuard=holdClosedDurableSessionCut(previousDb,cut.previousDescriptorHash,cut.checkpoints);
-  let newGuard;
+  let oldGuard,newGuard;
   try{
-    for await(const entry of await opendir(await assertNoRedirectedDirectorySegments(successorDir))){
-      if(!entry.isFile()||!["durable-sessions.sqlite","durable-sessions.sqlite-wal","durable-sessions.sqlite-shm"].includes(entry.name))reject();
+    // Hold the established publication/activation order during immutable
+    // pair verification and SQLite-managed cleanup. Release these metadata
+    // locks before the engine's own CAS takes them again; keep both writer
+    // fences and SQLite leases throughout.
+    const engine=new ProjectPeerEngine({managedRoot});
+    const managed=new ManagedProjectStore({managedRoot,projectUuid:descriptor.projectUuid,chunkStore:fenced.stored.store});
+    const metadata=engine.metadataRoot(descriptor.projectUuid);
+    const lockOptions={busyCode:"private_successor_conflict",busyMessage:"The reviewed publication is busy.",requireCrashReleasedMutex:true};
+    for(const lock of [path.join(metadata,"published.lock"),managed.activationLockPath]){
+      await assertNoRedirectedDirectorySegments(path.dirname(lock));
+      const info=await entryOrMissing(lock);
+      if(info&&(!isOwnerStorageFile(info,{forbiddenMode:0,requireSingleLink:false})||info.size>4096n))reject();
     }
-    recoverPrivateZeroWalGeneration(successorDb,descriptor.descriptorHash,{expectedBytes:bytes});
-    newGuard=openDurableSessionStore({filePath:successorDb,generationDescriptorHash:descriptor.descriptorHash,
-      existingOnly:true,requireEmptyGeneration:true});
+    await withProcessBoundLock(path.join(metadata,"published.lock"),()=>withProcessBoundLock(managed.activationLockPath,async()=>{
+      const fresh=await select();
+      if(fresh.alreadyRouted||fresh.route!==fenced.route||
+        !isDeepStrictEqual(fresh.selected.record,initial.record)||fresh.selected.source.digest!==fenced.selected.source.digest)reject();
+      await recheckFence();
+      for await(const entry of await opendir(await assertNoRedirectedDirectorySegments(successorDir))){
+        if(!entry.isFile()||!["durable-sessions.sqlite","durable-sessions.sqlite-wal","durable-sessions.sqlite-shm"].includes(entry.name))reject();
+      }
+      // Prove both first. A nonempty/ambiguous B WAL must not cause an
+      // otherwise valid A's zero-byte WAL to be removed on a failed review.
+      inspectPrivateZeroWalGeneration(previousDb,cut.previousDescriptorHash,{expectedCut:cut.checkpoints});
+      inspectPrivateZeroWalGeneration(successorDb,descriptor.descriptorHash,{expectedBytes:bytes});
+      await recheckFence();
+      recoverPrivateZeroWalGeneration(previousDb,cut.previousDescriptorHash,{expectedCut:cut.checkpoints});
+      oldGuard=holdClosedDurableSessionCut(previousDb,cut.previousDescriptorHash,cut.checkpoints);
+      await recheckFence();
+      recoverPrivateZeroWalGeneration(successorDb,descriptor.descriptorHash,{expectedBytes:bytes});
+      newGuard=holdClosedEmptyDurableSessionGeneration(successorDb,descriptor.descriptorHash);
+    },lockOptions),lockOptions);
     const fresh=await select();
     if(fresh.alreadyRouted||fresh.route!==first.route||
        !isDeepStrictEqual(fresh.selected.record,initial.record))reject();
-    const engine=new ProjectPeerEngine({managedRoot});
     const source=fresh.selected.source;
     const pointer=await engine.reconcilePrivateSuccessorPublication({publication:fresh.stored,
       descriptorSource:{projectRoot:launch.sourceProjectRoot,explicitPath:source.destination,expectedDigest:source.digest},
       authorize:async()=>{
+        await recheckFence();
         const latest=await select();
         if(latest.alreadyRouted||!isDeepStrictEqual(latest.selected.record,initial.record)||latest.selected.source.digest!==source.digest)reject();
       }});
-    return await finalizePrivateSuccessorRoute({first:fresh,pointer,managedRoot,authorize:()=>{}});
+    return await finalizePrivateSuccessorRoute({first:fresh,pointer,managedRoot,authorize:recheckFence});
   }finally{
-    try{newGuard?.close();}finally{oldGuard.close();}
+    try{newGuard?.close();}finally{oldGuard?.close();}
   }
+  });
 }
 
 
@@ -230,6 +285,11 @@ async function reconcileWindowsPrivateCommittedSuccessor(input,options){
     return {published:true,descriptorHash:descriptor.descriptorHash,manifestHash:descriptor.manifestHash,
       revision:descriptor.baselineRevision,alreadyReconciled:true,editorResumePermitted:false};
   }
+  return withReconciliationFences(managedRoot,cut,async recheckFence=>{
+  const fenced=await select();
+  if(fenced.alreadyRouted||fenced.route!==first.route||
+    !isDeepStrictEqual(fenced.selected.record,initial.record)||fenced.selected.source.digest!==first.selected.source.digest)reject();
+  await recheckFence();
   const {holdClosedDurableSessionCut,holdClosedEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
   // Verify the private signed generation against the existing native
   // protected managed generation before taking any writable SQLite handle.
@@ -252,6 +312,7 @@ async function reconcileWindowsPrivateCommittedSuccessor(input,options){
     await refuseSidecars(successorDb);
     newGuard=holdClosedEmptyDurableSessionGeneration(successorDb,descriptor.descriptorHash);
     const authorize=async()=>{
+      await recheckFence();
       if(!newGuard||!same(oldInfo,await inspectDatabase(previousDb))||
          !same(newInfo,await inspectNativeRoot()))reject();
     };
@@ -271,4 +332,5 @@ async function reconcileWindowsPrivateCommittedSuccessor(input,options){
   }finally{
     try{newGuard?.close();}finally{oldGuard.close();}
   }
+  });
 }

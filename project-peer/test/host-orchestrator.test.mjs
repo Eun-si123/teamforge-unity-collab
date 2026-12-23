@@ -4161,7 +4161,40 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
               assert.equal(JSON.parse(await readFile(publicPath,"utf8")).descriptorHash,prepared.descriptorHash);
               await writeFile(sourceDescriptor,partialSource);
               assert.equal((await host.stop()).state,"idle");
-              const repaired=await host.reconcilePrivateOfflineSuccessor({...commit,confirmation:"RECONCILE_COMMITTED_B"});
+              const reconcile={...commit,confirmation:"RECONCILE_COMMITTED_B"};
+              if(finalAction!=="commit-route-kill"){
+                const {acquireOwnedGenerationWriterFences}=await import("../src/owned-generation-writer-fence.mjs");
+                const snapshotPair=async()=>Promise.all([adb,managedDb].flatMap(db=>["","-wal","-shm","-journal"].map(async suffix=>{
+                  try{return {db,suffix,bytes:await readFile(db+suffix)};}
+                  catch(error){if(error.code==="ENOENT")return {db,suffix,bytes:null};throw error;}
+                })));
+                const beforePair=await snapshotPair(),beforePointer=await readFile(publicPath);
+                const assertUnchanged=async(before=beforePair)=>{
+                  assert.deepEqual(await snapshotPair(),before);
+                  assert.deepEqual(await readFile(publicPath),beforePointer);
+                  assert.deepEqual(await readFile(sourceDescriptor),partialSource);
+                  await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
+                };
+                const fence=await acquireOwnedGenerationWriterFences(managedRoot,[first.baseline.descriptorHash]);
+                try{
+                  assert.equal((await host.reconcilePrivateOfflineSuccessor(reconcile)).state,"needs_action");
+                  await assertUnchanged();
+                }finally{await fence.close();}
+                assert.equal((await host.stop()).state,"idle");
+                // A valid A must remain byte-for-byte intact if B's WAL is
+                // nonempty. Both immutable proofs precede any SQLite cleanup.
+                const wal=managedDb+"-wal",original=beforePair.find(row=>row.db===managedDb&&row.suffix==="-wal").bytes;
+                const unsafe=Buffer.from("nonempty B WAL refusal fixture");
+                await writeFile(wal,unsafe);
+                try{
+                  const withUnsafe=await snapshotPair();
+                  assert.equal((await host.reconcilePrivateOfflineSuccessor(reconcile)).state,"needs_action");
+                  await assertUnchanged(withUnsafe);
+                }finally{if(original===null)await fs.unlink(wal);else await writeFile(wal,original);}
+                await assertUnchanged();
+                assert.equal((await host.stop()).state,"idle");
+              }
+              const repaired=await host.reconcilePrivateOfflineSuccessor(reconcile);
               assert.equal(repaired.state,"private_successor_reconciled",JSON.stringify(repaired.failure));
               assert.equal(repaired.descriptorHash,prepared.descriptorHash);
               assert.equal(repaired.editorResumePermitted,false);

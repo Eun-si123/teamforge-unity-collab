@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { link, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import fs from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, initializeReservedEmptyDurableSessionGeneration, verifyEmptyDurableSessionGeneration, holdClosedEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration, inspectPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
@@ -898,6 +900,27 @@ test("read-only interrupted generation proof preserves every byte and never weak
   await rm(journal);await writeFile(wal,"committed frames may exist");
   expectStoreError(proof,"STORAGE_ERROR");assert.equal(await readFile(wal,"utf8"),"committed frames may exist");
   await unchanged();
+});
+
+test("immutable and cleanup zero-WAL policies both refuse a different sidecar owner",async t=>{
+  const descriptorHash="a".repeat(64),f=await fixture(t,{generationDescriptorHash:descriptorHash});
+  f.open().close();
+  const exact=await readFile(f.filePath),wal=f.filePath+"-wal";
+  await writeFile(wal,Buffer.alloc(0),{flag:"wx"});
+  const original=fs.lstatSync;
+  // Model only a foreign-owned WAL stat; no root/chown or real external file.
+  t.mock.method(fs,"lstatSync",(file,options)=>{
+    const result=original(file,options);
+    if(file===wal&&options?.bigint)Object.defineProperty(result,"uid",{value:result.uid+1n});
+    return result;
+  });
+  syncBuiltinESMExports();
+  try{
+    expectStoreError(()=>inspectPrivateZeroWalGeneration(f.filePath,descriptorHash,{expectedBytes:exact}),"STORAGE_ERROR");
+    expectStoreError(()=>recoverPrivateZeroWalGeneration(f.filePath,descriptorHash,{expectedBytes:exact}),"STORAGE_ERROR");
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+  assert.deepEqual(await readFile(f.filePath),exact);
+  assert.equal((await stat(wal)).size,0);
 });
 
 test("read-only interrupted A verifies exact historical cut with zero-byte WAL, not another revision",async t=>{

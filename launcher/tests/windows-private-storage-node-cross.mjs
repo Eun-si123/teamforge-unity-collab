@@ -1291,6 +1291,19 @@ if(mode==="--bundle") {
         await unlink(wal);
       }
       assert.equal((await liveHost.stop()).state,"idle");
+      const {acquireOwnedGenerationWriterFences}=await runtimeImport("owned-generation-writer-fence.mjs");
+      const heldRecoveryFence=await acquireOwnedGenerationWriterFences(workManaged,[a.baseline.descriptorHash]);
+      try{
+        const busy=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+        assert.equal(busy.state,"needs_action",JSON.stringify(busy));
+        assert.equal(busy.failure.rawCode,"private_successor_conflict");
+        assert.deepEqual(await readFile(approvedPath),pointerBBytes);
+        assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+        assert.deepEqual(await readFile(aDatabase),priorABytes);
+        assert.deepEqual(await readFile(managedDb),generationBytes);
+        await assert.rejects(stat(route),{code:"ENOENT"});
+      }finally{await heldRecoveryFence.close();}
+      assert.equal((await liveHost.stop()).state,"idle");
       const repaired=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
       assert.equal(repaired.state,"private_successor_reconciled",JSON.stringify(repaired.failure));
       assert.equal(repaired.descriptorHash,nextPrepared.descriptorHash);
