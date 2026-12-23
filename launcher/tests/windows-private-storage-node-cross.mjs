@@ -325,6 +325,7 @@ if(mode!=="--bundle") {
 // Hosted Windows bundle fixture only. No caller-supplied app-root path;
 // use a fresh random child and never remove a pre-existing root.
 if(mode==="--bundle") {
+  console.log("WINDOWS_NATIVE_BEGIN_BUNDLE");
   const first=await appFactory(bundleArguments);
   const slot="fixture-"+randomUUID();
   const childPath=path.join(first.root,slot);
@@ -965,6 +966,7 @@ if(mode==="--bundle") {
       manifestHash:draft.manifestHash,descriptorHash:draft.descriptorHash,requireApproved:true}),
       {code:"baseline_not_approved"});
     if(process.env.TEAMFORGE_TEST_CLOSED_A==="1"){
+      console.log("WINDOWS_NATIVE_BEGIN_CLOSE");
       // Explicitly close the exact verified A now. This separate fixture
       // has not injected a health failure and uses the real owned process.
       const closeRequest={...cutRequest,confirmation:"CLOSE_REVIEWED_A"};
@@ -1090,6 +1092,7 @@ if(mode==="--bundle") {
       await assertBlocked();
       assert.equal(tryWriter().status,23);
       const committingChild=liveHost.lifecycle.records.get(liveHost.coordinatorHandle.handleId).child;
+      console.log("WINDOWS_NATIVE_BEGIN_COMMIT");
       const committed=await liveHost.commitPrivateOfflineSuccessor(commit);
       if(killPointer){
         assert.equal(committed.state,"needs_action",JSON.stringify(committed.failure));
@@ -1131,6 +1134,7 @@ if(mode==="--bundle") {
         assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
         await assert.rejects(stat(route),{code:"ENOENT"});
         assert.deepEqual(await snapshotDatabases(),aftermath);
+        console.log("WINDOWS_NATIVE_BEGIN_POINTER_RECOVERY");
         const recovered=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
         const sidecars=aftermath.filter(item=>item.filename!==aDatabase&&item.filename!==managedDb);
         if(sidecars.length){
@@ -1184,6 +1188,7 @@ if(mode==="--bundle") {
       assert.equal(tryWriter().status,0);assert.deepEqual(await readFile(aDatabase),priorABytes);
       assert.deepEqual(await readFile(managedDb),generationBytes);
       assert.deepEqual(await readFile(generationPath),generationBytes);
+      console.log("WINDOWS_NATIVE_BEGIN_SYNTHETIC_RECOVERY");
       const reconciliation={...successor,confirmation:"RECONCILE_COMMITTED_B"};
       const pointerBBytes=await readFile(approvedPath),sourceBBytes=await readFile(sourceDescriptorPath);
       const already=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
@@ -1224,6 +1229,7 @@ if(mode==="--bundle") {
       for(const guest of windowsAudits)await guest.checkGuestState();
       console.log("WINDOWS_NATIVE_CLEAN_RECONCILIATION: fixture partial B decision repaired forward, nonempty WAL refused unchanged, exact B and prior A retained");
       assert.equal((await liveHost.stop()).state,"idle");
+      console.log("WINDOWS_NATIVE_BEGIN_NORMAL_B");
       const startApprovedB=async()=>{
         const planB=await liveHost.planHost({launchSettingsPath:workLaunch});
         assert.equal(planB.state,"awaiting_publish_confirmation",JSON.stringify(planB.failure));

@@ -95,18 +95,28 @@ internal static class WindowsPrivateStorageProtocolTests
             if (verifyClose) info.Environment["TEAMFORGE_TEST_CLOSED_A"] = "1";
             if (verifyPointerKill) info.Environment["TEAMFORGE_TEST_POINTER_KILL"] = "1";
             using var process = Process.Start(info) ?? throw new InvalidOperationException("Pinned Node fixture did not start.");
-            // The packaged fixture now exercises a real live Host, two
-            // Guest stages, A's fenced cut and the exact closed B database.
-            // The 60s helper-only ceiling was reached by that longer flow;
-            // keep it for helper tests and give only the bundle fixture 120s.
-            // Per-operation deadlines and all assertions remain unchanged.
-            int timeoutSeconds = manifestPin is null ? 60 : 120;
+            // The close/commit fixtures additionally check two independently
+            // signed Guests, real Host shutdown/restart and native recovery.
+            // The existing normal-B fixture took 109.5s in a passing run
+            // and hit the 120s aggregate limit on another runner. Keep the
+            // helper and non-close limits and all operation-level deadlines.
+            int timeoutSeconds = manifestPin is null ? 60 : verifyClose ? 180 : 120;
+            string fixture = verifyPointerKill ? "bundle-pointer-kill" : verifyClose ? "bundle-close" :
+                manifestPin is null ? "helper" : "bundle-prepare";
+            var elapsed = Stopwatch.StartNew();
+            string lastStage = "started";
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            Console.WriteLine($"NOTE native storage fixture {fixture} started ({timeoutSeconds}s limit)");
+            Task<string> output = ReadFixtureOutputAsync(process.StandardOutput, stage =>
+            {
+                lastStage = stage;
+                Console.WriteLine($"NOTE native storage fixture {fixture} {stage} ({elapsed.Elapsed.TotalSeconds:F1}s)");
+            });
+            Task<string> errors = process.StandardError.ReadToEndAsync();
+            Task exit = process.WaitForExitAsync();
             try
             {
-                Task<string> output = process.StandardOutput.ReadToEndAsync(deadline.Token);
-                Task<string> errors = process.StandardError.ReadToEndAsync(deadline.Token);
-                await process.WaitForExitAsync(deadline.Token);
+                await Task.WhenAll(output, errors, exit).WaitAsync(deadline.Token);
                 string stdout = await output;
                 string stderr = await errors;
                 if (process.ExitCode != 0) throw new InvalidOperationException("Node/native storage cross test failed: " + stderr);
@@ -118,18 +128,44 @@ internal static class WindowsPrivateStorageProtocolTests
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {
-                throw new TimeoutException($"Node/native storage fixture exceeded its {timeoutSeconds}s deadline ({(manifestPin is null ? "helper" : "bundle")}).");
+                throw new TimeoutException($"Node/native storage fixture {fixture} exceeded its {timeoutSeconds}s deadline; last observed stage: {lastStage}; exited={process.HasExited}, outputComplete={output.IsCompleted}, errorComplete={errors.IsCompleted}.");
             }
             finally
             {
                 if (!process.HasExited)
-                {
                     process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync();
-                }
+                // Keep pipes draining while the owned fixture is terminated,
+                // but never wait indefinitely for a surviving inherited pipe.
+                try { await Task.WhenAll(output, errors, exit).WaitAsync(TimeSpan.FromSeconds(15)); }
+                catch (TimeoutException) { Console.WriteLine($"NOTE native storage fixture {fixture} cleanup drain timed out."); }
             }
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task<string> ReadFixtureOutputAsync(StreamReader reader, Action<string> progress)
+    {
+        var output = new StringBuilder();
+        while (await reader.ReadLineAsync() is string line)
+        {
+            output.AppendLine(line);
+            // Only known static stage identifiers are streamed; neither
+            // arbitrary child output nor paths/identifiers are echoed here.
+            string stage = line.Split(':', 2)[0];
+            if (stage is "WINDOWS_NATIVE_BEGIN_BUNDLE" or "WINDOWS_NATIVE_BEGIN_CLOSE" or
+                "WINDOWS_NATIVE_BEGIN_COMMIT" or "WINDOWS_NATIVE_BEGIN_SYNTHETIC_RECOVERY" or
+                "WINDOWS_NATIVE_BEGIN_NORMAL_B" or "WINDOWS_NATIVE_BEGIN_POINTER_RECOVERY" or
+                "WINDOWS_NATIVE_MANAGED_ROUTE" or "WINDOWS_NATIVE_REVIEWED_PROTOCOL" or
+                "WINDOWS_NATIVE_HOST_HISTORICAL_RECORD" or "WINDOWS_NATIVE_EMPTY_GENERATION" or
+                "WINDOWS_NATIVE_MANAGED_CONTENT_DRAFT" or "WINDOWS_NATIVE_MANAGED_GENERATION" or
+                "WINDOWS_NATIVE_HOST_PREPARED_B" or "WINDOWS_NATIVE_REVIEW_OBSERVATION" or
+                "WINDOWS_NATIVE_CLOSED_A_RECEIPT" or "WINDOWS_NATIVE_CLEAN_RECONCILIATION" or
+                "WINDOWS_NATIVE_NORMAL_B" or "WINDOWS_NATIVE_BLOCKED_B" or
+                "WINDOWS_NATIVE_COMMITTED_B_BLOCKED" or "WINDOWS_NATIVE_POINTER_PROCESS_KILL" or
+                "WINDOWS_NATIVE_PREPARE_FINAL_HEALTH_REFUSAL")
+                progress(stage);
+        }
+        return output.ToString();
     }
 
     [SupportedOSPlatform("windows")]
