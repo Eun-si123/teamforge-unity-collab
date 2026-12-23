@@ -24,6 +24,7 @@ import { loadStoredPublication, readPublishedBaseline } from "./stored-publicati
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 import { openWindowsHostCheckpointSlot, openWindowsHostBundleSlot, validateWindowsCheckpointSlotId } from "./windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
+import { openBundledWindowsPrivateStorage } from "./windows-private-storage-bundle.mjs";
 import { requireLinuxPrivateStorage, isOwnedStorageEntry, isOwnerStorageDirectory, isOwnerStorageFile,
   openPrivateStorageRead, PrivateCheckpointChunkStore, syncPrivateStorageDirectory as syncDirectory } from "./private-storage-policy.mjs";
 
@@ -573,7 +574,9 @@ async function readPrivateTransitionRecord(filename) {
 
 async function readIntentRecord(directory, descriptor, input) {
   const record=await readPrivateTransitionRecord(path.join(directory,"candidate.json"));
-  if(!record)return null;
+  return record ? validateHistoricalIntentRecord(record,descriptor,input) : null;
+}
+function validateHistoricalIntentRecord(record,descriptor,input) {
   const {body,signature}=record ?? {};
   if (body?.kind!==transitionKind || !verifyText(descriptor.ownerPublicKey,intentText(body),signature) ||
       body.previousDescriptorHash!==input.descriptorHash || body.previousManifestHash!==input.manifestHash ||
@@ -595,6 +598,16 @@ function historicalIntent(body) {
     historicalOnly:true,freshOfflineCutRequired:true,commitPermitted:false,editorResumePermitted:false};
 }
 
+function buildHistoricalIntent(input,descriptor,proof,checkpoints,observedAt) {
+  verifyPrivateReadinessSet({...proof,expectedContext:readinessContext(input,descriptor),now:observedAt});
+  return {kind:transitionKind,phase:"historical_offline_preparation",projectId:descriptor.projectId,
+    projectUuid:descriptor.projectUuid,previousDescriptorHash:input.descriptorHash,previousManifestHash:input.manifestHash,
+    launchSettingsDigest:input.launchSettingsDigest,candidateDescriptorHash:descriptor.descriptorHash,
+    candidateManifestHash:descriptor.manifestHash,revision:descriptor.baselineRevision,observedAt,
+    proof:{challenge:proof.challenge,expectedRoster:[...proof.expectedRoster].sort((a,b)=>a.participantId<b.participantId?-1:a.participantId>b.participantId?1:0),
+      expectedRoundId:proof.expectedRoundId,receipts:[...proof.receipts].sort((a,b)=>a.participantId<b.participantId?-1:a.participantId>b.participantId?1:0)},
+    checkpoints:normalizeCut(descriptor,checkpoints)};
+}
 // Called only from the owner-local Host's verified fenced observation. It
 // never creates a B Session database, publishes anything or authorizes resume.
 export async function persistPrivateOfflineTransition(input, options, proof, checkpoints) {
@@ -603,15 +616,7 @@ export async function persistPrivateOfflineTransition(input, options, proof, che
   const rootInfo=await lstat(root);
   const owner=await loadIdentity(new ProjectPeerEngine({managedRoot:launch.managedRoot}).ownerKeyPath(descriptor.projectUuid));
   if(owner.keyId!==descriptor.ownerKeyId || owner.publicKey!==descriptor.ownerPublicKey) stale();
-  const observedAt=Date.now();
-  verifyPrivateReadinessSet({...proof,expectedContext:readinessContext(input,descriptor),now:observedAt});
-  const body={kind:transitionKind,phase:"historical_offline_preparation",projectId:descriptor.projectId,
-    projectUuid:descriptor.projectUuid,previousDescriptorHash:input.descriptorHash,previousManifestHash:input.manifestHash,
-    launchSettingsDigest:input.launchSettingsDigest,candidateDescriptorHash:descriptor.descriptorHash,
-    candidateManifestHash:descriptor.manifestHash,revision:descriptor.baselineRevision,observedAt,
-    proof:{challenge:proof.challenge,expectedRoster:[...proof.expectedRoster].sort((a,b)=>a.participantId<b.participantId?-1:a.participantId>b.participantId?1:0),
-      expectedRoundId:proof.expectedRoundId,receipts:[...proof.receipts].sort((a,b)=>a.participantId<b.participantId?-1:a.participantId>b.participantId?1:0)},
-    checkpoints:normalizeCut(descriptor,checkpoints)};
+  const body=buildHistoricalIntent(input,descriptor,proof,checkpoints,Date.now());
   const {directory,info}=await intentDirectory(root,true);
   const checkDirectory=async()=>{
     await assertNoRedirectedDirectorySegments(directory);
@@ -1084,7 +1089,7 @@ async function withWindowsPrivateHostSlot(input,{runtimeRoot,manifestSha256,slot
   const slot=await openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,slotId,create:false});
   let primary;
   try {
-    return await use(input,{client:slot.client,expectedManifestHash,expectedDescriptorHash,signal});
+    return await use(input,{client:slot.client,root:slot.root,expectedManifestHash,expectedDescriptorHash,signal});
   } catch(error) {primary=error;throw error;}
   finally {
     try {await slot.client.close();}
@@ -1153,6 +1158,104 @@ export async function reviewWindowsHostReadinessInSlot(input,options,proof) {
   }));
   assertWindowsReadinessFresh(challenge);
   return result;
+}
+
+// Historical-only Windows record storage. The fixed descendant has its own
+// native directory identity and kernel-owned lease; it never reuses the
+// candidate/intent records of the selected Host attempt.
+async function withWindowsOfflineRecordSlot(source,options,create,use) {
+  const name=".offline-transition";
+  const identity=await source.client[create?"ensureDirectory":"inspectDirectory"](name);
+  const client=await openBundledWindowsPrivateStorage({runtimeRoot:options.runtimeRoot,
+    manifestSha256:options.manifestSha256,privateRoot:path.join(source.root,name),expectedRoot:identity});
+  let primary;
+  try { return await use(client); }
+  catch(error){primary=error;throw error;}
+  finally{try{await client.close();}catch(error){if(!primary)throw error;}}
+}
+
+async function readWindowsHistoricalRecord(client,descriptor,input) {
+  const bytes=await client.readCheckpointRecord("candidate",transitionLimit);
+  if(!bytes)return null;
+  let record;
+  try{record=JSON.parse(bytes);}catch{intentFailure();}
+  return validateHistoricalIntentRecord(record,descriptor,input);
+}
+
+async function persistVerifiedWindowsHistoricalIntent(input,{descriptor,engine,assertFresh,signal},client,body) {
+  const owner=await loadIdentity(engine.ownerKeyPath(descriptor.projectUuid));
+  if(owner.keyId!==descriptor.ownerKeyId||owner.publicKey!==descriptor.ownerPublicKey)stale();
+  await client.acquirePrepareLease();
+  // A separate unexpected record in this fixed historical slot is never
+  // interpreted as the transition. No overwrite or deletion on conflict.
+  if(await client.readCheckpointRecord("intent",transitionLimit))intentFailure();
+  const prior=await readWindowsHistoricalRecord(client,descriptor,input);
+  if(prior) {
+    if(!isDeepStrictEqual({...body,observedAt:prior.observedAt},prior))intentFailure();
+  }else{
+    const bytes=Buffer.from(JSON.stringify({body,signature:signText(owner,intentText(body))}));
+    if(bytes.length>transitionLimit)intentFailure();
+    const stage=".candidate-"+randomUUID()+".tmp";
+    await client.writeStage(stage,bytes);
+    if(!(await client.read(stage,transitionLimit)).equals(bytes))intentFailure();
+    await assertFresh();
+    signal?.throwIfAborted();
+    try{
+      verifyPrivateReadinessSet({...body.proof,expectedContext:readinessContext(input,descriptor),now:Date.now()});
+      await client.seal(stage,bytes);
+      if(!(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(bytes))intentFailure();
+      await assertFresh();
+    }catch(error){
+      throw Object.assign(new Error("Private Windows historical record seal or final review is unconfirmed.",{cause:error}),
+        {code:"private_transition_intent_unconfirmed"});
+    }
+  }
+  await assertFresh();
+  const retained=await readWindowsHistoricalRecord(client,descriptor,input);
+  if(!retained||!isDeepStrictEqual({...body,observedAt:retained.observedAt},retained))intentFailure();
+  return historicalIntent(retained);
+}
+
+// The caller of the actual owner-local fence will eventually use this
+// internal path. It deliberately does not enable Windows persistence,
+// controlled shutdown, SQLite generation or any publication in the Host.
+export async function persistWindowsPrivateOfflineTransition(input,options,proof,checkpoints) {
+  input={...input};options={...options};proof=structuredClone(proof);checkpoints=structuredClone(checkpoints);
+  let retained;
+  try {
+    return await withWindowsPrivateHostSlot(input,options,(pin,source)=>
+      withVerifiedWindowsHostCheckpoint(pin,source,async verified=>{
+        const body=buildHistoricalIntent(pin,verified.descriptor,proof,checkpoints,Date.now());
+        return withWindowsOfflineRecordSlot(source,options,true,async client=>
+          retained=await persistVerifiedWindowsHistoricalIntent(pin,verified,client,body));
+      }));
+  }catch(error){
+    if(retained)throw Object.assign(new Error("Private Windows historical record final review is unconfirmed.",{cause:error}),
+      {code:"private_transition_intent_unconfirmed"});
+    throw error;
+  }
+}
+export function readWindowsPrivateOfflineTransition(input,options) {
+  input={...input};options={...options};
+  return withWindowsPrivateHostSlot(input,options,(pin,source)=>
+    withVerifiedWindowsHostCheckpoint(pin,source,verified=>
+      withWindowsOfflineRecordSlot(source,options,false,async client=>{
+        if(await client.readCheckpointRecord("intent",transitionLimit))intentFailure();
+        const retained=await readWindowsHistoricalRecord(client,verified.descriptor,pin);
+        if(!retained)intentFailure();
+        return historicalIntent(retained);
+      })));
+}
+
+// Logical adapter test entry: it still validates the exact saved candidate
+// and proof; only owner-private native directory mechanics are substituted.
+export function persistWindowsOfflineTransitionInSlot(input,source,client,proof,checkpoints) {
+  if(source.client===client)fail("invalid_checkpoint_directory","A distinct historical slot is required.");
+  proof=structuredClone(proof);checkpoints=structuredClone(checkpoints);
+  return withVerifiedWindowsHostCheckpoint(input,source,verified=>{
+    const body=buildHistoricalIntent(input,verified.descriptor,proof,checkpoints,Date.now());
+    return persistVerifiedWindowsHistoricalIntent(input,verified,client,body);
+  });
 }
 
 function validateBundleOptions(bundleId,maxChunkBytes) {

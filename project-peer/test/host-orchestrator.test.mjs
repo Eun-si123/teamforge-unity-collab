@@ -3476,6 +3476,7 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
       assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
       assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
       console.log("PRIVATE_READINESS_SET: two actual staged Guests, full signed round, tampering/omission/replay refused; activation remains forbidden");
+      let verifyWindowsHistory;
       if(finalAction==="observe"){
         const {createWindowsHostReadinessRoundInSlot,reviewWindowsHostReadinessInSlot}=await import("../src/host-private-checkpoint.mjs");
         const {PrivateCheckpointChunkStore}=await import("../src/private-storage-policy.mjs");
@@ -3505,6 +3506,35 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
         assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
         assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
         console.log("WINDOWS_LOGICAL_HOST_READINESS: real two staged Guest audits match shared owner round; no activation authority.");
+        verifyWindowsHistory=async checkpoints=>{
+          const {persistWindowsOfflineTransitionInSlot}=await import("../src/host-private-checkpoint.mjs");
+          let record=null,writes=0,loseReply=true;
+          const stages=new Map();
+          const history={acquirePrepareLease:async()=>{},
+            readCheckpointRecord:async kind=>kind==="candidate"&&record?Buffer.from(record):null,
+            writeStage:async(name,bytes)=>{writes++;stages.set(name,Buffer.from(bytes));},
+            read:async name=>Buffer.from(stages.get(name)),
+            seal:async(name,bytes)=>{assert.equal(record,null);assert.deepEqual(stages.get(name),bytes);
+              record=Buffer.from(bytes);if(loseReply){loseReply=false;throw Error("fixture lost seal reply");}}};
+          const save=(proof=windowsProof,cut=checkpoints)=>persistWindowsOfflineTransitionInSlot(pin,windowsOptions,history,proof,cut);
+          await assert.rejects(save({...windowsProof,receipts:[windowsReceipts[0]]}),{code:"private_readiness_invalid"});
+          assert.equal(writes,0);
+          await assert.rejects(save(),{code:"private_transition_intent_unconfirmed"});
+          const exact=Buffer.from(record);
+          const kept=await save();
+          assert.deepEqual([kept.historicalOnly,kept.freshOfflineCutRequired,kept.commitPermitted,kept.editorResumePermitted],
+            [true,true,false,false]);
+          assert.deepEqual(kept.checkpoints,checkpoints);
+          assert.deepEqual(await save(),kept);
+          const mismatch=structuredClone(checkpoints);mismatch[0].revision++;
+          await assert.rejects(save(windowsProof,mismatch),{code:"private_transition_intent_conflict"});
+          assert.deepEqual(record,exact);assert.equal(writes,1);
+          const damaged=JSON.parse(exact);damaged.body.checkpoints[0].revision++;
+          record=Buffer.from(JSON.stringify(damaged));
+          await assert.rejects(save(),{code:"private_transition_intent_conflict"});
+          assert.equal(writes,1);
+          console.log("WINDOWS_LOGICAL_HISTORICAL_RECORD: actual cut and signed readiness, lost seal retry exact, mismatched and tampered records refused");
+        };
         const {exportWindowsHostCheckpointInSlot}=await import("../src/host-private-checkpoint.mjs");
         const {ChunkStore}=await import("../src/content-store.mjs");
         const exportRoot=path.join(root,"WindowsPortable");
@@ -3589,6 +3619,7 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
       const actualPrepare=host.lifecycle.prepareCoordinatorOfflinePause.bind(host.lifecycle);
       const intercept=t.mock.method(host.lifecycle,"prepareCoordinatorOfflinePause",async (...args)=>{
         const cut=await actualPrepare(...args);
+        if(verifyWindowsHistory)await verifyWindowsHistory(cut.checkpoints);
         assert.equal((await host.snapshot()).state,"needs_action");
         assert.equal((await host.health()).state,"needs_action");
         assert.equal(await host.lifecycle.cancelCoordinatorOfflinePause(host.coordinatorHandle,{...identity,token:randomUUID()}),false);

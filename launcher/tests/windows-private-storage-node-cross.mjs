@@ -639,13 +639,42 @@ if(mode==="--bundle") {
     assert.equal(editingSocket.readyState,WebSocket.OPEN);
     assert.notEqual(liveHost.seedHandle,originalSeed);originalSeed=liveHost.seedHandle;
     await disconnectEditor();
+    // Exercise the isolated native historical-record storage with a genuine
+    // fenced observation. The Host's persistent transition/close entry
+    // points remain refused. This intercept never gives B activation authority.
+    const {persistWindowsPrivateOfflineTransition:saveHistory,readWindowsPrivateOfflineTransition:readHistory}
+      =await runtimeImport("host-private-checkpoint.mjs");
+    const actualPrepare=liveHost.lifecycle.prepareCoordinatorOfflinePause.bind(liveHost.lifecycle);
+    liveHost.lifecycle.prepareCoordinatorOfflinePause=async(handle,identity)=>{
+      const fenced=await actualPrepare(handle,identity);
+      try {
+        await assert.rejects(saveHistory(actualInput,cOptions,{...actualProof,receipts:[actualReceipts[0]]},fenced.checkpoints),
+          {code:"private_readiness_invalid"});
+        const saved=await saveHistory(actualInput,cOptions,actualProof,fenced.checkpoints);
+        assert.deepEqual([saved.historicalOnly,saved.freshOfflineCutRequired,saved.commitPermitted,saved.editorResumePermitted],
+          [true,true,false,false]);
+        assert.deepEqual(saved.checkpoints,fenced.checkpoints);
+        assert.deepEqual(await readHistory(actualInput,cOptions),saved);
+        assert.deepEqual(await saveHistory(actualInput,cOptions,actualProof,fenced.checkpoints),saved);
+        const mismatch=structuredClone(fenced.checkpoints);mismatch[0].revision++;
+        await assert.rejects(saveHistory(actualInput,cOptions,actualProof,mismatch),{code:"private_transition_intent_conflict"});
+        assert.deepEqual(await readHistory(actualInput,cOptions),saved);
+        console.log("WINDOWS_NATIVE_HISTORICAL_RECORD: signed real fenced cut, exact retry and conflict refusal; no activation");
+        return fenced;
+      } catch(error){
+        await liveHost.lifecycle.cancelCoordinatorOfflinePause(handle,{...identity,token:fenced.token});
+        throw error;
+      }
+    };
     let cut;
-    const deadline=Date.now()+3000;
-    do {
-      cut=await liveHost.observePrivateOfflineCut(cutRequest);
-      if(cut.failure?.rawCode!=="private_pause_project_busy")break;
-      await new Promise(resolve=>setTimeout(resolve,10));
-    }while(Date.now()<deadline);
+    try{
+      const deadline=Date.now()+3000;
+      do {
+        cut=await liveHost.observePrivateOfflineCut(cutRequest);
+        if(cut.failure?.rawCode!=="private_pause_project_busy")break;
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }while(Date.now()<deadline);
+    }finally{liveHost.lifecycle.prepareCoordinatorOfflinePause=actualPrepare;}
     assert.equal(cut.state,"private_offline_cut_observed",JSON.stringify(cut.failure));
     assert.deepEqual([cut.aResumed,cut.commitPermitted,cut.editorResumePermitted,cut.participants],[true,false,false,2]);
     assert.equal(cut.previousDescriptorHash,a.baseline.descriptorHash);
