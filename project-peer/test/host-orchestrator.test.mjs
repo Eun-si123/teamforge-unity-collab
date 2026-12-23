@@ -2965,7 +2965,7 @@ test("owned generation handoff accepts alternate sessions for its project but no
     delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
     const first=await start(fixture);
     const firstDb=path.join(fixture.projectRoot,"TeamForgeProjects",".teamforge-coordinator","generations",first.baseline.descriptorHash,"durable-sessions.sqlite");
-    const launchOptions={port:fixture.serverPort,requireOwnedStore:true,generationDescriptorHash:first.baseline.descriptorHash,environment:{TEAMFORGE_DURABLE_SESSION_DB:firstDb}};
+    const launchOptions={port:fixture.serverPort,requireOwnedStore:true,ownedProjectUuid:first.baseline.projectUuid,generationDescriptorHash:first.baseline.descriptorHash,environment:{TEAMFORGE_DURABLE_SESSION_DB:firstDb}};
     assert.equal((await host.lifecycle.ensureCoordinator({...launchOptions,ownedProjectId:fixture.projectId})).reused,true);
     await assert.rejects(host.lifecycle.ensureCoordinator({...launchOptions,ownedProjectId:"other-project"}),
       error=>error.code==="lifecycle_identity_mismatch");
@@ -2987,6 +2987,24 @@ test("owned generation handoff accepts alternate sessions for its project but no
     const edit=await confirmUnsavedHostMove(original);
     await host.stop();
     await writeFile(path.join(fixture.projectRoot,"Assets","Host.txt"),"approved successor");
+    // A normal new publication must not bypass an existing owner of the
+    // reviewed predecessor merely by selecting a different DB/port.
+    const {acquireOwnedGenerationWriterFences}=await import("../src/owned-generation-writer-fence.mjs");
+    if(["linux","win32"].includes(process.platform)){
+      const managed=path.join(fixture.projectRoot,"TeamForgeProjects");
+      const before=await readFile(firstDb);
+      const approved=await new ProjectPeerEngine({managedRoot:managed}).publishedBaseline(first.baseline.projectUuid);
+      const held=await acquireOwnedGenerationWriterFences(managed,[first.baseline.descriptorHash]);
+      try{
+        const review=await host.planHost({launchSettingsPath:fixture.launchPath});
+        assert.equal(review.state,"awaiting_publish_confirmation",JSON.stringify(review.failure));
+        const refused=await host.commitHost({planId:review.planId,reviewFingerprint:review.reviewFingerprint,confirmation:"PUBLISH"});
+        assert.equal(refused.state,"needs_action",JSON.stringify(refused));
+        assert.equal(refused.failure.rawCode,"durable_store_busy",JSON.stringify(refused.failure));
+        assert.deepEqual(await readFile(firstDb),before);
+        assert.deepEqual(await new ProjectPeerEngine({managedRoot:managed}).publishedBaseline(first.baseline.projectUuid),approved);
+      }finally{await held.close();}
+    }
     const second=await start(fixture);
     assert.equal(second.baseline.revision,2);
     const resumed=await durableEditor(fixture,"actual-successor");
@@ -3986,7 +4004,7 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
           const contender=new TeamForgeProcessLifecycleManager({workspaceRoot});
           const oldArgs={host:"127.0.0.1",port:0,authToken:String(process.env.TEAMFORGE_AUTH_TOKEN??""),
             environment:(await hostCoordinatorEnvironment({managedRoot})).variables,requireOwnedStore:true,
-            ownedProjectId:f.projectId,generationDescriptorHash:first.baseline.descriptorHash,resumeOwnedStore:true};
+            ownedProjectId:f.projectId,ownedProjectUuid:first.baseline.projectUuid,generationDescriptorHash:first.baseline.descriptorHash,resumeOwnedStore:true};
           oldArgs.environment.TEAMFORGE_DURABLE_SESSION_DB=adb;
           try{
             // Existing live A on another port must make B fail without ever
@@ -4114,10 +4132,17 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
               if(finalAction==="commit-route-kill")assert.equal((await fs.lstat(stagedRoute)).isDirectory(),true);
               else await assert.rejects(fs.lstat(stagedRoute),{code:"ENOENT"});
               assert.equal((await host.stop()).state,"idle");
-              // Existing A authority cannot be republished after B's durable
-              // pointer decision. Any incomplete B route fails closed.
-              await assert.rejects(contender.ensureCoordinator(oldArgs));
+              // Existing A must be rejected *before* opening its SQLite
+              // store, even if a stale plan reaches the child after B's
+              // durable decision. Existing crash aftermath is preserved.
+              const snapshotA=async()=>Promise.all(["","-wal","-shm","-journal"].map(async suffix=>{
+                try{return {suffix,bytes:await readFile(adb+suffix)};}
+                catch(error){if(error.code==="ENOENT")return {suffix,bytes:null};throw error;}
+              }));
+              const interruptedA=await snapshotA();
+              await assert.rejects(contender.ensureCoordinator(oldArgs),{code:"owner_metadata_mismatch"});
               await contender.stopAll();
+              assert.deepEqual(await snapshotA(),interruptedA);
               if(finalAction!=="commit-route-kill"){
                 const premature=await host.planHost({launchSettingsPath:f.launchPath});
                 if(premature.state==="awaiting_publish_confirmation"){

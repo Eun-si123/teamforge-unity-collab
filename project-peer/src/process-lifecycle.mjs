@@ -454,8 +454,10 @@ export class TeamForgeProcessLifecycleManager {
     environment = {},
     requireOwnedStore = false,
     ownedProjectId = "",
+    ownedProjectUuid = "",
     ownedLegacyStore = false,
     resumeOwnedStore = false,
+    expectedPublishedDescriptorHash = "",
     generationDescriptorHash = "",
     enablePrivateOfflinePause = false,
     privateSuccessorCut = null,
@@ -477,6 +479,10 @@ export class TeamForgeProcessLifecycleManager {
       fail("invalid_lifecycle_config", "Legacy Session recovery must use an owned store.");
     }
     const selectedProjectId = ownedProjectId.trim();
+    if (typeof ownedProjectUuid !== "string" ||
+        (selectedProjectId ? !UUID_PATTERN.test(ownedProjectUuid) || ownedProjectUuid!==ownedProjectUuid.toLowerCase() : ownedProjectUuid !== "")) {
+      fail("invalid_lifecycle_config", "A scoped Coordinator requires the exact owned Project UUID.");
+    }
     if (typeof generationDescriptorHash !== "string" ||
         (selectedProjectId ? !/^[a-f0-9]{64}$/u.test(generationDescriptorHash) : generationDescriptorHash !== "")) {
       fail("invalid_lifecycle_config", "A scoped Coordinator requires the exact approved Session descriptor hash.");
@@ -484,6 +490,9 @@ export class TeamForgeProcessLifecycleManager {
     if (typeof resumeOwnedStore !== "boolean" || (resumeOwnedStore && !selectedProjectId)) {
       fail("invalid_lifecycle_config", "Existing-only Session startup requires a scoped Host project.");
     }
+    if(typeof expectedPublishedDescriptorHash!=="string" ||
+        (expectedPublishedDescriptorHash!==""&&(!selectedProjectId||resumeOwnedStore||!SHA256_PATTERN.test(expectedPublishedDescriptorHash))))
+      fail("invalid_lifecycle_config","New owned generation requires the exact reviewed predecessor or no prior publication.");
     if (typeof enablePrivateOfflinePause !== "boolean" || (enablePrivateOfflinePause && !selectedProjectId))
       fail("invalid_lifecycle_config","Private pause requires a scoped owned Coordinator.");
     const successorText=privateSuccessorCut===null?"":JSON.stringify(privateSuccessorCut);
@@ -492,7 +501,7 @@ export class TeamForgeProcessLifecycleManager {
         Buffer.byteLength(successorText)>96*1024))
       fail("invalid_lifecycle_config","The private successor requires an exact reviewed owned cut.");
     const ownedStoreFingerprint = ownedStore
-      ? createHash("sha256").update(JSON.stringify([ownedStore, selectedProjectId, ownedLegacyStore, generationDescriptorHash,enablePrivateOfflinePause,successorText])).digest("hex") : null;
+      ? createHash("sha256").update(JSON.stringify([ownedStore, selectedProjectId, ownedProjectUuid, ownedLegacyStore, generationDescriptorHash,enablePrivateOfflinePause,successorText])).digest("hex") : null;
     const refuseForeignStore = () => fail("lifecycle_identity_mismatch",
       "The Coordinator endpoint does not own this Session generation. The previous Session was not archived. Stop the other Host or select a different endpoint.");
     const selectedHealthPath = normalizePath(healthPath, "/health");
@@ -589,8 +598,10 @@ export class TeamForgeProcessLifecycleManager {
       TEAMFORGE_LIFECYCLE_INSTANCE_ID: instanceId,
       TEAMFORGE_LIFECYCLE_TOKEN: token,
       TEAMFORGE_LIFECYCLE_OWNED_PROJECT_ID: selectedProjectId,
+      TEAMFORGE_LIFECYCLE_OWNED_PROJECT_UUID: ownedProjectUuid,
       TEAMFORGE_LIFECYCLE_GENERATION_DESCRIPTOR_HASH: generationDescriptorHash,
       TEAMFORGE_LIFECYCLE_RESUME_OWNED_STORE: resumeOwnedStore ? "1" : "0",
+      TEAMFORGE_LIFECYCLE_EXPECTED_PUBLISHED_DESCRIPTOR_HASH: expectedPublishedDescriptorHash,
       TEAMFORGE_LIFECYCLE_OWNED_LEGACY: ownedLegacyStore ? "1" : "0",
       TEAMFORGE_LIFECYCLE_PRIVATE_OFFLINE_PAUSE: enablePrivateOfflinePause ? "1" : "0",
       TEAMFORGE_LIFECYCLE_PRIVATE_SUCCESSOR_CUT: successorText,
@@ -621,13 +632,15 @@ export class TeamForgeProcessLifecycleManager {
       const ready = await waitForChildMessage(
         child,
         (message) => message?.channel === CHANNEL &&
-          (message.type === "ready" || (message.type === "failure" && message.code === "durable_store_busy")) &&
+          (message.type === "ready" || (message.type === "failure" && ["durable_store_busy","durable_generation_fence_unverified"].includes(message.code))) &&
           message.kind === "coordinator" && message.instanceId === instanceId,
         timeoutMilliseconds,
         "coordinator_start_timeout",
       );
       if (record.startupCancelled) fail("operation_cancelled", "Coordinator startup was stopped before readiness.");
       if (ready.type === "failure") {
+        if(ready.code==="durable_generation_fence_unverified")
+          fail("owner_metadata_mismatch","The owned Session selection changed or could not be verified before opening. Review the approved Baseline again.");
         fail("durable_store_busy", "The Session store is busy. If a previous Host is still using it, stop that Host normally, then retry. Changing ports does not release the store.");
       }
       const endpoint = Object.freeze({

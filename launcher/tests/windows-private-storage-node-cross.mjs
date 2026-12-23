@@ -1150,6 +1150,24 @@ if(mode==="--bundle") {
         assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
         await assert.rejects(stat(route),{code:"ENOENT"});
         assert.deepEqual(await snapshotDatabases(),aftermath);
+        // A stale already-planned A child must be fenced before any writable SQLite open.
+        const {TeamForgeProcessLifecycleManager}=await runtimeImport("process-lifecycle.mjs");
+        const {hostCoordinatorEnvironment}=await runtimeImport("host-orchestrator.mjs");
+        const stale=new TeamForgeProcessLifecycleManager({workspaceRoot:path.join(executable,"backend")});
+        try{
+          const staleEnvironment=(await hostCoordinatorEnvironment({managedRoot:workManaged})).variables;
+          staleEnvironment.TEAMFORGE_DURABLE_SESSION_DB=aDatabase;
+          await assert.rejects(stale.ensureCoordinator({host:"127.0.0.1",port:0,
+            authToken:String(process.env.TEAMFORGE_AUTH_TOKEN??""),environment:staleEnvironment,
+            requireOwnedStore:true,ownedProjectId:"fixture",ownedProjectUuid:prepareUuid,
+            generationDescriptorHash:a.baseline.descriptorHash,resumeOwnedStore:true}),
+          {code:"owner_metadata_mismatch"});
+        }finally{await stale.stopAll();}
+        assert.deepEqual(await snapshotDatabases(),aftermath);
+        assert.deepEqual(await readFile(approvedPath),committedPointer);
+        assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
+        await assert.rejects(stat(route),{code:"ENOENT"});
+        console.log("WINDOWS_NATIVE_STALE_A_WRITER_FENCE: stale planned A child refused before writable SQLite open; exact A/B bytes preserved");
         // Historical signed receipt and the approved B pointer, both native
         // observations, exact old cut and retained empty staged B image.
         // This is NOT a successful recovery; no SQLite sidecar is cleaned.

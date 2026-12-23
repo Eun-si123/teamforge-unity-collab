@@ -752,8 +752,11 @@ export class TeamForgeHostOrchestrator {
         requireOwnedStore: coordinatorEnvironment.hostOwnedDatabase,
         ownedLegacyStore: coordinatorEnvironment.hostOwnedDatabase && !generationPath,
         ownedProjectId: generationPath ? settings.projectId : "",
+        ownedProjectUuid: generationPath ? plan.publication.project.projectUuid : "",
         generationDescriptorHash: generationPath ? plan.publication.descriptor.descriptorHash : "",
         resumeOwnedStore: Boolean(generationPath && plan.mode === "existing_baseline"),
+        expectedPublishedDescriptorHash:generationPath&&plan.mode==="publish"?
+          plan.previousPublication?.descriptor.descriptorHash??"":"",
         enablePrivateOfflinePause:this.#privateOfflinePauseEnabled,
       });
       stage = "read_coordinator_baseline";
@@ -1030,7 +1033,7 @@ export class TeamForgeHostOrchestrator {
       environment.variables.TEAMFORGE_DURABLE_SESSION_DB=selected.database;
       this.coordinatorHandle=await this.lifecycle.ensureCoordinator({...endpoint,authToken,
         environment:environment.variables,requireOwnedStore:true,
-        ownedProjectId:settings.projectId,generationDescriptorHash:selected.descriptor.descriptorHash,
+        ownedProjectId:settings.projectId,ownedProjectUuid:selected.descriptor.projectUuid,generationDescriptorHash:selected.descriptor.descriptorHash,
         resumeOwnedStore:true,enablePrivateOfflinePause:true,privateSuccessorCut:selected.cut});
       if(!this.coordinatorHandle.owned)throw new TeamForgePeerError("private_successor_unavailable","The successor must be an exact owned process.");
       return Object.freeze({apiVersion:ORCHESTRATOR_API_VERSION,operationId,operation,state:"private_successor_started_blocked",
