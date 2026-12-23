@@ -178,6 +178,40 @@ export class WindowsPrivateStorageClient {
     return Object.freeze({root:result.root,created:result.created});
   }
 
+  // Owner-local one-shot native ordinary metadata replacement. The caller
+  // holds the existing CAS lock and validates the signed decision; no path
+  // other than the two fixed filenames can be selected. No automatic retry
+  // after dispatch: a lost reply does not establish whether rename occurred.
+  async replaceReviewedPointer(managedRoot,projectUuid,oldSha256,data,{validateOnly=false}={}) {
+    if(typeof validateOnly!=="boolean")throw error("private_storage_invalid_data");
+    if(typeof projectUuid!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(projectUuid))
+      throw error("private_storage_invalid_root");
+    return this.#replaceReviewed(validateOnly?"validateReviewedPointer":"replaceReviewedPointer","managedRoot",managedRoot,{projectUuid},oldSha256,data);
+  }
+
+  async replaceReviewedSource(sourceRoot,oldSha256,data,{validateOnly=false}={}) {
+    if(typeof validateOnly!=="boolean")throw error("private_storage_invalid_data");
+    return this.#replaceReviewed(validateOnly?"validateReviewedSource":"replaceReviewedSource","sourceRoot",sourceRoot,{},oldSha256,data);
+  }
+
+  async #replaceReviewed(operation,rootField,root,binding,oldSha256,data) {
+    if(this.#bound||typeof root!=="string"||root.length>32767||root.includes("\u0000")||
+       !/^[A-Za-z]:\\/u.test(root)||path.win32.normalize(root)!==root||
+       typeof oldSha256!=="string"||!/^[a-f0-9]{64}$/u.test(oldSha256))
+      throw error("private_storage_invalid_root");
+    const bytes=recordBytes(data);
+    if(bytes.length>65536)throw error("private_storage_invalid_data");
+    // Once dispatched, this client is consumed even on refusal. A fresh
+    // owner-local recovery must re-read the actual decision pointer.
+    this.#bound=true;
+    const result=await this.#call(operation,{[rootField]:root,...binding,oldSha256,data:bytes.toString("base64")},
+      operation.startsWith("validate")?"validated":"replaced",["sha256"]);
+    if(result.sha256!==createHash("sha256").update(bytes).digest("hex")){
+      this.#abort();throw error("private_storage_invalid_reply");
+    }
+    return result.sha256;
+  }
+
   // No caller-provided lock path; the native helper owns the fixed slot lease.
   // The lease is released only when this child exits.
   async acquirePrepareLease() {

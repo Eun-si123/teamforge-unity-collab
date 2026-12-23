@@ -27,6 +27,7 @@ internal static class WindowsPrivateStorage
     private const string AppRootName = "TeamForgePrivateCheckpoints";
     private const uint CreateNew = 1;
     private const uint WriteThrough = 0x80000000;
+    private const uint DeleteOnClose = 0x04000000;
     private const uint OpenExisting = 3;
     private const uint ShareRead = 1;
     private const uint ShareWrite = 2;
@@ -630,24 +631,24 @@ internal static class WindowsPrivateStorage
     // native seam validates the exact file/ACL and flushes its replacement;
     // it is a process-interruption primitive, not directory power-loss proof.
     internal static void ReplaceReviewedPublishedPointer(string managedRoot, string projectUuid, string oldSha256, byte[] bytes,
-        Action<SealBoundary>? observeBoundary = null)
+        Action<SealBoundary>? observeBoundary = null, bool validateOnly = false)
     {
         if (!Guid.TryParseExact(projectUuid, "D", out var uuid) || uuid.ToString("D") != projectUuid ||
             projectUuid[14] < '1' || projectUuid[14] > '8' || !"89ab".Contains(projectUuid[19]))
             Refuse("invalid_managed_route_uuid");
         ReplaceReviewedOrdinaryRecord(Path.Combine(OrdinaryPath(managedRoot), projectUuid, "metadata"), "published.json",
-            oldSha256, bytes, observeBoundary);
+            oldSha256, bytes, observeBoundary, validateOnly);
     }
 
     internal static void ReplaceReviewedSourceDescriptor(string sourceRoot, string oldSha256, byte[] bytes,
-        Action<SealBoundary>? observeBoundary = null) =>
+        Action<SealBoundary>? observeBoundary = null, bool validateOnly = false) =>
         ReplaceReviewedOrdinaryRecord(Path.Combine(OrdinaryPath(sourceRoot), "ProjectSettings"), "TeamForgeProject.json",
-            oldSha256, bytes, observeBoundary);
+            oldSha256, bytes, observeBoundary, validateOnly);
 
     private const int MaxReviewedRecordBytes = 65_536;
 
     private static void ReplaceReviewedOrdinaryRecord(string existingParent, string name, string oldSha256, byte[] bytes,
-        Action<SealBoundary>? observeBoundary)
+        Action<SealBoundary>? observeBoundary, bool validateOnly)
     {
         if (oldSha256.Length != 64 || oldSha256.Any(c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) ||
             bytes.Length < 1 || bytes.Length > MaxReviewedRecordBytes) Refuse("invalid_reviewed_record");
@@ -663,7 +664,9 @@ internal static class WindowsPrivateStorage
             // not inherit is deliberately refused, not repaired.
             (FileIdentity Identity, byte[] Security) ReadPrevious()
             {
-                using var previous = Open(destination, GenericRead | ReadControl, ShareRead, isDirectory: false, useExtendedPath: true);
+                using var previous = Open(destination, GenericRead | ReadControl | DeleteAccess, ShareRead, isDirectory: false, useExtendedPath: true);
+                if (!GetFileInformationByHandle(previous, out var attributes) ||
+                    ((FileAttributes)attributes.Attributes & FileAttributes.ReadOnly) != 0) Refuse("reviewed_record_readonly");
                 using var stream = new FileStream(previous, FileAccess.Read);
                 var old = Inspect(previous, destination, isDirectory: false);
                 RequireAppRootParentAcl(previous, owner);
@@ -690,7 +693,7 @@ internal static class WindowsPrivateStorage
             string stage = Path.Combine(parent, ".m5-" + Guid.NewGuid().ToString("N") + ".tmp");
             using var replacement = CreateFileW(@"\\?\" + stage,
                 GenericRead | GenericWrite | DeleteAccess | ReadControl, 0, IntPtr.Zero,
-                CreateNew, OpenReparsePoint | WriteThrough, IntPtr.Zero);
+                CreateNew, OpenReparsePoint | WriteThrough | (validateOnly ? DeleteOnClose : 0), IntPtr.Zero);
             if (replacement.IsInvalid)
                 throw new IOException("Could not create reviewed sibling staging file.", new Win32Exception(Marshal.GetLastWin32Error()));
             using var writer = new FileStream(replacement, FileAccess.ReadWrite);
@@ -704,6 +707,10 @@ internal static class WindowsPrivateStorage
             var current = ReadPrevious();
             if (current.Identity != previous.Identity || !current.Security.AsSpan().SequenceEqual(previous.Security) ||
                 VerifyReplacement(stage) != staged) Refuse("reviewed_record_changed");
+            // The validation stage is owned by this handle and removed by the OS
+            // upon close. It proves bounded bytes, inherited ACL, sharing and
+            // stage eligibility, not a future rename or power-loss durability.
+            if (validateOnly) return true;
             // ReadPrevious's handle is closed for the same-volume rename.
             // The cooperating Node CAS lock remains held. No claim is made
             // about a malicious same-account process ignoring that lock.

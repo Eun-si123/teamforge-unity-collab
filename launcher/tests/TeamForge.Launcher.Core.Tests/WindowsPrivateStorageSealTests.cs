@@ -156,6 +156,14 @@ internal static class WindowsPrivateStorageSealTests
             using (var occupied = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.None))
                 RefusedOrdinary(() => ReplaceOrdinary(exactRoot, kind, Digest(OldOrdinary)));
             Require(File.ReadAllBytes(destination).SequenceEqual(OldOrdinary), "Sharing failure changed ordinary record.");
+            ReplaceOrdinary(exactRoot, kind, Digest(OldOrdinary), validateOnly:true);
+            Require(File.ReadAllBytes(destination).SequenceEqual(OldOrdinary) &&
+                Directory.GetFiles(Path.GetDirectoryName(destination)!, ".m5-*.tmp").Length == 0,
+                "Eligibility check mutated the canonical record or left a stage.");
+            File.SetAttributes(destination, File.GetAttributes(destination) | FileAttributes.ReadOnly);
+            try { RefusedOrdinary(() => ReplaceOrdinary(exactRoot, kind, Digest(OldOrdinary), validateOnly:true)); }
+            finally { File.SetAttributes(destination, File.GetAttributes(destination) & ~FileAttributes.ReadOnly); }
+            Require(File.ReadAllBytes(destination).SequenceEqual(OldOrdinary), "Read-only eligibility changed the record.");
             ReplaceOrdinary(exactRoot, kind, Digest(OldOrdinary));
             Require(File.ReadAllBytes(destination).SequenceEqual(NewOrdinary), "Exact ordinary replacement failed.");
             Require(new FileInfo(destination).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
@@ -206,6 +214,9 @@ internal static class WindowsPrivateStorageSealTests
             ordinarySecurity.SetAccessRuleProtection(true, true);
             new FileInfo(unusualPath).SetAccessControl(ordinarySecurity);
             byte[] unusualAcl = new FileInfo(unusualPath).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
+            RefusedOrdinary(() => ReplaceOrdinary(unusualRoot, kind, Digest(OldOrdinary), validateOnly:true));
+            Require(Directory.GetFiles(Path.GetDirectoryName(unusualPath)!, ".m5-*.tmp").Length == 0,
+                "Failed validation left its staging file.");
             RefusedOrdinary(() => ReplaceOrdinary(unusualRoot, kind, Digest(OldOrdinary)));
             Require(File.ReadAllBytes(unusualPath).SequenceEqual(OldOrdinary) &&
                 new FileInfo(unusualPath).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
@@ -254,10 +265,10 @@ internal static class WindowsPrivateStorageSealTests
         : Path.Combine(root, "ProjectSettings", "TeamForgeProject.json");
 
     [SupportedOSPlatform("windows")]
-    private static void ReplaceOrdinary(string root, string kind, string digest, Action<WindowsPrivateStorage.SealBoundary>? observe = null)
+    private static void ReplaceOrdinary(string root, string kind, string digest, Action<WindowsPrivateStorage.SealBoundary>? observe = null, bool validateOnly = false)
     {
-        if (kind == "pointer") WindowsPrivateStorage.ReplaceReviewedPublishedPointer(root, ProjectUuid, digest, NewOrdinary, observe);
-        else WindowsPrivateStorage.ReplaceReviewedSourceDescriptor(root, digest, NewOrdinary, observe);
+        if (kind == "pointer") WindowsPrivateStorage.ReplaceReviewedPublishedPointer(root, ProjectUuid, digest, NewOrdinary, observe, validateOnly);
+        else WindowsPrivateStorage.ReplaceReviewedSourceDescriptor(root, digest, NewOrdinary, observe, validateOnly);
     }
 
     private static void RefusedOrdinary(Action operation)

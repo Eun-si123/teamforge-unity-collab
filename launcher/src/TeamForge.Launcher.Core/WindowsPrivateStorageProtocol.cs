@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -42,7 +43,7 @@ internal static class WindowsPrivateStorageProtocol
         string? root = null;
         string? managedGenerationStage = null;
         bool managedGenerationWritable = false;
-        bool managedRouteOnly = false;
+        bool fixedOperationOnly = false;
         WindowsPrivateStorage.RootIdentity pin = default;
         int lastId = 0;
         while (true)
@@ -106,8 +107,28 @@ internal static class WindowsPrivateStorageProtocol
                         String(fields, "descriptorHash", 64), mode == "create", mode == "absent");
                     root = route.Path;
                     pin = route.Identity;
-                    managedRouteOnly = true;
+                    fixedOperationOnly = true;
                     result = new { state = mode == "absent" ? "absent" : "bound", root, created = route.Created };
+                }
+                else if (operation is "replaceReviewedPointer" or "replaceReviewedSource" or "validateReviewedPointer" or "validateReviewedSource")
+                {
+                    // One-shot fixed publication record replacement. A
+                    // failure after rename is unconfirmed, so this child
+                    // cannot repeat or bind another target in either case.
+                    if (root is not null) throw new InvalidDataException("Private storage already bound.");
+                    bool pointer = operation is "replaceReviewedPointer" or "validateReviewedPointer";
+                    bool validateOnly = operation is "validateReviewedPointer" or "validateReviewedSource";
+                    if (pointer) Exact(fields, "v", "id", "op", "managedRoot", "projectUuid", "oldSha256", "data");
+                    else Exact(fields, "v", "id", "op", "sourceRoot", "oldSha256", "data");
+                    string ordinaryRoot = String(fields, pointer ? "managedRoot" : "sourceRoot", MaximumPathChars);
+                    string oldDigest = String(fields, "oldSha256", 64);
+                    byte[] replacement = Bytes(fields, maximumBytes: 65_536);
+                    root = ordinaryRoot;
+                    fixedOperationOnly = true;
+                    if (pointer) WindowsPrivateStorage.ReplaceReviewedPublishedPointer(ordinaryRoot,
+                        String(fields, "projectUuid", 36), oldDigest, replacement, validateOnly: validateOnly);
+                    else WindowsPrivateStorage.ReplaceReviewedSourceDescriptor(ordinaryRoot, oldDigest, replacement, validateOnly: validateOnly);
+                    result = new { state = validateOnly ? "validated" : "replaced", sha256 = Convert.ToHexString(SHA256.HashData(replacement)).ToLowerInvariant() };
                 }
                 else if (operation is "bindAppRoot" or "bindExistingAppRoot")
                 {
@@ -121,7 +142,7 @@ internal static class WindowsPrivateStorageProtocol
                 else
                 {
                     if (root is null) throw new InvalidDataException("Private storage not bound.");
-                    if (managedRouteOnly) throw new InvalidDataException("Managed route binding permits no descendant operations.");
+                    if (fixedOperationOnly) throw new InvalidDataException("Fixed native operation permits no descendant operations.");
                     if (managedGenerationStage is not null)
                     {
                         // This binding is intentionally narrower than an
@@ -309,11 +330,11 @@ internal static class WindowsPrivateStorageProtocol
     }
 
     [SupportedOSPlatform("windows")]
-    private static byte[] Bytes(Dictionary<string, JsonElement> fields)
+    private static byte[] Bytes(Dictionary<string, JsonElement> fields, int maximumBytes = WindowsPrivateStorage.MaxRecordBytes)
     {
-        string encoded = String(fields, "data", ((WindowsPrivateStorage.MaxRecordBytes + 2) / 3) * 4);
+        string encoded = String(fields, "data", ((maximumBytes + 2) / 3) * 4);
         byte[] bytes = Convert.FromBase64String(encoded);
-        if (bytes.Length < 1 || bytes.Length > WindowsPrivateStorage.MaxRecordBytes ||
+        if (bytes.Length < 1 || bytes.Length > maximumBytes ||
             !string.Equals(Convert.ToBase64String(bytes), encoded, StringComparison.Ordinal))
             throw new InvalidDataException("Noncanonical private storage data.");
         return bytes;

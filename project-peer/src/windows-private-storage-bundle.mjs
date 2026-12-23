@@ -113,3 +113,19 @@ export function openBundledWindowsManagedRoute({runtimeRoot,manifestSha256,manag
     return Object.freeze({client,...route});
   });
 }
+
+// The caller must hold the ordinary publication/descriptor CAS mutex and
+// validate exact previous and candidate metadata. No public bridge mapping.
+export function replaceBundledWindowsReviewedPointer({runtimeRoot,manifestSha256,managedRoot,projectUuid,oldSha256,data,validateOnly=false}){
+  return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
+    try{return await client.replaceReviewedPointer(managedRoot,projectUuid,oldSha256,data,{validateOnly});}
+    finally{await client.close();}
+  });
+}
+
+export function replaceBundledWindowsReviewedSource({runtimeRoot,manifestSha256,sourceRoot,oldSha256,data,validateOnly=false}){
+  return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
+    try{return await client.replaceReviewedSource(sourceRoot,oldSha256,data,{validateOnly});}
+    finally{await client.close();}
+  });
+}

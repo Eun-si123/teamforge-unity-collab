@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { readFile, stat, rm, rmdir, writeFile, mkdir, rename } from "node:fs/promises";
+import { readFile, stat, rm, rmdir, writeFile, mkdir, rename, readdir } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -230,6 +230,47 @@ if(mode!=="--bundle") {
     await nonempty.client.close();
     assert.equal(await readFile(foreign,"utf8"),"fixture retained");
     console.log("WINDOWS_NATIVE_MANAGED_ROUTE: fixed protected empty leaf, read-only absent refusal, nonempty retained, no descendant operations");
+
+    // Real one-shot JSON record replacement through the packaged stdio
+    // protocol, using ordinary inherited files under disposable parents.
+    const reviewedRoot=path.join(root,"reviewed-fixture");
+    await admin.client.createDirectory("reviewed-fixture");
+    await admin.client.createDirectory("reviewed-fixture\\"+routeProject);
+    await admin.client.createDirectory("reviewed-fixture\\"+routeProject+"\\metadata");
+    await admin.client.createDirectory("reviewed-fixture\\ProjectSettings");
+    const original=Buffer.from('{"A":1}'), nextRecord=Buffer.from('{"B":2}');
+    const originalDigest=createHash("sha256").update(original).digest("hex");
+    const nextDigest=createHash("sha256").update(nextRecord).digest("hex");
+    for(const [kind,target] of [["pointer",path.join(reviewedRoot,routeProject,"metadata","published.json")],
+        ["source",path.join(reviewedRoot,"ProjectSettings","TeamForgeProject.json")]]){
+      await writeFile(target,original,{flag:"wx"});
+      const call=(owner,digest,validateOnly=false)=>kind==="pointer"
+        ?owner.replaceReviewedPointer(reviewedRoot,routeProject,digest,nextRecord,{validateOnly})
+        :owner.replaceReviewedSource(reviewedRoot,digest,nextRecord,{validateOnly});
+      const check=newUnbound();
+      assert.equal(await call(check.client,originalDigest,true),nextDigest);
+      await assert.rejects(call(check.client,originalDigest),{code:"private_storage_invalid_root"});
+      await check.client.close();
+      assert.deepEqual(await readFile(target),original);
+      assert.deepEqual((await readdir(path.dirname(target))).filter(name=>name.startsWith(".m5-")),[]);
+      const staleCheck=newUnbound();
+      await assert.rejects(call(staleCheck.client,nextDigest,true),{code:"private_storage_refused"});
+      await staleCheck.client.close();
+      assert.deepEqual(await readFile(target),original);
+      assert.deepEqual((await readdir(path.dirname(target))).filter(name=>name.startsWith(".m5-")),[]);
+
+      const stale=newUnbound();
+      await assert.rejects(call(stale.client,nextDigest),{code:"private_storage_refused"});
+      await assert.rejects(call(stale.client,originalDigest),{code:"private_storage_invalid_root"});
+      await stale.client.close();
+      assert.deepEqual(await readFile(target),original);
+      const exact=newUnbound();
+      assert.equal(await call(exact.client,originalDigest),nextDigest);
+      await assert.rejects(exact.client.acquirePrepareLease(),{code:"private_storage_refused"});
+      await exact.client.close();
+      assert.deepEqual(await readFile(target),nextRecord);
+    }
+    console.log("WINDOWS_NATIVE_REVIEWED_PROTOCOL: nonmutating pointer/source eligibility and exact replacements, stale digest refusal, one-shot child");
 
     const unsafe=path.join(root,"lease-unsafe");
     const marker=path.join(unsafe,".prepare.windows.lock");

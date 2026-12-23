@@ -1511,17 +1511,28 @@ export function readWindowsPrivateClosedA(input,options){
   return withVerifiedWindowsClosedReceipt(input,options,({result})=>result);
 }
 
-function withVerifiedWindowsClosedReceipt(input,options,use){
-  return withWindowsClosedAReceipt(input,options,null,false,async({pin,descriptor,launch,intent,client,check})=>{
+function withVerifiedWindowsClosedReceipt(input,options,use,heldReview){
+  return withWindowsClosedAReceipt(input,options,null,false,async({pin,descriptor,manifest,launch,source,published,intent,client,check})=>{
     await check();
     if(await client.readCheckpointRecord("intent",transitionLimit))windowsClosedAConflict();
     const raw=await client.readCheckpointRecord("candidate",transitionLimit);
     const result=verifyWindowsClosedReceipt(raw,pin,descriptor,intent);
     if(!(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
-    const value=await use({result,pin,descriptor,launch,intent});
+    const value=await use({result,pin,descriptor,manifest,launch,source,published,intent,record:JSON.parse(raw)});
     if(!(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
     await check();return value;
-  });
+  },heldReview);
+}
+
+// Live owner-local commit uses a historical receipt reader under the A lease
+// already held by its child, not another SQLite connection to the live
+// stores. Closed startup and historical receipt writing still require
+// the independent closed cut check. No publication is performed here.
+export function readWindowsPrivateSuccessorHeld(input,options,{cut,authorize,committed=false}={}){
+  if(typeof authorize!=="function"||!cut||typeof committed!=="boolean")windowsClosedAConflict();
+  const expected=structuredClone(cut);
+  return withVerifiedWindowsClosedReceipt(input,options,({descriptor,manifest,launch,source,published,record})=>
+    ({descriptor,manifest,launch,source,published,record,body:record.body}),{cut:expected,authorize,committed});
 }
 
 // Windows owner-local blocked startup; require the exact historical receipt
@@ -1543,12 +1554,13 @@ export function verifyWindowsPrivateSuccessorStart(input,options){
   });
 }
 
-function withWindowsClosedAReceipt(input,options,checkpoints,create,use){
+function withWindowsClosedAReceipt(input,options,checkpoints,create,use,heldReview){
+  if(create&&heldReview!==undefined)windowsClosedAConflict();
   input={...input};options={...options};checkpoints=checkpoints===null?null:structuredClone(checkpoints);
   return withWindowsPrivateHostSlot(input,options,(pin,source)=>
     withVerifiedWindowsHostCheckpoint(pin,source,verified=>
       withWindowsOfflineRecordSlot(source,options,false,async(history,historyRoot)=>{
-        const {descriptor,launch,engine,assertFresh,signal}=verified;
+        const {descriptor,manifest,launch,source:sourceDescriptor,published,engine,assertFresh,signal}=verified;
         const intent=await readWindowsHistoricalRecord(history,descriptor,pin);
         if(!intent||await history.readCheckpointRecord("intent",transitionLimit)||
           (checkpoints!==null&&!isDeepStrictEqual(normalizeCut(descriptor,checkpoints),intent.checkpoints)))windowsClosedAConflict();
@@ -1558,7 +1570,15 @@ function withWindowsClosedAReceipt(input,options,checkpoints,create,use){
           await assertFresh();
           if(!isDeepStrictEqual(await readWindowsHistoricalRecord(history,descriptor,pin),intent)||
              await history.readCheckpointRecord("intent",transitionLimit))windowsClosedAConflict();
-          try{verifyClosedDurableSessionCut(dbPath,pin.descriptorHash,intent.checkpoints);}catch{windowsClosedAConflict();}
+          if(heldReview!==undefined){
+            const cut=heldReview.cut;
+            if(cut.projectId!==descriptor.projectId||cut.previousDescriptorHash!==pin.descriptorHash||
+               cut.candidateDescriptorHash!==descriptor.descriptorHash||
+               !isDeepStrictEqual(cut.checkpoints,intent.checkpoints))windowsClosedAConflict();
+            await heldReview.authorize();
+          }else{
+            try{verifyClosedDurableSessionCut(dbPath,pin.descriptorHash,intent.checkpoints);}catch{windowsClosedAConflict();}
+          }
           signal?.throwIfAborted();
         };
         await check(); // No receipt directory is created before exact closed A is verified.
@@ -1566,10 +1586,10 @@ function withWindowsClosedAReceipt(input,options,checkpoints,create,use){
         const client=await openBundledWindowsPrivateStorage({runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256,
           privateRoot:path.join(historyRoot,name),expectedRoot:identity});
         let primary;
-        try{return await use({pin,descriptor,launch,intent,engine,client,check,signal});}
+        try{return await use({pin,descriptor,manifest,launch,source:sourceDescriptor,published,intent,engine,client,check,signal});}
         catch(error){primary=error;throw error;}
         finally{try{await client.close();}catch(error){if(!primary)throw error;}}
-      })));
+      }),{committed:heldReview?.committed??false}));
 }
 
 // Logical adapter test entry: it still validates the exact saved candidate
@@ -1684,16 +1704,17 @@ async function exportVerifiedWindowsBundle({descriptor,manifest,store,assertFres
 // Keep private records and native client lifetime inside the verifier. The
 // consumer never supplies an asserted descriptor or bypasses content review.
 // Recheck the source and exact records after the consumer finishes as well.
-async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestHash,expectedDescriptorHash,signal},use) {
+async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestHash,expectedDescriptorHash,signal},use,{committed=false}={}) {
   input={...input};
   const pin=validateWindowsBaselineInput(input);
   const {projectUuid,revision,manifestHash,descriptorHash}=pin;
   validateWindowsReviewDigests(expectedManifestHash,expectedDescriptorHash);
   signal?.throwIfAborted();
-  const before=await readPinned(input,pin);
+  const readPin=()=>committed?readPinnedCommitted(input,pin,{expectedManifestHash,expectedDescriptorHash}):readPinned(input,pin);
+  const before=await readPin();
   const {launch}=before;
   const approved=await loadStoredPublication({managedRoot:launch.managedRoot,
-    projectId:launch.settings.projectId,projectUuid,manifestHash,descriptorHash,requireApproved:true});
+    projectId:launch.settings.projectId,projectUuid,manifestHash,descriptorHash,requireApproved:!committed});
   if(!matches(approved.descriptor,pin)||approved.descriptor.ownerKeyId!==before.published.ownerKeyId||
       approved.descriptor.unityVersion!==before.source.descriptor.unityVersion) stale();
   const limit=2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
@@ -1720,7 +1741,7 @@ async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestH
   const current=await buildManifest({projectRoot:launch.sourceProjectRoot,projectUuid,baselineRevision:revision+1,
     chunkSize:approved.manifest.chunkSize,store:{put(){}},checkPublicationBudget:true,signal,retainSourceCheck:true});
   const assertFresh=async()=>{
-    const after=await readPinned(input,pin);
+    const after=await readPin();
     if(!isDeepStrictEqual(after.published,before.published)||after.source.digest!==before.source.digest) stale();
     if(!(await client.readCheckpointRecord("intent",limit))?.equals(bytes)||
         !(await client.readCheckpointRecord("candidate",limit))?.equals(bytes)) bad();
@@ -1735,7 +1756,7 @@ async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestH
       {fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount}});
   }
   signal?.throwIfAborted();
-  const result=await use({pin,descriptor:staged.descriptor,manifest:staged.manifest,approved,engine,launch,signal,store,assertFresh});
+  const result=await use({pin,descriptor:staged.descriptor,manifest:staged.manifest,approved,engine,launch,source:before.source,published:before.published,signal,store,assertFresh});
   await assertFresh();
   return result;
 }

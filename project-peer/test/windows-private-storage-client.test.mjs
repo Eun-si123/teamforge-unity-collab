@@ -37,6 +37,12 @@ process.stdin.on("data", chunk=>{
     case "bindManagedRoute":
      if(Object.keys(q).length!==7)process.exit(6);
      result={state:q.mode==="absent"?"absent":"bound",root:q.managedRoot+"\\.teamforge-coordinator\\generation-routes\\"+q.projectUuid+"\\"+(mode==="bad-route-root"?"other":q.descriptorHash),created:q.mode==="create"||mode==="bad-route-inspect"};break;
+    case "replaceReviewedPointer":
+    case "replaceReviewedSource":
+    case "validateReviewedPointer":
+    case "validateReviewedSource":
+     if(Object.keys(q).length!==(q.op.endsWith("Pointer")?7:6))process.exit(6);
+     result={state:q.op.startsWith("validate")?"validated":"replaced",sha256:mode==="wrong-replacement-hash"?"0".repeat(64):require("node:crypto").createHash("sha256").update(Buffer.from(q.data,"base64")).digest("hex")};break;
     case "bindVerifiedRoot":
      if(q.volume!=="c0ffee00"||q.index!=="0000000000001234") {frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
      result={state:"bound"};break;
@@ -275,6 +281,28 @@ test("managed route binding is fixed to the canonical project and descriptor",as
     const wrong=child(t,mode).client;
     await assert.rejects(wrong.bindManagedRoute(root,uuid,hash),{code:"private_storage_invalid_reply"});
   }
+});
+
+test("one-shot reviewed ordinary replacement validates fixed identity, digest and exact acknowledgement",async t=>{
+  const pointer=child(t,"normal").client;
+  const root="C:\\managed",uuid="7ae50b10-04d9-4a87-a35a-bce362fdbc48",old="a".repeat(64),data=Buffer.from("exact B");
+  const expected=createHash("sha256").update(data).digest("hex");
+  await assert.rejects(pointer.replaceReviewedPointer(root,"..",old,data),{code:"private_storage_invalid_root"});
+  await assert.rejects(pointer.replaceReviewedPointer(root+"\\..",uuid,old,data),{code:"private_storage_invalid_root"});
+  await assert.rejects(pointer.replaceReviewedPointer(root,uuid,"bad",data),{code:"private_storage_invalid_root"});
+  await assert.rejects(pointer.replaceReviewedPointer(root,uuid,old,Buffer.alloc(65537)),{code:"private_storage_invalid_data"});
+  assert.equal(await pointer.replaceReviewedPointer(root,uuid,old,data),expected);
+  await assert.rejects(pointer.replaceReviewedPointer(root,uuid,old,data),{code:"private_storage_invalid_root"});
+  const source=child(t,"normal").client;
+  assert.equal(await source.replaceReviewedSource(root,old,data),expected);
+  const pointerCheck=child(t,"normal").client;
+  assert.equal(await pointerCheck.replaceReviewedPointer(root,uuid,old,data,{validateOnly:true}),expected);
+  await assert.rejects(pointerCheck.replaceReviewedPointer(root,uuid,old,data),{code:"private_storage_invalid_root"});
+  const sourceCheck=child(t,"normal").client;
+  await assert.rejects(sourceCheck.replaceReviewedSource(root,old,data,{validateOnly:"yes"}),{code:"private_storage_invalid_data"});
+  assert.equal(await sourceCheck.replaceReviewedSource(root,old,data,{validateOnly:true}),expected);
+  const wrong=child(t,"wrong-replacement-hash").client;
+  await assert.rejects(wrong.replaceReviewedSource(root,old,data),{code:"private_storage_invalid_reply"});
 });
 
 test("Windows private attempt slot accepts only an explicit canonical UUID",()=>{
