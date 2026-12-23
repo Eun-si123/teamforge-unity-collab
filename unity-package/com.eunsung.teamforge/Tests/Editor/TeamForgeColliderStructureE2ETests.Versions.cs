@@ -142,19 +142,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(seed.objectId, Is.EqualTo(local.objectId));
             Assert.That(seed.scenePath, Does.Match(@"\AAssets/__TeamForgeM2E2E/[0-9a-f]{32}\.unity\z"));
             CheckVersionA(source, local, a, seed.sceneId, seed.scenePath);
-            Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
-            Assert.That(Connection.ConnectionDesired, Is.False);
             CheckSavedAdmission(source, a, seed.sceneId, loaded: false);
             Assert.That(Hierarchy.RecoveryRenameRows(), Is.Empty);
-            var descriptor = Path.Combine(clone, "ProjectSettings", "TeamForgeProject.json");
-            Assert.That(File.Exists(descriptor), Is.False);
-            Directory.CreateDirectory(Path.Combine(clone, Folder));
-            foreach (var relative in new[] { seed.scenePath, seed.scenePath + ".meta", "Assets/GenerationB.txt" })
-                File.Copy(Path.Combine(root, "fixture", "version-b", "source", relative), Path.Combine(clone, relative));
-            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
-            Assert.That(SceneManager.GetActiveScene().path, Is.Not.EqualTo(seed.scenePath));
-            using var peer = new VersionPeer(workspace, clone, "version-b");
-            yield return peer.Until(() => File.Exists(Path.Combine(root, "version-b-ready.json")), "Start signed B");
+            // The runner owns this peer. Do not prepare Scene, modify settings,
+            // set environment variables, or invoke the handoff consumer here.
+            using var peer = new VersionPeer(workspace, clone, "version-b", external: true);
             var b = Read<FixtureReady>("version-b-ready.json");
             Assert.That(b.sourceSha, Is.EqualTo(sourceSha));
             Assert.That(b.projectId, Is.EqualTo(a.projectId));
@@ -172,30 +164,12 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeGuestHandoff.TryParseConsumedHandoff(bytes, out var guest, out var parseError),
                 Is.True, parseError);
             Assert.That(guest.activeProjectPath, Is.EqualTo(clone));
-            Assert.That(TeamForgeVerifiedGuestReconnect.Matches(guest), Is.False);
-            var settings = Connection.Settings;
-            settings.UserId = "ci-m2-unity";
-            settings.UserName = "CI M2 Unity";
-            settings.AutoReconnect = false;
-            var originalSession = settings.SessionId;
-            Assert.That(originalSession, Is.Not.EqualTo(b.sessionId));
-
-            // Even the same Project UUID, Scene and object cannot make A a valid B target.
-            File.WriteAllText(descriptor, JsonUtility.ToJson(a.descriptor));
-            ConsumeGuestHandoff(bytes, b.guestSha256);
-            yield return peer.Until(() => TeamForgeDiagnostics.Snapshot().Contains("[guest_handoff_mismatch]"),
-                "Reject B handoff against A descriptor");
-            Assert.That(Connection.ConnectionDesired, Is.False);
-            Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
-            Assert.That(settings.SessionId, Is.EqualTo(originalSession));
-            Assert.That(SceneManager.GetActiveScene().path, Is.Not.EqualTo(seed.scenePath));
-            Assert.That(TeamForgeVerifiedGuestReconnect.Matches(guest), Is.False);
-
-            File.WriteAllText(descriptor, JsonUtility.ToJson(b.descriptor));
-            ConsumeGuestHandoff(bytes, b.guestSha256);
             yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
-                Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Guest join B");
+                Hierarchy.SnapshotReady && TeamForgeColliderSyncService.StructureReady && CatalogReady(1), "Cold Editor joins B");
+            RequireControlsConsumed();
             Assert.That(TeamForgeVerifiedGuestReconnect.Matches(guest), Is.True);
+            var settings = Connection.Settings;
+            Assert.That(settings.UserId, Does.Match(@"\A[0-9a-f]{32}\z"));
             Assert.That(settings.ServerAddress, Is.EqualTo(b.serverAddress));
             Assert.That(settings.ProjectId, Is.EqualTo(b.projectId));
             Assert.That(settings.SessionId, Is.EqualTo(b.sessionId));
@@ -235,36 +209,11 @@ namespace EunSung.TeamForge.Tests
             T Read<T>(string name) => JsonUtility.FromJson<T>(File.ReadAllText(Path.Combine(root, name)));
         }
 
-        // CI starts the Editor before the peer. Deliver the one-shot controls here
-        // and let the normal Editor update callback validate, open the Scene and join.
-        private static void ConsumeGuestHandoff(byte[] bytes, string digest)
+        private static void RequireControlsConsumed()
         {
-            const string pathKey = TeamForgeGuestHandoff.PathEnvironmentVariable;
-            const string hashKey = TeamForgeGuestHandoff.HashEnvironmentVariable;
-            foreach (var key in new[] { pathKey, hashKey, TeamForgeGuestHandoff.AuthenticationEnvironmentVariable })
-                Assert.That(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)), Is.True, key);
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            Assert.That(Path.IsPathRooted(local), Is.True);
-            var directory = Path.Combine(local, "TeamForge", "Launcher", "guest-core", "handoff");
-            Directory.CreateDirectory(directory);
-            var file = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".json");
-            using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
-                stream.Write(bytes, 0, bytes.Length);
-            try
-            {
-                Environment.SetEnvironmentVariable(pathKey, file);
-                Environment.SetEnvironmentVariable(hashKey, digest);
-                TeamForgeGuestHandoff.ReadLauncherHandoff();
-                Assert.That(File.Exists(file), Is.False);
-                Assert.That(Environment.GetEnvironmentVariable(pathKey), Is.Null.Or.Empty);
-                Assert.That(Environment.GetEnvironmentVariable(hashKey), Is.Null.Or.Empty);
-            }
-            finally
-            {
-                Environment.SetEnvironmentVariable(pathKey, null);
-                Environment.SetEnvironmentVariable(hashKey, null);
-                File.Delete(file);
-            }
+            foreach (var key in new[] { TeamForgeGuestHandoff.PathEnvironmentVariable,
+                TeamForgeGuestHandoff.HashEnvironmentVariable, TeamForgeGuestHandoff.AuthenticationEnvironmentVariable })
+                Assert.That(Environment.GetEnvironmentVariable(key), Is.Null.Or.Empty, key);
         }
 
         internal static IEnumerator ReturnToVersionA(string workspace, string source, string sourceSha)
@@ -279,6 +228,14 @@ namespace EunSung.TeamForge.Tests
             Assert.That(b.objectId, Is.EqualTo(seed.objectId).And.EqualTo(local.objectId));
             Assert.That(b.editorWrites, Is.EqualTo(1));
             Assert.That(seed.scenePath, Does.Match(@"\AAssets/__TeamForgeM2E2E/[0-9a-f]{32}\.unity\z"));
+            // The runner supplied fresh controls at process start targeting this
+            // exact path with B's signed identity, while its real descriptor is A.
+            const string mismatch = "[guest_handoff_mismatch]. The opened Unity Project or Unity Editor version does not match the exact verified Active Baseline.";
+            var deadline = EditorApplication.timeSinceStartup + 30;
+            while (!TeamForgeDiagnostics.Snapshot().Contains(mismatch) && EditorApplication.timeSinceStartup < deadline)
+                yield return null;
+            Assert.That(TeamForgeDiagnostics.Snapshot(), Does.Contain(mismatch));
+            RequireControlsConsumed();
             Assert.That(Connection.Settings.ProjectId, Is.EqualTo(a.projectId));
             Assert.That(Connection.Settings.SessionId, Is.EqualTo(a.sessionId));
             Assert.That(Connection.Settings.ServerAddress, Is.EqualTo(a.serverAddress));
@@ -474,10 +431,10 @@ namespace EunSung.TeamForge.Tests
             internal readonly List<HierarchySnapshotMessage> Snapshots = new List<HierarchySnapshotMessage>();
             internal readonly List<HierarchyAppliedMessage> Commits = new List<HierarchyAppliedMessage>();
 
-            internal VersionPeer(string workspace, string project, string phase)
+            internal VersionPeer(string workspace, string project, string phase, bool external = false)
             {
                 prefix = Path.Combine(workspace, "test-results", "component-structure-e2e", phase);
-                peer = Process.Start(new System.Diagnostics.ProcessStartInfo
+                if (!external) peer = Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = Path.Combine(workspace, "test-results", "host-bridge-node", "node"),
                     WorkingDirectory = project, UseShellExecute = false,
@@ -507,6 +464,7 @@ namespace EunSung.TeamForge.Tests
                 var commit = Commits.Single();
                 Assert.That(commit.replayed, Is.False);
                 Assert.That(commit.objectId, Is.EqualTo(id));
+                Assert.That(commit.userId, Is.EqualTo(Connection.Settings.UserId));
                 Assert.That(commit.changedObjects.Single().name, Is.EqualTo(expectedName));
                 Assert.That(owner.name, Is.EqualTo(expectedName));
                 Assert.That(commit.operationId, Is.Not.Null.And.Not.Empty);
@@ -526,6 +484,7 @@ namespace EunSung.TeamForge.Tests
 
             internal IEnumerator Finish()
             {
+                if (peer == null) yield break; // Launcher wrapper waits for this exact child.
                 yield return Until(() => peer.HasExited, "Drain Editor wire audit");
                 Assert.That(peer.ExitCode, Is.Zero);
             }
@@ -534,6 +493,7 @@ namespace EunSung.TeamForge.Tests
             {
                 Connection.HierarchyMessageReceived -= Observe;
                 BeginCleanupDisconnect();
+                if (peer == null) return;
                 if (!peer.HasExited) peer.Kill();
                 peer.Dispose();
             }
@@ -541,7 +501,7 @@ namespace EunSung.TeamForge.Tests
             internal IEnumerator Until(Func<bool> complete, string step)
             {
                 var end = EditorApplication.timeSinceStartup + 30;
-                while (!complete() && !peer.HasExited && EditorApplication.timeSinceStartup < end) yield return null;
+                while (!complete() && (peer == null || !peer.HasExited) && EditorApplication.timeSinceStartup < end) yield return null;
                 Assert.That(complete(), Is.True, step + " | " + Connection.LastError + " | " +
                     Hierarchy.Status + " | " + TeamForgeColliderSyncService.Status);
             }

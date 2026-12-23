@@ -44,9 +44,29 @@ internal static partial class UnityLaunchTests
             probes++;
             return Task.FromResult<VerifiedUnityEditor?>(f.Editor);
         };
-        InstallLaunchChild(f, active, approved.GetRawText());
+        // An independently completed receive of B has already published the real
+        // current pointer. Do not replace it with synthetic metadata for this test.
+        var stale = earlier.GetProperty("result");
+        var staleHandoff = stale.GetProperty("handoffPath").GetString()!;
+        var staleBytes = File.ReadAllBytes(staleHandoff);
+        var currentPointer = Path.Combine(projects, approved.GetProperty("projectUuid").GetString()!, "metadata", "current.json");
+        var currentBytes = File.ReadAllBytes(currentPointer);
+        f.UseProductionOnlinePreparation();
+        f.Wait(f.CompleteReceive(projects, stale));
+        Require(probes == 1 && f.Starts == 0 && f.Refreshed is null &&
+            File.ReadAllBytes(staleHandoff).SequenceEqual(staleBytes) &&
+            ((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: guest_online_project_superseded",
+            "The received A must fail the real current-pointer guard before refreshing or starting.");
+        var offlineButton = (Button)f.Window.FindName("OpenExistingProjectButton");
+        Require(Get(f.Window, "_existingVerifiedProject") is VerifiedExistingProject previous &&
+            previous.BaselineRevision == 1 && previous.ActivePath == earlier.GetProperty("activePath").GetString() &&
+            offlineButton.Visibility == System.Windows.Visibility.Visible && offlineButton.IsEnabled &&
+            File.ReadAllBytes(currentPointer).SequenceEqual(currentBytes) &&
+            Hash(File.ReadAllBytes(saved)) == earlier.GetProperty("editHash").GetString(),
+            "The earlier real A copy must remain available for explicit offline recovery.");
+        InstallLaunchChild(f, active, approved.GetRawText(), useCurrentPreparation: true);
         f.Wait(f.CompleteReceive(projects, result));
-        Require(probes == 1 && f.Starts == 1 && f.Status.Text.StartsWith($"Unity {Version} started") &&
+        Require(probes == 2 && f.Starts == 1 && f.Status.Text.StartsWith($"Unity {Version} started") &&
             f.Refreshed?.BaselineRevision == 2 && !File.Exists(source),
             "The reviewed receive must refresh and launch B exactly once.");
         Require(Hash(File.ReadAllBytes(saved)) == earlier.GetProperty("editHash").GetString(),

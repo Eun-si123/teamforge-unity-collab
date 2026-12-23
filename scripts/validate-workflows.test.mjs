@@ -260,6 +260,7 @@ function assertSequentialCloneProbe(source) {
   assert.match(open, /          checkName: TeamForge Unity Clone Editor Probe\n/u);
   assert.match(open, /          UNITY_EMAIL: \$\{\{ secrets\.UNITY_EMAIL \}\}\n/u);
   assert.match(open, /          UNITY_PASSWORD: \$\{\{ secrets\.UNITY_PASSWORD \}\}\n/u);
+  assert(open.includes("          ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh\n"));
   const parameters = open.match(/^          customParameters: (.+)$/mu)?.[1];
   assert.equal(parameters, "-testFilter EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.CloneEditorResolvesItsOwnEmbeddedPackage " +
     "-teamforgeCiCloneProbe -teamforgeCiCloneRun ${{ steps.clone-init.outputs.token }}",
@@ -267,7 +268,7 @@ function assertSequentialCloneProbe(source) {
   assert(!open.includes("continue-on-error:"), "Probe failure must remain visible");
   assert.match(step("Run Unity EditMode tests"), /artifactsPath: \$\{\{ steps\.clone-init\.outputs\.sourceResultsPath \|\| 'unity-test-results' \}\}/u);
   assert.match(step("Test clone evidence boundaries before any Editor"), /python3 -m unittest discover -s scripts -p test_unity_clone_probe\.py/u);
-  for (const path of ["scripts/unity-clone-probe.py", "scripts/test_unity_clone_probe.py", "scripts/validate-workflows.test.mjs", "scripts/prepare-unity-runner.sh"])
+  for (const path of ["scripts/unity-sequential-handoff.sh", "scripts/unity-clone-probe.py", "scripts/test_unity_clone_probe.py", "scripts/validate-workflows.test.mjs", "scripts/prepare-unity-runner.sh"])
     assert.equal(normalized.split(`      - '${path}'`).length - 1, 2, "Helper-only changes must trigger push and PR Unity checks");
   assert.match(step("Verify owned clone export"), /unity-clone-probe\.py verify-export/u);
   assert.match(step("Verify separate clone Editor evidence"), /unity-clone-probe\.py verify-probe/u);
@@ -312,6 +313,7 @@ for (const newline of ["\n", "\r\n"]) {
     ["unverified export", "if: success() && matrix.editor == '6000.3.21f1' && steps.clone-export.outputs.ready == 'true'", "if: matrix.editor == '6000.3.21f1'"],
     ["all-version export", "if: matrix.editor == '6000.3.21f1'", "if: success()"],
     ["wrong probe filter", "-testFilter EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.CloneEditorResolvesItsOwnEmbeddedPackage", "-testFilter TeamForgeRealServerE2ETests"],
+    ["missing real Editor handoff", "ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh", "ENGINE_LAUNCH_WRAPPER: true"],
     ["return with wrong filter", "ReopenSourceAndReviewSavedRename", "CloneEditorResolvesItsOwnEmbeddedPackage"],
     ["stale return XML", "artifactsPath: ${{ steps.clone-init.outputs.returnResultsPath }}", "artifactsPath: stale"],
     ["recursive export", "-teamforgeCiCloneProbe -teamforgeCiCloneRun", "-teamforgeCiCloneProbe -teamforgeCiExportClone -teamforgeCiCloneRun"],

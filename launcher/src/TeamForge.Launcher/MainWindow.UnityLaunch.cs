@@ -146,12 +146,13 @@ public partial class MainWindow
         var operation = BeginUnityOperation();
         if (operation is null) return;
         var selectedEditor = _explicitlyVerifiedEditor;
+        VerifiedActiveProject? sourceProject = null;
         VerifiedActiveProject? launchProject = null;
         var started = false;
         try
         {
             StatusText.Text = "Checking the received project before opening Unity…";
-            var sourceProject = await _unityLaunchOperations.ValidateActive(
+            sourceProject = await _unityLaunchOperations.ValidateActive(
                 source.ProjectsRoot, _userPaths.StateDirectory, result.Value, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(sourceProject.UnityVersion, operation, existingProject: false);
@@ -177,6 +178,36 @@ public partial class MainWindow
             ClearFailure();
         }
         catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
+        catch (SupersededOnlineProjectException exception) when (sourceProject is not null)
+        {
+            if (!IsCurrentUnityOperation(operation)) return;
+            ClearPendingAccessCode();
+            VerifiedExistingProject? offline = null;
+            try
+            {
+                offline = await UnityLaunchPolicy.ValidateExistingActiveAsync(sourceProject.ProjectsRoot,
+                    sourceProject.ActivePath, sourceProject.UnityVersion, sourceProject.ProjectUuid,
+                    sourceProject.BaselineRevision, sourceProject.ManifestSha256, operation.Token);
+            }
+            catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { return; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // Failure to reverify the older folder removes the offline offer;
+                // it cannot allow the stale online launch to resume.
+            }
+            if (!IsCurrentUnityOperation(operation)) return;
+            InvalidateReadyProject();
+            _existingVerifiedProject = offline;
+            _diagnosticContext = _diagnosticContext with
+            {
+                PreviousVerifiedActiveAvailable = offline is not null,
+                ActivePath = offline?.ActivePath ?? string.Empty,
+                ActiveRevision = offline?.BaselineRevision ?? 0,
+                UnityVersion = sourceProject.UnityVersion,
+            };
+            ShowFailure("This project is no longer the current version. Receive it again to join online.",
+                "guest_online_project_superseded", exception.Message);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
         {
             if (!IsCurrentUnityOperation(operation)) return;
@@ -313,8 +344,17 @@ public partial class MainWindow
                 project.BaselineRevision, project.ManifestSha256, token),
             FindEditorAsync,
             (path, version, token) => UnityLaunchPolicy.VerifyEditorAsync(path, version, token),
-            (project, token) => UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(project, cancellationToken: token),
-            (project, _) => UnityPathStrategy.PrepareAsync(project),
+            async (project, token) =>
+            {
+                await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(project, token);
+                return await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(project, cancellationToken: token);
+            },
+            async (project, token) =>
+            {
+                var prepared = await UnityPathStrategy.PrepareAsync(project);
+                await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(project, token);
+                return prepared;
+            },
             (project, _) => UnityPathStrategy.PrepareAsync(project),
             Process.Start);
 

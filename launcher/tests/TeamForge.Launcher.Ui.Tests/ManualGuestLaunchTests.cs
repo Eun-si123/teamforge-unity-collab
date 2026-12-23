@@ -26,10 +26,13 @@ internal static partial class UnityLaunchTests
         return signed is null ? 0 : CheckSignedFiles(project, path, hash, signed);
     }
 
-    private static void InstallLaunchChild(Fixture f, string activePath, string? approved = null)
+    private static void InstallLaunchChild(Fixture f, string activePath, string? approved = null,
+        bool useCurrentPreparation = false)
     {
         PreparedUnityLaunchPath? prepared = null;
-        f.PrepareActive = async (project, _) => prepared = await f.Prepare(project);
+        var prepare = f.PrepareActive;
+        f.PrepareActive = async (project, token) => prepared = useCurrentPreparation
+            ? await prepare(project, token) : await f.Prepare(project);
         f.Install(info =>
         {
             Require(info.FileName == Environment.ProcessPath && !f.TokenSeen, "Only the unauthenticated UI test child may start.");

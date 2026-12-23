@@ -11,6 +11,7 @@ on:
       - 'project-peer/**'
       - '.github/workflows/unity-tests.yml'
       - 'scripts/unity-clone-probe.py'
+      - 'scripts/unity-sequential-handoff.sh'
       - 'scripts/test_unity_clone_probe.py'
       - 'scripts/validate-workflows.test.mjs'
       - 'scripts/prepare-unity-runner.sh'
@@ -28,6 +29,7 @@ on:
       - 'project-peer/**'
       - '.github/workflows/unity-tests.yml'
       - 'scripts/unity-clone-probe.py'
+      - 'scripts/unity-sequential-handoff.sh'
       - 'scripts/test_unity_clone_probe.py'
       - 'scripts/validate-workflows.test.mjs'
       - 'scripts/prepare-unity-runner.sh'
@@ -315,6 +317,7 @@ jobs:
         timeout-minutes: 15
         uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
         env:
+          ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
@@ -344,6 +347,7 @@ jobs:
         timeout-minutes: 15
         uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
         env:
+          ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:

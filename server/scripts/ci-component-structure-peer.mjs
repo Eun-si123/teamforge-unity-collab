@@ -42,7 +42,7 @@ let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
 let placementProbe, siblingProbe;
 const relaySockets = new Set();
-let transitionWrites, renameFault;
+let transitionWrites, renameFault, coldEditorId;
 const envelope = (type, fields = {}) => ({
   type, protocolVersion: 1, requestId: "ci-structure-" + ++sequence, ...fields,
 });
@@ -190,6 +190,11 @@ async function startOwnedRelay(upstreamUrl) {
       }
       if (transitionWrites) {
         const message = JSON.parse(data.toString("utf8"));
+        if (versionB && message.type === "hello") {
+          assert.match(message.userId, /^[a-f0-9]{32}$/u, "The clean clone must create its own Editor profile.");
+          if (coldEditorId) assert.equal(message.userId, coldEditorId);
+          coldEditorId = message.userId;
+        }
         if (["hierarchy_operation", "transform_update", "component_property_set", "component_structure_set"].includes(message.type))
           transitionWrites.push(message);
         if (renameFault && !renameFault.command && message.type === "hierarchy_operation" &&
@@ -345,7 +350,7 @@ function checkRenameCommand(sent, request, name, epoch) {
   assert.equal(sent.objectId, request.objectId);
   assert.equal(sent.name, name);
   assert.equal(sent.authorityEpoch, epoch);
-  assert.equal(sent.userId, "ci-m2-unity");
+  assert.equal(sent.userId, versionB ? coldEditorId : "ci-m2-unity");
   assert.match(sent.operationId, /^[a-f0-9]{32}$/u);
   assert.match(sent.requestId, /^[a-f0-9]{32}$/u);
 }
@@ -357,7 +362,7 @@ function checkRenameApplied(sent, applied, revision) {
   assert.equal(applied.sceneId, sent.sceneId);
   assert(!applied.replayed);
   assert.equal(applied.operationId, sent.operationId);
-  assert.equal(applied.userId, "ci-m2-unity");
+  assert.equal(applied.userId, sent.userId);
   assert.equal(applied.changedObjects.length, 1);
   assert.equal(applied.changedObjects[0].name, sent.name);
   assert.equal(applied.serverRevision, revision + 1);
@@ -370,6 +375,7 @@ async function witnessRename(url, request, phase, revision, name) {
   await drainEditor();
   assert.equal(transitionWrites.length, 1, phase + " must send only its own edit, including any rejected attempts.");
   const [sent] = transitionWrites;
+  if (versionB) assert(coldEditorId, "A B hello must precede its first accepted edit.");
   checkRenameCommand(sent, request, name, authorityEpoch);
   assert.equal(sent.operationId, receipt.operationId);
   checkRenameApplied(sent, applied, revision);

@@ -3355,7 +3355,7 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
     const previousDatabase=process.env.TEAMFORGE_DURABLE_SESSION_DB;
     delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
     const host=new TeamForgeHostOrchestrator({workspaceRoot,enablePrivateOfflinePause:true});
-    let editor, witness, publisher;
+    let editor, witness, publisher, activationProbe;
     try {
       const f=await hostFixture(root);
       const packages=path.join(f.projectRoot,"Packages");
@@ -3382,6 +3382,37 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
       await writeFile(guestEdit,"Guest unpublished A");
       const guestPointer=path.join(guestRoot,f.projectUuid,"metadata","current.json");
       const guestPointerBefore=await readFile(guestPointer);
+      // Keep an actual Launcher Core preparation for A waiting across the
+      // real interrupted private B decision. Other fixture variants are unchanged.
+      let activationLines, activationExit, activationPipeError;
+      const boundedActivation=async(task,step)=>{
+        let deadline;
+        try{
+          return await Promise.race([task,new Promise((_,reject)=>{
+            deadline=setTimeout(()=>reject(new Error("Launcher crossover timed out: "+step)),15000);
+          })]);
+        }finally{clearTimeout(deadline);}
+      };
+      const expectActivation=async expected=>{
+        const line=await boundedActivation(activationLines.next(),expected);
+        assert.equal(activationPipeError,undefined,"Launcher crossover pipe failed");
+        assert.equal(line.value,expected);
+      };
+      if(finalAction==="commit-pointer-kill" && process.env.TF_CROSSOVER_PROBE){
+        activationProbe=spawn(process.env.TF_CROSSOVER_PROBE,["--private-activation-cross",guestRoot,stateRoot],
+          {stdio:["pipe","pipe","pipe"]});
+        activationLines=createInterface({input:activationProbe.stdout})[Symbol.asyncIterator]();
+        activationExit=new Promise((resolve,reject)=>{
+          activationProbe.on("error",reject);
+          activationProbe.on("exit",resolve);
+        });
+        // Observe early rejection while the Host fixture is busy.
+        activationExit.catch(()=>{});
+        activationProbe.stderr.resume(); // Credentials and local paths must not enter CI logs.
+        activationProbe.stdin.on("error",error=>{activationPipeError=error.code??"pipe_error";});
+        activationProbe.stdin.write(JSON.stringify(a)+"\n");
+        await expectActivation("A_REFRESHED");
+      }
       editor=await durableEditor(f);
       const firstMove=await confirmUnsavedHostMove(editor);
       const pin={...first.baseline,launchSettingsPath:f.launchPath};
@@ -4280,6 +4311,52 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
             assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
             assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
             assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+            if(activationProbe){
+              const updateGuest=async approvedUpdate=>{
+                const g=new TeamForgeGuestOrchestrator();
+                let reviews=0;
+                g.on("guestEvent",event=>{
+                  if(event.event==="project_update_review"){
+                    reviews++;
+                    assert.equal(event.currentRevision,1);
+                    assert.equal(event.proposedRevision,2);
+                    assert.equal(event.currentManifestHash,first.baseline.manifestHash);
+                    assert.equal(event.proposedManifestHash,prepared.manifestHash);
+                    assert.equal(event.savedWork.differentOnBoth,1);
+                    assert.deepEqual(g.reviewProjectUpdate({challengeId:event.challengeId,approved:approvedUpdate}),
+                      {accepted:true,approved:approvedUpdate});
+                  }
+                });
+                const task=g.start({invite:readyB.bootstrapInvite,managedRoot:guestRoot,stateRoot,reviewProjectUpdate:true});
+                if(!approvedUpdate){
+                  await assert.rejects(task,{code:"project_update_declined"});
+                  assert.equal(reviews,1);
+                  return null;
+                }
+                const updated=await task;
+                assert.equal(reviews,1);
+                return updated;
+              };
+              await updateGuest(false);
+              assert.deepEqual(await readFile(guestPointer),guestPointerBefore);
+              assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+              const updated=await updateGuest(true);
+              assert.equal(updated.baselineRevision,2);
+              const handoffBytes=await readFile(updated.handoffPath);
+              assert.equal(createHash("sha256").update(handoffBytes).digest("hex"),updated.handoffSha256);
+              const handoff=JSON.parse(handoffBytes);
+              assert.equal(handoff.descriptorHash,prepared.descriptorHash);
+              assert.equal(handoff.manifestHash,prepared.manifestHash);
+              assert.equal(await readFile(path.join(updated.activePath,"Assets","Host.txt"),"utf8"),"B saved content\n");
+              activationProbe.stdin.end(JSON.stringify(updated)+"\n");
+              await expectActivation("A_SUPERSEDED");
+              await expectActivation("B_STARTED_ONCE_A_OFFLINE_PRESERVED");
+              assert.equal(await boundedActivation(activationExit,"exit"),0);
+              assert.equal(await readFile(guestEdit,"utf8"),"Guest unpublished A");
+              assert.equal(await readFile(edit2,"utf8"),"Different Guest A edit");
+              assert.deepEqual(await readFile(adb),unchanged);
+              console.log("PRIVATE_RECOVERED_B_CORE_CROSS: real interrupted B, staged Guest reviewed decline then approval, stale A launch refused, offline A and B child passed");
+            }
             const bEditor=await durableEditor(f);
             assert.notEqual(bEditor.ack.authorityEpoch,priorEpoch);
             // B begins fresh, not with A's retained edit/checkpoint.
@@ -4472,6 +4549,10 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
       } finally {db.close();}
       console.log("LIVE_PRIVATE_CHECKPOINT: A authority and two receipts retained; signed B staged in inactive Guest; Guest A edit retained; C save rejects B export");
     } finally {
+      if(activationProbe?.pid && activationProbe.exitCode===null && activationProbe.signalCode===null){
+        const stopped=once(activationProbe,"exit");
+        if(activationProbe.kill()) await stopped.catch(()=>{});
+      }
       publisher?.close();editor?.socket.close();witness?.socket.close();
       await host.stop().catch(()=>{});
       if(previousDatabase===undefined)delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
