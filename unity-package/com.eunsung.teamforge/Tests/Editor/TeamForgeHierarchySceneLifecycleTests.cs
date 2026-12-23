@@ -927,6 +927,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("foreign-delete")]
         [TestCase("snapshot-live")]
         [TestCase("snapshot-tombstone")]
+        [TestCase("snapshot-control")]
         [TestCase("foreign-create-after-delete")]
         [TestCase("duplicate-frame")]
         public void SessionLogicalLeafCannotBeDuplicatedOrDestroyedAcrossScenes(string mode)
@@ -977,6 +978,40 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(scenario.Registry.Contains(scenario.SecondSceneId, id), Is.False);
                         Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
                         Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+
+                    if (mode == "snapshot-control")
+                    {
+                        // Unpaused control: the same valid follow-up snapshot
+                        // must apply the unrelated tombstone via the real entry.
+                        var nextRows = scenario.Registry.Snapshot();
+                        nextRows.RemoveAll(item => item.ObjectId == scenario.FirstChildId);
+                        var nextRevision = TeamForgeAuthorityView.Current.SessionRevision + 2;
+                        var next = new HierarchySnapshotMessage
+                        {
+                            type = "hierarchy_snapshot", serverRevision = nextRevision,
+                            sceneIds = new[] { scenario.FirstSceneId, scenario.SecondSceneId },
+                            objects = nextRows.ConvertAll(item => item.ToRecord()).ToArray(),
+                            tombstones = new[] { new TeamForgeHierarchyTombstoneRecord
+                            {
+                                sceneId = scenario.FirstSceneId, objectId = scenario.FirstChildId, deletedRevision = nextRevision,
+                            }},
+                        };
+                        service.GetMethod("OnHierarchyMessageReceived", BindingFlags.Static | BindingFlags.NonPublic)
+                            .Invoke(null, new object[] { "hierarchy_snapshot", TeamForgeProtocol.Serialize(next) });
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                        Assert.That(unrelated == null, Is.True);
+                        Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                        scenario.Update();
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        var beforeRename = scenario.SentOperations.Count;
+                        scenario.SecondRoot.name = "Unsent local review";
+                        Invoke(service, "OnHierarchyChanged");
+                        scenario.Update();
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(beforeRename + 1), TeamForgeHierarchySyncService.Status);
+                        Assert.That(scenario.SentOperations[beforeRename].kind, Is.EqualTo("rename_object"));
+                        Assert.That(scenario.SentOperations[beforeRename].objectId, Is.EqualTo(scenario.SecondRootId));
                         return;
                     }
 
@@ -1051,6 +1086,31 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, id), Is.True);
                     }
                     else Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, id), Is.True);
+                    if (mode == "snapshot-live" || mode == "snapshot-tombstone")
+                    {
+                        // Deliver a later unambiguous snapshot through the real
+                        // message entry point. It must not clear review mode
+                        // or apply an unrelated deletion before reconnect.
+                        var nextRows = scenario.Registry.Snapshot();
+                        nextRows.RemoveAll(item => item.ObjectId == scenario.FirstChildId);
+                        var next = new HierarchySnapshotMessage
+                        {
+                            type = "hierarchy_snapshot", serverRevision = revision + 1,
+                            sceneIds = new[] { scenario.FirstSceneId, scenario.SecondSceneId },
+                            objects = nextRows.ConvertAll(item => item.ToRecord()).ToArray(),
+                            tombstones = new[] { new TeamForgeHierarchyTombstoneRecord
+                            {
+                                sceneId = scenario.FirstSceneId, objectId = scenario.FirstChildId, deletedRevision = revision + 1,
+                            }},
+                        };
+                        service.GetMethod("OnHierarchyMessageReceived", BindingFlags.Static | BindingFlags.NonPublic)
+                            .Invoke(null, new object[] { "hierarchy_snapshot", TeamForgeProtocol.Serialize(next) });
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(unrelated != null, Is.True);
+                        Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.False);
+                        scenario.SecondRoot.name = "Unsent local review";
+                        Invoke(service, "OnHierarchyChanged");
+                    }
                     scenario.Update();
                     Assert.That(scenario.SentOperations, Is.Empty);
                 }

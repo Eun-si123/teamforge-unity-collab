@@ -433,7 +433,7 @@ namespace EunSung.TeamForge
                 }
                 if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && !logicalIds.Add(state.ObjectId))
                 {
-                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical identity across Scenes.");
+                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical identity across Scenes.", pauseForReview: true);
                     return;
                 }
                 states.Add(state);
@@ -458,7 +458,7 @@ namespace EunSung.TeamForge
                 }
                 if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(tombstone.objectId) && !logicalIds.Add(tombstone.objectId))
                 {
-                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical live/tombstone identity across Scenes.");
+                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical live/tombstone identity across Scenes.", pauseForReview: true);
                     return;
                 }
                 snapshotSceneIds.Add(tombstone.sceneId.Trim());
@@ -3550,11 +3550,16 @@ namespace EunSung.TeamForge
             Undo.ClearUndo(target);
         }
 
-        private static void RejectSnapshot(string error)
+        private static void RejectSnapshot(string error, bool pauseForReview = false)
         {
             _conflictCount += 1;
-            SetStatus($"Hierarchy snapshot rejected: {error}");
-            TeamForgeDiagnostics.Warning($"Hierarchy snapshot rejected: {error}");
+            var detail = $"Hierarchy snapshot rejected: {error}";
+            // An ambiguous live logical identity has no safe native binding.
+            // Keep the last authority for review and do not accept later frames
+            // or originate local operations until the user reconnects.
+            if (pauseForReview) PauseHierarchyRecovery(detail);
+            else SetStatus(detail);
+            TeamForgeDiagnostics.Warning(detail);
         }
 
         private static bool ValidText(string value, int maximumLength)
