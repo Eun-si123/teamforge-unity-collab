@@ -44,12 +44,16 @@ namespace EunSung.TeamForge.Tests
             }
             var enabled = false;
             var exerciseAutomaticReconnect = false;
+            var exercisePrefabPlacement = false;
             foreach (var argument in Environment.GetCommandLineArgs())
             {
                 if (string.Equals(argument, "-teamforgeComponentE2E", StringComparison.OrdinalIgnoreCase)) enabled = true;
                 if (string.Equals(argument, "-teamforgeComponentAutoReconnect", StringComparison.OrdinalIgnoreCase))
                     exerciseAutomaticReconnect = true;
+                if (string.Equals(argument, "-teamforgePrefabPlacementE2E", StringComparison.OrdinalIgnoreCase))
+                    exercisePrefabPlacement = true;
             }
+            exercisePrefabPlacement |= exerciseAutomaticReconnect;
             if (!enabled) Assert.Ignore("Production Collider E2E requires the isolated Node fixture and -teamforgeComponentE2E.");
 
             for (var index = 0; index < SceneManager.sceneCount; index++)
@@ -105,7 +109,7 @@ namespace EunSung.TeamForge.Tests
                 var owner = new GameObject("M1 production Collider target");
                 var box = owner.AddComponent<BoxCollider>();
                 var sphere = owner.AddComponent<SphereCollider>();
-                if (exerciseAutomaticReconnect)
+                if (exercisePrefabPlacement)
                 {
                     _cleanup.PrefabPath = Path.ChangeExtension(scenePath, ".prefab");
                     PreparePrefabFixture(_cleanup.PrefabPath);
@@ -117,7 +121,7 @@ namespace EunSung.TeamForge.Tests
 
                 Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(sphere, out var sphereId, out error), Is.True, error);
 
-                if (exerciseAutomaticReconnect)
+                if (exercisePrefabPlacement)
                     Assert.That(AssetDatabase.CopyAsset(scenePath, _cleanup.PrefabPath + ".unity"), Is.True);
                 Directory.CreateDirectory(fixtureRoot);
                 var request = new FixtureRequest
@@ -571,7 +575,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 yield return VerifyAdditiveSceneReturn(box, boxId, messages, saveOther: true, trigger: true);
                 yield return VerifyAdditiveSceneReturn(box, boxId, messages, saveOther: false, trigger: false);
-                if (exerciseAutomaticReconnect)
+                if (exercisePrefabPlacement)
                     yield return ExercisePrefabPlacement(fixtureRoot, _cleanup.PrefabPath);
                 passed = true;
                 WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
