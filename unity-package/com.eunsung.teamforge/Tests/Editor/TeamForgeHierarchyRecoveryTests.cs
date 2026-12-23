@@ -295,11 +295,15 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(false, false)]
-        [TestCase(false, true)]
-        [TestCase(true, false)]
-        [TestCase(true, true)]
-        public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach, bool receive)
+        [TestCase(false, "none", true)]
+        [TestCase(false, "remote", true)]
+        [TestCase(true, "none", true)]
+        [TestCase(true, "remote", true)]
+        [TestCase(true, "native", true)]
+        [TestCase(true, "none", false)]
+        [TestCase(true, "native", false)]
+        [TestCase(true, "remote", false)]
+        public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach, string delivery, bool completeUndo)
         {
             using (var scenario = new RecoveryScene())
             {
@@ -346,7 +350,8 @@ namespace EunSung.TeamForge.Tests
                 Selection.activeGameObject = unrelated;
                 Undo.IncrementCurrentGroup();
                 Undo.SetCurrentGroupName("Independent local edit");
-                Undo.RegisterCompleteObjectUndo(unrelated.transform, "Independent local edit");
+                if (completeUndo) Undo.RegisterCompleteObjectUndo(unrelated.transform, "Independent local edit");
+                else Undo.RecordObject(unrelated.transform, "Independent local edit");
                 unrelated.transform.localPosition = edited;
                 Undo.FlushUndoRecordObjects();
 
@@ -365,11 +370,40 @@ namespace EunSung.TeamForge.Tests
                         sceneId = scenario.SceneId, objectId = scenario.TargetId, kind = "reparent_object",
                         deletedObjectIds = Array.Empty<string>(), baseRevision = 1, serverRevision = 2,
                     }, new List<TeamForgeHierarchyState> { accepted }, null };
-                    if (receive)
+                    string RootOrder()
+                    {
+                        var roots = mover.gameObject.scene.GetRootGameObjects();
+                        var labels = new List<string>();
+                        foreach (var sceneRoot in roots)
+                        {
+                            var tr = sceneRoot.transform;
+                            labels.Add(tr == mover ? "mover" : tr == twin ? "twin" :
+                                tr == parent ? "parent" : sceneRoot == unrelated ? "independent" : "unexpected");
+                        }
+                        return string.Join(",", labels);
+                    }
+                    var orderBefore = RootOrder();
+                    if (delivery == "remote")
                     {
                         Assert.That((bool)apply.Invoke(null, args), Is.True, (string)args[2]);
                         scenario.Registry.Upsert(accepted);
                     }
+                    else if (delivery == "native")
+                    {
+                        // Native control uses the same affected-object history
+                        // invalidation and placement writes, without the receipt.
+                        using (TeamForgeRemoteApplyScope.Enter())
+                        {
+                            Undo.ClearUndo(mover);
+                            Undo.ClearUndo(mover.gameObject);
+                            mover.SetParent(detach ? null : parent, false);
+                            accepted.Transform.WritePose(mover);
+                            mover.SetSiblingIndex(accepted.SiblingIndex);
+                            EditorSceneManager.MarkSceneDirty(mover.gameObject.scene);
+                        }
+                    }
+                    var orderAfter = RootOrder();
+                    var receive = delivery != "none";
                     var settled = receive ? accepted : before;
                     var settledParent = (detach != receive) ? parent : null;
                     // Do not clear or seed the Undo history after the remote move.
@@ -386,7 +420,8 @@ namespace EunSung.TeamForge.Tests
                                 $"step={step}, receive={receive}, group={Undo.GetCurrentGroup()}, name={Undo.GetCurrentGroupName()}, events={string.Join(",", directions)}");
                             Assert.That(Selection.activeGameObject, Is.SameAs(unrelated));
                             Assert.That(mover.parent, Is.SameAs(settledParent));
-                            Assert.That(mover.GetSiblingIndex(), Is.EqualTo(settled.SiblingIndex));
+                            Assert.That(mover.GetSiblingIndex(), Is.EqualTo(settled.SiblingIndex),
+                                $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={RootOrder()}");
                             Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(settled.Transform), Is.True);
                             Assert.That(Vector3.Distance(mover.position, world), Is.LessThan(0.0001f));
                             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.TargetId, out var live), Is.True);
@@ -396,6 +431,8 @@ namespace EunSung.TeamForge.Tests
                             Assert.That(twin.name, Is.EqualTo(mover.name));
                             Assert.That(twin.parent, Is.Null);
                             Assert.That(twin.GetSiblingIndex(), Is.EqualTo(1));
+                            Assert.That(unrelated.transform.GetSiblingIndex(), Is.EqualTo(2),
+                                $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={RootOrder()}");
                             Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
                         }
                         Assert.That(directions, Is.EqualTo(new[] { false, true }));
