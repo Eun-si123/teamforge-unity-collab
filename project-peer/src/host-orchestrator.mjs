@@ -1048,7 +1048,7 @@ export class TeamForgeHostOrchestrator {
     const operation="commitPrivateOfflineSuccessor",operationId=randomUUID();
     const blocked=this.#transitionFailure(operationId,operation,false);
     if(blocked)return blocked;
-    if(process.platform==="win32"||!this.#privateOfflinePauseEnabled||confirmation!=="COMMIT_REVIEWED_B"||
+    if(!this.#privateOfflinePauseEnabled||confirmation!=="COMMIT_REVIEWED_B"||
        !this.coordinatorHandle?.owned||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext)
       return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"A live blocked successor and explicit reviewed commit are required."});
     this.#transition=operation;this.#requiresStop=true;

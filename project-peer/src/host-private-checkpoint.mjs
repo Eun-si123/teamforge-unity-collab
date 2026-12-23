@@ -23,7 +23,7 @@ import { assertPrivateTransitionMetadata } from "./private-transition-bundle.mjs
 import { createPrivateReadinessRound, verifyPrivateReadinessSet } from "./private-readiness.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
-import { openWindowsHostCheckpointSlot, openWindowsHostBundleSlot, validateWindowsCheckpointSlotId } from "./windows-private-checkpoint-slot.mjs";
+import { openWindowsHostCheckpointSlot, openWindowsHostBundleSlot, validateWindowsCheckpointSlotId, windowsPrivateSuccessorReviewBinding } from "./windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
 import { openBundledWindowsPrivateStorage, openBundledWindowsManagedGeneration, openBundledWindowsManagedRoute } from "./windows-private-storage-bundle.mjs";
 import { requireLinuxPrivateStorage, isOwnedStorageEntry, isOwnerStorageDirectory, isOwnerStorageFile,
@@ -1531,8 +1531,11 @@ function withVerifiedWindowsClosedReceipt(input,options,use,heldReview){
 export function readWindowsPrivateSuccessorHeld(input,options,{cut,authorize,committed=false}={}){
   if(typeof authorize!=="function"||!cut||typeof committed!=="boolean")windowsClosedAConflict();
   const expected=structuredClone(cut);
-  return withVerifiedWindowsClosedReceipt(input,options,({descriptor,manifest,launch,source,published,record})=>
-    ({descriptor,manifest,launch,source,published,record,body:record.body}),{cut:expected,authorize,committed});
+  if(expected.reviewBinding!==windowsPrivateSuccessorReviewBinding(input,options))windowsClosedAConflict();
+  return withVerifiedWindowsClosedReceipt(input,options,({result,descriptor,manifest,launch,source,published,record})=>{
+    if(result.closedReceiptHash!==expected.closedReceiptHash)windowsClosedAConflict();
+    return {descriptor,manifest,launch,source,published,record,body:record.body};
+  },{cut:expected,authorize,committed});
 }
 
 // Windows owner-local blocked startup; require the exact historical receipt
@@ -1540,7 +1543,7 @@ export function readWindowsPrivateSuccessorHeld(input,options,{cut,authorize,com
 // The child independently takes the old SQLite writer lease before starting.
 export function verifyWindowsPrivateSuccessorStart(input,options){
   input={...input};options={...options};
-  return withVerifiedWindowsClosedReceipt(input,options,async({pin,descriptor,launch,intent})=>{
+  return withVerifiedWindowsClosedReceipt(input,options,async({result,pin,descriptor,launch,intent})=>{
     await stageWindowsPrivateManaged(input,options,true,true);
     const root=await realpath(await assertNoRedirectedDirectorySegments(launch.managedRoot));
     // Native parent trust is checked before the blocked process can open B.
@@ -1550,7 +1553,8 @@ export function verifyWindowsPrivateSuccessorStart(input,options){
       managedRoot:root,projectUuid:descriptor.projectUuid,descriptorHash:descriptor.descriptorHash,mode:"absent"});
     await absentRoute.client.close();
     return {launch,descriptor,database:path.join(root,".teamforge-coordinator","generations",descriptor.descriptorHash,windowsGenerationName),
-      cut:{projectId:descriptor.projectId,previousDescriptorHash:pin.descriptorHash,candidateDescriptorHash:descriptor.descriptorHash,checkpoints:intent.checkpoints}};
+      cut:{projectId:descriptor.projectId,previousDescriptorHash:pin.descriptorHash,candidateDescriptorHash:descriptor.descriptorHash,
+        checkpoints:intent.checkpoints,closedReceiptHash:result.closedReceiptHash,reviewBinding:windowsPrivateSuccessorReviewBinding(input,options)}};
   });
 }
 

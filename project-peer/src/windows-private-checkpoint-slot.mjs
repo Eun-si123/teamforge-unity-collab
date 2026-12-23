@@ -2,6 +2,7 @@
 // It binds the native owner-private directory identity; it does not stage
 // chunks, approve/publish a Baseline, or enable the Windows checkpoint gate.
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { fail } from "./errors.mjs";
 import { SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
@@ -42,6 +43,23 @@ export function validateWindowsCheckpointSlotId(slotId) {
   if(slotId!==undefined && (typeof slotId!=="string" || !UUID_PATTERN.test(slotId) || slotId!==slotId.toLowerCase()))
     fail("invalid_host_checkpoint_request","A canonical private candidate slot UUID is required.");
   return slotId;
+}
+
+// Bind the blocked Windows child to the exact verified attempt and packaged
+// backend pin. Only the digest crosses the lifecycle environment boundary.
+// The live commit must independently reverify all signed records and storage.
+export function windowsPrivateSuccessorReviewBinding(input,options) {
+  const {projectUuid,revision,manifestHash,descriptorHash,launchSettingsPath,launchSettingsDigest}=input??{};
+  const {runtimeRoot,manifestSha256,slotId,expectedManifestHash,expectedDescriptorHash}=options??{};
+  if(typeof projectUuid!=="string"||!UUID_PATTERN.test(projectUuid)||projectUuid!==projectUuid.toLowerCase()||
+     !Number.isSafeInteger(revision)||revision<1||revision===Number.MAX_SAFE_INTEGER||
+     ![manifestHash,descriptorHash,launchSettingsDigest,manifestSha256,expectedManifestHash,expectedDescriptorHash].every(v=>typeof v==="string"&&SHA256_PATTERN.test(v)))
+    fail("invalid_host_checkpoint_request","Exact Windows successor review identity is required.");
+  validateWindowsCheckpointSlotId(slotId);
+  ordinary(launchSettingsPath);ordinary(runtimeRoot);
+  return createHash("sha256").update(JSON.stringify(["windows-private-successor-v1",projectUuid,revision,
+    manifestHash,descriptorHash,launchSettingsPath,launchSettingsDigest,runtimeRoot,manifestSha256,
+    slotId??null,expectedManifestHash,expectedDescriptorHash])).digest("hex");
 }
 
 export function openWindowsHostCheckpointSlot(input,{runtimeRoot,manifestSha256,create=false,slotId}={}) {

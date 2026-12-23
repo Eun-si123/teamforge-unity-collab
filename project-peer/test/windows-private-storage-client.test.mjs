@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { WindowsPrivateStorageClient } from "../src/windows-private-storage-client.mjs";
-import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot, validateWindowsCheckpointSlotId } from "../src/windows-private-checkpoint-slot.mjs";
+import { assertSeparateWindowsCheckpointRoot, openWindowsHostCheckpointSlot, validateWindowsCheckpointSlotId, windowsPrivateSuccessorReviewBinding } from "../src/windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "../src/windows-private-checkpoint-store.mjs";
 import { verifyPrivateCheckpointContent } from "../src/private-checkpoint-content.mjs";
 
@@ -305,6 +305,21 @@ test("one-shot reviewed ordinary replacement validates fixed identity, digest an
   await assert.rejects(wrong.replaceReviewedSource(root,old,data),{code:"private_storage_invalid_reply"});
 });
 
+test("Windows successor review binding covers exact source, candidate, slot and runtime",()=>{
+  const pin={projectUuid:"7ae50b10-04d9-4a87-a35a-bce362fdbc48",revision:2,manifestHash:"a".repeat(64),
+    descriptorHash:"b".repeat(64),launchSettingsPath:"C:\\fixture\\launch.json",launchSettingsDigest:"c".repeat(64)};
+  const options={runtimeRoot:"C:\\fixture\\Runtime",manifestSha256:"d".repeat(64),slotId:"5ae50b10-04d9-4a87-a35a-bce362fdbc48",
+    expectedManifestHash:"e".repeat(64),expectedDescriptorHash:"f".repeat(64)};
+  const expected=windowsPrivateSuccessorReviewBinding(pin,options);
+  assert.match(expected,/^[a-f0-9]{64}$/u);
+  assert.equal(windowsPrivateSuccessorReviewBinding({...pin,ignored:true},{...options,ignored:true}),expected);
+  for(const [object,key,value] of [[pin,"revision",3],[pin,"launchSettingsDigest","1".repeat(64)],
+    [pin,"launchSettingsPath","C:\\fixture\\other.json"],[options,"manifestSha256","2".repeat(64)],
+    [options,"slotId",undefined],[options,"expectedManifestHash","3".repeat(64)],[options,"expectedDescriptorHash","4".repeat(64)]])
+    assert.notEqual(object===pin?windowsPrivateSuccessorReviewBinding({...pin,[key]:value},options)
+      :windowsPrivateSuccessorReviewBinding(pin,{...options,[key]:value}),expected);
+  assert.throws(()=>windowsPrivateSuccessorReviewBinding(pin,{...options,runtimeRoot:"relative"}));
+});
 test("Windows private attempt slot accepts only an explicit canonical UUID",()=>{
   assert.equal(validateWindowsCheckpointSlotId(undefined),undefined);
   const good="7ae50b10-04d9-4a87-a35a-bce362fdbc48";

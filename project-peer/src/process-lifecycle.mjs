@@ -10,6 +10,7 @@ import {
 } from "./constants.mjs";
 import { normalizeOrchestratorFailure } from "./orchestrator-contract.mjs";
 import { inspectPreflight, probePort } from "./unified-preflight.mjs";
+import { windowsPrivateSuccessorReviewBinding } from "./windows-private-checkpoint-slot.mjs";
 
 const CHANNEL = "teamforge-lifecycle-v1";
 const MAXIMUM_HEALTH_BYTES = 65_536;
@@ -603,7 +604,7 @@ export class TeamForgeProcessLifecycleManager {
       authFingerprint,
       ownedStoreFingerprint,
       privatePauseIdentity:enablePrivateOfflinePause && !successorText ? {projectId:selectedProjectId,descriptorHash:generationDescriptorHash} : null,
-      privateSuccessorIdentity:successorText?{projectId:selectedProjectId,descriptorHash:generationDescriptorHash,previousDescriptorHash:privateSuccessorCut.previousDescriptorHash}:null,
+      privateSuccessorIdentity:successorText?{projectId:selectedProjectId,descriptorHash:generationDescriptorHash,previousDescriptorHash:privateSuccessorCut.previousDescriptorHash,reviewBinding:privateSuccessorCut.reviewBinding}:null,
       child,
       owned: true,
       endpoint: null,
@@ -1123,6 +1124,11 @@ export class TeamForgeProcessLifecycleManager {
        confirmation!=="COMMIT_REVIEWED_B"||pin?.descriptorHash!==identity.previousDescriptorHash||
        options?.expectedDescriptorHash!==identity.descriptorHash)
       fail("private_successor_unavailable","The exact live reviewed successor is required.");
+    if(process.platform==="win32"){
+      let binding;
+      try{binding=windowsPrivateSuccessorReviewBinding(pin,options);}catch{fail("private_successor_unavailable","The exact reviewed Windows attempt is required.");}
+      if(identity.reviewBinding!==binding)fail("private_successor_unavailable","The exact reviewed Windows attempt is required.");
+    }
     const reply=await sendAuthenticated(record,"private_successor_commit",120_000,
       {confirmation,pin:structuredClone(pin),options:structuredClone(options),
         projectId:identity.projectId,descriptorHash:identity.descriptorHash});

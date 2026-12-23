@@ -31,6 +31,8 @@ const generationDescriptorHash = process.env.TEAMFORGE_LIFECYCLE_GENERATION_DESC
 const enablePrivateOfflinePause = process.env.TEAMFORGE_LIFECYCLE_PRIVATE_OFFLINE_PAUSE === "1" &&
   Boolean(ownedProjectId) && /^[a-f0-9]{64}$/u.test(generationDescriptorHash);
 const successorText=process.env.TEAMFORGE_LIFECYCLE_PRIVATE_SUCCESSOR_CUT ?? "";
+const windowsReviewBinding=successorText&&process.platform==="win32"
+  ?(await import("../../project-peer/src/windows-private-checkpoint-slot.mjs")).windowsPrivateSuccessorReviewBinding:null;
 let previousLease=null, successorCut=null, successorRoot=null, commitPromise=null, commitAttempted=false;
 const server = createTeamForgeServer({
   ...config, lifecycleInstanceId: instanceId, logger: console,
@@ -68,10 +70,16 @@ process.on("message", (message) => {
   } else if(message.type==="private_successor_commit"){
     const requestId=message.requestId;
     if(typeof requestId!=="string"||!/^[a-f0-9-]{36}$/u.test(requestId))return;
-    if(process.platform==="win32"||!successorCut||!previousLease||!endpoint||stoppingPromise||commitAttempted ||
+    if(!successorCut||!previousLease||!endpoint||stoppingPromise||commitAttempted ||
        message.projectId!==ownedProjectId||message.descriptorHash!==generationDescriptorHash||
        message.confirmation!=="COMMIT_REVIEWED_B"){
       send("failure",{requestId,code:"private_successor_unavailable"});return;
+    }
+    if(process.platform==="win32"){
+      try{
+        if(successorCut.reviewBinding!==windowsReviewBinding(message.pin,message.options)||
+           !previousLease||stoppingPromise||commitAttempted)throw new Error("Windows review mismatch");
+      }catch{send("failure",{requestId,code:"private_successor_unavailable"});return;}
     }
     commitAttempted=true;
     commitPromise=(async()=>{
@@ -144,7 +152,8 @@ try {
        process.env.TEAMFORGE_LIFECYCLE_RESUME_OWNED_STORE!=="1" ||
        !/^[a-f0-9]{64}$/u.test(cut.previousDescriptorHash??"") || cut.previousDescriptorHash===generationDescriptorHash ||
        cut.candidateDescriptorHash!==generationDescriptorHash || cut.projectId!==ownedProjectId ||
-       !Array.isArray(cut.checkpoints) || cut.checkpoints.some(row=>row?.scope?.projectId!==ownedProjectId)) invalid();
+       !Array.isArray(cut.checkpoints) || cut.checkpoints.some(row=>row?.scope?.projectId!==ownedProjectId) ||
+       (process.platform==="win32"&&(!/^[a-f0-9]{64}$/u.test(cut.reviewBinding??"")||!/^[a-f0-9]{64}$/u.test(cut.closedReceiptHash??"")))) invalid();
     successorRoot=await realpath(config.componentProjectManagedRoot);
     const root=path.join(successorRoot,".teamforge-coordinator","generations");
     if(stoppingPromise) throw new Error("Private successor startup cancelled.");

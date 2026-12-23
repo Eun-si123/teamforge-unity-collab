@@ -1020,34 +1020,87 @@ if(mode==="--bundle") {
       assert.equal(liveHost.coordinatorHandle.owned,true);assert.equal(liveHost.seedHandle,null);
       const health=await fetch(serverAddress+"/health").then(r=>r.json());
       assert.deepEqual([health.privateSuccessorBlocked,health.projectRegistries,health.sessions],[true,0,0]);
-      const socket=new WebSocket(serverAddress.replace("http:","ws:")+"/ws");
-      const response=await new Promise((resolve,reject)=>{
-        const timeout=setTimeout(()=>{socket.terminate();reject(new Error("Blocked successor response timed out."));},10000);
-        socket.once("unexpected-response",(_request,reply)=>{clearTimeout(timeout);reply.resume();socket.terminate();resolve(reply.statusCode);});
-        socket.once("open",()=>{clearTimeout(timeout);socket.terminate();reject(new Error("Private B accepted a websocket."));});
-        socket.on("error",()=>{});
-      });
-      assert.equal(response,503);
+      async function assertBlocked(){
+        const health=await fetch(serverAddress+"/health").then(r=>r.json());
+        assert.deepEqual([health.privateSuccessorBlocked,health.projectRegistries,health.sessions],[true,0,0]);
+        const socket=new WebSocket(serverAddress.replace("http:","ws:")+"/ws");
+        const response=await new Promise((resolve,reject)=>{
+          const timeout=setTimeout(()=>{socket.terminate();reject(new Error("Blocked successor response timed out."));},10000);
+          socket.once("unexpected-response",(_request,reply)=>{clearTimeout(timeout);reply.resume();socket.terminate();resolve(reply.statusCode);});
+          socket.once("open",()=>{clearTimeout(timeout);socket.terminate();reject(new Error("Private B accepted a websocket."));});
+          socket.on("error",()=>{});
+        });
+        assert.equal(response,503);
+      }
+      await assertBlocked();
       const storeURL=pathToFileURL(path.join(executable,"backend","server","src","durable-session-store.mjs")).href;
       const tryWriter=()=>spawnSync(process.execPath,["--input-type=module","-e",
         'import {openDurableSessionStore} from '+JSON.stringify(storeURL)+';try{openDurableSessionStore({filePath:process.argv[1],existingOnly:true,generationDescriptorHash:process.argv[2]}).close();console.log("WROTE_OPEN")}catch(e){console.log(e.code,e.cause?.errcode);process.exitCode=23}',aDatabase,a.baseline.descriptorHash],{encoding:"utf8",timeout:10000});
       const blockedWriter=tryWriter();assert.equal(blockedWriter.status,23,blockedWriter.stdout);assert.match(blockedWriter.stdout,/STORAGE_ERROR (5|6)\b/u);
-      const notCommitted=await liveHost.commitPrivateOfflineSuccessor({...successor,confirmation:"COMMIT_REVIEWED_B"});
-      assert.equal(notCommitted.failure.rawCode,"private_successor_unavailable");
+      const commit={...successor,confirmation:"COMMIT_REVIEWED_B"};
+      const route=path.join(workManaged,".teamforge-coordinator","generation-routes",prepareUuid,nextPrepared.descriptorHash);
+      assert.equal((await liveHost.commitPrivateOfflineSuccessor(successor)).failure.rawCode,"private_successor_unavailable");
       await assert.rejects(liveHost.lifecycle.commitCoordinatorPrivateSuccessor(liveHost.coordinatorHandle,
-        {confirmation:"COMMIT_REVIEWED_B",pin:actualInput,options:cOptions}),{code:"private_successor_unavailable"});
+        {...commit,options:{...cOptions,slotId:randomUUID()}}),{code:"private_successor_unavailable"});
+      await assert.rejects(liveHost.lifecycle.commitCoordinatorPrivateSuccessor(liveHost.coordinatorHandle,
+        {...commit,options:{...cOptions,manifestSha256:"0".repeat(64)}}),{code:"private_successor_unavailable"});
       assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);assert.deepEqual(await readFile(approvedPath),aPointer);
       await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
-      await assert.rejects(stat(path.join(workManaged,".teamforge-coordinator","generation-routes",prepareUuid,nextPrepared.descriptorHash)),{code:"ENOENT"});
+      await assert.rejects(stat(route),{code:"ENOENT"});
       for(const guest of windowsAudits)await guest.checkGuestState();
+      // The exact B cannot be committed if reviewed source bytes change
+      // after blocked startup; no pointer decision has occurred. Close the
+      // child before restoring the fixture and starting a fresh attempt.
+      await writeFile(changed,"different after blocked start");
+      const stale=await liveHost.commitPrivateOfflineSuccessor(commit);
+      assert.equal(stale.state,"needs_action",JSON.stringify(stale.failure));
+      assert.equal(stale.failure.rawCode,"checkpoint_source_differs");
+      assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);assert.deepEqual(await readFile(approvedPath),aPointer);
+      await assert.rejects(stat(route),{code:"ENOENT"});
+      await assertBlocked();
+      assert.equal(tryWriter().status,23);
+      assert.equal((await liveHost.stop()).state,"idle");
+      assert.equal(tryWriter().status,0);
+      assert.deepEqual(await readFile(aDatabase),priorABytes);
+      await writeFile(changed,"explicit different C attempt");
+      const restarted=await liveHost.startPrivateOfflineSuccessor(successor);
+      assert.equal(restarted.state,"private_successor_started_blocked",JSON.stringify(restarted.failure));
+      await assertBlocked();
+      assert.equal(tryWriter().status,23);
+      const committed=await liveHost.commitPrivateOfflineSuccessor(commit);
+      assert.equal(committed.state,"private_successor_committed_blocked",JSON.stringify(committed.failure));
+      assert.deepEqual([committed.published,committed.admissionBlocked,committed.editorResumePermitted],[true,true,false]);
+      assert.equal(committed.descriptorHash,nextPrepared.descriptorHash);
+      assert.equal(committed.manifestHash,nextPrepared.manifestHash);
+      assert.equal(liveHost.seedHandle,null);
+      await assertBlocked();
+      assert.equal(tryWriter().status,23);
+      const pointer=JSON.parse(await readFile(approvedPath,"utf8"));
+      const sourceB=JSON.parse(await readFile(sourceDescriptorPath,"utf8"));
+      for(const record of [pointer,sourceB]){
+        assert.equal(record.descriptorHash,nextPrepared.descriptorHash);
+        assert.equal(record.manifestHash,nextPrepared.manifestHash);
+        assert.equal(record.baselineRevision,2);
+      }
+      const approvedB=await engine.loadPublication({...candidateIdentity,requireApproved:true});
+      assert.deepEqual(approvedB.descriptor,storedCandidate.descriptor);
+      const {openBundledWindowsManagedRoute:openRoute}=await runtimeImport("windows-private-storage-bundle.mjs");
+      const nativeRoute=await openRoute({...bundleArguments,managedRoot:workManaged,projectUuid:prepareUuid,
+        descriptorHash:nextPrepared.descriptorHash,mode:"existing"});
+      try{assert.equal(nativeRoute.created,false);assert.equal(nativeRoute.root.toLowerCase(),route.toLowerCase());}
+      finally{await nativeRoute.client.close();}
+      for(const guest of windowsAudits)await guest.checkGuestState();
+      assert.equal((await liveHost.commitPrivateOfflineSuccessor(commit)).state,"needs_action");
       const cleared=await liveHost.stop();assert.equal(cleared.state,"idle",JSON.stringify(cleared.failure));
       assert.equal(tryWriter().status,0);assert.deepEqual(await readFile(aDatabase),priorABytes);
-      const reconcile=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
-      assert.equal(reconcile.failure.rawCode,"private_successor_unavailable");
       assert.deepEqual(await readFile(managedDb),generationBytes);
       assert.deepEqual(await readFile(generationPath),generationBytes);
+      const reconcile=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
+      assert.equal(reconcile.failure.rawCode,"private_successor_unavailable");
+      for(const guest of windowsAudits)await guest.checkGuestState();
       liveHost=null;
-      console.log("WINDOWS_NATIVE_BLOCKED_B: actual exclusive A SQLite lease, B websocket 503, no Seed/route/approval, explicit stop releases A");
+      console.log("WINDOWS_NATIVE_BLOCKED_B: exact A writer lease blocked B admission, stale attempt refused, graceful stop releases A");
+      console.log("WINDOWS_NATIVE_COMMITTED_B_BLOCKED: explicit exact B pointer/source/protected route, A and two Guest copies retained, 503 and old writer excluded until stop");
     }else{
     // Simulate an unavailable final Seed health observation after real B
     // staging. The first health result remains real; the second is refused.
@@ -1084,7 +1137,7 @@ if(mode==="--bundle") {
     assert.ok(stopped.stopped.every(item=>item.owned&&item.stopped&&item.graceful));
     liveHost=null;
     }
-    console.log("PASS actual packaged Windows private candidate transport and signed Guest readiness preserved A data; B remains unapproved");
+    console.log("PASS actual packaged Windows private candidate transport and signed Guest readiness preserved A data; no implicit B activation");
     console.log("PASS actual packaged Windows explicit second attempt preserves B and excludes concurrent project preparation");
     console.log("PASS actual packaged Windows read-only exact candidate review, absent slot, stale B and wrong C digest refusal");
 
