@@ -412,6 +412,7 @@ namespace EunSung.TeamForge
 
             var states = new List<TeamForgeHierarchyState>();
             var keys = new HashSet<string>(StringComparer.Ordinal);
+            var logicalIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var record in snapshot.objects)
             {
                 if (!TeamForgeHierarchyState.TryFromRecord(record, out var state, out var error))
@@ -428,6 +429,11 @@ namespace EunSung.TeamForge
                 if (!keys.Add(key))
                 {
                     RejectSnapshot("Hierarchy snapshot contains a duplicate Scene/Object identity.");
+                    return;
+                }
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && !logicalIds.Add(state.ObjectId))
+                {
+                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical identity across Scenes.");
                     return;
                 }
                 states.Add(state);
@@ -448,6 +454,11 @@ namespace EunSung.TeamForge
                 if (!keys.Add(Key(tombstone.sceneId, tombstone.objectId)))
                 {
                     RejectSnapshot("Hierarchy snapshot contains a live/tombstone identity collision.");
+                    return;
+                }
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(tombstone.objectId) && !logicalIds.Add(tombstone.objectId))
+                {
+                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical live/tombstone identity across Scenes.");
                     return;
                 }
                 snapshotSceneIds.Add(tombstone.sceneId.Trim());
@@ -611,6 +622,7 @@ namespace EunSung.TeamForge
             }
 
             var changed = new List<TeamForgeHierarchyState>();
+            var logicalIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var record in message.changedObjects)
             {
                 if (!TeamForgeHierarchyState.TryFromRecord(record, out var state, out var error))
@@ -623,7 +635,26 @@ namespace EunSung.TeamForge
                     PauseHierarchyRecovery(error);
                     return;
                 }
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) &&
+                    (state.SceneId != message.sceneId || !logicalIds.Add(state.ObjectId)))
+                {
+                    PauseHierarchyRecovery("A Hierarchy reply contains ambiguous Scene or Session logical identities. Local objects were kept.");
+                    return;
+                }
                 changed.Add(state);
+            }
+            foreach (var deletedId in message.deletedObjectIds)
+            {
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(deletedId) && !logicalIds.Add(deletedId))
+                {
+                    PauseHierarchyRecovery("A Hierarchy deletion contains an ambiguous Session logical identity. Local objects were kept.");
+                    return;
+                }
+            }
+            if (Authoritative.ContainsLogicalIdentityOutsideScene(message.sceneId, logicalIds))
+            {
+                PauseHierarchyRecovery("A Session logical object belongs to another Scene. Local objects were kept.");
+                return;
             }
 
             if (!ValidateNativePrimitiveBeforeApply(message, changed, out var nativeError))
@@ -786,6 +817,11 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrWhiteSpace(message.operationId) && message.operationId == _pendingOperation.OperationId))
             {
                 var rejected = _pendingOperation;
+                if (message.reason == "hierarchy_logical_id_scope_conflict" && !rejected.AuthorityBeforeLocalMutation)
+                {
+                    PauseHierarchyRecovery("The Coordinator found a Session logical identity in another Scene. Keep local work for review.");
+                    return;
+                }
                 if (OrdinaryReplyOverdue(rejected, EditorApplication.timeSinceStartup) &&
                     (message.requestId != rejected.RequestId || message.sceneId != rejected.SceneId ||
                      message.objectId != rejected.ObjectId || !PendingIdentityIsCurrent(rejected) ||

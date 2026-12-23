@@ -23,6 +23,7 @@ import {
   validateHierarchyOperation,
   validateHierarchySeed,
   isPrimitiveTemplate,
+  isLogicalHierarchyObjectId,
   isStockSurface,
   carriesHierarchyActiveState,
   carriesHierarchyObjectSettings,
@@ -103,7 +104,8 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
         !Number.isSafeInteger(row.serverTimestampUnixMs) || row.serverTimestampUnixMs < 0)
       throw new Error("The stored realtime Session contains an invalid Transform.");
     const key = makeObjectKey(row.sceneId, row.objectId);
-    if (session.transforms.has(key) || session.hierarchyTombstones.has(key))
+    if (session.transforms.has(key) || session.hierarchyTombstones.has(key) ||
+        (isLogicalHierarchyObjectId(row.objectId) && !session.hierarchyObjects.has(key)))
       throw new Error("The stored Transform conflicts with the current Hierarchy identity.");
     session.transforms.set(key, hierarchyRecordForTransform(row, row.operationId, row.userId,
       row.baseRevision, row.serverRevision, row.serverTimestampUnixMs));
@@ -451,6 +453,12 @@ function hierarchyTargetCompatibilityError(session, connection, sceneId, objectI
       message: "Join this Scene with Collider property synchronization before acquiring edit authority." };
   }
   if (!session.hierarchySceneIds.has(sceneId)) {
+    // An unsynchronized saved Scene may still use the legacy Transform
+    // path, never a session-created logical ID with no authoritative row.
+    if (isLogicalHierarchyObjectId(objectId)) return {
+      code: "hierarchy_object_missing",
+      message: "A Session logical object must first exist in the authoritative Scene where it is edited.",
+    };
     return null;
   }
   if (!connection.supportsHierarchySync) {

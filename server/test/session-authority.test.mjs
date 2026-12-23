@@ -855,3 +855,67 @@ function runDirectionalAuthorityScenario(reverseActors) {
     transformCount: session.transforms.size,
   };
 }
+
+test("restoring a retained logical Transform requires the exact authoritative Scene", () => {
+  const editor=connection(), authority=createSessionAuthority(config), objectId="tf:"+"a".repeat(32);
+  register(authority,editor);
+  const send=(type,message)=>{
+    const effects=authority.dispatch({type,connection:editor,nowUnixMs:2000,
+      message:{userId:editor.userId,sceneId:"scene-a",...message}}).effects;
+    return (type==="lock_request"?effects.find(effect=>effect.message?.requestId===message.requestId):effects.at(-1)).message;
+  };
+  assert.equal(send("hierarchy_seed",{requestId:"seed",baseRevision:0,objects:[]}).type,"hierarchy_snapshot");
+  assert.equal(send("hierarchy_operation",{requestId:"create",operationId:"create",kind:"create_object",
+    objectId,baseRevision:0,name:"Leaf",parentObjectId:"",siblingIndex:0,...transformState()}).type,"hierarchy_applied");
+  assert.equal(send("lock_request",{requestId:"lock",objectId}).type,"lock_granted");
+  const moved=send("transform_update",{requestId:"move",operationId:"move",objectId,baseRevision:1,
+    ...transformState(),localPosition:{x:5,y:6,z:7}});
+  assert.equal(moved.type,"transform_applied");
+  const checkpoint=JSON.parse(JSON.stringify(captureRealtimeCheckpoint(authority.sessions.get(editor.sessionKey))));
+  assert.equal(restoreRealtimeCheckpoint(checkpoint,config).transforms.size,1);
+  const wrong=structuredClone(checkpoint);wrong.transforms[0].sceneId="unseeded-scene";
+  assert.throws(()=>restoreRealtimeCheckpoint(wrong,config),/stored Transform conflicts with the current Hierarchy identity/);
+  const duplicate=structuredClone(checkpoint);duplicate.transforms.push({...duplicate.transforms[0],sceneId:"unseeded-scene"});
+  assert.throws(()=>restoreRealtimeCheckpoint(duplicate,config),/stored Transform conflicts with the current Hierarchy identity/);
+  // Old ordinary saved-object Transform path still works without a Hierarchy seed.
+  assert.equal(send("lock_request",{sceneId:"unseeded-scene",requestId:"saved-lock",objectId:"saved-object"}).type,"lock_granted");
+});
+
+test("a retained older ambiguous logical Scene checkpoint is refused without rewriting SQLite", async t => {
+  const {mkdtemp,rm}=await import("node:fs/promises");
+  const {default:os}=await import("node:os");
+  const {default:path}=await import("node:path");
+  const {openDurableSessionStore}=await import("../src/durable-session-store.mjs");
+  const directory=await mkdtemp(path.join(os.tmpdir(),"teamforge-logical-scope-"));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const editor=connection(),authority=createSessionAuthority(config);
+  register(authority,editor);
+  const send=(type,message)=>authority.dispatch({type,connection:editor,nowUnixMs:2000,
+    message:{userId:editor.userId,sceneId:"scene-a",...message}}).effects.at(-1).message;
+  for(const sceneId of ["scene-a","scene-b"])
+    assert.equal(send("hierarchy_seed",{requestId:"seed-"+sceneId,sceneId,baseRevision:0,objects:[]}).type,"hierarchy_snapshot");
+  const objectId="tf:"+"b".repeat(32);
+  const applied=send("hierarchy_operation",{requestId:"create",operationId:"create",kind:"create_object",
+    objectId,baseRevision:0,name:"Leaf",parentObjectId:"",siblingIndex:0,...transformState()});
+  assert.equal(applied.type,"hierarchy_applied");
+  const state=authority.sessions.get(editor.sessionKey);
+  const valid=JSON.parse(JSON.stringify(captureRealtimeCheckpoint(state)));
+  const invalid=structuredClone(valid);
+  invalid.hierarchy.objects.push({...invalid.hierarchy.objects[0],sceneId:"scene-b"});
+  const scope={projectId:"project-a",sessionId:"session-a",projectUuid:"11111111-1111-4111-8111-111111111111"};
+  const epoch="22222222-2222-4222-8222-222222222222";
+  const entry=state.operations.get("create"),filePath=path.join(directory,"scope.sqlite");
+  let db=openDurableSessionStore({filePath});
+  try {
+    db.commit({scope,epoch,baseRevision:0,revision:1,checkpoint:{realtime:invalid},
+      operation:{operationId:"create",userId:editor.userId,fingerprint:entry.fingerprint,result:entry.applied}});
+  }finally{db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const before=db.load(scope).checkpoint;
+    assert.deepEqual(before.realtime,invalid);
+    assert.throws(()=>restoreRealtimeCheckpoint(before.realtime,config),/duplicate Session logical identity across Scenes/);
+    assert.deepEqual(db.load(scope).checkpoint,before);
+  }finally{db.close();}
+  assert.equal(restoreRealtimeCheckpoint(valid,config).hierarchyObjects.size,1);
+});
