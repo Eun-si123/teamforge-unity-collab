@@ -812,6 +812,15 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeDoctor.BuildReport(new[] { result }), Does.Contain("[Warning] Realtime:"));
         }
 
+        [Test]
+        public void DoctorWarnsOfUnknownOrdinaryHierarchyEditOutcome()
+        {
+            var result = TeamForgeDoctor.CaptureConnectedRealtime(true, true, true, true, true, false, true);
+            Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Warning));
+            Assert.That(result.Message, Does.Contain("edit reply delayed"));
+            Assert.That(result.Message, Does.Contain("outcome unknown"));
+        }
+
         [TestCase(false, "Project Transfer –")]
         [TestCase(true, "Project Transfer ✓")]
         public void DoctorPassesReadyRealtimeWithoutRequiringProjectTransfer(bool transfer, string capability)

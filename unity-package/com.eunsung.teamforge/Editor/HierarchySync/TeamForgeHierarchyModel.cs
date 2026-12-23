@@ -433,5 +433,8 @@ namespace EunSung.TeamForge
         public string ObjectId { get; }
         public string Kind { get; }
         public bool AuthorityBeforeLocalMutation { get; }
+        internal double SentAt { get; set; } = double.NaN;
+        internal string SentConnectionId { get; set; }
+        internal string SentAuthorityEpoch { get; set; }
     }
 }

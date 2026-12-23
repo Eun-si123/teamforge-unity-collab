@@ -12,6 +12,7 @@ namespace EunSung.TeamForge
     {
         private const int MaximumPendingSeedRequests = 16;
         private const double SeedReplyDelaySeconds = 8;
+        private const double OperationReplyDelaySeconds = 8;
         private const string HierarchyOnlyCreationNotice =
             "A newly received live Hierarchy GameObject has Transform only. " +
             "Mesh, Renderer, Collider, Material, Prefab and other Component data are not synchronized. " +
@@ -31,6 +32,7 @@ namespace EunSung.TeamForge
         private static IAuthorityView Authority => TeamForgeAuthorityView.Current;
 
         private static TeamForgePendingHierarchyOperation _pendingOperation;
+        private static TeamForgePendingHierarchyOperation _delayedOperation;
         private static bool _wasConnected;
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
@@ -66,11 +68,18 @@ namespace EunSung.TeamForge
 
         public static event Action Changed;
         internal static event Action SeedReplyDelayChanged;
+        internal static event Action OperationReplyDelayChanged;
         internal static bool IsSeedReplyDelayed => _seedReplyDelayed;
+        internal static bool IsOperationReplyDelayed => _pendingOperation != null && !_recoveryBlocked &&
+            _wasConnected && ReferenceEquals(_delayedOperation, _pendingOperation);
         internal static string StatusSummary => _status;
-        public static string Status => _seedReplyDelayed
-            ? _status + " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
-            : _status;
+        public static string Status => _status +
+            (_seedReplyDelayed
+                ? " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
+                : string.Empty) +
+            (IsOperationReplyDelayed
+                ? " A Hierarchy operation reply is delayed. Its outcome is unknown; the change may already be shared. Keep a separate copy of local work before reconnecting to compare the shared Scene."
+                : string.Empty);
         public static bool SnapshotReady => _receivedSnapshot && !_recoveryBlocked;
         public static int ConflictCount => _conflictCount;
         public static int TrackedObjectCount => Authoritative.Count;
@@ -217,6 +226,7 @@ namespace EunSung.TeamForge
                         : "Offline");
             }
             if (_seedReplyDelayed) CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
+            if (_delayedOperation != null) CheckOperationReplyDelay(EditorApplication.timeSinceStartup);
         }
 
         private static void OnObjectChangesPublished(ref ObjectChangeEventStream stream)
@@ -323,6 +333,8 @@ namespace EunSung.TeamForge
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
+            if (_pendingOperation != null || _delayedOperation != null)
+                CheckOperationReplyDelay(EditorApplication.timeSinceStartup);
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
             {
                 return;
@@ -581,6 +593,19 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (ownPending && OrdinaryReplyOverdue(_pendingOperation, EditorApplication.timeSinceStartup) &&
+                (message.requestId != _pendingOperation.RequestId || message.sceneId != _pendingOperation.SceneId ||
+                 message.objectId != _pendingOperation.ObjectId || message.kind != _pendingOperation.Kind ||
+                 message.userId != TeamForgeConnectionService.Settings.UserId.Trim() ||
+                 !PendingIdentityIsCurrent(_pendingOperation) || message.serverRevision < _appliedHierarchyRevision))
+            {
+                // A delayed ordinary acknowledgement may be historical. An
+                // exact review against current authority is safer than replaying
+                // an older row, even for a request whose outcome is now known.
+                PauseHierarchyRecovery("The delayed Hierarchy reply does not match the current request or authoritative revision.");
+                return;
+            }
+
             var changed = new List<TeamForgeHierarchyState>();
             foreach (var record in message.changedObjects)
             {
@@ -750,6 +775,14 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrWhiteSpace(message.operationId) && message.operationId == _pendingOperation.OperationId))
             {
                 var rejected = _pendingOperation;
+                if (OrdinaryReplyOverdue(rejected, EditorApplication.timeSinceStartup) &&
+                    (message.requestId != rejected.RequestId || message.sceneId != rejected.SceneId ||
+                     message.objectId != rejected.ObjectId || !PendingIdentityIsCurrent(rejected) ||
+                     message.serverRevision < _appliedHierarchyRevision))
+                {
+                    PauseHierarchyRecovery("The delayed Hierarchy refusal does not match the current request.");
+                    return;
+                }
                 PendingByRequestId.Remove(rejected.RequestId);
                 _pendingOperation = null;
                 if (MarkRenameForReview(rejected, "The Coordinator rejected the rename (" + message.reason + ").") ||
@@ -1564,6 +1597,9 @@ namespace EunSung.TeamForge
                 SetStatus("Waiting for Collider Scene admission; the local Hierarchy delta is preserved.");
                 return false;
             }
+            pending.SentAt = EditorApplication.timeSinceStartup;
+            pending.SentConnectionId = Authority.ConnectionId;
+            pending.SentAuthorityEpoch = TeamForgeConnectionService.AuthorityEpoch ?? string.Empty;
             _pendingOperation = pending;
             PendingByRequestId[pending.RequestId] = pending;
             if (!TeamForgeConnectionService.SendHierarchy(message, "Hierarchy operation"))
@@ -1981,6 +2017,30 @@ namespace EunSung.TeamForge
             if (delayed == _seedReplyDelayed) return;
             _seedReplyDelayed = delayed;
             SeedReplyDelayChanged?.Invoke();
+            RaiseChanged();
+        }
+
+        private static bool PendingIdentityIsCurrent(TeamForgePendingHierarchyOperation pending) =>
+            Authority.ConnectionId == pending.SentConnectionId &&
+            (TeamForgeConnectionService.AuthorityEpoch ?? string.Empty) == pending.SentAuthorityEpoch;
+
+        private static bool OrdinaryReplyOverdue(TeamForgePendingHierarchyOperation pending, double now) =>
+            pending != null && !pending.AuthorityBeforeLocalMutation &&
+            !double.IsNaN(pending.SentAt) && now - pending.SentAt >= OperationReplyDelaySeconds;
+
+        private static void CheckOperationReplyDelay(double now)
+        {
+            // Ordinary native edits have no safe generic retry/replay contract.
+            // Keep the exact outstanding request until its result or explicit
+            // reconnect; do not send again, revert, or publish the next edit.
+            // The primitive path owns its distinct exact retry/timeout policy.
+            var pending = _pendingOperation;
+            var delayed = _wasConnected && _receivedSnapshot && !_recoveryBlocked &&
+                OrdinaryReplyOverdue(pending, now)
+                    ? pending : null;
+            if (ReferenceEquals(_delayedOperation, delayed)) return;
+            _delayedOperation = delayed;
+            OperationReplyDelayChanged?.Invoke();
             RaiseChanged();
         }
 

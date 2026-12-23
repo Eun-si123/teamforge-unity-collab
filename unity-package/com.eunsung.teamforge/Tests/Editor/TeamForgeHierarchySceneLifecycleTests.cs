@@ -4509,6 +4509,108 @@ namespace EunSung.TeamForge.Tests
             method.Invoke(null, null);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DelayedOrdinaryRenamePreservesLocalWorkAndRefusesHistoricalReply(bool historical)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                var rename = Field(typeof(TeamForgeConnectionService), "<HierarchyRenameRecoveryAvailable>k__BackingField");
+                var oldRename = rename.GetValue(null);
+                var events = 0;
+                Action changed = () => events++;
+                TeamForgeHierarchySyncService.OperationReplyDelayChanged += changed;
+                try
+                {
+                    rename.SetValue(null, false);
+                    Field(service, "_appliedHierarchyRevision").SetValue(null, 0L);
+                    scenario.FirstRoot.name = "Awaiting reply";
+                    Invoke(service, "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("rename_object"));
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.FirstRootId));
+                    var pending = (TeamForgePendingHierarchyOperation)Field(service, "_pendingOperation").GetValue(null);
+                    Assert.That(double.IsNaN(pending.SentAt), Is.False);
+                    Assert.That(pending.SentConnectionId, Is.EqualTo(TeamForgeAuthorityView.Current.ConnectionId));
+                    var check = service.GetMethod("CheckOperationReplyDelay", BindingFlags.Static | BindingFlags.NonPublic);
+                    check.Invoke(null, new object[] { pending.SentAt + 7.75 });
+                    Assert.That(TeamForgeHierarchySyncService.IsOperationReplyDelayed, Is.False);
+                    check.Invoke(null, new object[] { pending.SentAt + 8.25 });
+                    check.Invoke(null, new object[] { pending.SentAt + 9.0 });
+                    Assert.That(events, Is.EqualTo(1));
+                    Assert.That(TeamForgeHierarchySyncService.IsOperationReplyDelayed, Is.True);
+                    scenario.SetStatus("Another Scene updated");
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("outcome is unknown"));
+                    // Continue on the real Editor clock after the synthetic boundary check.
+                    pending.SentAt = EditorApplication.timeSinceStartup - 9;
+                    scenario.SecondRoot.name = "Queued change";
+                    Invoke(service, "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    Assert.That(scenario.SecondRoot.name, Is.EqualTo("Queued change"));
+                    var row = scenario.SharedFirstRootRenamed(sent.name);
+                    row.HierarchyRevision = sent.baseRevision + 1;
+                    var receive = service.GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
+                    if (historical)
+                    {
+                        Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var child), Is.True);
+                        child = child.Clone();
+                        child.Name = "Newer peer child";
+                        child.HierarchyRevision = row.HierarchyRevision + 1;
+                        receive.Invoke(null, new object[] { new HierarchyAppliedMessage
+                        {
+                            type = "hierarchy_applied", operationId = Guid.NewGuid().ToString("N"),
+                            userId = "scene-lifecycle-teammate", kind = "rename_object",
+                            sceneId = scenario.FirstSceneId, objectId = scenario.FirstChildId,
+                            baseRevision = row.HierarchyRevision, serverRevision = child.HierarchyRevision,
+                            changedObjects = new[] { child.ToRecord() }, deletedObjectIds = Array.Empty<string>()
+                        } });
+                        Assert.That(scenario.FirstRoot.transform.GetChild(0).name, Is.EqualTo(child.Name));
+                        Assert.That(Field(service, "_pendingOperation").GetValue(null), Is.SameAs(pending));
+                        Assert.That(TeamForgeHierarchySyncService.IsOperationReplyDelayed, Is.True);
+                    }
+                    receive.Invoke(null, new object[] { new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = sent.operationId, requestId = sent.requestId,
+                        userId = sent.userId, kind = sent.kind, sceneId = sent.sceneId, objectId = sent.objectId,
+                        baseRevision = sent.baseRevision, serverRevision = row.HierarchyRevision,
+                        changedObjects = new[] { row.ToRecord() }, deletedObjectIds = Array.Empty<string>()
+                    } });
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var shared), Is.True);
+                    Assert.That(scenario.FirstRoot.name, Is.EqualTo("Awaiting reply"));
+                    Assert.That(scenario.SecondRoot.name, Is.EqualTo("Queued change"));
+                    Assert.That(TeamForgeHierarchySyncService.IsOperationReplyDelayed, Is.False);
+                    scenario.Update();
+                    Assert.That(events, Is.EqualTo(2));
+                    if (historical)
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("delayed Hierarchy reply"));
+                        Assert.That(Field(service, "_pendingOperation").GetValue(null), Is.SameAs(pending));
+                        Assert.That(shared.Name, Is.EqualTo("First Scene Root"));
+                        Assert.That(scenario.FirstRoot.transform.GetChild(0).name, Is.EqualTo("Newer peer child"));
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    }
+                    else
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                        Assert.That(shared.Name, Is.EqualTo("Awaiting reply"));
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
+                        Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(scenario.SecondRootId));
+                        Assert.That(scenario.SentOperations[1].name, Is.EqualTo("Queued change"));
+                    }
+                }
+                finally
+                {
+                    TeamForgeHierarchySyncService.OperationReplyDelayChanged -= changed;
+                    rename.SetValue(null, oldRename);
+                }
+            }
+        }
+
         private sealed class SceneLifecycleScenario : IDisposable
         {
             private const string Folder = "Assets/__TeamForgeHierarchySceneLifecycleTests";
@@ -4588,6 +4690,7 @@ namespace EunSung.TeamForge.Tests
                     Field(hierarchy, "_wasConnected").SetValue(null, true);
                     Field(hierarchy, "_receivedSnapshot").SetValue(null, true);
                     Field(hierarchy, "_pendingOperation").SetValue(null, null);
+                    Field(hierarchy, "_delayedOperation").SetValue(null, null);
                     Field(hierarchy, "_recoveryBlocked").SetValue(null, false);
                     Field(hierarchy, "_scanScheduled").SetValue(null, false);
                 }

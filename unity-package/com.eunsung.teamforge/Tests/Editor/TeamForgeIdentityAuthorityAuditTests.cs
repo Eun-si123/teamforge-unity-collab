@@ -1420,6 +1420,8 @@ namespace EunSung.TeamForge.Tests
                 "_wasConnected",
                 "_receivedSnapshot",
                 "_pendingOperation",
+                "_delayedOperation",
+                "_appliedHierarchyRevision",
                 "_conflictCount",
                 "_colliderSceneReady",
                 "_recoveryBlocked",
