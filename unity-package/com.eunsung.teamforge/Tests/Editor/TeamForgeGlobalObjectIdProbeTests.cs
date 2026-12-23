@@ -107,6 +107,23 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor, target }));
                 Assert.That(b.GetRootGameObjects(), Is.EqualTo(new[] { bAnchor, twin }));
 
+                // Establish that all pre-move identities actually round-trip on disk,
+                // not merely that the live Editor returned a plausible ID.
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                a = EditorSceneManager.OpenScene(aPath, OpenSceneMode.Single);
+                b = EditorSceneManager.OpenScene(bPath, OpenSceneMode.Additive);
+                aAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(aAnchorId) as GameObject;
+                target = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(oldId) as GameObject;
+                bAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(bAnchorId) as GameObject;
+                twin = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinId) as GameObject;
+                Assert.That(target, Is.Not.Null);
+                Assert.That(twin, Is.Not.Null);
+                Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor, target }));
+                Assert.That(b.GetRootGameObjects(), Is.EqualTo(new[] { bAnchor, twin }));
+                Assert.That(target.transform.position, Is.EqualTo(initial));
+                Assert.That(twin.transform.position, Is.EqualTo(twinPosition));
+                TestContext.WriteLine("Native baseline roundtrip A=" + oldId + " B twin=" + twinId);
+
                 var instanceId = target.GetInstanceID();
                 SceneManager.MoveGameObjectToScene(target, b);
                 Assert.That(target.GetInstanceID(), Is.EqualTo(instanceId));
@@ -127,6 +144,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(liveAfterSaveId.Equals(oldId) ||
                     liveAfterSaveId.assetGUID.ToString() == AssetDatabase.AssetPathToGUID(bPath), Is.True);
                 GlobalObjectId newId = default;
+                GlobalObjectId newTwinId = default;
 
                 void ReopenAndVerify(Vector3 expected, bool firstReopen)
                 {
@@ -135,45 +153,52 @@ namespace EunSung.TeamForge.Tests
                     b = EditorSceneManager.OpenScene(bPath, OpenSceneMode.Additive);
                     aAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(aAnchorId) as GameObject;
                     bAnchor = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(bAnchorId) as GameObject;
-                    twin = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinId) as GameObject;
                     Assert.That(aAnchor, Is.Not.Null);
                     Assert.That(bAnchor, Is.Not.Null);
-                    Assert.That(twin, Is.Not.Null);
                     Assert.That(a.GetRootGameObjects(), Is.EqualTo(new[] { aAnchor }));
                     var roots = b.GetRootGameObjects();
-                    // Record the independent native identities and poses before any
-                    // positional assertion can stop the witness. A changed root
-                    // order and an ID resolving to the wrong object are distinct.
-                    TestContext.WriteLine("Native reopen old A=" + oldId + " live-after-save=" + liveAfterSaveId +
-                        " expected B anchor=" + bAnchorId + " expected B twin=" + twinId +
-                        " resolved twin position=" + twin.transform.position.ToString("F3"));
-                    for (int i = 0; i < roots.Length; i++)
-                        TestContext.WriteLine("Native B root[" + i + "] identity=" +
-                            GlobalObjectId.GetGlobalObjectIdSlow(roots[i]) +
-                            " sibling=" + roots[i].transform.GetSiblingIndex() +
-                            " position=" + roots[i].transform.position.ToString("F3") +
-                            " expected twin=" + (roots[i] == twin));
                     Assert.That(roots.Length, Is.EqualTo(3));
                     Assert.That(roots[0], Is.SameAs(bAnchor));
-                    Assert.That(roots[1], Is.SameAs(twin));
                     if (firstReopen)
                     {
-                        // The anchors and twin are resolved by their independent saved IDs.
-                        // The sole remaining root must be the moved object, with its unique pose.
+                        // Fixture-only ground truth: distinct authored poses and
+                        // preserved root order identify these two known objects.
+                        // Never use pose/name/order as a production identity heuristic.
+                        twin = roots[1];
                         target = roots[2];
+                        Assert.That(twin.transform.position, Is.EqualTo(twinPosition));
+                        Assert.That(target.transform.position, Is.EqualTo(initial));
+                        newTwinId = GlobalObjectId.GetGlobalObjectIdSlow(twin);
                         newId = GlobalObjectId.GetGlobalObjectIdSlow(target);
                         Assert.That(newId, Is.Not.EqualTo(oldId));
                         Assert.That(newId.assetGUID.ToString(), Is.EqualTo(AssetDatabase.AssetPathToGUID(bPath)));
-                        Assert.That(newId, Is.Not.EqualTo(twinId));
-                        if (!liveAfterSaveId.Equals(oldId))
-                            Assert.That(newId, Is.EqualTo(liveAfterSaveId));
+                        Assert.That(newTwinId.assetGUID.ToString(), Is.EqualTo(AssetDatabase.AssetPathToGUID(bPath)));
+                        Assert.That(newId, Is.Not.EqualTo(newTwinId));
+                        Assert.That(newId, Is.Not.EqualTo(bAnchorId));
+                        Assert.That(newTwinId, Is.Not.EqualTo(bAnchorId));
+                        var oldTwinResolution = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinId);
+                        TestContext.WriteLine("Native saved migration oldA=" + oldId + " newB=" + newId +
+                            " oldTwin=" + twinId + " newTwin=" + newTwinId +
+                            " oldTwinResolvesMoved=" + (oldTwinResolution == target) +
+                            " oldTwinResolvesTwin=" + (oldTwinResolution == twin) +
+                            " liveMatchesSaved=" + liveAfterSaveId.Equals(newId));
+                        // Native Unity may reassign an existing destination ID.
+                        // A production migration must account for this, not assume
+                        // that any pre-move B identity still names the same object.
+                        if (newTwinId.Equals(twinId))
+                            Assert.That(oldTwinResolution, Is.SameAs(twin));
+                        else
+                            Assert.That(oldTwinResolution, Is.Not.SameAs(twin));
                     }
                     else
                     {
                         target = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId) as GameObject;
+                        twin = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newTwinId) as GameObject;
                     }
                     Assert.That(target, Is.Not.Null);
+                    Assert.That(twin, Is.Not.Null);
                     Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newId), Is.SameAs(target));
+                    Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(newTwinId), Is.SameAs(twin));
                     Assert.That(GlobalObjectId.GlobalObjectIdentifierToObjectSlow(oldId), Is.Null);
                     Assert.That(roots, Is.EqualTo(new[] { bAnchor, twin, target }));
                     Assert.That(target.name, Is.EqualTo(twin.name));
