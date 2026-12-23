@@ -522,13 +522,13 @@ if(mode==="--bundle") {
     const {WebSocket}=await import(pathToFileURL(path.join(executable,"backend","project-peer","node_modules","ws","wrapper.mjs")).href);
     const userId="host-editor";
     let requestSequence=0,frames=[];
-    async function connectEditor() {
+    async function connectEditor(editorUserId=userId) {
       frames=[];
       const socket=new WebSocket(serverAddress.replace("http:","ws:")+"/ws");
       editingSocket=socket;
       socket.on("message",raw=>frames.push(JSON.parse(raw.toString("utf8"))));
       await once(socket,"open",{signal:AbortSignal.timeout(10000)});
-      return request("hello",{projectId:"fixture",sessionId:"fixture",userId,userName:userId,userColor:"#AABBCC",
+      return request("hello",{projectId:"fixture",sessionId:"fixture",userId:editorUserId,userName:editorUserId,userColor:"#AABBCC",
         supportsPresence:true,supportsTransformSync:true,supportsHierarchySync:true,supportsProjectTransfer:true,
         supportsDurableSessionRecovery:true,supportsComponentPropertySync:true,supportsComponentStructureSync:true,
         supportsPrimitiveTemplateSync:true});
@@ -1098,6 +1098,87 @@ if(mode==="--bundle") {
       const reconcile=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
       assert.equal(reconcile.failure.rawCode,"private_successor_unavailable");
       for(const guest of windowsAudits)await guest.checkGuestState();
+      // A failed private reconciliation is not an activation. Stop/reset
+      // the failed attempted operation, then only use the ordinary Host
+      // plan/confirmation path against the already fully committed B route.
+      assert.equal((await liveHost.stop()).state,"idle");
+      const startApprovedB=async()=>{
+        const planB=await liveHost.planHost({launchSettingsPath:workLaunch});
+        assert.equal(planB.state,"awaiting_publish_confirmation",JSON.stringify(planB.failure));
+        const readyB=await liveHost.commitHost({planId:planB.planId,reviewFingerprint:planB.reviewFingerprint,
+          confirmation:"PUBLISH",requireRealtimeBootstrap:true,realtimeJoinCode:joinCode,preferredSeedPort:seedPort});
+        assert.equal(readyB.state,"host_ready",JSON.stringify(readyB.failure));
+        assert.deepEqual([readyB.server.owned,readyB.seed.owned,readyB.baseline.revision],[true,true,2]);
+        assert.equal(readyB.baseline.descriptorHash,nextPrepared.descriptorHash);
+        assert.equal(readyB.baseline.manifestHash,nextPrepared.manifestHash);
+        return readyB;
+      };
+      const readyB=await startApprovedB();
+      const {TeamForgeGuestOrchestrator}=await runtimeImport("guest-orchestrator.mjs");
+      const freshGuest=new TeamForgeGuestOrchestrator();
+      freshGuest.on("guestEvent",event=>{if(event.event==="trust")freshGuest.trust({challengeId:event.challengeId,approved:true});});
+      const joined=await freshGuest.start({invite:readyB.bootstrapInvite,managedRoot:path.join(work,"FreshB"),stateRoot:path.join(work,"FreshLauncher")});
+      assert.equal(joined.baselineRevision,2);
+      const handoffBytes=await readFile(joined.handoffPath);
+      assert.equal(createHash("sha256").update(handoffBytes).digest("hex"),joined.handoffSha256);
+      const bHandoff=JSON.parse(handoffBytes);
+      assert.deepEqual([bHandoff.projectUuid,bHandoff.baselineRevision,bHandoff.descriptorHash,bHandoff.manifestHash,bHandoff.activeProjectPath],
+        [prepareUuid,2,nextPrepared.descriptorHash,nextPrepared.manifestHash,joined.activePath]);
+      assert.equal(await readFile(path.join(joined.activePath,"Assets","Change.txt"),"utf8"),"explicit different C attempt");
+      assert.equal(await readFile(path.join(joined.activePath,"Assets","Scene.unity"),"utf8"),scene);
+      const bAck=await connectEditor();
+      assert.equal(bAck.type,"hello_ack");
+      assert.equal(bAck.durableSessionRecoveryEnabled,true);
+      assert.ok(typeof bAck.durableSessionId==="string"&&bAck.durableSessionId.length>0);
+      assert.notEqual(bAck.authorityEpoch,editorAck.authorityEpoch);
+      assert.equal((await matchingFrame(frame=>frame.type==="hierarchy_snapshot")).objects.length,0);
+      const bTarget={userId,sceneId:sceneGuid,authorityEpoch:bAck.authorityEpoch,objectId};
+      const bSeed=await request("hierarchy_seed",{userId,sceneId:sceneGuid,authorityEpoch:bAck.authorityEpoch,baseRevision:0,
+        objects:[{objectId,name:"B only edit",parentObjectId:"",siblingIndex:0,
+          localPosition:{x:0,y:0,z:0},localRotation:rotation,localScale:scale}]});
+      assert.equal(bSeed.type,"hierarchy_seed_accepted");
+      assert.equal((await request("lock_request",bTarget)).type,"lock_granted");
+      const bPosition={x:17,y:18,z:19};
+      const bEdit=await request("transform_update",{...bTarget,operationId:"actual-owned-b-edit",baseRevision:bSeed.serverRevision,
+        localPosition:bPosition,localRotation:rotation,localScale:scale});
+      assert.equal(bEdit.type,"transform_applied");
+      assert.equal(bEdit.serverRevision,bSeed.serverRevision+1);
+      await disconnectEditor();
+      const staleId="stale-a-editor";
+      const staleAck=await connectEditor(staleId);
+      assert.equal(staleAck.type,"hello_ack");
+      const {projectId:ignoredProjectId,descriptorSchemaVersion:ignoredSchemaVersion,...oldWire}=initial.descriptor;
+      const announce=await request("project_peer_announce",{...oldWire,userId:staleId,
+        completeBaseline:false,availableChunkCount:0,totalChunkCount:1,endpoint:"http://127.0.0.1:5091/teamforge-transfer/v1",
+        transferToken:"0123456789abcdef0123456789abcdef",ownerProofSignature:""});
+      assert.ok(["project_peer_joined","project_peer_updated","project_sync_required"].includes(announce.type),JSON.stringify(announce));
+      const sync=announce.type==="project_sync_required"?announce:await matchingFrame(frame=>frame.type==="project_sync_required");
+      assert.equal(sync.reason,"baseline_outdated");
+      const staleLock=await request("lock_request",{userId:staleId,sceneId:sceneGuid,authorityEpoch:staleAck.authorityEpoch,objectId});
+      assert.equal(staleLock.code,"project_sync_required");
+      await disconnectEditor();
+      assert.equal((await liveHost.stop()).state,"idle");
+      assert.deepEqual(await readFile(aDatabase),priorABytes);
+      assert.notDeepEqual(await readFile(managedDb),generationBytes);
+      for(const guest of windowsAudits)await guest.checkGuestState();
+      await startApprovedB();
+      const resumedB=await connectEditor();
+      assert.equal(resumedB.type,"hello_ack");
+      assert.equal(resumedB.durableSessionRecoveryEnabled,true);
+      assert.equal(resumedB.durableSessionId,bAck.durableSessionId);
+      assert.notEqual(resumedB.authorityEpoch,bAck.authorityEpoch);
+      const resumedSnapshot=await matchingFrame(frame=>frame.type==="hierarchy_snapshot");
+      assert.equal(resumedSnapshot.serverRevision,bEdit.serverRevision);
+      assert.equal(resumedSnapshot.objects.length,1);
+      assert.equal(resumedSnapshot.objects[0].objectId,objectId);
+      assert.equal(resumedSnapshot.objects[0].name,"B only edit");
+      assert.deepEqual(resumedSnapshot.objects[0].localPosition,bPosition);
+      await disconnectEditor();
+      assert.equal((await liveHost.stop()).state,"idle");
+      assert.deepEqual(await readFile(aDatabase),priorABytes);
+      assert.deepEqual(await readFile(generationPath),generationBytes);
+      for(const guest of windowsAudits)await guest.checkGuestState();
+      console.log("WINDOWS_NATIVE_NORMAL_B: actual owned Host B, signed fresh Guest download, new B edit and restart retain it; stale A lock refused; A DB and both Guest Active edits retained");
       liveHost=null;
       console.log("WINDOWS_NATIVE_BLOCKED_B: exact A writer lease blocked B admission, stale attempt refused, graceful stop releases A");
       console.log("WINDOWS_NATIVE_COMMITTED_B_BLOCKED: explicit exact B pointer/source/protected route, A and two Guest copies retained, 503 and old writer excluded until stop");
