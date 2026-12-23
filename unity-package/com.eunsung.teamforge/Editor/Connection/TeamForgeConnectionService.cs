@@ -181,6 +181,7 @@ namespace EunSung.TeamForge
         public static bool PrefabInstanceCreateAvailable { get; private set; }
         internal static bool PrefabSourceOrderAvailable { get; private set; }
         internal static bool PrefabChildScaleAvailable { get; private set; }
+        internal static bool PrefabChildActiveAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
@@ -725,6 +726,7 @@ namespace EunSung.TeamForge
                 (acknowledgement.rectTransformLayoutEnabled && !acknowledgement.transformSyncEnabled) ||
                 (acknowledgement.prefabSourceOrderEnabled && !acknowledgement.prefabInstanceCreateEnabled) ||
                 (acknowledgement.prefabChildScaleEnabled && !acknowledgement.prefabSourceOrderEnabled) ||
+                (acknowledgement.prefabChildActiveEnabled && (!acknowledgement.prefabChildScaleEnabled || !acknowledgement.hierarchyActiveStateEnabled)) ||
                 (acknowledgement.rectTransformCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
@@ -792,6 +794,7 @@ namespace EunSung.TeamForge
                 acknowledgement.prefabInstanceCreateEnabled;
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
             PrefabChildScaleAvailable = PrefabSourceOrderAvailable && acknowledgement.prefabChildScaleEnabled;
+            PrefabChildActiveAvailable = PrefabChildScaleAvailable && HierarchyActiveStateAvailable && acknowledgement.prefabChildActiveEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
@@ -1088,6 +1091,7 @@ namespace EunSung.TeamForge
             PrefabInstanceCreateAvailable = false;
             PrefabSourceOrderAvailable = false;
             PrefabChildScaleAvailable = false;
+            PrefabChildActiveAvailable = false;
             MaxLocksPerConnection = 0;
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();

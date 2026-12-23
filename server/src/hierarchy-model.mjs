@@ -689,12 +689,13 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
     const graphError = validateNoCyclesAndDepth(sceneObjects, sceneId, config.maxHierarchyDepth);
     if (graphError) throw new Error("Stored Hierarchy parent graph is invalid: " + graphError);
     for (const row of sceneObjects.values()) {
-      if (row.prefabChildScale !== true) continue;
+      if (row.prefabChildScale !== true && row.prefabChildActive !== true) continue;
       let root = sceneObjects.get(objectKey(sceneId, row.parentObjectId));
       while (root?.prefabPart === true) root = sceneObjects.get(objectKey(sceneId, root.parentObjectId));
       if (!root?.prefabAssetGuid || !root.prefabSourceOrderHash || row.createdRevision <= 0 ||
           root.createdRevision !== row.createdRevision)
-        throw new Error("Stored Prefab child scale lacks its witnessed instance root.");
+        throw new Error(row.prefabChildScale === true ? "Stored Prefab child scale lacks its witnessed instance root." :
+          "Stored Prefab child activation lacks its witnessed instance root.");
     }
   }
   for (const row of snapshot.tombstones) {
@@ -1099,6 +1100,7 @@ export function prepareHierarchyOperation(
       }
       const parts = carriesPrefabPlacement(message) ? prefabParts(message) : [];
       const scaledParts = new Set(message.prefabChildScaleIds ?? []);
+      const activeParts = new Set(message.prefabChildActiveIds ?? []);
       if (nextObjects.size + parts.length >= config.maxHierarchyObjects) {
         return { conflict: "hierarchy_object_limit", reason: "The Hierarchy object safety limit was reached." };
       }
@@ -1157,6 +1159,7 @@ export function prepareHierarchyOperation(
           ...rectLayoutFieldOf(part),
           prefabPart: true,
           ...(scaledParts.has(part.objectId) ? { prefabChildScale: true } : {}),
+          ...(activeParts.has(part.objectId) ? { prefabChildActive: true } : {}),
           createdRevision: operationRevision,
           hierarchyRevision: operationRevision,
           ...(isHierarchyActiveState(part.activeState) ? {activeState:part.activeState} : {}),

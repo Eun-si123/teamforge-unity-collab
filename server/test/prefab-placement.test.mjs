@@ -412,3 +412,92 @@ test("real SQLite retains the Prefab child scale format fence after the last mar
     assert.equal(captureRealtimeCheckpoint(restored).version,2);
   } finally {db.close();}
 });
+
+test("one witnessed child activeSelf override has its own sticky checkpoint and can be edited later", () => {
+  const editor=connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true,supportsPrefabChildActive:true});
+  const changed=parts();changed[0].activeState="active";
+  const fields={baseRevision:0,prefabSourceOrderHash:"a6".repeat(32),prefabParts:changed,prefabChildActiveIds:[id("b")]};
+  const absent=setup(connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true}));
+  assert.equal(absent.place("active",fields).effects[0].message.code,"prefab_child_active_not_negotiated");
+  for(const bad of [
+    {...fields,prefabChildActiveIds:[]},{...fields,prefabChildActiveIds:[rootId]},
+    {...fields,prefabChildActiveIds:[id("b"),id("c")]},{...fields,prefabChildActiveIds:[id("f")]},
+    {...fields,prefabChildActiveIds:"invalid"},{...fields,prefabSourceOrderHash:undefined},
+    {...fields,prefabParts:parts()},
+  ]) {
+    const invalid=setup(editor);
+    assert.equal(invalid.place("invalid",bad).effects[0].message.code,"invalid_hierarchy_operation");
+    assert.equal(invalid.session.revision,0);
+  }
+  const blocked=setup(editor);
+  blocked.authority.dispatch({type:"register_presence",connection:connection({connectionId:"old",userId:"old",
+    supportsPrefabSourceOrder:true,supportsPrefabChildScale:true}),requestId:"old",nowUnixMs:2001});
+  assert.equal(blocked.place("active",fields).effects.at(-1).message.reason,"hierarchy_prefab_child_active_peer_unsupported");
+  assert.equal(blocked.session.hierarchyObjects.size,0);
+  const modern=setup(editor);
+  const first=modern.place("active",fields).effects.at(-1).message;
+  assert.equal(first.type,"hierarchy_applied");
+  const marked=first.changedObjects.filter(row=>row.prefabChildActive===true);
+  assert.deepEqual(marked.map(row=>row.objectId),[id("b")]);
+  assert.equal(marked[0].activeState,"active");
+  const edit=modern.operation("later","set_active_state",{objectId:id("b"),activeState:"inactive"}).effects.at(-1).message;
+  assert.equal(edit.type,"hierarchy_applied");
+  assert.equal(modern.place("active",fields).effects.at(-1).message.type,"hierarchy_applied");
+  assert.equal(modern.session.hierarchyObjects.get(key(id("b"))).activeState,"inactive");
+  assert.equal(modern.place("active",{...fields,prefabChildActiveIds:[id("c")]}).effects[0].message.code,"operation_id_conflict");
+  const checkpoint=JSON.parse(JSON.stringify(captureRealtimeCheckpoint(modern.session)));
+  assert.equal(checkpoint.version,3);
+  assert.throws(()=>restoreRealtimeCheckpoint({...checkpoint,version:2},config),/checkpoint format/);
+  const restored=restoreRealtimeCheckpoint(checkpoint,config);
+  assert.equal(restored.hierarchyObjects.get(key(id("b"))).prefabChildActive,true);
+  assert.equal(restored.hierarchyObjects.get(key(id("b"))).activeState,"inactive");
+  const corrupt=structuredClone(checkpoint);
+  delete corrupt.hierarchy.objects.find(row=>row.objectId===rootId).prefabSourceOrderHash;
+  assert.throws(()=>restoreRealtimeCheckpoint(corrupt,config),/Prefab child activation/);
+  assert.equal(modern.operation("remove","delete_object",{objectId:rootId}).effects.at(-1).message.type,"hierarchy_applied");
+  const empty=restoreRealtimeCheckpoint(captureRealtimeCheckpoint(modern.session),config);
+  assert.equal(empty.hierarchyObjects.size,0);
+  assert.equal(captureRealtimeCheckpoint(empty).version,3);
+});
+
+
+test("real SQLite retains the Prefab child active format fence after the last marked part is deleted", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),"teamforge-prefab-active-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const filePath=path.join(root,"scope.sqlite");
+  const scope={projectId:"project-a",sessionId:"session-a",projectUuid:"11111111-1111-4111-8111-111111111111"};
+  const epoch="22222222-2222-4222-8222-222222222222";
+  const {session,place,operation}=setup(connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true,supportsPrefabChildActive:true}));
+  const accepted=place("scale",{prefabSourceOrderHash:"a6".repeat(32),prefabChildActiveIds:[id("c")]}).effects.at(-1).message;
+  assert.equal(accepted.type,"hierarchy_applied");
+  const durableOperation = operationId => {
+    const entry=session.operations.get(operationId);
+    return {operationId,userId:"editor-a",fingerprint:entry.fingerprint,result:entry.applied};
+  };
+  let db=openDurableSessionStore({filePath});
+  try {
+    db.commit({scope,epoch,baseRevision:0,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("scale")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,3);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildActiveUsed,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("c"))).prefabChildActive,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("c"))).activeState,"inactive");
+    assert.equal(restored.hierarchyObjects.get(key(id("d"))).objectSettingsChanged,true);
+    const deleted=operation("remove","delete_object",{objectId:rootId}).effects.at(-1).message;
+    assert.equal(deleted.type,"hierarchy_applied");
+    db.commit({scope,epoch,baseRevision:accepted.serverRevision,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("remove")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,3);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildActiveUsed,true);
+    assert.equal(restored.hierarchyObjects.size,0);
+    assert.equal(captureRealtimeCheckpoint(restored).version,3);
+  } finally {db.close();}
+});

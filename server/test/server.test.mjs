@@ -3499,4 +3499,87 @@ test("witnessed Prefab child scale requires modern peers and fences late legacy 
   }
 });
 
+test("witnessed Prefab child active requires modern peers and fences late legacy Editors", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "prefab-child-active-session";
+  const clients = [];
+  const next = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+      assert.notEqual(message.type,"error",JSON.stringify(message));
+    }
+  };
+  async function connect(userId, scale) {
+    const socket=await openWebSocket(url);
+    const inbox=createJsonInbox(socket);
+    clients.push({socket,inbox});
+    socket.send(JSON.stringify(hierarchyHello({requestId:userId+"-hello",sessionId,userId,
+      supportsRectTransformLayout:true, supportsPrefabInstanceCreate:true,
+      supportsPrefabSourceOrder:true, supportsPrefabChildScale:true, supportsHierarchyActiveState:true, supportsPrefabChildActive:scale})));
+    return {socket,inbox};
+  }
+  async function join(userId, scale) {
+    const client=await connect(userId,scale);
+    const ack=await next(client.inbox,"hello_ack");
+    assert.equal(ack.prefabSourceOrderEnabled,true);
+    assert.equal(ack.prefabChildActiveEnabled===true,scale);
+    return client;
+  }
+  const rootId="tf:"+"1".repeat(32), partId="tf:"+"2".repeat(32);
+  const otherId="tf:"+"3".repeat(32);
+  try {
+    const a=await join("editor-a",true);
+    const legacy=await join("editor-b",false);
+    a.socket.send(JSON.stringify(hierarchySeed({objects:[hierarchyRecord()]})));
+    const seeded=await next(a.inbox,"hierarchy_seed_accepted");
+    const placement=hierarchyOperation("create_object",{
+      requestId:"child-active",operationId:"child-active",baseRevision:seeded.serverRevision,
+      name:"Fixture",objectId:rootId,prefabAssetGuid:"0123456789abcdef0123456789abcdef",
+      prefabSourceOrderHash:"a6".repeat(32),prefabChildActiveIds:[partId],
+      prefabParts:[hierarchyRecord({objectId:partId,name:"Activated child",parentObjectId:rootId,activeState:"active"}),
+        hierarchyRecord({objectId:otherId,name:"Unchanged child",parentObjectId:rootId,siblingIndex:1})],
+    });
+    a.socket.send(JSON.stringify(placement));
+    const refusal=await next(a.inbox,"hierarchy_conflict");
+    assert.equal(refusal.reason,"hierarchy_prefab_child_active_peer_unsupported");
+    const observer=await join("editor-observer",true);
+    const before=await next(observer.inbox,"hierarchy_snapshot");
+    assert.equal(before.serverRevision,seeded.serverRevision);
+    assert.ok(!before.objects.some(row=>[rootId,partId,otherId].includes(row.objectId)));
+    await closeWebSocket(legacy.socket);
+    await next(a.inbox,"user_left");
+    a.socket.send(JSON.stringify({...placement,requestId:"child-active-retry"}));
+    const applied=await next(a.inbox,"hierarchy_applied");
+    const inspect=rows=>{
+      assert.equal(rows.find(row=>row.objectId===rootId).prefabSourceOrderHash,placement.prefabSourceOrderHash);
+      const marked=rows.filter(row=>row.prefabChildActive===true);
+      assert.deepEqual(marked.map(row=>row.objectId),[partId]);
+      assert.equal(marked[0].name,"Activated child");
+      assert.equal(marked[0].activeState,"active");
+      assert.equal(rows.find(row=>row.objectId===otherId).prefabChildActive,undefined);
+    };
+    assert.equal(applied.serverRevision,seeded.serverRevision+1);
+    inspect(applied.changedObjects);
+    const received=await next(observer.inbox,"hierarchy_applied");
+    assert.deepEqual(received.changedObjects,applied.changedObjects);
+    const late=await connect("editor-c",false);
+    const lateRefusal=await late.inbox.next();
+    assert.equal(lateRefusal.type,"error");
+    assert.equal(lateRefusal.code,"prefab_child_active_upgrade_required");
+    const modern=await join("editor-d",true);
+    inspect((await next(modern.inbox,"hierarchy_snapshot")).objects);
+    a.socket.send(JSON.stringify(hierarchyOperation("delete_object",{
+      requestId:"delete-child-active",operationId:"delete-child-active",objectId:rootId,
+      baseRevision:applied.serverRevision
+    })));
+    const deleted=await next(a.inbox,"hierarchy_applied");
+    assert.deepEqual(deleted.deletedObjectIds.toSorted(),[rootId,partId,otherId].toSorted());
+    const afterDelete=await connect("editor-e",false);
+    assert.equal((await afterDelete.inbox.next()).code,"prefab_child_active_upgrade_required");
+  } finally {
+    for(const {socket,inbox} of clients.reverse()) {inbox.dispose();await closeWebSocket(socket);}
+  }
+});
+
 });

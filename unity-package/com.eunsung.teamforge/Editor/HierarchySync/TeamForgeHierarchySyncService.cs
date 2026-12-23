@@ -452,7 +452,7 @@ namespace EunSung.TeamForge
             // destroys anything. Retain the existing materialization check
             // afterward because native delete callbacks can change live state.
             if (snapshot.tombstones.Length != 0 &&
-                states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabChildScale) &&
+                states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabChildScale || state.PrefabChildActive) &&
                 !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _)), out var prefabError))
             {
                 RejectSnapshot(prefabError);
@@ -609,7 +609,7 @@ namespace EunSung.TeamForge
                 changed.Add(state);
             }
 
-            if (message.kind == "create_object" && changed.Exists(row => row.PrefabChildScale) &&
+            if (message.kind == "create_object" && changed.Exists(row => row.PrefabChildScale || row.PrefabChildActive) &&
                 message.serverRevision <= _appliedHierarchyRevision)
             {
                 // An ordinary duplicate create can carry historical full rows
@@ -620,10 +620,10 @@ namespace EunSung.TeamForge
                     Authoritative.IsTombstoned(row.SceneId, row.ObjectId) ||
                     (Authoritative.TryGet(row.SceneId, row.ObjectId, out var current) &&
                      current.CreatedRevision == row.CreatedRevision && current.HierarchyRevision >= row.HierarchyRevision &&
-                     current.PrefabPart == row.PrefabPart && current.PrefabChildScale == row.PrefabChildScale &&
+                     current.PrefabPart == row.PrefabPart && current.PrefabChildScale == row.PrefabChildScale && current.PrefabChildActive == row.PrefabChildActive &&
                      current.PrefabAssetGuid == row.PrefabAssetGuid && current.PrefabSourceOrderHash == row.PrefabSourceOrderHash)))
                     return;
-                PauseHierarchyRecovery("A historical Prefab child scale receipt cannot be reconciled with the current Hierarchy.");
+                PauseHierarchyRecovery("A historical Prefab child override receipt cannot be reconciled with the current Hierarchy.");
                 return;
             }
 
@@ -664,7 +664,7 @@ namespace EunSung.TeamForge
             // restoration or native creation, instead of simply reporting a
             // warning and allowing later local edits against the missing row.
             var remotePrefabCreate = !ownPending && !deferWrite && message.kind == "create_object" &&
-                changed.Exists(row => !string.IsNullOrEmpty(row.PrefabAssetGuid) || row.PrefabChildScale);
+                changed.Exists(row => !string.IsNullOrEmpty(row.PrefabAssetGuid) || row.PrefabChildScale || row.PrefabChildActive);
             if (remotePrefabCreate && !TryValidatePrefabRows(changed, out var prefabError))
             {
                 _conflictCount += 1;

@@ -40,6 +40,7 @@ export function validatePrefabPlacement(message, config) {
     !(Array.isArray(message.prefabParts) && message.prefabParts.length === 0);
   if (!carriesPrefabPlacement(message)) {
     if (message.prefabSourceOrderHash !== undefined) return "prefabSourceOrderHash requires prefabAssetGuid.";
+    if (message.prefabChildActiveIds !== undefined) return "prefabChildActiveIds requires prefabAssetGuid.";
     if (message.prefabChildScaleIds !== undefined) return "prefabChildScaleIds requires prefabAssetGuid.";
     if (message.prefabAssetGuid !== undefined && message.prefabAssetGuid !== null && message.prefabAssetGuid !== "")
       return "prefabAssetGuid must be a string.";
@@ -90,6 +91,14 @@ export function validatePrefabPlacement(message, config) {
       part.objectId !== marked[index] || carriesRectLayout(part)))
       return "prefabChildScaleIds must name non-RectTransform parts in their source order.";
   }
+  if (message.prefabChildActiveIds !== undefined) {
+    const ids = message.prefabChildActiveIds;
+    // One authored child checkbox per initial placement for this bounded feature.
+    if (!validSourceOrder(message.prefabSourceOrderHash) || !Array.isArray(ids) || ids.length !== 1 ||
+        !parts.some(part => part.objectId === ids[0] && !carriesRectLayout(part) &&
+          (part.activeState === "active" || part.activeState === "inactive")))
+      return "prefabChildActiveIds requires one ordinary Prefab part, explicit active state and a source-order witness.";
+  }
   return null;
 }
 
@@ -99,6 +108,7 @@ export function prefabPlacementFingerprintOf(message) {
   return {
     ...prefabFieldsOf(message),
     ...(message.prefabChildScaleIds !== undefined ? { prefabChildScaleIds: [...message.prefabChildScaleIds] } : {}),
+    ...(message.prefabChildActiveIds !== undefined ? { prefabChildActiveIds: [...message.prefabChildActiveIds] } : {}),
     prefabParts: prefabParts(message).map(part => Object.fromEntries(
       [...PART_FIELDS].filter(field => Object.hasOwn(part, field)).map(field => [field, part[field]]))),
   };
@@ -111,7 +121,8 @@ export function prefabFieldsOf(record) {
     ...(record.prefabSourceOrderHash !== undefined ? { prefabSourceOrderHash: record.prefabSourceOrderHash } : {}),
   };
   return record?.prefabPart === true ? { prefabPart: true,
-    ...(record.prefabChildScale === true ? { prefabChildScale: true } : {}) } : {};
+    ...(record.prefabChildScale === true ? { prefabChildScale: true } : {}),
+    ...(record.prefabChildActive === true ? { prefabChildActive: true } : {}) } : {};
 }
 
 /** A row that belongs to a Prefab instance placed in this Session. */
@@ -127,6 +138,8 @@ export function hasInvalidStoredPrefabFields(row) {
   if (row.prefabAssetGuid !== undefined && (!isPrefabAssetGuid(row.prefabAssetGuid) || !isLogicalHierarchyObjectId(row.objectId)))
     return true;
   if (row.prefabChildScale !== undefined && (row.prefabChildScale !== true || row.prefabPart !== true || carriesRectLayout(row))) return true;
+  if (row.prefabChildActive !== undefined && (row.prefabChildActive !== true || row.prefabPart !== true || carriesRectLayout(row) ||
+      (row.activeState !== "active" && row.activeState !== "inactive"))) return true;
   if (row.prefabPart !== undefined && (row.prefabPart !== true || !isLogicalHierarchyObjectId(row.objectId) ||
       row.prefabAssetGuid !== undefined)) return true;
   return false;

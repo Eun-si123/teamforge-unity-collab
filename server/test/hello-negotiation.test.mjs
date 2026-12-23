@@ -73,3 +73,13 @@ test("Prefab child scale requires every witnessed placement capability", () => {
     assert.match(check({...capable,[field]:false}),/^Prefab child scale requires/);
   assert.equal(check({...capable,supportsPrefabChildScale:false,supportsPrefabSourceOrder:false}),null);
 });
+
+test("Prefab child checkbox requires witnessed scale and active-state negotiation", () => {
+  const capable={...editor,supportsRectTransformLayout:true,supportsPrefabInstanceCreate:true,
+    supportsPrefabSourceOrder:true,supportsPrefabChildScale:true,supportsHierarchyActiveState:true,
+    supportsPrefabChildActive:true};
+  assert.equal(check(capable),null);
+  for (const field of ["supportsPrefabChildScale","supportsHierarchyActiveState"])
+    assert.match(check({...capable,[field]:false}),/^Prefab child activation requires/);
+  assert.equal(check({...capable,supportsPrefabChildActive:undefined,supportsHierarchyActiveState:false}),null);
+});

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1733,6 +1734,217 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 active.SetValue(null,saved[0]); settings.SetValue(null,saved[1]); witnessed.SetValue(null,saved[2]);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("disable")]
+        [TestCase("enable")]
+        [TestCase("legacy")]
+        [TestCase("two-children")]
+        [TestCase("mixed")]
+        public void NativePrefabChildCheckboxPlacementIsWitnessedOrKeptLocal(string mode)
+        {
+            var path = $"Assets/__TeamForgeNativeChildActive_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            var first = new GameObject("Twin");
+            var second = new GameObject("Twin");
+            first.transform.SetParent(source.transform, false);
+            second.transform.SetParent(source.transform, false);
+            first.SetActive(mode != "enable");
+            source.SetActive(false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var connection = typeof(TeamForgeConnectionService);
+            var fields = new[] { "PrefabInstanceCreateAvailable", "PrefabSourceOrderAvailable",
+                "PrefabChildScaleAvailable", "PrefabChildActiveAvailable", "HierarchyActiveStateAvailable" }
+                .Select(name => Field(connection, "<" + name + ">k__BackingField")).ToArray();
+            var saved = fields.Select(field => field.GetValue(null)).ToArray();
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    foreach (var field in fields) field.SetValue(null, true);
+                    fields[3].SetValue(null, mode != "legacy");
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    var bytes = File.ReadAllBytes(path);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.SecondRoot.scene);
+                    var edited = instance.transform.GetChild(0).gameObject;
+                    var other = instance.transform.GetChild(1).gameObject;
+                    var desired = !edited.activeSelf;
+                    edited.SetActive(desired);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(edited);
+                    if (mode == "two-children")
+                    {
+                        other.SetActive(false);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(other);
+                    }
+                    if (mode == "mixed") Undo.AddComponent<BoxCollider>(edited);
+                    Assert.That(edited.activeInHierarchy, Is.False);
+                    Assert.That(other.activeInHierarchy, Is.False);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    if (mode == "legacy" || mode == "two-children" || mode == "mixed")
+                    {
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        Assert.That(edited.activeSelf, Is.EqualTo(desired));
+                    }
+                    else
+                    {
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+                        var message = scenario.SentOperations[0];
+                        Assert.That(message.kind, Is.EqualTo("create_object"));
+                        Assert.That(message.activeState, Is.EqualTo("inactive"));
+                        Assert.That(message.prefabParts, Has.Length.EqualTo(2));
+                        Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(edited, out var id), Is.True);
+                        Assert.That(message.prefabChildActiveIds, Is.EqualTo(new[] { id }));
+                        Assert.That(message.prefabChildScaleIds, Is.Null);
+                        Assert.That(message.prefabParts[0].objectId, Is.EqualTo(id));
+                        Assert.That(message.prefabParts[0].activeState, Is.EqualTo(desired ? "active" : "inactive"));
+                        Assert.That(message.prefabParts[1].activeState, Is.EqualTo("active"));
+                        Assert.That(message.prefabSourceOrderHash, Has.Length.EqualTo(64));
+                        Assert.That(TeamForgePrimitiveHierarchyWire.SerializeOperation(message), Does.Contain("\"prefabChildActiveIds\""));
+                    }
+                    var twin = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.SecondRoot.scene);
+                    Assert.That(twin.transform.GetChild(0).gameObject.activeSelf, Is.EqualTo(!desired));
+                    Assert.That(asset.transform.GetChild(0).gameObject.activeSelf, Is.EqualTo(!desired));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                }
+            }
+            finally
+            {
+                for (var index = 0; index < fields.Length; index++) fields[index].SetValue(null, saved[index]);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("disable")]
+        [TestCase("enable")]
+        [TestCase("legacy")]
+        [TestCase("wrong-witness")]
+        public void WitnessedPrefabChildCheckboxAppliesToExactChildAndNeverReplaysOldValue(string mode)
+        {
+            var path = $"Assets/__TeamForgeSharedChildActive_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            var first = new GameObject("Twin");
+            var second = new GameObject("Twin");
+            first.transform.SetParent(source.transform, false);
+            second.transform.SetParent(source.transform, false);
+            first.SetActive(mode != "enable");
+            source.SetActive(false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var connection = typeof(TeamForgeConnectionService);
+            var fields = new[] { "PrefabInstanceCreateAvailable", "PrefabSourceOrderAvailable",
+                "PrefabChildScaleAvailable", "PrefabChildActiveAvailable", "HierarchyActiveStateAvailable" }
+                .Select(name => Field(connection, "<" + name + ">k__BackingField")).ToArray();
+            var saved = fields.Select(field => field.GetValue(null)).ToArray();
+            var revisionField = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+            var oldRevision = revisionField.GetValue(null);
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    foreach (var field in fields) field.SetValue(null, true);
+                    fields[3].SetValue(null, mode != "legacy");
+                    revisionField.SetValue(null, 0L);
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    var bytes = File.ReadAllBytes(path);
+                    var desired = mode == "enable";
+                    var witness = (string)typeof(TeamForgeHierarchySyncService)
+                        .GetMethod("PrefabSourceOrderHash", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { asset });
+                    var scene = scenario.FirstRoot.scene;
+                    var index = scenario.FirstRoot.transform.childCount;
+                    var sceneBytes = File.ReadAllBytes(scene.path);
+                    var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef71";
+                    const string firstId = "tf:abcdefabcdefabcdefabcdefabcdef72";
+                    const string secondId = "tf:abcdefabcdefabcdefabcdefabcdef73";
+                    var rootRow = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index, ActiveState = "inactive",
+                        PrefabAssetGuid = AssetDatabase.AssetPathToGUID(path),
+                        PrefabSourceOrderHash = mode == "wrong-witness" ? new string('0', 64) : witness,
+                        CreatedRevision = revision, HierarchyRevision = revision,
+                    };
+                    var marked = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = firstId, Name = "Twin",
+                        ParentObjectId = rootId, SiblingIndex = 0, PrefabPart = true, PrefabChildActive = true,
+                        ActiveState = desired ? "active" : "inactive", CreatedRevision = revision, HierarchyRevision = revision,
+                    };
+                    var unmarked = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = secondId, Name = "Twin",
+                        ParentObjectId = rootId, SiblingIndex = 1, PrefabPart = true,
+                        ActiveState = "active", CreatedRevision = revision, HierarchyRevision = revision,
+                    };
+                    var receipt = new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = Guid.NewGuid().ToString("N"), userId = "checkbox-peer",
+                        kind = "create_object", sceneId = scenario.FirstSceneId, objectId = rootId,
+                        baseRevision = revision - 1, serverRevision = revision, deletedObjectIds = Array.Empty<string>(),
+                        changedObjects = new[] { rootRow.ToRecord(), marked.ToRecord(), unmarked.ToRecord() },
+                    };
+                    var receive = typeof(TeamForgeHierarchySyncService).GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
+                    receive.Invoke(null, new object[] { receipt });
+                    scenario.Update();
+                    if (mode == "legacy" || mode == "wrong-witness")
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False, TeamForgeHierarchySyncService.Status);
+                        Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(firstId, out _), Is.False);
+                        Assert.That(File.ReadAllBytes(scene.path), Is.EqualTo(sceneBytes));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                        return;
+                    }
+                    void Check(bool expected)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(firstId, out var a), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(secondId, out var b), Is.True);
+                        Assert.That(a, Is.SameAs(root.transform.GetChild(0).gameObject));
+                        Assert.That(b, Is.SameAs(root.transform.GetChild(1).gameObject));
+                        Assert.That(a.activeSelf, Is.EqualTo(expected));
+                        Assert.That(a.activeInHierarchy, Is.False);
+                        Assert.That(b.activeSelf, Is.True);
+                        Assert.That(b.activeInHierarchy, Is.False);
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(a), Is.EqualTo(asset.transform.GetChild(0).gameObject));
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(b), Is.EqualTo(asset.transform.GetChild(1).gameObject));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                    }
+                    Check(desired);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, firstId, out var row), Is.True);
+                    Assert.That(row.PrefabChildActive, Is.True);
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    scenario.ReopenFirstRoot();
+                    scenario.Update();
+                    Check(desired);
+                    var later = marked.Clone();
+                    later.ActiveState = desired ? "inactive" : "active";
+                    later.HierarchyRevision = revision + 1;
+                    receive.Invoke(null, new object[] { new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = Guid.NewGuid().ToString("N"), userId = "checkbox-peer",
+                        kind = "set_active_state", sceneId = scenario.FirstSceneId, objectId = firstId,
+                        baseRevision = revision, serverRevision = revision + 1, deletedObjectIds = Array.Empty<string>(),
+                        changedObjects = new[] { later.ToRecord() },
+                    }});
+                    scenario.Update();
+                    Check(!desired);
+                    receive.Invoke(null, new object[] { receipt });
+                    scenario.Update();
+                    Check(!desired);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+            }
+            finally
+            {
+                revisionField.SetValue(null, oldRevision);
+                for (var index = 0; index < fields.Length; index++) fields[index].SetValue(null, saved[index]);
                 AssetDatabase.DeleteAsset(path);
             }
         }
