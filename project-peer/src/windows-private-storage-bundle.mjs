@@ -105,6 +105,15 @@ export function openBundledWindowsManagedGeneration({runtimeRoot,manifestSha256,
   });
 }
 
+// Read-only, one-shot fixed generation eligibility. A caller must still
+// prove the signed A cut, exact B bytes, current decision and exclusions.
+export function inspectBundledWindowsZeroWalGeneration({runtimeRoot,manifestSha256,managedRoot,descriptorHash,successor}){
+  return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
+    try{return await client.inspectZeroWalGeneration(managedRoot,descriptorHash,{successor});}
+    finally{await client.close();}
+  });
+}
+
 // Separate fixed route marker operation. No caller-specified relative path
 // and no ordinary Host bridge is exposed by this packaged factory.
 export function openBundledWindowsManagedRoute({runtimeRoot,manifestSha256,managedRoot,projectUuid,descriptorHash,mode="existing"}) {

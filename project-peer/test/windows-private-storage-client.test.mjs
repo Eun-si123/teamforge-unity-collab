@@ -34,6 +34,10 @@ process.stdin.on("data", chunk=>{
     case "bindManagedGeneration":
      if(Object.keys(q).length!==6)process.exit(6);
      result={state:"bound",root:q.managedRoot+"\\.teamforge-coordinator\\generations\\"+(mode==="bad-generation-root"?"other":q.descriptorHash),created:q.create};break;
+    case "inspectZeroWalGeneration":
+     if(Object.keys(q).length!==6||typeof q.successor!=="boolean")process.exit(6);
+     result={state:"observed",rootToken:"a".repeat(64),databaseToken:"b".repeat(64),databaseLength:4096,
+       walToken:mode==="bad-zero-wal"?null:"c".repeat(64),shmToken:"d".repeat(64)};break;
     case "bindManagedRoute":
      if(Object.keys(q).length!==7)process.exit(6);
      result={state:q.mode==="absent"?"absent":"bound",root:q.managedRoot+"\\.teamforge-coordinator\\generation-routes\\"+q.projectUuid+"\\"+(mode==="bad-route-root"?"other":q.descriptorHash),created:q.mode==="create"||mode==="bad-route-inspect"};break;
@@ -265,6 +269,17 @@ test("managed generation binding accepts only descriptor-addressed managed root 
   assert.deepEqual(await client.readCheckpointRecord("generation",1024),bytes);
   const wrong=child(t,"bad-generation-root").client;
   await assert.rejects(wrong.bindManagedGeneration(root,hash),{code:"private_storage_invalid_reply"});
+});
+
+test("zero-WAL native observation is fixed, one-shot and rejects impossible replies",async t=>{
+  const {client}=child(t,"normal");
+  const root="C:\\managed",hash="a".repeat(64);
+  await assert.rejects(client.inspectZeroWalGeneration(root,"../",{successor:true}),{code:"private_storage_invalid_root"});
+  assert.deepEqual(await client.inspectZeroWalGeneration(root,hash,{successor:false}),
+    {rootToken:"a".repeat(64),databaseToken:"b".repeat(64),databaseLength:4096,walToken:"c".repeat(64),shmToken:"d".repeat(64)});
+  await assert.rejects(client.inspectZeroWalGeneration(root,hash,{successor:true}),{code:"private_storage_invalid_root"});
+  const malformed=child(t,"bad-zero-wal").client;
+  await assert.rejects(malformed.inspectZeroWalGeneration(root,hash,{successor:true}),{code:"private_storage_invalid_reply"});
 });
 
 test("managed route binding is fixed to the canonical project and descriptor",async t=>{

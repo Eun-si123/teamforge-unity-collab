@@ -122,8 +122,13 @@ internal static class WindowsPrivateStorageProtocolTests
                 if (process.ExitCode != 0) throw new InvalidOperationException("Node/native storage cross test failed: " + stderr);
                 Require(stdout.Contains("PASS actual Windows Node to native private storage helper", StringComparison.Ordinal),
                     "Node/native helper proof was missing.");
-                if (verifyPointerKill) Require(stdout.Contains("WINDOWS_NATIVE_POINTER_PROCESS_KILL:", StringComparison.Ordinal),
-                    "Native pointer process-kill proof was missing.");
+                if (verifyPointerKill)
+                {
+                    Require(stdout.Contains("WINDOWS_NATIVE_POINTER_PROCESS_KILL:", StringComparison.Ordinal),
+                        "Native pointer process-kill proof was missing.");
+                    Require(stdout.Contains("WINDOWS_NATIVE_ZERO_WAL_PREFLIGHT:", StringComparison.Ordinal),
+                        "Native interrupted-generation observation proof was missing.");
+                }
                 Console.WriteLine(stdout.Trim());
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
@@ -162,7 +167,7 @@ internal static class WindowsPrivateStorageProtocolTests
                 "WINDOWS_NATIVE_CLOSED_A_RECEIPT" or "WINDOWS_NATIVE_CLEAN_RECONCILIATION" or
                 "WINDOWS_NATIVE_NORMAL_B" or "WINDOWS_NATIVE_BLOCKED_B" or
                 "WINDOWS_NATIVE_COMMITTED_B_BLOCKED" or "WINDOWS_NATIVE_POINTER_PROCESS_KILL" or
-                "WINDOWS_NATIVE_PREPARE_FINAL_HEALTH_REFUSAL")
+                "WINDOWS_NATIVE_PREPARE_FINAL_HEALTH_REFUSAL" or "WINDOWS_NATIVE_ZERO_WAL_PREFLIGHT")
                 progress(stage);
         }
         return output.ToString();
@@ -178,6 +183,7 @@ internal static class WindowsPrivateStorageProtocolTests
         CreateRoot(root, owner);
         try
         {
+            VerifyZeroWalObservation(root);
             await using (var helper = new Helper())
             {
                 var bytes = "exact private candidate"u8.ToArray();
@@ -261,6 +267,66 @@ internal static class WindowsPrivateStorageProtocolTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             if (Directory.Exists(moved)) Directory.Delete(moved, recursive: true);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void VerifyZeroWalObservation(string fixture)
+    {
+        string managed = Path.Combine(fixture, "observation-fixture");
+        string descriptor = new('a', 64);
+        string generation = Path.Combine(managed, ".teamforge-coordinator", "generations", descriptor);
+        Directory.CreateDirectory(generation);
+        string main = Path.Combine(generation, "durable-sessions.sqlite");
+        byte[] original = "synthetic closed bytes; not SQLite proof"u8.ToArray();
+        File.WriteAllBytes(main, original);
+        string wal = main + "-wal", shm = main + "-shm";
+        var clean = Observe();
+        Require(clean.DatabaseLength == original.Length && clean.WalToken is null && clean.ShmToken is null,
+            "Clean generation should yield only a main observation.");
+        File.WriteAllBytes(shm, new byte[32768]);
+        Refused(); // orphan SHM
+        File.WriteAllBytes(wal, []);
+        var interrupted = Observe();
+        Require(interrupted.WalToken is not null && interrupted.ShmToken is not null && Observe() == interrupted,
+            "Zero WAL and exact SHM must have stable observations.");
+        File.WriteAllBytes(wal, [1]);
+        Refused();
+        Require(File.ReadAllBytes(wal).SequenceEqual(new byte[] { 1 }), "Observation modified a nonempty WAL.");
+        File.WriteAllBytes(wal, []);
+        File.WriteAllBytes(shm, [1]);
+        Refused();
+        File.WriteAllBytes(shm, new byte[32768]);
+        string journal = main + "-journal";
+        File.WriteAllBytes(journal, []);
+        Refused();
+        Require(File.Exists(journal), "Observation removed a journal.");
+        File.Delete(journal);
+        string unknown = Path.Combine(generation, "unexpected");
+        File.WriteAllBytes(unknown, []);
+        Refused();
+        Require(File.Exists(unknown), "Observation removed an unknown file.");
+        File.Delete(unknown);
+        var walFile = new FileInfo(wal);
+        var originalAcl = walFile.GetAccessControl();
+        var modifiedAcl = walFile.GetAccessControl();
+        modifiedAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.Write, AccessControlType.Allow));
+        walFile.SetAccessControl(modifiedAcl);
+        try { Refused(); }
+        finally { walFile.SetAccessControl(originalAcl); }
+        using (var busy = new FileStream(main, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            Refused();
+        Require(File.ReadAllBytes(main).SequenceEqual(original) && new FileInfo(wal).Length == 0 &&
+            new FileInfo(shm).Length == 32768, "Read-only observation modified generation bytes.");
+        Console.WriteLine("PASS native zero-WAL eligibility refuses orphan, nonempty, journal, unknown, untrusted ACL and busy files unchanged.");
+
+        WindowsPrivateStorage.ZeroWalInspection Observe() => WindowsPrivateStorage.InspectZeroWalGeneration(managed, descriptor, successor: false);
+        void Refused()
+        {
+            try { _ = Observe(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+            throw new InvalidOperationException("Unsafe interrupted generation was observed as eligible.");
         }
     }
 

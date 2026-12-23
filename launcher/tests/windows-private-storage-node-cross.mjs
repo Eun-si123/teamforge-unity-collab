@@ -1120,6 +1120,20 @@ if(mode==="--bundle") {
         const aftermath=await snapshotDatabases();
         assert.deepEqual(await readFile(aDatabase),priorABytes);
         assert.deepEqual(await readFile(managedDb),generationBytes);
+        const {inspectBundledWindowsZeroWalGeneration:observeGeneration}=await runtimeImport("windows-private-storage-bundle.mjs");
+        const inspectA=()=>observeGeneration({...bundleArguments,managedRoot:workManaged,
+          descriptorHash:a.baseline.descriptorHash,successor:false});
+        const inspectB=()=>observeGeneration({...bundleArguments,managedRoot:workManaged,
+          descriptorHash:nextPrepared.descriptorHash,successor:true});
+        for(const [inspect,db,bytes] of [[inspectA,aDatabase,priorABytes],[inspectB,managedDb,generationBytes]]){
+          const observed=await inspect();
+          assert.equal(observed.databaseLength,bytes.length);
+          assert.equal(observed.walToken!==null,aftermath.some(entry=>entry.filename===db+"-wal"));
+          assert.equal(observed.shmToken!==null,aftermath.some(entry=>entry.filename===db+"-shm"));
+          assert.deepEqual(await inspect(),observed);
+        }
+        assert.deepEqual(await snapshotDatabases(),aftermath);
+        console.log("WINDOWS_NATIVE_ZERO_WAL_PREFLIGHT: exact A and protected B native read-only observations matched crash aftermath; no SQLite open or cleanup");
         for(const guest of windowsAudits)await guest.checkGuestState();
         assert.equal((await liveHost.stop()).state,"idle");
         assert.equal(liveHost.coordinatorHandle,null);
@@ -1203,6 +1217,10 @@ if(mode==="--bundle") {
       const wal=managedDb+"-wal",sidecar=Buffer.from("fixture unverified WAL");
       await writeFile(wal,sidecar,{flag:"wx"});
       try{
+        const {inspectBundledWindowsZeroWalGeneration:observeGeneration}=await runtimeImport("windows-private-storage-bundle.mjs");
+        await assert.rejects(observeGeneration({...bundleArguments,managedRoot:workManaged,
+          descriptorHash:nextPrepared.descriptorHash,successor:true}),{code:"private_storage_refused"});
+        assert.deepEqual(await readFile(wal),sidecar);
         const refused=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
         assert.equal(refused.state,"needs_action");
         assert.deepEqual(await readFile(wal),sidecar);

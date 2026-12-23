@@ -160,6 +160,28 @@ export class WindowsPrivateStorageClient {
     return Object.freeze({root:result.root,created:result.created});
   }
 
+  // One-shot read-only native observation, not a SQLite lease or repair.
+  // Only the exact descriptor-addressed generation and fixed leaf names can
+  // be inspected. A consumed client cannot accidentally perform mutations.
+  async inspectZeroWalGeneration(managedRoot,descriptorHash,{successor}={}) {
+    if(this.#bound||typeof managedRoot!=="string"||managedRoot.length>32767||managedRoot.includes("\u0000")||
+        !/^[A-Za-z]:\\/u.test(managedRoot)||path.win32.normalize(managedRoot)!==managedRoot||
+        typeof descriptorHash!=="string"||!/^[a-f0-9]{64}$/u.test(descriptorHash)||typeof successor!=="boolean")
+      throw error("private_storage_invalid_root");
+    this.#bound=true;
+    const result=await this.#call("inspectZeroWalGeneration",{managedRoot,descriptorHash,successor},"observed",
+      ["rootToken","databaseToken","databaseLength","walToken","shmToken"]);
+    const token=value=>typeof value==="string"&&/^[a-f0-9]{64}$/u.test(value);
+    const optional=value=>value===null||token(value);
+    if(!token(result.rootToken)||!token(result.databaseToken)||!Number.isSafeInteger(result.databaseLength)||
+        result.databaseLength<=0||!optional(result.walToken)||!optional(result.shmToken)||
+        (result.walToken===null&&result.shmToken!==null)){
+      this.#abort();throw error("private_storage_invalid_reply");
+    }
+    return Object.freeze({rootToken:result.rootToken,databaseToken:result.databaseToken,databaseLength:result.databaseLength,
+      walToken:result.walToken,shmToken:result.shmToken});
+  }
+
   // A route marker has no record/lease operations. The native helper pins
   // only the reviewed ordinary parent and empty protected descriptor leaf.
   async bindManagedRoute(managedRoot,projectUuid,descriptorHash,{mode="existing"}={}) {

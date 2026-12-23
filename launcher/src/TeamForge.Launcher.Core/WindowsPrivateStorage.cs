@@ -499,6 +499,110 @@ internal static class WindowsPrivateStorage
         return EnsureProtectedChildUnderOwnedParent(Path.Combine(root, ".teamforge-coordinator", "generations"), descriptorHash, create);
     }
 
+    internal readonly record struct ZeroWalInspection(string RootToken, string DatabaseToken, long DatabaseLength,
+        string? WalToken, string? ShmToken);
+
+    // Read-only eligibility observation for interrupted owner-local recovery.
+    // A is an existing ordinary trusted generation; B is the protected staged
+    // generation. Never adopt/repair an ACL, open SQLite, delete a sidecar or
+    // grant publication authority. A caller must separately prove signed A
+    // state, exact B bytes and continued exclusion before any SQLite cleanup.
+    internal static ZeroWalInspection InspectZeroWalGeneration(string managedRoot, string descriptorHash, bool successor)
+    {
+        if (descriptorHash.Length != 64 || descriptorHash.Any(c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')))
+            Refuse("invalid_managed_generation_hash");
+        string root = Path.Combine(OrdinaryPath(managedRoot), ".teamforge-coordinator", "generations", descriptorHash);
+        return WithTrustedOrdinaryParent(root, extendedPath: true, (owner, revalidate) =>
+        {
+            const string dbName = "durable-sessions.sqlite";
+            const string walName = dbName + "-wal";
+            const string shmName = dbName + "-shm";
+            const string lockName = ".prepare.windows.lock";
+            using var directory = Open(root, ReadControl | ReadAttributes, ShareRead | ShareWrite, isDirectory: true, useExtendedPath: true);
+            var rootIdentity = Inspect(directory, root, isDirectory: true);
+            if (successor) RequireOwnerAcl(directory, owner, requireProtected: true);
+            string rootToken = Token(directory, rootIdentity);
+            var handles = new List<(string Name, SafeFileHandle Handle, FileIdentity Identity, string Token)>();
+            try
+            {
+                var names = Names();
+                if (!names.Contains(dbName) || (successor && !names.Contains(lockName)) ||
+                    (names.Contains(shmName) && !names.Contains(walName))) Refuse("unverified_sqlite_sidecars");
+                foreach (string name in names.OrderBy(value => value, StringComparer.Ordinal))
+                {
+                    string file = Path.Combine(root, name);
+                    // Disallow concurrent writable opens during observation.
+                    // SQLite may legitimately inherit the B directory ACL on
+                    // its sidecars; the sealed B database and lock must still
+                    // have their protected ACLs.
+                    var handle = Open(file, GenericRead | ReadControl, ShareRead, isDirectory: false, useExtendedPath: true);
+                    try
+                    {
+                        var actual = Inspect(handle, file, isDirectory: false);
+                        RequireFileTrust(handle, name);
+                        if ((name == dbName && actual.Length <= 0) ||
+                            ((name == walName || name == lockName) && actual.Length != 0) ||
+                            (name == shmName && actual.Length != 32768))
+                            Refuse("unverified_sqlite_sidecars");
+                        handles.Add((name, handle, actual, Token(handle, actual)));
+                    }
+                    catch { handle.Dispose(); throw; }
+                }
+                revalidate();
+                if (successor) RequireOwnerAcl(directory, owner, requireProtected: true);
+                if (Inspect(directory, root, isDirectory: true) != rootIdentity ||
+                    Token(directory, rootIdentity) != rootToken || !Names().SetEquals(names))
+                    Refuse("generation_changed");
+                foreach (var item in handles)
+                {
+                    RequireFileTrust(item.Handle, item.Name);
+                    if (Inspect(item.Handle, Path.Combine(root, item.Name), isDirectory: false) != item.Identity ||
+                        Token(item.Handle, item.Identity) != item.Token) Refuse("generation_changed");
+                }
+                var database = handles.Single(item => item.Name == dbName);
+                return new ZeroWalInspection(rootToken, database.Token, database.Identity.Length,
+                    handles.Where(item => item.Name == walName).Select(item => item.Token).SingleOrDefault(),
+                    handles.Where(item => item.Name == shmName).Select(item => item.Token).SingleOrDefault());
+            }
+            finally
+            {
+                foreach (var item in handles) item.Handle.Dispose();
+            }
+
+            HashSet<string> Names()
+            {
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var entry in Directory.EnumerateFileSystemEntries(root))
+                {
+                    string name = Path.GetFileName(entry);
+                    if ((name != dbName && name != walName && name != shmName && !(successor && name == lockName)) ||
+                        !names.Add(name)) Refuse("unverified_sqlite_sidecars");
+                }
+                return names;
+            }
+            void RequireFileTrust(SafeFileHandle handle, string name)
+            {
+                if (successor) RequireOwnerAcl(handle, owner, requireProtected: name == dbName || name == lockName);
+                else
+                {
+                    RequireAppRootParentAcl(handle, owner);
+                    if (!Equals(ReadOwnerAndDacl(handle).Owner, owner)) Refuse("owner_sid_mismatch");
+                }
+            }
+            static string Token(SafeFileHandle handle, FileIdentity identity)
+            {
+                var security = ReadOwnerAndDacl(handle);
+                byte[] acl = new byte[security.BinaryLength];
+                security.GetBinaryForm(acl, 0);
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                hash.AppendData(Encoding.ASCII.GetBytes(FormattableString.Invariant(
+                    $"{identity.Volume:x8}:{identity.Index:x16}:{identity.Links:x8}:{identity.Length:x16}:{identity.LastWrite:x16}:")));
+                hash.AppendData(acl);
+                return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            }
+        });
+    }
+
     // Fixed route marker used only by the owner-local Windows cutover.
     // The existing project route parent must be trusted; the exact leaf is
     // protected and empty. This helper authenticates filesystem identity,

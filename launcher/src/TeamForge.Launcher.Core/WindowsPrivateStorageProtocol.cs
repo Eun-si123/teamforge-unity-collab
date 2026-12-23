@@ -96,6 +96,18 @@ internal static class WindowsPrivateStorageProtocol
                     pin = generation.Identity;
                     result = new { state = "bound", root, created = generation.Created };
                 }
+                else if (operation == "inspectZeroWalGeneration")
+                {
+                    Exact(fields, "v", "id", "op", "managedRoot", "descriptorHash", "successor");
+                    if (root is not null) throw new InvalidDataException("Private storage already bound.");
+                    root = String(fields, "managedRoot", MaximumPathChars);
+                    fixedOperationOnly = true;
+                    var observation = WindowsPrivateStorage.InspectZeroWalGeneration(root,
+                        String(fields, "descriptorHash", 64), Boolean(fields, "successor"));
+                    result = new { state = "observed", rootToken = observation.RootToken,
+                        databaseToken = observation.DatabaseToken, databaseLength = observation.DatabaseLength,
+                        walToken = observation.WalToken, shmToken = observation.ShmToken };
+                }
                 else if (operation == "bindManagedRoute")
                 {
                     Exact(fields, "v", "id", "op", "managedRoot", "projectUuid", "descriptorHash", "mode");
