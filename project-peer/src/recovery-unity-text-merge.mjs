@@ -232,8 +232,18 @@ function cameraEditMaps(base,local,host) {
     const changes=sides.flat();
     return changes.length===1 && changes[0]==="m_Enabled" && maps.every(positiveCameraClipInterval) ? maps : null;
   }
-  if (!maps.every(v=>v.get("orthographic")==="  orthographic: 1") || !sides.every(a=>a.length===1)) return null;
+  if (!sides.every(a=>a.length===1)) return null;
   const pair=sides.flat().sort().join(",");
+  if (pair==="field of view,m_Enabled") {
+    // Native ordinary nonphysical perspective only: never compose a lens-mode conversion.
+    return maps.every(v=>{
+      const raw=cameraProperty.exec(v.get("field of view")??"")?.[2];
+      const angle=finiteScalar(raw,true)?Math.fround(Number(raw)):NaN;
+      return v.get("orthographic")==="  orthographic: 0" && v.get("m_projectionMatrixMode")==="  m_projectionMatrixMode: 1" &&
+        positiveCameraClipInterval(v) && angle>0 && angle<180;
+    }) ? maps : null;
+  }
+  if (!maps.every(v=>v.get("orthographic")==="  orthographic: 1")) return null;
   // Never synthesize a clip interval out of different near and far donors.
   if ((pair==="m_Enabled,near clip plane" || pair==="far clip plane,m_Enabled") &&
       maps.every(positiveCameraClipInterval)) return maps;

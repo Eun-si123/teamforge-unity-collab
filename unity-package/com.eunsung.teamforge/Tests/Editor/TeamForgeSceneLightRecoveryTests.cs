@@ -9,7 +9,7 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeSceneLightRecoveryTests
     {
-        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip, CameraAndSiblingLight }
+        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip, CameraAndSiblingLight, PerspectiveFieldOfView }
 
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerIntensityWithoutChangingItsTwin()
@@ -53,6 +53,12 @@ namespace EunSung.TeamForge.Tests
             CheckOrdinaryRecovery(RecoveryEdit.CameraAndSiblingLight);
         }
 
+
+        [Test]
+        public void SignedDraftReopensDisabledPerspectiveCameraWithPeerFieldOfViewWithoutChangingItsTwin()
+        {
+            CheckOrdinaryRecovery(RecoveryEdit.PerspectiveFieldOfView);
+        }
 
         [Test]
         public void NativePerspectiveCameraDonorsPreserveExactIdentityAndChangeOnlyTheirOwnField()
@@ -224,7 +230,8 @@ namespace EunSung.TeamForge.Tests
             bool editFarClip = edit == RecoveryEdit.OrthographicFarClip;
             bool editOrthoCamera = edit == RecoveryEdit.OrthographicSize || editNearClip || editFarClip;
             bool siblingLight = edit == RecoveryEdit.CameraAndSiblingLight;
-            bool editCamera = editOrthoCamera || siblingLight;
+            bool editFov = edit == RecoveryEdit.PerspectiveFieldOfView;
+            bool editCamera = editOrthoCamera || siblingLight || editFov;
             bool editRange = edit == RecoveryEdit.Range;
             bool withCamera = edit != RecoveryEdit.Intensity;
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
@@ -263,6 +270,12 @@ namespace EunSung.TeamForge.Tests
                         view.farClipPlane = 1000f;
                     }
                 }
+                if (editFov)
+                {
+                    camera.usePhysicalProperties = twinCamera.usePhysicalProperties = false;
+                    camera.orthographic = twinCamera.orthographic = false;
+                    twinCamera.fieldOfView = 35f;
+                }
                 if (camera != null && !editOrthoCamera) camera.fieldOfView = 63.25f;
                 var source = PrefabUtility.SaveAsPrefabAsset(lamp.gameObject, prefabPath);
                 Assert.That(source, Is.Not.Null);
@@ -297,11 +310,12 @@ namespace EunSung.TeamForge.Tests
                 void Edit(bool guest, string donor)
                 {
                     Reopen("Base.unity");
-                    var target = (editOrthoCamera || (siblingLight && guest)) ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) : Find(id);
+                    var target = (editOrthoCamera || editFov || (siblingLight && guest)) ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) : Find(id);
                     Assert.That(target, Is.Not.Null);
                     using (var obj = new SerializedObject(target))
                     {
                         if (guest) obj.FindProperty("m_Enabled").boolValue = false;
+                        else if (editFov) obj.FindProperty("field of view").floatValue = 72f;
                         else if (editNearClip) obj.FindProperty("near clip plane").floatValue = 1.25f;
                         else if (editFarClip) obj.FindProperty("far clip plane").floatValue = 128.5f;
                         else if (editOrthoCamera) obj.FindProperty("orthographic size").floatValue = 8.75f;
@@ -318,7 +332,7 @@ namespace EunSung.TeamForge.Tests
                 Reopen("Candidate.unity");
                 Assert.That(Find(id).type, Is.EqualTo(LightType.Point));
                 Assert.That(Find(id).enabled, Is.EqualTo(editCamera));
-                Assert.That(Find(id).intensity, Is.EqualTo(editRange || editOrthoCamera ? 1.5f : 3.75f));
+                Assert.That(Find(id).intensity, Is.EqualTo(editRange || editOrthoCamera || editFov ? 1.5f : 3.75f));
                 Assert.That(Find(id).range, Is.EqualTo(editRange ? 15.75f : 10f));
                 Assert.That(Find(twinId).range, Is.EqualTo(10f));
                 Assert.That(Find(twinId).enabled, Is.True);
@@ -327,8 +341,8 @@ namespace EunSung.TeamForge.Tests
                 {
                     var reopened = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(cameraId) as Camera;
                     Assert.That(reopened, Is.Not.Null);
-                    if (!editOrthoCamera) Assert.That(reopened.fieldOfView, Is.EqualTo(63.25f));
-                    if (siblingLight)
+                    if (!editOrthoCamera) Assert.That(reopened.fieldOfView, Is.EqualTo(editFov ? 72f : 63.25f));
+                    if (siblingLight || editFov)
                     {
                         var other = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(twinCameraId) as Camera;
                         Assert.That(other, Is.Not.Null);
@@ -338,6 +352,12 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(reopened.orthographic, Is.False);
                         Assert.That(reopened.enabled, Is.False);
                         Assert.That(other.enabled, Is.True);
+                        if (editFov)
+                        {
+                            Assert.That(reopened.usePhysicalProperties, Is.False);
+                            Assert.That(other.usePhysicalProperties, Is.False);
+                            Assert.That(other.fieldOfView, Is.EqualTo(35f));
+                        }
                     }
                     if (editOrthoCamera)
                     {

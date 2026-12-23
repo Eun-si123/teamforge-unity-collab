@@ -2323,3 +2323,20 @@ test("Editor-authored native Inspector signed draft", {skip:!nativeColliderFixtu
   assert.notDeepEqual(bytes,guest); assert.notDeepEqual(bytes,host);
   await writeFile(path.join(dir,"Candidate.unity"),bytes,{flag:"wx"});
 });
+
+test("signed perspective conflict preserves both different field-of-view edits without switching the Active pointer",async t=>{
+  const scene=fov=>orthoCameraScene().replaceAll("orthographic: 1","orthographic: 0")
+    .replaceAll("  field of view: 60","  m_projectionMatrixMode: 1\n  field of view: 60")
+    .replace("field of view: 60","field of view: "+fov);
+  const base=scene("60"),guest=scene("72"),host=scene("48"),prefab=prefabSource(),sceneMeta=meta("4");
+  const d=await fixture(t,false,false,false,{prefab,prefabMeta:meta("8"),base,sceneMeta,guest,host});
+  const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
+  assert.equal(frame.event,"complete",JSON.stringify(frame));
+  const out=frame.result.output,report=JSON.parse(await readFile(path.join(out,"recovery-review.json"),"utf8"));
+  assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Instance.unity",reason:"property_conflict"}]);
+  assert.equal(report.requiresUnityReview,true);
+  for(const [root,expected] of [[path.join(out,"candidate"),host],[path.join(out,"unmerged-local"),guest],
+    [d.old.activePath,guest],[d.active.activePath,host],[d.source,host]])
+    assert.equal(await readFile(path.join(root,"Assets/Instance.unity"),"utf8"),expected);
+  assert.deepEqual(await readFile(d.managed.currentPath),d.pointer);
+});

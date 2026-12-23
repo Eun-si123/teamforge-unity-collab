@@ -656,3 +656,22 @@ test("ordinary Camera checkbox and a separate Scene document edit retain exact I
       assert.notEqual(merge(...[base,off,peer].map(mutate)).state,"merged");
   }
 });
+
+test("nonphysical perspective Camera FoV and enabled use exact whole donors, not orthographic, physical or competing lenses",()=>{
+  const scene=(enabled="1",fov="60",projection="1")=>orthoCameraScene(enabled)
+    .replaceAll("orthographic: 1","orthographic: 0")
+    .replaceAll("  field of view: 60","  m_projectionMatrixMode: "+projection+"\n  field of view: 60")
+    .replace("field of view: 60","field of view: "+fov);
+  const base=scene(),off=scene("0"),lens=scene("1","72");
+  for(const [l,h] of [[off,lens],[lens,off]]) assert.equal(merge(base,l,h).bytes?.toString(),scene("0","72"));
+  for(const bad of ["0","-2","1e-100","1e80","NaN","180","179.9999999","181"])
+    assert.notEqual(merge(base,off,scene("1",bad)).state,"merged",bad);
+  for(const mutate of [s=>s.replaceAll("m_projectionMatrixMode: 1","m_projectionMatrixMode: 2"),s=>s.replaceAll("  m_projectionMatrixMode: 1\n",""),
+    s=>s.replace("  m_projectionMatrixMode: 1","  m_projectionMatrixMode: 1\n  m_projectionMatrixMode: 1"),
+    s=>s.replace("orthographic: 0","orthographic: 1"),s=>s.replace("near clip plane: 0.3","near clip plane: 1200"),
+    s=>s.replace("  - component: {fileID: 22}\n","")])
+    assert.notEqual(merge(...[base,off,lens].map(mutate)).state,"merged");
+  for(const [l,h] of [[lens,scene("1","48")],[off,lens.replace("orthographic size: 5","orthographic size: 8")],
+    [off,scene("1","72","2")],[off,lens.replace("field of view: 72","field of view: 72\n  field of view: 72")]])
+    assert.notEqual(merge(base,l,h).state,"merged");
+});
