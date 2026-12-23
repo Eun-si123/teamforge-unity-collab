@@ -97,7 +97,30 @@ namespace EunSung.TeamForge.Tests
         private static string FileHash(string project, string relativePath)
         {
             using var sha = System.Security.Cryptography.SHA256.Create();
-            return BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(Path.Combine(project, relativePath))));
+            return BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(Path.Combine(project, relativePath))))
+                .Replace("-", string.Empty).ToLowerInvariant();
+        }
+
+        [Test]
+        public void VersionReceiptFileHashUsesCanonicalSha256AndDetectsChangedBytes()
+        {
+            // The signed Scene descriptor is lowercase hex, not BitConverter's
+            // hyphenated display format. Pin an independent known byte vector.
+            var root = Path.Combine(Path.GetTempPath(), "TeamForgeVersionHash-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                const string name = "fixture.bytes";
+                const string expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+                File.WriteAllBytes(Path.Combine(root, name), new byte[] { 0x61, 0x62, 0x63 });
+                Assert.That(FileHash(root, name), Is.EqualTo(expected));
+                File.WriteAllBytes(Path.Combine(root, name), new byte[] { 0x61, 0x62, 0x64 });
+                Assert.That(FileHash(root, name), Is.Not.EqualTo(expected));
+            }
+            finally
+            {
+                Directory.Delete(root, recursive: true);
+            }
         }
 
         private static void CheckVersionA(string project, VersionReceipt receipt, FixtureReady ready,
