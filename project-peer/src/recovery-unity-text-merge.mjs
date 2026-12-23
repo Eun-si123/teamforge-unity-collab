@@ -124,7 +124,8 @@ function mergeFlow(key, base, local, host) {
 }
 
 // Offline Inspector rescue: a whole center from one side, the complete shape
-// dimensions from the other. Never splice individual Collider axes, resize
+// dimensions from the other, or an enabled toggle versus intact geometry.
+// Never splice individual Collider axes, resize
 // operations that also moved center, material/trigger edits, or custom fields.
 const radiusLine = new RegExp("^  m_Radius: ("+number+")$","u");
 function plainPrefabBindings(values) {
@@ -144,21 +145,24 @@ function validCapsuleGeometry(doc,values) {
     validDimension(values.get("m_Height"),heightLine) &&
     /^  m_Direction: [012]$/u.test(values.get("m_Direction")??"");
 }
-function independentColliderShape(doc, maps) {
+function independentColliderFields(doc, maps) {
   const extent=colliderExtentKey(doc);
   const [base,local,host]=maps;
   const changes=side=>[...base.keys()].filter(k=>side.get(k)!==base.get(k));
   const left=changes(local),right=changes(host);
-  if (!extent) {
-    if (!maps.every(values=>validCapsuleGeometry(doc,values))) return false;
-    const center=keys=>keys.length===1 && keys[0]==="m_Center";
-    const shape=keys=>keys.length>0 && keys.every(k=>["m_Radius","m_Height","m_Direction"].includes(k));
-    return center(left) && shape(right) || shape(left) && center(right);
-  }
-  if (base.get("serializedVersion")!=="  serializedVersion: 3") return false;
-  if (left.length!==1 || right.length!==1 ||
-      !(left[0]==="m_Center" && right[0]===extent || left[0]===extent && right[0]==="m_Center")) return false;
-  return maps.every(values=>validColliderGeometry(values,extent));
+  if (!maps.every(values => extent
+      ? values.get("serializedVersion")==="  serializedVersion: 3" && validColliderGeometry(values,extent)
+      : validCapsuleGeometry(doc,values))) return false;
+  const shapeKeys=extent?[extent]:["m_Radius","m_Height","m_Direction"];
+  const only=(keys,key)=>keys.length===1 && keys[0]===key;
+  const shape=keys=>keys.length>0 && keys.every(k=>shapeKeys.includes(k));
+  // A component's enabled flag is a separate checkbox. Preserve the other
+  // donor's complete geometry, even if Edit Collider moved AND resized it.
+  // Never partially splice either donor's multi-field operation.
+  const geometry=keys=>keys.length>0 && keys.every(k=>k==="m_Center" || shapeKeys.includes(k));
+  if ((only(left,"m_Enabled") && geometry(right)) || (only(right,"m_Enabled") && geometry(left)))
+    return maps.every(values=>/^  m_Enabled: [01]$/u.test(values.get("m_Enabled")??""));
+  return (only(left,"m_Center") && shape(right)) || (only(right,"m_Center") && shape(left));
 }
 const heightLine = new RegExp("^  m_Height: ("+number+")$","u");
 const finiteScalar=(raw,dimensions)=>raw!==undefined && raw.length<=64 &&
@@ -189,7 +193,7 @@ function mergeDocument(base, local, host, ordinaryCollider) {
   // document edits must not silently produce a layout neither side created.
   if (!isGameObject(base) && !(classId(base) === "4" && isTransform(base)) &&
       local.text !== base.text && host.text !== base.text) {
-    if (!ordinaryCollider || !independentColliderShape(base,maps) || !ordinaryCollider(base.id))
+    if (!ordinaryCollider || !independentColliderFields(base,maps) || !ordinaryCollider(base.id))
       return null;
   }
   const merged = [base.lines[0]];

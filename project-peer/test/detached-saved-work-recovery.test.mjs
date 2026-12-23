@@ -256,6 +256,7 @@ async function fixture(t, extra = false, guidCases = false, semantic = false, ed
         "Assets/Competing.unity":instanceScene([]), "Assets/Competing.unity.meta":meta("6"),
         "Assets/Instance.unity":instanceScene([]), "Assets/Instance.unity.meta":meta("4"),
       } : semantic === "collider-inspector" ? {
+        "Assets/Enabled.unity": colliderScene("Sphere"), "Assets/Enabled.unity.meta":meta("3"),
         "Assets/Shape.unity": colliderScene(), "Assets/Shape.unity.meta": meta("7"),
         "Assets/Overlap.unity": colliderScene("Sphere"), "Assets/Overlap.unity.meta": meta("8"),
       } : semantic === "two-axis" ? {
@@ -531,6 +532,8 @@ async function fixture(t, extra = false, guidCases = false, semantic = false, ed
     await edit(source,"Instance.unity",instanceScene([overrideRow("12","m_Size.y","4")]));
     await edit(old.activePath,"Instance.unity",instanceScene([overrideRow("12","m_Center.x","-1.25")]));
   } else if (semantic === "collider-inspector") {
+    await edit(old.activePath,"Enabled.unity",colliderScene("Sphere").replace("m_Enabled: 1","m_Enabled: 0"));
+    await edit(source,"Enabled.unity",colliderScene("Sphere","-0.5","4"));
     await edit(old.activePath,"Shape.unity",colliderScene("Box","-0.25"));
     await edit(source,"Shape.unity",colliderScene("Box","0","8"));
     await edit(old.activePath,"Overlap.unity",colliderScene("Sphere","0","2"));
@@ -2196,12 +2199,15 @@ test("signed Guest recovery combines ordinary BoxCollider Inspector edits in a d
   const d=await fixture(t,false,false,"collider-inspector");
   const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
   assert.equal(frame.event,"complete",JSON.stringify(frame));
-  assert.equal(frame.result.semanticMerged,1);
+  assert.equal(frame.result.semanticMerged,2);
   const output=frame.result.output, report=JSON.parse(await readFile(path.join(output,"recovery-review.json"),"utf8"));
-  assert.deepEqual(report.semanticReview.merged.map(x=>x.path),["Assets/Shape.unity"]);
+  assert.deepEqual(report.semanticReview.merged.map(x=>x.path),["Assets/Enabled.unity","Assets/Shape.unity"]);
   assert.deepEqual(report.semanticReview.unresolved,[{path:"Assets/Overlap.unity",reason:"property_conflict"}]);
   assert.equal(report.requiresUnityReview,true);
   const read=(dir,name)=>readFile(path.join(dir,"Assets",name+".unity"),"utf8");
+  assert.equal(await read(path.join(output,"candidate"),"Enabled"),colliderScene("Sphere","-0.5","4").replace("m_Enabled: 1","m_Enabled: 0"));
+  assert.equal(await read(d.old.activePath,"Enabled"),colliderScene("Sphere").replace("m_Enabled: 1","m_Enabled: 0"));
+  for(const root of [d.source,d.active.activePath]) assert.equal(await read(root,"Enabled"),colliderScene("Sphere","-0.5","4"));
   assert.equal(await read(path.join(output,"candidate"),"Shape"),colliderScene("Box","-0.25","8"));
   assert.equal(await read(d.old.activePath,"Shape"),colliderScene("Box","-0.25"));
   for(const root of [d.source,d.active.activePath]) assert.equal(await read(root,"Shape"),colliderScene("Box","0","8"));

@@ -29,7 +29,13 @@ namespace EunSung.TeamForge.Tests
             ReopenSignedInspectorEdits(true, true);
         }
 
-        private static void ReopenSignedInspectorEdits(bool capsule, bool directScene = false)
+        [Test]
+        public void SignedDraftReopensDisabledSceneCapsuleWithHostGeometryWithoutChangingItsTwin()
+        {
+            ReopenSignedInspectorEdits(capsule: true, directScene: true, guestTogglesEnabled: true);
+        }
+
+        private static void ReopenSignedInspectorEdits(bool capsule, bool directScene = false, bool guestTogglesEnabled = false)
         {
             if (!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                 Assert.Ignore("Requires the source checkout and its staged Node test peer.");
@@ -112,6 +118,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 void Check(Collider collider, bool edited)
                 {
+                    Assert.That(collider.enabled, Is.EqualTo(!(edited && guestTogglesEnabled)));
                     var expectedCenter = edited ? center : Vector3.zero;
                     if (capsule)
                     {
@@ -135,9 +142,11 @@ namespace EunSung.TeamForge.Tests
                     Check(collider, false);
                     using (var inspector = new SerializedObject(collider))
                     {
-                        if (guest) inspector.FindProperty("m_Center").vector3Value = center;
+                        if (guest && guestTogglesEnabled) inspector.FindProperty("m_Enabled").boolValue = false;
+                        else if (guest) inspector.FindProperty("m_Center").vector3Value = center;
                         else if (capsule)
                         {
+                            if (guestTogglesEnabled) inspector.FindProperty("m_Center").vector3Value = center;
                             inspector.FindProperty("m_Radius").floatValue = 0.75f;
                             inspector.FindProperty("m_Height").floatValue = 4f;
                             inspector.FindProperty("m_Direction").intValue = 2;

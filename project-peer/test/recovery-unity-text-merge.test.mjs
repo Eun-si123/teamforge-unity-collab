@@ -529,3 +529,28 @@ test("ordinary CapsuleCollider recovers center and entire shape from distinct ow
     s=>s.replace("  - component: {fileID: 12}\n",""),s=>s.replaceAll("m_PrefabAsset: {fileID: 0}","m_PrefabAsset: {fileID: 11}")])
     assert.notEqual(merge(...[base,guest(base),host(base)].map(corrupt)).state,"merged");
 });
+
+test("ordinary Collider enabled checkbox and one donor's complete Inspector geometry combine only in a draft",()=>{
+  for(const type of ["Box","Sphere","Capsule"]) {
+    const scene=(center="0",extent="1")=>{
+      const raw=colliderScene(type==="Capsule"?"Sphere":type,center,extent);
+      return type!=="Capsule"?raw:raw.replace("!u!135","!u!136").replace("SphereCollider:","CapsuleCollider:")
+        .replace("serializedVersion: 3\n  m_Center","serializedVersion: 2\n  m_Center")
+        .replace("  m_Radius: "+extent,"  m_Radius: "+extent+"\n  m_Height: 7\n  m_Direction: 1");
+    };
+    for(const initial of ["0","1"]) {
+      const withFlag=(text,v)=>text.replace("m_Enabled: 1","m_Enabled: "+v);
+      const other=initial==="0"?"1":"0";
+      const base=withFlag(scene(),initial), toggle=withFlag(scene(),other);
+      const geom=scene("-1.25","2.5").replace("m_Direction: 1","m_Direction: 2").replace("m_Height: 7","m_Height: 6");
+      const resized=withFlag(geom,initial), combined=withFlag(geom,other);
+      for(const [l,h] of [[toggle,resized],[resized,toggle]]) assert.equal(merge(base,l,h).bytes?.toString(),combined,type);
+      // Unrecognized booleans, mixed unrelated fields, invalid dimensions, wrong schema/ownership cannot compose.
+      for(const [l,h] of [[withFlag(scene(),"2"),resized],[toggle,resized.replace("m_IsTrigger: 0","m_IsTrigger: 1")],
+        [toggle,withFlag(scene("0","-1"),initial)],[toggle,withFlag(scene("1e80","2"),initial)]])
+        assert.equal(merge(base,l,h).state,"property_conflict");
+      for(const mutate of [s=>s.replace("  - component: {fileID: 12}\n",""),s=>s.replace(/serializedVersion: [23]\n  m_Center/u,"serializedVersion: 4\n  m_Center")])
+        assert.notEqual(merge(...[base,toggle,resized].map(mutate)).state,"merged");
+    }
+  }
+});
