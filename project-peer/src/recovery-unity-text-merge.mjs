@@ -116,7 +116,11 @@ function mergeFlow(key, base, local, host) {
     if (value === null) return null;
     merged.push(k + ": " + value);
   }
-  return "  " + key + ": {" + merged.join(", ") + "}";
+  const line = "  " + key + ": {" + merged.join(", ") + "}";
+  // Let the existing output budget classify oversized lines before float validation.
+  if (line.length > UNITY_TEXT_MERGE_LINE_LENGTH) return line;
+  // Combining donors synthesizes a new Vector3; Unity stores each axis as a float.
+  return maps.every(m => [...m.values()].every(raw => Number.isFinite(Math.fround(Number(raw))))) ? line : null;
 }
 
 // Offline Inspector rescue: a whole center from one side, the complete shape

@@ -26,6 +26,26 @@ test("Transform axis edits only compose a canonical three-dimensional Unity vect
   }
 });
 
+test("independent Inspector axis edits never synthesize an overflowing Unity Transform", () => {
+  for (const key of ["m_LocalPosition","m_LocalScale"]) {
+    const xyz=(x,y,z="0")=>unityText().replace(new RegExp("  "+key+": [^\\n]+"),
+      "  "+key+": {x: "+x+", y: "+y+", z: "+z+"}");
+    const base=xyz("0","0");
+    for (const excess of ["3.403e38","-3.403e38","1e400"]) {
+      const left=xyz(excess,"0"), right=xyz("0","-2");
+      for (const pair of [[left,right],[right,left]])
+        assert.equal(merge(base,...pair).state,"property_conflict",key+" "+excess);
+      // Even when the invalid value is an *untouched* coordinate, do not
+      // produce a new composite vector with no finite in-Editor meaning.
+      assert.equal(merge(xyz("0","0",excess),xyz("1","0",excess),xyz("0","1",excess)).state,"property_conflict");
+    }
+    // Large finite floats, negative scale and subnormals stay byte-exact.
+    const a=xyz("-3.4028235e38","0"), b=xyz("0","1.40129846e-45");
+    assert.equal(merge(base,a,b).bytes.toString(),xyz("-3.4028235e38","1.40129846e-45"));
+    assert.equal(merge(base,b,a).bytes.toString(),xyz("-3.4028235e38","1.40129846e-45"));
+  }
+});
+
 test("same property conflict, rotation components, hierarchy edits and incomplete object deletion remain unresolved", () => {
   const base = unityText();
   assert.equal(merge(base, unityText("1"), unityText("2")).state, "property_conflict");
