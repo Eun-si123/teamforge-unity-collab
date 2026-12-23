@@ -228,7 +228,8 @@ function cameraEditMaps(base,local,host) {
   if (!sides.every(a=>a.length===1)) return null;
   const pair=sides.flat().sort().join(",");
   // Never synthesize a clip interval out of different near and far donors.
-  if (pair==="m_Enabled,near clip plane" && maps.every(positiveCameraClipInterval)) return maps;
+  if ((pair==="m_Enabled,near clip plane" || pair==="far clip plane,m_Enabled") &&
+      maps.every(positiveCameraClipInterval)) return maps;
   return pair==="m_Enabled,orthographic size" ? maps : null;
 }
 

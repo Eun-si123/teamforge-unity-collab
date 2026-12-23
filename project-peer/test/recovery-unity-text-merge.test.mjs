@@ -627,3 +627,16 @@ test("orthographic Camera near clip and checkbox require an ordered finite float
     assert.notEqual(merge(...[base,off,near].map(change)).state,"merged");
   assert.notEqual(merge(base,scene("1","2"),near).state,"merged");
 });
+
+test("orthographic Camera far clip plus checkbox preserves the full clip interval from one donor",()=>{
+  const scene=(enabled="1",far="1000",near="0.3")=>orthoCameraScene(enabled)
+    .replace("near clip plane: 0.3","near clip plane: "+near).replace("far clip plane: 1000","far clip plane: "+far);
+  const base=scene(),off=scene("0"),far=scene("1","128.5");
+  for (const [l,h] of [[off,far],[far,off]]) assert.equal(merge(base,l,h).bytes?.toString(),scene("0","128.5"));
+  for (const v of ["0.3","0.300000001","0.299","-2","1e-100","1e80","nan"])
+    assert.notEqual(merge(base,off,scene("1",v)).state,"merged",v);
+  for (const [l,h] of [[far,scene("1","129")],[scene("1","1000","0.5"),far],
+    [off,scene("1","128.5","0.5")],[off,far.replace("orthographic: 1","orthographic: 0")],
+    [off,far.replace("far clip plane: 128.5","far clip plane: 128.5\n  far clip plane: 129")]])
+    assert.notEqual(merge(base,l,h).state,"merged");
+});
