@@ -165,6 +165,11 @@ internal static class WindowsPrivateStorageProtocol
                             WindowsPrivateStorage.WriteNewStagedRecord(root, target, Bytes(fields), pin);
                             result = new { state = "staged" };
                             break;
+                        case "reserveGenerationScratch":
+                            Exact(fields, "v", "id", "op", "path");
+                            WindowsPrivateStorage.ReserveGenerationScratch(root, target, pin);
+                            result = new { state = "reserved" };
+                            break;
                         case "sealGeneration":
                             if (prepareLease is null || !string.Equals(Path.GetDirectoryName(target), root, StringComparison.OrdinalIgnoreCase))
                                 throw new InvalidDataException("Private generation prepare lease required.");

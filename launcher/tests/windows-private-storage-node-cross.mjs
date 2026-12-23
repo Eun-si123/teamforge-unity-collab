@@ -129,6 +129,13 @@ if(mode!=="--bundle") {
     const genRoot=path.join(root,"lease-generation");
     const gen=await newBound(genRoot);
     const genRival=await newBound(genRoot);
+    const scratchName=".g-"+randomUUID().replaceAll("-","");
+    const scratchRelative=scratchName+"\\g.db";
+    await gen.client.createDirectory(scratchName);
+    await assert.rejects(gen.client.reserveGenerationScratch("candidate.json"),{code:"private_storage_invalid_path"});
+    assert.equal(await gen.client.reserveGenerationScratch(scratchRelative),"reserved");
+    await assert.rejects(genRival.client.reserveGenerationScratch(scratchRelative),{code:"private_storage_refused"});
+    assert.equal((await stat(path.join(genRoot,scratchRelative))).size,0);
     const genBytes=Buffer.from("closed generation fixture");
     const genStage=".candidate-"+randomUUID()+".tmp";
     assert.equal(await gen.client.readCheckpointRecord("generation",1024),null);

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, verifyEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
+import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, initializeReservedEmptyDurableSessionGeneration, verifyEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
 const scope = Object.freeze({
@@ -740,6 +740,31 @@ test("M5 offline checkpoint read isolates projects and still rejects damaged tar
     damage.run("f".repeat(64),scope.projectId);
     expectStoreError(()=>store.loadProject(scope.projectId),"INTEGRITY_ERROR");
   } finally {store.close();}
+});
+
+test("initialize only explicitly reserved empty scratch; preserve occupied and sidecar files", async t=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),"teamforge-reserved-generation-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const filePath=path.join(root,"g.db"),generationDescriptorHash="a".repeat(64);
+  const options={filePath,generationDescriptorHash};
+  assert.throws(()=>initializeReservedEmptyDurableSessionGeneration(options),{code:"STORAGE_ERROR"});
+  await assert.rejects(stat(filePath),{code:"ENOENT"});
+  await writeFile(filePath,Buffer.alloc(0),{flag:"wx"});
+  // Even ordinary startup must not interpret the existing empty inode as fresh.
+  assert.throws(()=>openDurableSessionStore(options),{code:"SCHEMA_MISMATCH"});
+  assert.equal((await stat(filePath)).size,0);
+  await writeFile(filePath+"-wal","retained",{flag:"wx"});
+  assert.throws(()=>initializeReservedEmptyDurableSessionGeneration(options),{code:"STORAGE_ERROR"});
+  assert.equal(await readFile(filePath+"-wal","utf8"),"retained");
+  await rm(filePath+"-wal");
+  const before=await stat(filePath,{bigint:true});
+  const created=initializeReservedEmptyDurableSessionGeneration(options);
+  try{assert.deepEqual(created.loadAll(),[]);}finally{created.close();}
+  const after=await stat(filePath,{bigint:true}),bytes=await readFile(filePath);
+  assert.equal(after.ino,before.ino);
+  verifyEmptyDurableSessionGeneration(filePath,generationDescriptorHash);
+  assert.throws(()=>initializeReservedEmptyDurableSessionGeneration(options),{code:"STORAGE_ERROR"});
+  assert.deepEqual(await readFile(filePath),bytes);
 });
 
 test("private successor audit is immutable: exact empty binding only, no sidecar or nonempty mutation", async t => {

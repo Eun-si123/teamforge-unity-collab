@@ -230,6 +230,36 @@ internal static class WindowsPrivateStorage
         }, expectedRoot);
     }
 
+    // SQLite must initialize a newly reserved file rather than create a
+    // file with the token's default owner. Restrict this to one fixed name
+    // in a fresh short scratch directory; never repair or truncate a file.
+    internal static void ReserveGenerationScratch(string root, string filename, RootIdentity expectedRoot)
+    {
+        string? parent = Path.GetDirectoryName(filename);
+        string name = Path.GetFileName(parent ?? "");
+        if (Path.GetFileName(filename) != "g.db" ||
+            !string.Equals(Path.GetDirectoryName(parent), root, StringComparison.OrdinalIgnoreCase) ||
+            !name.StartsWith(".g-", StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name[3..], "N", out Guid id) || name != ".g-" + id.ToString("N"))
+            Refuse("invalid_generation_scratch");
+        WithPrivateParent(root, filename, (file, owner, _) =>
+        {
+            using SafeFileHandle handle = WithOwnerSecurity(owner, directory: false, attributes =>
+                CreateFileW(file, GenericRead | GenericWrite | ReadControl, 0, attributes, CreateNew,
+                    OpenReparsePoint | WriteThrough, IntPtr.Zero));
+            if (handle.IsInvalid) throw new IOException("Could not exclusively reserve private SQLite scratch.");
+            var before = Inspect(handle, file, isDirectory: false);
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            if (before.Length != 0) Refuse("new_staging_not_empty");
+            using var stream = new FileStream(handle, FileAccess.ReadWrite);
+            stream.Flush(flushToDisk: true);
+            var after = Inspect(handle, file, isDirectory: false);
+            RequireOwnerAcl(handle, owner, requireProtected: true);
+            if (before != after) Refuse("staging_identity_changed");
+            return true;
+        }, expectedRoot);
+    }
+
     internal enum SealResult { Sealed, AlreadySealed }
     internal enum SealBoundary { BeforeRename, AfterRename }
 

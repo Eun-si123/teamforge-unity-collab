@@ -1274,7 +1274,7 @@ export function prepareWindowsPrivateOfflineGeneration(input,options) {
           await client.acquirePrepareLease();
           if(await client.readCheckpointRecord("intent",transitionLimit)||
               await client.readCheckpointRecord("candidate",transitionLimit))windowsGenerationConflict();
-          const {openDurableSessionStore,verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
+          const {initializeReservedEmptyDurableSessionGeneration,verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
           const check=async()=>{
             await assertFresh();
             if(!isDeepStrictEqual(await readWindowsHistoricalRecord(history,descriptor,pin),initial)||
@@ -1304,8 +1304,11 @@ export function prepareWindowsPrivateOfflineGeneration(input,options) {
             const tmpIdentity=await source.client.ensureDirectory(temporary);
             if(!tmpIdentity.created)windowsGenerationConflict();
             const database=path.join(source.root,temporary,tempName);
+            // Explicit native owner and protected DACL from CREATE_NEW;
+            // a default-owner Node-created scratch is not trusted.
+            await source.client.reserveGenerationScratch(temporary+"\\"+tempName);
             let store;
-            try{store=openDurableSessionStore({filePath:database,generationDescriptorHash:descriptor.descriptorHash});}
+            try{store=initializeReservedEmptyDurableSessionGeneration({filePath:database,generationDescriptorHash:descriptor.descriptorHash});}
             catch(error){throw Object.assign(new Error(`Unable to open the private empty generation (path length ${database.length}).`,{cause:error}),
               {code:"private_generation_open_failed"});}
             try{if(store.loadAll().length!==0)windowsGenerationConflict();}

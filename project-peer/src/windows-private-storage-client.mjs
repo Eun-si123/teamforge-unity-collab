@@ -182,6 +182,14 @@ export class WindowsPrivateStorageClient {
     return result.state;
   }
 
+  async reserveGenerationScratch(relative) {
+    this.#requireBind();
+    if(typeof relative!=="string" || !/^\.g-[0-9a-f]{32}\\g\.db$/u.test(relative))
+      throw error("private_storage_invalid_path");
+    const result=await this.#call("reserveGenerationScratch",{path:relative},"reserved");
+    return result.state;
+  }
+
   async sealGeneration(relative,data,{recover=false}={}) {
     this.#requireBind();
     if(typeof relative!=="string" || !/^\.candidate-[0-9a-f-]{36}\.tmp$/u.test(relative) || typeof recover!=="boolean")

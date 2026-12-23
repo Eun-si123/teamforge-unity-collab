@@ -45,6 +45,9 @@ process.stdin.on("data", chunk=>{
      result=intents.has(q.record)?{state:"read",data:intents.get(q.record)}:{state:"missing",data:mode==="bad-missing"?"QQ==":""};break;
     case "writePrepareIntent":intents.set("stage",q.data);result={state:"staged"};break;
     case "sealPrepareIntent":intents.set("intent",q.data);result={state:"sealed"};break;
+    case "reserveGenerationScratch":
+     if(intents.has(q.path)){frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
+     intents.set(q.path,"");result={state:"reserved"};break;
     case "sealGeneration":
      if(!locked || (intents.has("generation") && (!q.recover || intents.get("generation")!==q.data))){
        frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;
@@ -225,6 +228,17 @@ test("private generation seal is a fixed record with explicit retry and a lease"
   await assert.rejects(client.sealGeneration(stage,Buffer.from("other"),{recover:true}),{code:"private_storage_refused"});
   assert.equal(await client.readCheckpointRecord("candidate",1024),null);
   assert.deepEqual(await client.readCheckpointRecord("generation",1024),bytes);
+});
+
+test("Windows SQLite scratch reservation uses one exact short name and cannot replace it",async t=>{
+  const {client}=child(t,"normal");
+  const scratch=".g-"+"0".repeat(32)+"\\g.db";
+  await assert.rejects(client.reserveGenerationScratch(scratch),{code:"private_storage_not_bound"});
+  await client.bind("C:\\private");
+  for(const bad of ["g.db",scratch+".bak","other\\"+scratch,scratch.replace("g.db","other.db"),scratch.toUpperCase()])
+    await assert.rejects(client.reserveGenerationScratch(bad),{code:"private_storage_invalid_path"});
+  assert.equal(await client.reserveGenerationScratch(scratch),"reserved");
+  await assert.rejects(client.reserveGenerationScratch(scratch),{code:"private_storage_refused"});
 });
 
 test("Windows private attempt slot accepts only an explicit canonical UUID",()=>{

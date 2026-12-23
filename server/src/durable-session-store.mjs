@@ -469,12 +469,24 @@ export function recoverPrivateZeroWalGeneration(filePath,descriptorHash,{expecte
 
 /** Synchronous SQLite owner. Open only when durable mode is enabled by the caller. */
 export function openDurableSessionStore(options = {}) {
+  return openStore(options,false);
+}
+
+// Only for a newly reserved empty owner-private SQLite scratch file. Normal
+// startup never interprets an existing zero-length file as a new store.
+export function initializeReservedEmptyDurableSessionGeneration(options = {}) {
+  return openStore(options,true);
+}
+
+function openStore(options,reservedEmpty) {
   const filePath = options.filePath;
   const descriptorHash = options.generationDescriptorHash ?? '';
   if (typeof descriptorHash !== 'string' || (descriptorHash && !/^[a-f0-9]{64}$/u.test(descriptorHash)))
     refuse('INVALID_INPUT', 'A Session generation requires a canonical descriptor hash.');
   if(options.requireEmptyGeneration===true && (options.existingOnly!==true || !descriptorHash))
     refuse('INVALID_INPUT','An empty successor requires an existing, descriptor-bound generation.');
+  if(reservedEmpty && (!descriptorHash || options.existingOnly===true || options.requireEmptyGeneration===true))
+    refuse('INVALID_INPUT','An explicitly reserved empty generation requires a descriptor binding.');
   const schema = CREATE_SCHEMA + (descriptorHash ? CREATE_GENERATION_BINDING : '');
   const maxCheckpointBytes = integer(options.maxCheckpointBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES,
     'checkpoint byte limit', 128, 64 * 1024 * 1024);
@@ -489,10 +501,26 @@ export function openDurableSessionStore(options = {}) {
   let priorCheckpoint;
   try {
     const existingOnly = options.existingOnly === true;
-    checkPath(filePath, existingOnly);
+    checkPath(filePath, existingOnly || reservedEmpty);
     const { DatabaseSync } = require('node:sqlite');
     let fresh = false;
-    if (existingOnly) {
+    if (reservedEmpty) {
+      for(const suffix of ['-wal','-shm','-journal']) {
+        try { lstatSync(filePath+suffix); }
+        catch(error){ if(error.code==='ENOENT') continue; throw error; }
+        refuse('STORAGE_ERROR','The reserved private SQLite scratch has unexpected sidecars.');
+      }
+      const before=lstatSync(filePath,{bigint:true});
+      if(!before.isFile() || before.nlink!==1n || before.size!==0n)
+        refuse('STORAGE_ERROR','The reserved private SQLite scratch is not an empty regular file.');
+      const uri=pathToFileURL(filePath);
+      uri.searchParams.set('mode','rw'); // never create if the reserved file disappears
+      db=new DatabaseSync(uri.href);
+      const after=lstatSync(filePath,{bigint:true});
+      if(!after.isFile() || after.nlink!==1n || after.size!==0n || after.dev!==before.dev || after.ino!==before.ino)
+        refuse('STORAGE_ERROR','The reserved private SQLite scratch changed during open.');
+      fresh=true;
+    } else if (existingOnly) {
       // The file may disappear after checkPath. SQLite must not recreate it.
       const databaseUri = pathToFileURL(filePath);
       databaseUri.searchParams.set('mode', 'rw');
