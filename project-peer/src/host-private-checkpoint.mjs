@@ -25,7 +25,7 @@ import { loadStoredPublication, readPublishedBaseline } from "./stored-publicati
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 import { openWindowsHostCheckpointSlot, openWindowsHostBundleSlot, validateWindowsCheckpointSlotId } from "./windows-private-checkpoint-slot.mjs";
 import { createWindowsPrivateCheckpointStore } from "./windows-private-checkpoint-store.mjs";
-import { openBundledWindowsPrivateStorage, openBundledWindowsManagedGeneration } from "./windows-private-storage-bundle.mjs";
+import { openBundledWindowsPrivateStorage, openBundledWindowsManagedGeneration, openBundledWindowsManagedRoute } from "./windows-private-storage-bundle.mjs";
 import { requireLinuxPrivateStorage, isOwnedStorageEntry, isOwnerStorageDirectory, isOwnerStorageFile,
   openPrivateStorageRead, PrivateCheckpointChunkStore, syncPrivateStorageDirectory as syncDirectory } from "./private-storage-policy.mjs";
 
@@ -1532,6 +1532,12 @@ export function verifyWindowsPrivateSuccessorStart(input,options){
   return withVerifiedWindowsClosedReceipt(input,options,async({pin,descriptor,launch,intent})=>{
     await stageWindowsPrivateManaged(input,options,true,true);
     const root=await realpath(await assertNoRedirectedDirectorySegments(launch.managedRoot));
+    // Native parent trust is checked before the blocked process can open B.
+    // Unlike a plain missing stat, an untrusted or missing route parent is
+    // not treated as evidence that the exact marker is safely absent.
+    const absentRoute=await openBundledWindowsManagedRoute({runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256,
+      managedRoot:root,projectUuid:descriptor.projectUuid,descriptorHash:descriptor.descriptorHash,mode:"absent"});
+    await absentRoute.client.close();
     return {launch,descriptor,database:path.join(root,".teamforge-coordinator","generations",descriptor.descriptorHash,windowsGenerationName),
       cut:{projectId:descriptor.projectId,previousDescriptorHash:pin.descriptorHash,candidateDescriptorHash:descriptor.descriptorHash,checkpoints:intent.checkpoints}};
   });

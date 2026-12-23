@@ -34,6 +34,9 @@ process.stdin.on("data", chunk=>{
     case "bindManagedGeneration":
      if(Object.keys(q).length!==6)process.exit(6);
      result={state:"bound",root:q.managedRoot+"\\.teamforge-coordinator\\generations\\"+(mode==="bad-generation-root"?"other":q.descriptorHash),created:q.create};break;
+    case "bindManagedRoute":
+     if(Object.keys(q).length!==7)process.exit(6);
+     result={state:q.mode==="absent"?"absent":"bound",root:q.managedRoot+"\\.teamforge-coordinator\\generation-routes\\"+q.projectUuid+"\\"+(mode==="bad-route-root"?"other":q.descriptorHash),created:q.mode==="create"||mode==="bad-route-inspect"};break;
     case "bindVerifiedRoot":
      if(q.volume!=="c0ffee00"||q.index!=="0000000000001234") {frame({v:1,id:q.id,ok:false,error:"private_storage_refused"});continue;}
      result={state:"bound"};break;
@@ -256,6 +259,22 @@ test("managed generation binding accepts only descriptor-addressed managed root 
   assert.deepEqual(await client.readCheckpointRecord("generation",1024),bytes);
   const wrong=child(t,"bad-generation-root").client;
   await assert.rejects(wrong.bindManagedGeneration(root,hash),{code:"private_storage_invalid_reply"});
+});
+
+test("managed route binding is fixed to the canonical project and descriptor",async t=>{
+  const {client}=child(t,"normal"),root="C:\\managed",hash="a".repeat(64),uuid="7ae50b10-04d9-4a87-a35a-bce362fdbc48";
+  for(const bad of ["..",uuid.toUpperCase(),uuid+"\\x"])await assert.rejects(client.bindManagedRoute(root,bad,hash),{code:"private_storage_invalid_root"});
+  await assert.rejects(client.bindManagedRoute(root,uuid,".."),{code:"private_storage_invalid_root"});
+  await assert.rejects(client.bindManagedRoute(root,uuid,hash,{mode:"unknown"}),{code:"private_storage_invalid_root"});
+  await assert.rejects(client.bindManagedRoute(root+"\\..",uuid,hash),{code:"private_storage_invalid_root"});
+  const expected=root+"\\.teamforge-coordinator\\generation-routes\\"+uuid+"\\"+hash;
+  assert.deepEqual(await client.bindManagedRoute(root,uuid,hash,{mode:"create"}),{root:expected,created:true});
+  const absent=child(t,"normal").client;
+  assert.deepEqual(await absent.bindManagedRoute(root,uuid,hash,{mode:"absent"}),{root:expected,created:false});
+  for(const mode of ["bad-route-root","bad-route-inspect"]){
+    const wrong=child(t,mode).client;
+    await assert.rejects(wrong.bindManagedRoute(root,uuid,hash),{code:"private_storage_invalid_reply"});
+  }
 });
 
 test("Windows private attempt slot accepts only an explicit canonical UUID",()=>{

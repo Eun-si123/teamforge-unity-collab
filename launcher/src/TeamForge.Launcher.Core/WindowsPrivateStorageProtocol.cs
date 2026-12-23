@@ -42,6 +42,7 @@ internal static class WindowsPrivateStorageProtocol
         string? root = null;
         string? managedGenerationStage = null;
         bool managedGenerationWritable = false;
+        bool managedRouteOnly = false;
         WindowsPrivateStorage.RootIdentity pin = default;
         int lastId = 0;
         while (true)
@@ -94,6 +95,20 @@ internal static class WindowsPrivateStorageProtocol
                     pin = generation.Identity;
                     result = new { state = "bound", root, created = generation.Created };
                 }
+                else if (operation == "bindManagedRoute")
+                {
+                    Exact(fields, "v", "id", "op", "managedRoot", "projectUuid", "descriptorHash", "mode");
+                    if (root is not null) throw new InvalidDataException("Private storage already bound.");
+                    string mode = String(fields, "mode", 8);
+                    if (mode is not ("absent" or "existing" or "create")) throw new InvalidDataException("Invalid managed route mode.");
+                    var route = WindowsPrivateStorage.EnsureManagedRouteRoot(
+                        String(fields, "managedRoot", MaximumPathChars), String(fields, "projectUuid", 36),
+                        String(fields, "descriptorHash", 64), mode == "create", mode == "absent");
+                    root = route.Path;
+                    pin = route.Identity;
+                    managedRouteOnly = true;
+                    result = new { state = mode == "absent" ? "absent" : "bound", root, created = route.Created };
+                }
                 else if (operation is "bindAppRoot" or "bindExistingAppRoot")
                 {
                     Exact(fields, "v", "id", "op");
@@ -106,6 +121,7 @@ internal static class WindowsPrivateStorageProtocol
                 else
                 {
                     if (root is null) throw new InvalidDataException("Private storage not bound.");
+                    if (managedRouteOnly) throw new InvalidDataException("Managed route binding permits no descendant operations.");
                     if (managedGenerationStage is not null)
                     {
                         // This binding is intentionally narrower than an

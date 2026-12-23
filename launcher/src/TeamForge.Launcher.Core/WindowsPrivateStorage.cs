@@ -493,8 +493,25 @@ internal static class WindowsPrivateStorage
         return EnsureProtectedChildUnderOwnedParent(Path.Combine(root, ".teamforge-coordinator", "generations"), descriptorHash, create);
     }
 
-    private static AppRoot EnsureProtectedChildUnderOwnedParent(string existingParent, string child, bool create)
+    // Fixed route marker used only by the owner-local Windows cutover.
+    // The existing project route parent must be trusted; the exact leaf is
+    // protected and empty. This helper authenticates filesystem identity,
+    // not publication authority, which remains with the Node pointer CAS.
+    internal static AppRoot EnsureManagedRouteRoot(string managedRoot, string projectUuid, string descriptorHash, bool create, bool requireAbsent)
     {
+        if (!Guid.TryParseExact(projectUuid, "D", out var uuid) || uuid.ToString("D") != projectUuid ||
+            projectUuid[14] < '1' || projectUuid[14] > '8' || !"89ab".Contains(projectUuid[19]))
+            Refuse("invalid_managed_route_uuid");
+        if (descriptorHash.Length != 64 || descriptorHash.Any(c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')))
+            Refuse("invalid_managed_generation_hash");
+        string root = OrdinaryPath(managedRoot);
+        return EnsureProtectedChildUnderOwnedParent(Path.Combine(root, ".teamforge-coordinator", "generation-routes", projectUuid),
+            descriptorHash, create, requireEmpty: true, requireAbsent: requireAbsent);
+    }
+
+    private static AppRoot EnsureProtectedChildUnderOwnedParent(string existingParent, string child, bool create, bool requireEmpty = false, bool requireAbsent = false)
+    {
+        if (create && requireAbsent) Refuse("managed_route_mode");
         string parent = OrdinaryPath(existingParent);
         string root = Path.Combine(parent, child);
         string volume = Path.GetPathRoot(parent)!;
@@ -518,12 +535,20 @@ internal static class WindowsPrivateStorage
             // may be reopened, but no ACL is repaired or directory adopted
             // on any other native failure.
             Revalidate();
+            if (requireAbsent)
+            {
+                CheckAbsent();
+                Revalidate();
+                CheckAbsent();
+                // No identity is returned to subsequent file operations.
+                return new AppRoot(root, default, false);
+            }
             bool created = false;
             if (create)
             {
                 var result = WithOwnerSecurity(owner, directory: true, attributes =>
                 {
-                    bool made = CreateDirectoryW(root, attributes);
+                    bool made = CreateDirectoryW(requireEmpty ? @"\\?\" + root : root, attributes);
                     return (Created: made, Error: made ? 0 : Marshal.GetLastWin32Error());
                 });
                 if (!result.Created && result.Error != AlreadyExists)
@@ -531,19 +556,36 @@ internal static class WindowsPrivateStorage
                 created = result.Created;
             }
             // Inspection never creates or repairs a root, even when absent.
-            using var handle = Open(root, ReadControl | ReadAttributes, ShareRead | ShareWrite, isDirectory: true);
+            using var handle = Open(root, ReadControl | ReadAttributes, ShareRead | ShareWrite, isDirectory: true, useExtendedPath: requireEmpty);
             var actual = Inspect(handle, root, isDirectory: true);
             RequireOwnerAcl(handle, owner, requireProtected: true);
+            if (requireEmpty && Directory.EnumerateFileSystemEntries(root).Any()) Refuse("managed_route_not_empty");
             Revalidate();
             if (Inspect(handle, root, isDirectory: true) != actual) Refuse("private_root_changed");
             RequireOwnerAcl(handle, owner, requireProtected: true);
+            if (requireEmpty && Directory.EnumerateFileSystemEntries(root).Any()) Refuse("managed_route_not_empty");
             return new AppRoot(root, new RootIdentity(actual.Volume, actual.Index), created);
+
+            void CheckAbsent()
+            {
+                try
+                {
+                    using var unexpected = Open(root, ReadAttributes, ShareRead | ShareWrite, isDirectory: true, useExtendedPath: true);
+                    Refuse("managed_route_already_exists");
+                }
+                catch (IOException error) when (error.InnerException is Win32Exception native && native.NativeErrorCode == FileNotFound)
+                {
+                    // Because all parent handles are pinned, only an exact
+                    // final FileNotFound establishes absence. Other failures
+                    // (including access denied or path missing) are not absence.
+                }
+            }
 
             void Add(string candidate)
             {
                 bool isParent = string.Equals(candidate, parent, StringComparison.OrdinalIgnoreCase);
                 var handle = Open(candidate, ReadAttributes | (isParent ? ReadControl : 0),
-                    ShareRead | ShareWrite, isDirectory: true);
+                    ShareRead | ShareWrite, isDirectory: true, useExtendedPath: requireEmpty);
                 try
                 {
                     Inspect(handle, candidate, isDirectory: true);
@@ -689,9 +731,9 @@ internal static class WindowsPrivateStorage
         return full;
     }
 
-    private static SafeFileHandle Open(string path, uint desired, uint share, bool isDirectory, bool writeThrough = false)
+    private static SafeFileHandle Open(string path, uint desired, uint share, bool isDirectory, bool writeThrough = false, bool useExtendedPath = false)
     {
-        SafeFileHandle handle = CreateFileW(path, desired, share, IntPtr.Zero, OpenExisting,
+        SafeFileHandle handle = CreateFileW(useExtendedPath ? @"\\?\" + path : path, desired, share, IntPtr.Zero, OpenExisting,
             OpenReparsePoint | (isDirectory ? BackupSemantics : 0) | (writeThrough ? WriteThrough : 0), IntPtr.Zero);
         if (handle.IsInvalid)
         {

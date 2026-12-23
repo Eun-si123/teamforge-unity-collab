@@ -160,6 +160,24 @@ export class WindowsPrivateStorageClient {
     return Object.freeze({root:result.root,created:result.created});
   }
 
+  // A route marker has no record/lease operations. The native helper pins
+  // only the reviewed ordinary parent and empty protected descriptor leaf.
+  async bindManagedRoute(managedRoot,projectUuid,descriptorHash,{mode="existing"}={}) {
+    if(this.#bound||typeof managedRoot!=="string"||managedRoot.length>32767||managedRoot.includes("\u0000")||
+        !/^[A-Za-z]:\\/u.test(managedRoot)||path.win32.normalize(managedRoot)!==managedRoot||
+        typeof projectUuid!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(projectUuid)||
+        typeof descriptorHash!=="string"||!/^[a-f0-9]{64}$/u.test(descriptorHash)||!["existing","absent","create"].includes(mode))
+      throw error("private_storage_invalid_root");
+    const expected=path.win32.join(managedRoot,".teamforge-coordinator","generation-routes",projectUuid,descriptorHash);
+    const result=await this.#call("bindManagedRoute",{managedRoot,projectUuid,descriptorHash,mode},mode==="absent"?"absent":"bound",["root","created"]);
+    if(typeof result.root!=="string"||result.root.toLowerCase()!==expected.toLowerCase()||
+        typeof result.created!=="boolean"||(mode!=="create"&&result.created)){
+      this.#abort();throw error("private_storage_invalid_reply");
+    }
+    this.#bound=true;
+    return Object.freeze({root:result.root,created:result.created});
+  }
+
   // No caller-provided lock path; the native helper owns the fixed slot lease.
   // The lease is released only when this child exits.
   async acquirePrepareLease() {

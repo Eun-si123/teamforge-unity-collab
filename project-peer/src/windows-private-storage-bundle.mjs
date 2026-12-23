@@ -104,3 +104,12 @@ export function openBundledWindowsManagedGeneration({runtimeRoot,manifestSha256,
     return Object.freeze({client,...generation});
   });
 }
+
+// Separate fixed route marker operation. No caller-specified relative path
+// and no ordinary Host bridge is exposed by this packaged factory.
+export function openBundledWindowsManagedRoute({runtimeRoot,manifestSha256,managedRoot,projectUuid,descriptorHash,mode="existing"}) {
+  return launchBundledWindowsPrivateStorage({runtimeRoot,manifestSha256},async client=>{
+    const route=await client.bindManagedRoute(managedRoot,projectUuid,descriptorHash,{mode});
+    return Object.freeze({client,...route});
+  });
+}

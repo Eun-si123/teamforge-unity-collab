@@ -190,6 +190,47 @@ if(mode!=="--bundle") {
     await assert.rejects(stat(path.join(managedFixture,".teamforge-coordinator","generations","b".repeat(64))),{code:"ENOENT"});
     console.log("PASS managed protected generation exact stage survives killed helper; read-only binding refuses writes");
 
+    // Fixed empty route marker must not create parents, adopt an arbitrary
+    // directory or grant any file operation, even with create enabled.
+    await admin.client.createDirectory("managed-fixture\\.teamforge-coordinator\\generation-routes");
+    const routeProject="7ae50b10-04d9-4a87-a35a-bce362fdbc48", routeHash="c".repeat(64);
+    const routeParent=path.join(managedFixture,".teamforge-coordinator","generation-routes",routeProject);
+    const routePath=path.join(routeParent,routeHash);
+    console.log("WINDOWS_NATIVE_MANAGED_ROUTE_PATH_LENGTH: "+routePath.length);
+    const parentMissing=newUnbound();
+    await assert.rejects(parentMissing.client.bindManagedRoute(managedFixture,routeProject,routeHash,{mode:"create"}),{code:"private_storage_refused"});
+    await assert.rejects(parentMissing.client.bindManagedRoute(managedFixture,routeProject,routeHash,{mode:"absent"}),{code:"private_storage_refused"});
+    await parentMissing.client.close();
+    await assert.rejects(stat(routeParent),{code:"ENOENT"});
+    await admin.client.createDirectory("managed-fixture\\.teamforge-coordinator\\generation-routes\\"+routeProject);
+    const routeAbsent=newUnbound();
+    await assert.rejects(routeAbsent.client.bindManagedRoute(managedFixture,routeProject,routeHash),{code:"private_storage_refused"});
+    await routeAbsent.client.close();
+    await assert.rejects(stat(routePath),{code:"ENOENT"});
+    const checkedAbsent=newUnbound();
+    assert.deepEqual(await checkedAbsent.client.bindManagedRoute(managedFixture,routeProject,routeHash,{mode:"absent"}),{root:routePath,created:false});
+    await checkedAbsent.client.close();
+    await assert.rejects(stat(routePath),{code:"ENOENT"});
+    const route=newUnbound();
+    assert.deepEqual(await route.client.bindManagedRoute(managedFixture,routeProject,routeHash,{mode:"create"}),{root:routePath,created:true});
+    await assert.rejects(route.client.createDirectory("foreign"),{code:"private_storage_refused"});
+    await assert.rejects(route.client.acquirePrepareLease(),{code:"private_storage_refused"});
+    await route.client.close();
+    const occupied=newUnbound();
+    await assert.rejects(occupied.client.bindManagedRoute(managedFixture,routeProject,routeHash,{mode:"absent"}),{code:"private_storage_refused"});
+    await occupied.client.close();
+    const routeRead=newUnbound();
+    assert.deepEqual(await routeRead.client.bindManagedRoute(managedFixture,routeProject,routeHash),{root:routePath,created:false});
+    await routeRead.client.close();
+    const foreign=path.join(routePath,"unexpected");
+    await writeFile(foreign,"fixture retained");
+    const nonempty=newUnbound();
+    await assert.rejects(nonempty.client.bindManagedRoute(managedFixture,routeProject,routeHash),{code:"private_storage_refused"});
+    await assert.rejects(nonempty.client.bindManagedRoute(managedFixture,routeProject,routeHash,{mode:"create"}),{code:"private_storage_refused"});
+    await nonempty.client.close();
+    assert.equal(await readFile(foreign,"utf8"),"fixture retained");
+    console.log("WINDOWS_NATIVE_MANAGED_ROUTE: fixed protected empty leaf, read-only absent refusal, nonempty retained, no descendant operations");
+
     const unsafe=path.join(root,"lease-unsafe");
     const marker=path.join(unsafe,".prepare.windows.lock");
     await writeFile(marker,"unrecognized marker",{flag:"wx"});
