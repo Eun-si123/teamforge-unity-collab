@@ -1193,6 +1193,9 @@ if(mode==="--bundle") {
         await writeFile(walFile,unsafeWal,{flag:priorWal?"w":"wx"});
         try{
           await assert.rejects(inspectInterruption(actualInput,cOptions),{code:"private_storage_refused"});
+          const refusedRecovery=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
+          assert.equal(refusedRecovery.state,"needs_action",JSON.stringify(refusedRecovery.failure));
+          assert.equal((await liveHost.stop()).state,"idle");
           assert.deepEqual(await readFile(walFile),unsafeWal);
           assert.deepEqual((await snapshotDatabases()).filter(entry=>entry.filename!==walFile),
             aftermath.filter(entry=>entry.filename!==walFile));
@@ -1206,31 +1209,66 @@ if(mode==="--bundle") {
         assert.deepEqual(await snapshotDatabases(),aftermath);
         console.log("WINDOWS_NATIVE_LOGICAL_ZERO_WAL_PREFLIGHT: signed history, exact A cut and retained B image; native observations bracket immutable reads; nonempty B WAL refused; all bytes and route unchanged");
         console.log("WINDOWS_NATIVE_BEGIN_POINTER_RECOVERY");
-        const recovered=await liveHost.reconcilePrivateOfflineSuccessor({...successor,confirmation:"RECONCILE_COMMITTED_B"});
-        const sidecars=aftermath.filter(item=>item.filename!==aDatabase&&item.filename!==managedDb);
-        if(sidecars.length){
-          assert.equal(recovered.state,"needs_action",JSON.stringify(recovered.failure));
-          assert.ok(["private_closed_a_conflict","private_managed_generation_conflict","private_successor_conflict"].includes(recovered.failure.rawCode),JSON.stringify(recovered.failure));
+        const reconciliation={...successor,confirmation:"RECONCILE_COMMITTED_B"};
+        const {acquireOwnedGenerationWriterFences}=await runtimeImport("owned-generation-writer-fence.mjs");
+        const held=await acquireOwnedGenerationWriterFences(workManaged,[a.baseline.descriptorHash]);
+        try{
+          const busy=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+          assert.equal(busy.state,"needs_action",JSON.stringify(busy.failure));
+          assert.equal(busy.failure.rawCode,"private_successor_conflict");
           assert.deepEqual(await snapshotDatabases(),aftermath);
+          assert.deepEqual(await readFile(approvedPath),committedPointer);
           assert.deepEqual(await readFile(sourceDescriptorPath),aDescriptor);
           await assert.rejects(stat(route),{code:"ENOENT"});
-        }else{
-          assert.equal(recovered.state,"private_successor_reconciled",JSON.stringify(recovered.failure));
-          assert.equal(recovered.descriptorHash,nextPrepared.descriptorHash);
-          assert.equal(recovered.editorResumePermitted,false);
-          assert.equal(JSON.parse(await readFile(sourceDescriptorPath,"utf8")).descriptorHash,nextPrepared.descriptorHash);
-          assert.equal((await stat(route)).isDirectory(),true);
-        }
+        }finally{await held.close();}
+        assert.equal((await liveHost.stop()).state,"idle");
+        const recovered=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+        const sidecars=aftermath.filter(item=>item.filename!==aDatabase&&item.filename!==managedDb);
+        assert.equal(recovered.state,"private_successor_reconciled",JSON.stringify(recovered.failure));
+        assert.equal(recovered.descriptorHash,nextPrepared.descriptorHash);
+        assert.equal(recovered.editorResumePermitted,false);
+        assert.equal(JSON.parse(await readFile(sourceDescriptorPath,"utf8")).descriptorHash,nextPrepared.descriptorHash);
+        assert.equal((await stat(route)).isDirectory(),true);
+        assert.deepEqual(await snapshotDatabases(),aftermath.filter(item=>item.filename===aDatabase||item.filename===managedDb));
         assert.deepEqual(await readFile(approvedPath),committedPointer);
         assert.deepEqual(await readFile(aDatabase),priorABytes);
         assert.deepEqual(await readFile(managedDb),generationBytes);
         assert.deepEqual(await readFile(generationPath),generationBytes);
         for(const guest of windowsAudits)await guest.checkGuestState();
+        const repeated=await liveHost.reconcilePrivateOfflineSuccessor(reconciliation);
+        assert.equal(repeated.alreadyReconciled,true,JSON.stringify(repeated.failure));
         assert.equal((await liveHost.stop()).state,"idle");
-        liveHost=null;
         console.log("WINDOWS_NATIVE_POINTER_PROCESS_KILL: actual native B decision, killed owned Coordinator before source/route; old A and both Guest edits preserved; sidecars="+
-          sidecars.map(({filename,bytes})=>path.basename(filename)+":"+bytes.length).join(",")+"; "+
-          (sidecars.length?"explicit recovery refused unchanged":"clean explicit recovery passed"));
+          sidecars.map(({filename,bytes})=>path.basename(filename)+":"+bytes.length).join(",")+"; explicit forward recovery passed");
+        // Distinguish an actual interrupted sidecar recovery from a platform
+        // that happened to leave clean stores after terminating the child.
+        assert.ok(sidecars.some(item=>item.filename.endsWith("-wal")),
+          "The real pointer-kill fixture must observe an interrupted WAL to demonstrate actual zero-WAL recovery.");
+        console.log("WINDOWS_NATIVE_ZERO_WAL_RECOVERY: real pointer-kill sidecars cleaned by SQLite; exact A/B main bytes and both Guest edits retained; route committed");
+        const planB=await liveHost.planHost({launchSettingsPath:workLaunch});
+        assert.equal(planB.state,"awaiting_publish_confirmation",JSON.stringify(planB.failure));
+        const readyB=await liveHost.commitHost({planId:planB.planId,reviewFingerprint:planB.reviewFingerprint,
+          confirmation:"PUBLISH",requireRealtimeBootstrap:true,realtimeJoinCode:joinCode,preferredSeedPort:seedPort});
+        assert.equal(readyB.state,"host_ready",JSON.stringify(readyB.failure));
+        assert.deepEqual([readyB.server.owned,readyB.seed.owned,readyB.baseline.descriptorHash],[true,true,nextPrepared.descriptorHash]);
+        const {TeamForgeGuestOrchestrator}=await runtimeImport("guest-orchestrator.mjs");
+        const freshGuest=new TeamForgeGuestOrchestrator();
+        freshGuest.on("guestEvent",event=>{if(event.event==="trust")freshGuest.trust({challengeId:event.challengeId,approved:true});});
+        const joined=await freshGuest.start({invite:readyB.bootstrapInvite,managedRoot:path.join(work,"PF"),stateRoot:path.join(work,"PS")});
+        try{
+          assert.equal(joined.baselineRevision,2);
+          const handoffBytes=await readFile(joined.handoffPath);
+          assert.equal(createHash("sha256").update(handoffBytes).digest("hex"),joined.handoffSha256);
+          const handoff=JSON.parse(handoffBytes);
+          assert.deepEqual([handoff.projectUuid,handoff.baselineRevision,handoff.descriptorHash,handoff.manifestHash,handoff.activeProjectPath],
+            [prepareUuid,2,nextPrepared.descriptorHash,nextPrepared.manifestHash,joined.activePath]);
+          assert.equal(await readFile(path.join(joined.activePath,"Assets","Change.txt"),"utf8"),"explicit different C attempt");
+          assert.equal(await readFile(path.join(joined.activePath,"Assets","Scene.unity"),"utf8"),scene);
+          for(const guest of windowsAudits)await guest.checkGuestState();
+        }finally{freshGuest.cancel();assert.equal((await liveHost.stop()).state,"idle");}
+        assert.deepEqual(await readFile(aDatabase),priorABytes);
+        liveHost=null;
+        console.log("WINDOWS_NATIVE_POINTER_RECOVERED_NORMAL_B: actual Host B and fresh signed Guest download after forced interruption");
       }else{
       assert.equal(committed.state,"private_successor_committed_blocked",JSON.stringify(committed.failure));
       assert.deepEqual([committed.published,committed.admissionBlocked,committed.editorResumePermitted],[true,true,false]);

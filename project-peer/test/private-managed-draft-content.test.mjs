@@ -106,6 +106,23 @@ test("separate generation installer executes while publication and activation lo
   assert.deepEqual(await readFile(f.pointer),f.initial);
 });
 
+test("strict verification keeps crash-released metadata locks through the recovery callback",async t=>{
+  if(!["linux","win32"].includes(process.platform))return t.skip("No crash-released process mutex");
+  const f=await fixture(t);
+  await assert.rejects(stageExactManagedDraftContent({...f.options,requireCrashReleasedMutex:true}),{code:"private_managed_draft_conflict"});
+  await stageExactManagedDraftContent(f.options);
+  let entered=false;
+  await stageExactManagedDraftContent({...f.options,verifyOnly:true,requireCrashReleasedMutex:true,afterContent:async recheck=>{
+    entered=true;await recheck();
+    for(const filename of ["published.lock","activation.lock"]){
+      await assert.rejects(withProcessBoundLock(path.join(f.metadata,filename),()=>assert.fail("recovery lock absent"),
+        {busyCode:"busy",busyMessage:"busy",requireCrashReleasedMutex:true}),{code:"busy"});
+    }
+  }});
+  assert.equal(entered,true);
+  assert.deepEqual(await readFile(f.pointer),f.initial);
+});
+
 test("verify-only managed draft refuses absent staged bytes without restoring them",async t=>{
   const f=await fixture(t), {descriptor,manifest}=f.options;
   const options={...f.options,verifyOnly:true};

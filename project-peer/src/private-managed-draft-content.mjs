@@ -37,7 +37,8 @@ function matches(value,pin){return value?.projectUuid===pin.projectUuid&&value.b
 // recheck of those exact bytes and the unchanged approved source. This layer
 // only manages ordinary signed cache bytes under the existing publication
 // and activation mutexes; no generic write/repair path is exposed to peers.
-export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,manifest,store,assertFresh,signal,afterContent,verifyOnly=false}){
+export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,manifest,store,assertFresh,signal,afterContent,verifyOnly=false,requireCrashReleasedMutex=false}){
+  if(typeof requireCrashReleasedMutex!=="boolean"||(requireCrashReleasedMutex&&!verifyOnly))reject();
   const chunks=assertPrivateTransitionMetadata(descriptor,manifest);
   if(descriptor.projectUuid!==pin.projectUuid||descriptor.baselineRevision!==pin.revision+1)reject();
   const metadata=path.join(managedRoot,descriptor.projectUuid,"metadata");
@@ -128,6 +129,6 @@ export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,
     return {managedContentPrepared:true,managedDraftDescriptorHash:descriptor.descriptorHash,
       managedDraftManifestHash:manifest.manifestHash,managedGenerationPrepared:Boolean(afterContent),
       shared:false,commitPermitted:false,editorResumePermitted:false};
-  },{busyCode:"activation_busy",busyMessage:"Another Project activation is already in progress."}),
-  {busyCode:"published_pointer_busy",busyMessage:"Another approved Baseline pointer update is in progress."});
+  },{busyCode:"activation_busy",busyMessage:"Another Project activation is already in progress.",requireCrashReleasedMutex}),
+  {busyCode:"published_pointer_busy",busyMessage:"Another approved Baseline pointer update is in progress.",requireCrashReleasedMutex});
 }

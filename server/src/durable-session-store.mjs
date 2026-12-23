@@ -510,7 +510,7 @@ export function recoverPrivateZeroWalGeneration(filePath,descriptorHash,{expecte
     if(!same(before,lstatSync(filePath,{bigint:true})))unsafe();
     if(expectedBytes===undefined)return;
     if(before.size!==BigInt(expectedBytes.length))unsafe();
-    const fd=openSync(filePath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const fd=openSync(filePath,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK));
     try{
       if(!same(before,fstatSync(fd,{bigint:true})))unsafe();
       const bytes=Buffer.alloc(expectedBytes.length);

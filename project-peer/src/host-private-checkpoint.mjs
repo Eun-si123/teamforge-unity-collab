@@ -18,6 +18,7 @@ import { stageExactManagedDraftContent } from "./private-managed-draft-content.m
 import { replacePrivateCheckpointRecord } from "./private-checkpoint-record.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
+import { acquireOwnedGenerationWriterFences } from "./owned-generation-writer-fence.mjs";
 import { assertPublicationMetadataFits, writePublicationMetadata } from "./publication-metadata.mjs";
 import { assertPrivateTransitionMetadata } from "./private-transition-bundle.mjs";
 import { createPrivateReadinessRound, verifyPrivateReadinessSet } from "./private-readiness.mjs";
@@ -1359,8 +1360,36 @@ export function verifyWindowsPrivateCommittedUnrouted(input,options) {
 export function inspectWindowsPrivateCommittedInterruption(input,options) {
   return stageWindowsPrivateManaged(input,options,false,true,true,true);
 }
-function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=false,committed=false,inspectInterrupted=false) {
-  if((committed&&!verifyOnly)||(inspectInterrupted&&(!committed||!verifyOnly||installGeneration)))windowsGenerationConflict();
+// Explicit owner-local reconciliation only. The pair is acquired from the
+// authenticated candidate and remains held after native slots/metadata
+// locks close, until the caller's clean leases and route CAS complete.
+export async function withWindowsPrivateCommittedRecovery(input,options,finish){
+  if(typeof finish!=="function")windowsGenerationConflict();
+  let fence,context;
+  try{
+    const observed=await stageWindowsPrivateManaged(input,options,false,true,true,true,async({launch,pin,descriptor})=>{
+      const managedRoot=await realpath(await assertNoRedirectedDirectorySegments(launch.managedRoot));
+      fence=await acquireOwnedGenerationWriterFences(managedRoot,[pin.descriptorHash,descriptor.descriptorHash]);
+      context=Object.freeze({managedRoot,previousDescriptorHash:pin.descriptorHash,
+        descriptorHash:descriptor.descriptorHash,recheckFence:fence.recheck});
+      return fence.recheck;
+    });
+    if(!fence||!context||observed.descriptorHash!==context.descriptorHash||
+      observed.previousDescriptorHash!==context.previousDescriptorHash||
+      !SHA256_PATTERN.test(observed.closedReceiptHash??""))windowsGenerationConflict();
+    await context.recheckFence();
+    // Keep the exact historical cut that authorized cleanup, not just
+    // the two descriptor hashes, across the metadata-lock handoff.
+    return await finish(Object.freeze({...context,closedReceiptHash:observed.closedReceiptHash}));
+  }catch(error){
+    if(["durable_generation_fence_busy","durable_generation_fence_unverified"].includes(error?.code))
+      fail("private_successor_conflict","The reviewed Windows Session generations are busy or their exclusion could not be verified.");
+    throw error;
+  }finally{await fence?.close();}
+}
+function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=false,committed=false,inspectInterrupted=false,acquireRecoveryFence) {
+  if((committed&&!verifyOnly)||(inspectInterrupted&&(!committed||!verifyOnly||installGeneration))||
+     (acquireRecoveryFence!==undefined&&(!inspectInterrupted||typeof acquireRecoveryFence!=="function")))windowsGenerationConflict();
   input={...input};options={...options};
   return withWindowsPrivateHostSlot(input,options,(pin,source)=>
     withVerifiedWindowsHostCheckpoint(pin,source,verified=>
@@ -1392,10 +1421,13 @@ function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=f
             signal?.throwIfAborted();
           };
           await check();
+          const recheckFence=acquireRecoveryFence?await acquireRecoveryFence({launch,pin,descriptor}):undefined;
+          await recheckFence?.();
           let interruption;
           const result=await stageExactManagedDraftContent({managedRoot:launch.managedRoot,pin,descriptor,manifest,store,signal,assertFresh:check,verifyOnly,
+            requireCrashReleasedMutex:Boolean(recheckFence),
             ...(inspectInterrupted?{afterContent:async recheck=>{
-              interruption=await inspectWindowsCommittedGenerationPair({launch,pin,descriptor,intent:initial,history,historyRoot,bytes,options,recheck});
+              interruption=await inspectWindowsCommittedGenerationPair({launch,pin,descriptor,intent:initial,history,historyRoot,bytes,options,recheck,recheckFence});
             }}:installGeneration?{afterContent:recheck=>installWindowsManagedGeneration({launch,descriptor,bytes,options,recheck,signal,verifyOnly})}:{})});
           const staged=await loadStoredPublication({managedRoot:launch.managedRoot,projectId:descriptor.projectId,
             projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:inspectInterrupted});
@@ -1409,11 +1441,11 @@ function stageWindowsPrivateManaged(input,options,installGeneration,verifyOnly=f
 }
 
 // Both native observations bracket both independent logical observations.
-// Caller holds the existing publication and activation mutexes. This is
-// evidence of the observed bytes only, not continuing SQLite exclusion or
-// authorization for cleanup or admission. It must be repeated under actual
-// writer exclusion before any future recovery mutation.
-async function inspectWindowsCommittedGenerationPair({launch,pin,descriptor,intent,history,historyRoot,bytes,options,recheck}) {
+// Caller holds the publication and activation mutexes. Observation-only
+// mode never changes a file. An explicit reconciliation additionally
+// supplies the held generation fence; only that path may allow SQLite to
+// remove empty sidecars, not publication or admission by itself.
+async function inspectWindowsCommittedGenerationPair({launch,pin,descriptor,intent,history,historyRoot,bytes,options,recheck,recheckFence}) {
   const slot="closed-a",identity=await history.inspectDirectory(slot);
   const runtime={runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256};
   const client=await openBundledWindowsPrivateStorage({...runtime,privateRoot:path.join(historyRoot,slot),expectedRoot:identity});
@@ -1422,6 +1454,7 @@ async function inspectWindowsCommittedGenerationPair({launch,pin,descriptor,inte
     const raw=await client.readCheckpointRecord("candidate",transitionLimit);
     const receipt=verifyWindowsClosedReceipt(raw,pin,descriptor,intent);
     const verifyHistoryAndRoute=async()=>{
+      await recheckFence?.();
       await recheck();
       if(await client.readCheckpointRecord("intent",transitionLimit)||
          !(await client.readCheckpointRecord("candidate",transitionLimit))?.equals(raw))windowsClosedAConflict();
@@ -1432,7 +1465,7 @@ async function inspectWindowsCommittedGenerationPair({launch,pin,descriptor,inte
     const inspect=(descriptorHash,successor)=>inspectBundledWindowsZeroWalGeneration({...runtime,
       managedRoot:launch.managedRoot,descriptorHash,successor});
     const db=descriptorHash=>path.join(launch.managedRoot,".teamforge-coordinator","generations",descriptorHash,windowsGenerationName);
-    const {inspectPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
+    const {inspectPrivateZeroWalGeneration,recoverPrivateZeroWalGeneration}=await import("../../server/src/durable-session-store.mjs");
     await verifyHistoryAndRoute();
     const previous=await inspect(pin.descriptorHash,false),successor=await inspect(descriptor.descriptorHash,true);
     if(successor.databaseLength!==bytes.length)windowsGenerationConflict();
@@ -1443,6 +1476,49 @@ async function inspectWindowsCommittedGenerationPair({launch,pin,descriptor,inte
     const checkedPrevious=await inspect(pin.descriptorHash,false),checkedSuccessor=await inspect(descriptor.descriptorHash,true);
     if(!isDeepStrictEqual(previous,checkedPrevious)||!isDeepStrictEqual(successor,checkedSuccessor))windowsGenerationConflict();
     await verifyHistoryAndRoute();
+    if(recheckFence){
+      // Both stores, their native observations, the exact signed cut and
+      // retained empty image have been established BEFORE either SQLite
+      // open. We hold the cooperating pair and metadata locks. Refuse
+      // any changed observation; only SQLite may clean empty sidecars.
+      const dirs=await Promise.all([pin.descriptorHash,descriptor.descriptorHash].map(async hash=>{
+        const dir=path.dirname(db(hash));
+        return {dir,identity:await lstat(await assertNoRedirectedDirectorySegments(dir),{bigint:true})};
+      }));
+      const checkDirectories=async()=>{
+        for(const {dir,identity} of dirs){
+          const current=await lstat(await assertNoRedirectedDirectorySegments(dir),{bigint:true});
+          if(!current.isDirectory()||current.isSymbolicLink()||!sameDirectory(identity,current)||
+             current.birthtimeNs!==identity.birthtimeNs)windowsGenerationConflict();
+        }
+      };
+      const sameMain=(before,after)=>before.databaseToken===after.databaseToken&&before.databaseLength===after.databaseLength;
+      const clean=observation=>observation.walToken===null&&observation.shmToken===null;
+      const pre=await Promise.all([inspect(pin.descriptorHash,false),inspect(descriptor.descriptorHash,true)]);
+      if(!isDeepStrictEqual(pre,[previous,successor]))windowsGenerationConflict();
+      await verifyHistoryAndRoute();await checkDirectories();
+      // On a late non-cooperating writer, a prior valid cleanup may have
+      // removed only an empty sidecar. Never admit B until both main files
+      // are revalidated and both generations are clean.
+      if(previous.walToken!==null){
+        recoverPrivateZeroWalGeneration(db(pin.descriptorHash),pin.descriptorHash,{expectedCut:intent.checkpoints});
+      }
+      const cleanedPrevious=await inspect(pin.descriptorHash,false);
+      if(!sameMain(previous,cleanedPrevious)||!clean(cleanedPrevious))windowsGenerationConflict();
+      if(!isDeepStrictEqual(await inspect(descriptor.descriptorHash,true),successor))windowsGenerationConflict();
+      await verifyHistoryAndRoute();await checkDirectories();
+      if(successor.walToken!==null){
+        recoverPrivateZeroWalGeneration(db(descriptor.descriptorHash),descriptor.descriptorHash,{expectedBytes:bytes});
+      }
+      const cleanedSuccessor=await inspect(descriptor.descriptorHash,true);
+      if(!sameMain(successor,cleanedSuccessor)||!clean(cleanedSuccessor))windowsGenerationConflict();
+      if(!isDeepStrictEqual(await inspect(pin.descriptorHash,false),cleanedPrevious))windowsGenerationConflict();
+      inspectPrivateZeroWalGeneration(db(pin.descriptorHash),pin.descriptorHash,{expectedCut:intent.checkpoints});
+      inspectPrivateZeroWalGeneration(db(descriptor.descriptorHash),descriptor.descriptorHash,{expectedBytes:bytes});
+      if(!isDeepStrictEqual(await inspect(pin.descriptorHash,false),cleanedPrevious)||
+         !isDeepStrictEqual(await inspect(descriptor.descriptorHash,true),cleanedSuccessor))windowsGenerationConflict();
+      await verifyHistoryAndRoute();await checkDirectories();
+    }
     return Object.freeze({interruptedGenerationsObserved:true,historicalOnly:true,
       descriptorHash:descriptor.descriptorHash,previousDescriptorHash:pin.descriptorHash,
       closedReceiptHash:receipt.closedReceiptHash,

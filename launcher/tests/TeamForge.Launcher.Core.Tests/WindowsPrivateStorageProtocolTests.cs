@@ -100,7 +100,12 @@ internal static class WindowsPrivateStorageProtocolTests
             // The existing normal-B fixture took 109.5s in a passing run
             // and hit the 120s aggregate limit on another runner. Keep the
             // helper and non-close limits and all operation-level deadlines.
-            int timeoutSeconds = manifestPin is null ? 60 : verifyClose ? 180 : 120;
+            // The real pointer-kill case now verifies refused nonempty/busy
+            // inputs, performs owner-local zero-WAL recovery, then launches B
+            // and receives it as a fresh Guest. Prior clean fixture measured
+            // 178.3s with the old aggregate limit. Budget these extra native
+            // verifications without changing any production IPC deadlines.
+            int timeoutSeconds = manifestPin is null ? 60 : verifyClose ? 240 : 120;
             string fixture = verifyPointerKill ? "bundle-pointer-kill" : verifyClose ? "bundle-close" :
                 manifestPin is null ? "helper" : "bundle-prepare";
             var elapsed = Stopwatch.StartNew();
@@ -130,6 +135,10 @@ internal static class WindowsPrivateStorageProtocolTests
                         "Native interrupted-generation observation proof was missing.");
                     Require(stdout.Contains("WINDOWS_NATIVE_LOGICAL_ZERO_WAL_PREFLIGHT:", StringComparison.Ordinal),
                         "Immutable signed interrupted-generation logical proof was missing.");
+                    Require(stdout.Contains("WINDOWS_NATIVE_ZERO_WAL_RECOVERY:", StringComparison.Ordinal),
+                        "Actual zero-WAL recovery proof was missing.");
+                    Require(stdout.Contains("WINDOWS_NATIVE_POINTER_RECOVERED_NORMAL_B:", StringComparison.Ordinal),
+                        "Recovered B normal Host and fresh Guest proof was missing.");
                 }
                 Console.WriteLine(stdout.Trim());
             }

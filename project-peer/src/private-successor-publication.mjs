@@ -14,7 +14,7 @@ import { ProjectPeerEngine } from "./project-peer.mjs";
 import { loadStoredPublication, readPublishedBaseline } from "./stored-publication.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 import { readClosedPrivateSuccessor, readWindowsPrivateSuccessorHeld, readWindowsPrivateCommittedSuccessor,
-  verifyWindowsPrivateCommittedUnrouted, matchesPrivateBaselinePin as matches,
+  verifyWindowsPrivateCommittedUnrouted, withWindowsPrivateCommittedRecovery, matchesPrivateBaselinePin as matches,
   inspectPrivatePathEntry as entryOrMissing } from "./host-private-checkpoint.mjs";
 import { isOwnerStorageDirectory, isOwnerStorageFile, openPrivateStorageRead,
   syncPrivateStorageDirectory as syncDirectory } from "./private-storage-policy.mjs";
@@ -249,11 +249,18 @@ export async function reconcilePrivateCommittedSuccessor(input,options){
 }
 
 
-// Windows clean-store-only repair. Unlike the Linux zero-WAL path, it
-// does not attempt to recover an interrupted SQLite sidecar. Never create
-// a missing generation, infer an ACL from POSIX mode, or publish from A.
-async function reconcileWindowsPrivateCommittedSuccessor(input,options){
-  const initial=await readWindowsPrivateCommittedSuccessor(input,options);
+// Windows forward-only repair. A routed B is still a read-only no-op.
+// Otherwise the authenticated native pair preflight/cleanup obtains the
+// pair fences first and then calls this clean-lease path under them.
+async function reconcileWindowsPrivateCommittedSuccessor(input,options,heldFence=null){
+  const recover=()=>withWindowsPrivateCommittedRecovery(input,options,
+    fence=>reconcileWindowsPrivateCommittedSuccessor(input,options,fence));
+  let initial;
+  try{initial=await readWindowsPrivateCommittedSuccessor(input,options);}
+  catch(error){
+    if(heldFence||error?.code!=="private_closed_a_conflict")throw error;
+    return recover();
+  }
   const {descriptor,launch,cut}=initial;
   const managedRoot=await realpath(await assertNoRedirectedDirectorySegments(launch.managedRoot));
   const windowsRuntime={runtimeRoot:options.runtimeRoot,manifestSha256:options.manifestSha256};
@@ -276,6 +283,7 @@ async function reconcileWindowsPrivateCommittedSuccessor(input,options){
     return inspectDatabase(successorDb);
   };
   if(first.alreadyRouted){
+    if(heldFence)reject(); // route appeared during unrouted recovery
     // The native route and generation root are checked, but do not open
     // or read the potentially active database merely to report a no-op.
     await inspectNativeRoot();
@@ -285,7 +293,7 @@ async function reconcileWindowsPrivateCommittedSuccessor(input,options){
     return {published:true,descriptorHash:descriptor.descriptorHash,manifestHash:descriptor.manifestHash,
       revision:descriptor.baselineRevision,alreadyReconciled:true,editorResumePermitted:false};
   }
-  return withReconciliationFences(managedRoot,cut,async recheckFence=>{
+  const finishClean=async recheckFence=>{
   const fenced=await select();
   if(fenced.alreadyRouted||fenced.route!==first.route||
     !isDeepStrictEqual(fenced.selected.record,initial.record)||fenced.selected.source.digest!==first.selected.source.digest)reject();
@@ -332,5 +340,16 @@ async function reconcileWindowsPrivateCommittedSuccessor(input,options){
   }finally{
     try{newGuard?.close();}finally{oldGuard.close();}
   }
-  });
+  };
+  if(heldFence){
+    if(heldFence.managedRoot!==managedRoot||heldFence.previousDescriptorHash!==cut.previousDescriptorHash||
+      heldFence.descriptorHash!==descriptor.descriptorHash||heldFence.closedReceiptHash!==cut.closedReceiptHash)reject();
+    return finishClean(heldFence.recheckFence);
+  }
+  // A clean existing pair does not need the interrupted native observation
+  // sequence. The clean path rechecks sidecars once fenced; any ambiguity
+  // appearing in between is refused, not converted into cleanup.
+  for(const db of [previousDb,successorDb])for(const suffix of ["-wal","-shm","-journal"])
+    if(await entryOrMissing(db+suffix))return recover();
+  return withReconciliationFences(managedRoot,cut,finishClean);
 }
