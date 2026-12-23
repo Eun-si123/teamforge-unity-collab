@@ -2541,7 +2541,12 @@ namespace EunSung.TeamForge
                     error = "A surviving object's settings cannot be applied before a shared deletion: " + settingsError + " No local objects were deleted.";
                     return false;
                 }
-                if (!ParentLockedByOther(row.SceneId, row.ObjectId) &&
+                // A just-reopened Scene can legitimately retain the older
+                // saved disk flags while authority has advanced. Its separate
+                // WouldLoseReopenedEdit check above compares the saved receipt
+                // to local state, so do not misclassify that disk state here.
+                if (!ReopenedSceneIds.Contains(row.SceneId) &&
+                    !ParentLockedByOther(row.SceneId, row.ObjectId) &&
                     Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var prior) &&
                     prior.CreatedRevision == row.CreatedRevision)
                 {
