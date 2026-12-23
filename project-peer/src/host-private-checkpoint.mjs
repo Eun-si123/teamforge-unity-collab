@@ -14,6 +14,7 @@ import { loadLaunchSettings } from "./launch-settings.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
 import { buildManifest, validateManifest } from "./manifest.mjs";
 import { verifyPrivateCheckpointContent } from "./private-checkpoint-content.mjs";
+import { stageExactManagedDraftContent } from "./private-managed-draft-content.mjs";
 import { replacePrivateCheckpointRecord } from "./private-checkpoint-record.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
@@ -1334,6 +1335,53 @@ export function prepareWindowsPrivateOfflineGeneration(input,options) {
       })));
 }
 
+// Materialize only signed candidate content into the ordinary managed cache.
+// B's protected empty SQLite generation stays in the native private slot;
+// this operation cannot install a managed generation, route, or approval.
+export function stageWindowsPrivateManagedContent(input,options) {
+  input={...input};options={...options};
+  return withWindowsPrivateHostSlot(input,options,(pin,source)=>
+    withVerifiedWindowsHostCheckpoint(pin,source,verified=>
+      withWindowsOfflineRecordSlot(source,options,false,async(history,historyRoot)=>{
+        const {descriptor,manifest,store,launch,signal,assertFresh}=verified;
+        const initial=await readWindowsHistoricalRecord(history,descriptor,pin);
+        if(!initial||await history.readCheckpointRecord("intent",transitionLimit))intentFailure();
+        const name="generation", identity=await history.inspectDirectory(name);
+        const root=path.join(historyRoot,name);
+        const client=await openBundledWindowsPrivateStorage({runtimeRoot:options.runtimeRoot,
+          manifestSha256:options.manifestSha256,privateRoot:root,expectedRoot:identity});
+        let primary;
+        try{
+          const bytes=await client.readCheckpointRecord("generation",windowsGenerationLimit);
+          if(!bytes||!bytes.length)windowsGenerationConflict();
+          const {verifyEmptyDurableSessionGeneration}=await import("../../server/src/durable-session-store.mjs");
+          const route=path.join(launch.managedRoot,".teamforge-coordinator","generation-routes",descriptor.projectUuid,descriptor.descriptorHash);
+          const check=async()=>{
+            await assertFresh();
+            if(!isDeepStrictEqual(await readWindowsHistoricalRecord(history,descriptor,pin),initial)||
+                await history.readCheckpointRecord("intent",transitionLimit))intentFailure();
+            await assertNoRedirectedDirectorySegments(path.dirname(route));
+            if(await entryOrMissing(route))windowsGenerationConflict();
+            if(await client.readCheckpointRecord("intent",transitionLimit)||await client.readCheckpointRecord("candidate",transitionLimit)||
+                !(await client.readCheckpointRecord("generation",windowsGenerationLimit))?.equals(bytes))windowsGenerationConflict();
+            try{verifyEmptyDurableSessionGeneration(path.join(root,windowsGenerationName),descriptor.descriptorHash);}
+            catch{windowsGenerationConflict();}
+            if(!(await client.readCheckpointRecord("generation",windowsGenerationLimit))?.equals(bytes))windowsGenerationConflict();
+            signal?.throwIfAborted();
+          };
+          await check();
+          const result=await stageExactManagedDraftContent({managedRoot:launch.managedRoot,pin,descriptor,manifest,store,signal,assertFresh:check});
+          const staged=await loadStoredPublication({managedRoot:launch.managedRoot,projectId:descriptor.projectId,
+            projectUuid:descriptor.projectUuid,manifestHash:manifest.manifestHash,descriptorHash:descriptor.descriptorHash,requireApproved:false});
+          if(!isDeepStrictEqual(staged.descriptor,descriptor)||!isDeepStrictEqual(staged.manifest,manifest))
+            fail("private_managed_draft_conflict","Managed candidate storage differs from the exact reviewed draft.");
+          await check();
+          return result;
+        }catch(error){primary=error;throw error;}
+        finally{try{await client.close();}catch(error){if(!primary)throw error;}}
+      })));
+}
+
 // Logical adapter test entry: it still validates the exact saved candidate
 // and proof; only owner-private native directory mechanics are substituted.
 export function persistWindowsOfflineTransitionInSlot(input,source,client,proof,checkpoints) {
@@ -1497,7 +1545,7 @@ async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestH
       {fileDelta:{added:addedCount,changed:changedCount,deleted:deletedCount}});
   }
   signal?.throwIfAborted();
-  const result=await use({pin,descriptor:staged.descriptor,manifest:staged.manifest,approved,engine,signal,store,assertFresh});
+  const result=await use({pin,descriptor:staged.descriptor,manifest:staged.manifest,approved,engine,launch,signal,store,assertFresh});
   await assertFresh();
   return result;
 }

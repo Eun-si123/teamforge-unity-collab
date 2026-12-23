@@ -734,6 +734,32 @@ if(mode==="--bundle") {
     await assertLiveA();
     console.log("WINDOWS_NATIVE_EMPTY_GENERATION: exact empty closed SQLite B, reused bytes, A still active, no activation");
 
+    // Signed candidate content can now enter the ordinary managed cache,
+    // but neither the protected SQLite file nor a route is installed there.
+    const {stageWindowsPrivateManagedContent:stageContent}=await runtimeImport("host-private-checkpoint.mjs");
+    const candidateIdentity={projectId:"fixture",projectUuid:prepareUuid,
+      manifestHash:nextPrepared.manifestHash,descriptorHash:nextPrepared.descriptorHash};
+    await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
+    const stagedContent=await stageContent(actualInput,cOptions);
+    assert.deepEqual([stagedContent.managedContentPrepared,stagedContent.managedGenerationPrepared,stagedContent.shared,
+      stagedContent.commitPermitted,stagedContent.editorResumePermitted],[true,false,false,false,false]);
+    const storedCandidate=await engine.loadPublication({...candidateIdentity,requireApproved:false});
+    assert.equal(storedCandidate.descriptor.descriptorHash,nextPrepared.descriptorHash);
+    const changedFile=storedCandidate.manifest.files.find(file=>file.path==="Assets/Change.txt");
+    const chunks=[];for(const chunk of changedFile.chunks)chunks.push(await storedCandidate.store.read(chunk.hash,chunk.size));
+    assert.equal(Buffer.concat(chunks).toString(),"explicit different C attempt");
+    const changedChunkPath=storedCandidate.store.pathForHash(changedFile.chunks[0].hash);
+    const changedChunkIdentity=await stat(changedChunkPath,{bigint:true});
+    assert.deepEqual(await stageContent(actualInput,cOptions),stagedContent);
+    assert.equal((await stat(changedChunkPath,{bigint:true})).ino,changedChunkIdentity.ino);
+    await assert.rejects(engine.loadPublication({...candidateIdentity,requireApproved:true}),{code:"baseline_not_approved"});
+    await assert.rejects(stat(path.join(workManaged,".teamforge-coordinator","generation-routes",prepareUuid,nextPrepared.descriptorHash)),{code:"ENOENT"});
+    await assert.rejects(stat(path.join(workManaged,".teamforge-coordinator","generations",nextPrepared.descriptorHash)),{code:"ENOENT"});
+    assert.deepEqual(await readFile(generationPath),generationBytes);
+    await assertLiveA();
+    for(const guest of windowsAudits)await guest.checkGuestState();
+    console.log("WINDOWS_NATIVE_MANAGED_CONTENT_DRAFT: exact signed chunks/metadata staged and retried, A retained, no managed B DB/route/approval");
+
     assert.equal(cut.previousDescriptorHash,a.baseline.descriptorHash);
     assert.equal(cut.candidateDescriptorHash,nextPrepared.descriptorHash);
     assert.equal(cut.roundId,actualRound.body.roundId);
