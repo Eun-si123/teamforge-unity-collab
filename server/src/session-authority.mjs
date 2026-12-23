@@ -1,5 +1,5 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
-import { carriesPrefabPlacement } from "./prefab-placement.mjs";
+import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
 import {
   PROTOCOL_VERSION,
   errorMessage,
@@ -1081,7 +1081,8 @@ export class SessionAuthority {
     }
     // An Editor without the capability would keep showing the old active
     // checkbox, so refuse a change it cannot apply instead of diverging.
-    if ((message.kind === "set_active_state" || message.activeState === "inactive") &&
+    if ((message.kind === "set_active_state" || message.activeState === "inactive" ||
+         (carriesPrefabPlacement(message) && prefabParts(message).some(part => part.activeState === "inactive"))) &&
         hasLegacyHierarchyPeer(session, connection)) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,
@@ -1098,7 +1099,8 @@ export class SessionAuthority {
     // what it cannot apply instead of diverging. Saved Scene seeds and new
     // objects on the defaults are values that Editor already has.
     if ((message.kind === "set_object_settings" ||
-         (message.kind === "create_object" && hasNonDefaultObjectSettings(message))) &&
+         (message.kind === "create_object" && (hasNonDefaultObjectSettings(message) ||
+          (carriesPrefabPlacement(message) && prefabParts(message).some(hasNonDefaultObjectSettings))))) &&
         hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,

@@ -39,7 +39,8 @@ export function validateOptionalActiveState(value, name) {
 }
 export function carriesHierarchyActiveState(message) {
   return isHierarchyActiveState(message?.activeState) ||
-    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState)));
+    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState))) ||
+    (Array.isArray(message?.prefabParts) && message.prefabParts.some(record => isHierarchyActiveState(record?.activeState)));
 }
 
 // A GameObject's Tag, Layer and Static flags (StaticEditorFlags). A record
@@ -78,12 +79,18 @@ export function hasNonDefaultObjectSettings(source) {
 export function hasSessionObjectSettingsChange(source) {
   return source?.objectSettingsChanged === true && isHierarchyObjectSettings(source);
 }
+// Pre-fix Prefab part checkpoints can retain non-default values without
+// the marker used by ordinary creates. A legacy late join cannot apply them.
+export function requiresHierarchyObjectSettings(source) {
+  return hasSessionObjectSettingsChange(source) || (source?.prefabPart === true && hasNonDefaultObjectSettings(source));
+}
 function objectSettingsChangeOf(source) {
   return hasSessionObjectSettingsChange(source) ? {objectSettingsChanged: true} : {};
 }
 export function carriesHierarchyObjectSettings(message) {
   return tracksObjectSettings(message) ||
-    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings));
+    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings)) ||
+    (Array.isArray(message?.prefabParts) && message.prefabParts.some(tracksObjectSettings));
 }
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
@@ -1154,6 +1161,7 @@ export function prepareHierarchyOperation(
           hierarchyRevision: operationRevision,
           ...(isHierarchyActiveState(part.activeState) ? {activeState:part.activeState} : {}),
           ...objectSettingsOf(part),
+          ...(hasNonDefaultObjectSettings(part) ? {objectSettingsChanged: true} : {}),
         };
         const partKey = objectKey(sceneId, part.objectId);
         nextObjects.set(partKey, partRecord);

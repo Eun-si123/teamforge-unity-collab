@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
 import { DEFAULTS } from "../src/config.mjs";
-import { hierarchySnapshotMessage, validateHierarchyOperation } from "../src/hierarchy-model.mjs";
+import { hierarchySnapshotMessage, requiresHierarchyObjectSettings, validateHierarchyOperation } from "../src/hierarchy-model.mjs";
 import {
   captureRealtimeCheckpoint,
   createSessionAuthority,
@@ -25,7 +25,8 @@ const key = (objectId) => JSON.stringify(["scene", objectId]);
 function connection(overrides = {}) {
   const value = {
     connectionId: "connection-a", supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
-    supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, userId: "editor-a", userName: "Editor A",
+    supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsHierarchyActiveState: true,
+    supportsHierarchyObjectSettings: true, userId: "editor-a", userName: "Editor A",
     userColor: "#336699", projectId: "project-a", sessionId: "session-a", ...overrides,
   };
   value.sessionKey = makeSessionKey(value.projectId, value.sessionId);
@@ -109,6 +110,51 @@ test("a disabled Prefab root keeps descendant activeSelf after checkpoint, and n
   assert.equal(blocked.place("disable", onlyRootInactive).effects[0].message.reason, "hierarchy_active_state_peer_unsupported");
   assert.equal(blocked.session.revision, revision);
   assert.equal(blocked.session.hierarchyObjects.size, 0);
+});
+
+test("Prefab part flags use the same sender, present-peer and stored-state capability gates as the root", () => {
+  for (const [capability, fields, denial, conflict] of [
+    ["supportsHierarchyActiveState", {activeState:"inactive"}, "hierarchy_active_state_not_negotiated", "hierarchy_active_state_peer_unsupported"],
+    ["supportsHierarchyObjectSettings", {tag:"Player",layer:3,staticFlags:0}, "hierarchy_object_settings_not_negotiated", "hierarchy_object_settings_peer_unsupported"],
+  ]) {
+    const payload={prefabParts:[part(id("b"),rootId,0,"Child",fields)]};
+    const bare=connection({[capability]:false});
+    const refusedSender=setup(bare);
+    const missing=refusedSender.place("no-cap",payload).effects[0].message;
+    assert.equal(missing.code,denial,JSON.stringify(missing));
+    assert.equal(refusedSender.session.revision,0);
+    const mixed=setup();
+    mixed.authority.dispatch({type:"register_presence",connection:connection({connectionId:"legacy",userId:"legacy",[capability]:false}),requestId:"legacy",nowUnixMs:2001});
+    const denied=mixed.place("no-peer",payload).effects[0].message;
+    assert.equal(denied.reason,conflict,JSON.stringify(denied));
+    assert.equal(mixed.session.revision,0);
+    assert.equal(mixed.session.hierarchyObjects.size,0);
+    assert.equal(mixed.session.operations.size,0);
+    const modern=setup();
+    const accepted=modern.place("modern",payload).effects.at(-1).message;
+    assert.equal(accepted.type,"hierarchy_applied",JSON.stringify(accepted));
+    const check=rows=>{
+      const child=rows.find(row=>row.objectId===id("b"));
+      const root=rows.find(row=>row.objectId===rootId);
+      assert.equal(root.activeState,undefined);
+      assert.equal(root.objectSettingsChanged,undefined);
+      for(const [k,v] of Object.entries(fields)) assert.equal(child[k],v);
+      assert.equal(child.objectSettingsChanged,capability==="supportsHierarchyObjectSettings"?true:undefined);
+    };
+    check(accepted.changedObjects);
+    const stored=JSON.parse(JSON.stringify(captureRealtimeCheckpoint(modern.session)));
+    check(hierarchySnapshotMessage(restoreRealtimeCheckpoint(stored,config)).objects);
+    if(capability==="supportsHierarchyObjectSettings") {
+      // Older writers retained the child's actual values but lacked the marker.
+      delete stored.hierarchy.objects.find(row=>row.objectId===id("b")).objectSettingsChanged;
+      const old=restoreRealtimeCheckpoint(stored,config);
+      const child=old.hierarchyObjects.get(key(id("b")));
+      assert.equal(child.objectSettingsChanged,undefined);
+      assert.equal(requiresHierarchyObjectSettings(child),true);
+      assert.equal(requiresHierarchyObjectSettings(old.hierarchyObjects.get(key(rootId))),false);
+      assert.equal(requiresHierarchyObjectSettings({...child,tag:"Untagged",layer:0,staticFlags:0}),false);
+    }
+  }
 });
 
 test("a Prefab placement must list its parts in the asset's exact order (#1143)", () => {
@@ -350,6 +396,8 @@ test("real SQLite retains the Prefab child scale format fence after the last mar
     const restored=restoreRealtimeCheckpoint(stored,config);
     assert.equal(restored.prefabChildScaleUsed,true);
     assert.equal(restored.hierarchyObjects.get(key(id("b"))).prefabChildScale,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("c"))).activeState,"inactive");
+    assert.equal(restored.hierarchyObjects.get(key(id("d"))).objectSettingsChanged,true);
     const deleted=operation("remove","delete_object",{objectId:rootId}).effects.at(-1).message;
     assert.equal(deleted.type,"hierarchy_applied");
     db.commit({scope,epoch,baseRevision:accepted.serverRevision,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("remove")});

@@ -99,7 +99,7 @@ namespace EunSung.TeamForge
 
         // The existing server stores objectSettingsChanged and excludes
         // non-capable present/late peers only on non-default creates.
-        private static bool NonDefaultPrefabRootSettings(TeamForgeHierarchyState row) =>
+        private static bool NonDefaultPrefabPlacementSettings(TeamForgeHierarchyState row) =>
             row.TracksObjectSettings && (row.Tag != TeamForgeHierarchyState.DefaultTag ||
                 row.Layer != 0 || row.StaticFlags != 0);
 
@@ -188,7 +188,7 @@ namespace EunSung.TeamForge
             if (changedSettings != 0 && (instance.transform is RectTransform ||
                 PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
                 !TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
-                !NonDefaultPrefabRootSettings(captured) || captured.Tag != instance.tag ||
+                !NonDefaultPrefabPlacementSettings(captured) || captured.Tag != instance.tag ||
                 captured.Layer != instance.layer || captured.StaticFlags != TeamForgeHierarchyState.StaticFlagsOf(instance) ||
                 !TeamForgeHierarchyState.IsObjectSettings(captured.Tag, captured.Layer, captured.StaticFlags) ||
                 (captured.StaticFlags & ~KnownPrefabStaticFlags) != 0)) return false;
@@ -410,11 +410,18 @@ namespace EunSung.TeamForge
             {
                 var rootRow = !string.IsNullOrEmpty(row.PrefabAssetGuid);
                 if (!rootRow && !row.PrefabPart) continue;
+                if (!TeamForgeConnectionService.HierarchyActiveStateAvailable && row.ActiveState == TeamForgeHierarchyState.Inactive)
+                {
+                    error = "This Editor cannot apply the shared Prefab active state. Update TeamForge before rejoining.";
+                    return false;
+                }
                 if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable)
                 {
-                    if (rootRow && NonDefaultPrefabRootSettings(row))
+                    if (NonDefaultPrefabPlacementSettings(row))
                     {
-                        error = "This Editor cannot apply the shared Prefab root's Tag, Layer or Static settings. Update TeamForge before rejoining.";
+                        error = rootRow
+                            ? "This Editor cannot apply the shared Prefab root's Tag, Layer or Static settings. Update TeamForge before rejoining."
+                            : "This Editor cannot apply the shared Prefab child's Tag, Layer or Static settings. Update TeamForge before rejoining.";
                         return false;
                     }
                     continue;

@@ -34,7 +34,7 @@ import {
 } from "./policy-profile.mjs";
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight } from "./realtime-batch.mjs";
-import { hasSessionObjectSettingsChange, isSessionCreatedUiRow, isStockSurface } from "./hierarchy-model.mjs";
+import { requiresHierarchyObjectSettings, isSessionCreatedUiRow, isStockSurface } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -1135,7 +1135,7 @@ export function createTeamForgeServer(options = {}) {
       }
     }
     if (wants.supportsHierarchySync && !wants.supportsHierarchyObjectSettings &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
+        Array.from(session?.hierarchyObjects.values() ?? []).some(requiresHierarchyObjectSettings)) {
       // Same boundary for Tag, Layer or Static values shared in this Session.
       closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
         "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);

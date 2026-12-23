@@ -1609,6 +1609,135 @@ namespace EunSung.TeamForge.Tests
         }
 
         [TestCase("matching")]
+        [TestCase("active-legacy")]
+        [TestCase("settings-legacy")]
+        [TestCase("missing-tag")]
+        [TestCase("unknown-static")]
+        [TestCase("legacy-defaults")]
+        public void PrefabChildFlagsUseExactSourceAndRefuseBeforePlacement(string mode)
+        {
+            var path = $"Assets/__TeamForgePrefabChildFlags_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            var left = new GameObject("Twin");
+            var right = new GameObject("Twin");
+            left.transform.SetParent(source.transform, false);
+            right.transform.SetParent(source.transform, false);
+            left.transform.localPosition = Vector3.left;
+            right.transform.localPosition = Vector3.right;
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var connection = typeof(TeamForgeConnectionService);
+            var active = Field(connection, "<HierarchyActiveStateAvailable>k__BackingField");
+            var settings = Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField");
+            var witnessed = Field(connection, "<PrefabSourceOrderAvailable>k__BackingField");
+            var saved = new[] { active.GetValue(null), settings.GetValue(null), witnessed.GetValue(null) };
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    var defaults = mode == "legacy-defaults";
+                    active.SetValue(null, mode != "active-legacy" && !defaults);
+                    settings.SetValue(null, mode != "settings-legacy" && !defaults);
+                    witnessed.SetValue(null, true);
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    var order = (string)typeof(TeamForgeHierarchySyncService)
+                        .GetMethod("PrefabSourceOrderHash", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { asset });
+                    Assert.That(order, Has.Length.EqualTo(64));
+                    var assetBytes = File.ReadAllBytes(path);
+                    var scene = scenario.FirstRoot.scene;
+                    var sceneBytes = File.ReadAllBytes(scene.path);
+                    var index = scenario.FirstRoot.transform.childCount;
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef61";
+                    const string leftId = "tf:abcdefabcdefabcdefabcdefabcdef62";
+                    const string rightId = "tf:abcdefabcdefabcdefabcdefabcdef63";
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index,
+                        PrefabAssetGuid = AssetDatabase.AssetPathToGUID(path), PrefabSourceOrderHash = order,
+                        Transform = new TeamForgeTransformState(),
+                    }, new[]
+                    {
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = leftId, Name = "Twin", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 0,
+                            Transform = new TeamForgeTransformState { LocalPosition = Vector3.left },
+                            ActiveState = defaults ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive,
+                            Tag = defaults ? "Untagged" : mode == "missing-tag" ? "TeamForgeMissingTag_" + Guid.NewGuid().ToString("N") : "Player",
+                            Layer = defaults ? 0 : 3,
+                            StaticFlags = defaults ? 0 : mode == "unknown-static" ? 1 << 29 : (int)StaticEditorFlags.BatchingStatic,
+                        },
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = rightId, Name = "Twin", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 1,
+                            Transform = new TeamForgeTransformState { LocalPosition = Vector3.right },
+                            ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged", Layer = 0, StaticFlags = 0,
+                        },
+                    });
+                    scenario.Update();
+                    if (mode != "matching" && !defaults)
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False, TeamForgeHierarchySyncService.Status);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain(mode == "active-legacy" ? "Prefab active state" :
+                            mode == "settings-legacy" ? "Prefab child's Tag" : mode == "missing-tag" ? "not defined" : "Static flags unknown"));
+                        Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        foreach (var id in new[] { rootId, leftId, rightId })
+                        {
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out _), Is.False);
+                            Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out _), Is.False);
+                        }
+                        Assert.That(scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(scene.path), Is.EqualTo(sceneBytes));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+                    void Check()
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var first), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var second), Is.True);
+                        Assert.That(root.activeSelf, Is.True);
+                        Assert.That(first, Is.SameAs(root.transform.GetChild(0).gameObject));
+                        Assert.That(second, Is.SameAs(root.transform.GetChild(1).gameObject));
+                        Assert.That(first.activeSelf, Is.EqualTo(defaults));
+                        Assert.That(first.tag, Is.EqualTo(defaults ? "Untagged" : "Player"));
+                        Assert.That(first.layer, Is.EqualTo(defaults ? 0 : 3));
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(first), Is.EqualTo(defaults ? (StaticEditorFlags)0 : StaticEditorFlags.BatchingStatic));
+                        Assert.That(first.transform.localPosition, Is.EqualTo(Vector3.left));
+                        Assert.That(second.activeSelf, Is.True);
+                        Assert.That(second.tag, Is.EqualTo("Untagged"));
+                        Assert.That(second.layer, Is.Zero);
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(second), Is.EqualTo((StaticEditorFlags)0));
+                        Assert.That(second.transform.localPosition, Is.EqualTo(Vector3.right));
+                        var original = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(first), Is.EqualTo(original.transform.GetChild(0).gameObject));
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(second), Is.EqualTo(original.transform.GetChild(1).gameObject));
+                        Assert.That(original.transform.GetChild(0).gameObject.activeSelf, Is.True);
+                        Assert.That(original.transform.GetChild(0).gameObject.tag, Is.EqualTo("Untagged"));
+                        Assert.That(original.transform.GetChild(0).gameObject.layer, Is.Zero);
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    }
+                    Check();
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    scenario.ReopenFirstRoot();
+                    scenario.Update();
+                    Check();
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+            }
+            finally
+            {
+                active.SetValue(null,saved[0]); settings.SetValue(null,saved[1]); witnessed.SetValue(null,saved[2]);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("matching")]
         [TestCase("legacy")]
         [TestCase("missing-witness")]
         [TestCase("wrong-witness")]

@@ -3367,6 +3367,55 @@ test("accepted locks and empty Scene seeds always fit the snapshot a late joiner
 });
 
 
+for (const [label, missingCapability, flags, conflict, lateCode] of [
+  ["active", "supportsHierarchyActiveState", {activeState:"inactive"}, "hierarchy_active_state_peer_unsupported", "hierarchy_active_state_upgrade_required"],
+  ["settings", "supportsHierarchyObjectSettings", {tag:"Player",layer:3,staticFlags:8}, "hierarchy_object_settings_peer_unsupported", "hierarchy_object_settings_upgrade_required"],
+]) test(`Prefab child ${label} refuses present and late unsupported Hierarchy peers`, async () => {
+  const url=`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const clients=[];
+  const sessionId=`prefab-child-${label}-capability`;
+  const next=async(inbox,type)=>{
+    for(;;){ const m=await inbox.next(); if(m.type===type)return m; assert.notEqual(m.type,"error",JSON.stringify(m)); }
+  };
+  async function connect(userId,legacy=false){
+    const socket=await openWebSocket(url); const inbox=createJsonInbox(socket); clients.push({socket,inbox});
+    socket.send(JSON.stringify(hierarchyHello({requestId:userId+"-hello",sessionId,userId,
+      supportsRectTransformLayout:true,supportsPrefabInstanceCreate:true,supportsPrefabSourceOrder:true,
+      supportsHierarchyActiveState:true,supportsHierarchyObjectSettings:true,...(legacy?{[missingCapability]:false}:{})})));
+    return {socket,inbox};
+  }
+  async function join(userId,legacy=false){const c=await connect(userId,legacy);await next(c.inbox,"hello_ack");return c;}
+  const rootId="tf:"+"1".repeat(32), partId="tf:"+"2".repeat(32), otherId="tf:"+"3".repeat(32);
+  try{
+    const a=await join("editor-a"), legacy=await join("legacy",true);
+    a.socket.send(JSON.stringify(hierarchySeed({objects:[hierarchyRecord()]})));
+    const seed=await next(a.inbox,"hierarchy_seed_accepted");
+    const msg=hierarchyOperation("create_object",{requestId:"placed-part",operationId:"placed-part",baseRevision:seed.serverRevision,
+      name:"Fixture",objectId:rootId,prefabAssetGuid:"0123456789abcdef0123456789abcdef",prefabSourceOrderHash:"a6".repeat(32),
+      prefabParts:[hierarchyRecord({objectId:partId,name:"Changed child",parentObjectId:rootId,...flags}),
+        hierarchyRecord({objectId:otherId,name:"Unchanged child",parentObjectId:rootId,siblingIndex:1})]});
+    a.socket.send(JSON.stringify(msg));
+    assert.equal((await next(a.inbox,"hierarchy_conflict")).reason,conflict);
+    const observer=await join("observer");
+    const before=await next(observer.inbox,"hierarchy_snapshot");
+    assert.equal(before.serverRevision,seed.serverRevision);
+    assert.ok(!before.objects.some(row=>[rootId,partId,otherId].includes(row.objectId)));
+    await closeWebSocket(legacy.socket);await next(a.inbox,"user_left");
+    a.socket.send(JSON.stringify({...msg,requestId:"placed-part-retry"}));
+    const applied=await next(a.inbox,"hierarchy_applied");
+    assert.equal(applied.serverRevision,seed.serverRevision+1);
+    const inspect=rows=>{
+      const part=rows.find(row=>row.objectId===partId), sibling=rows.find(row=>row.objectId===otherId),root=rows.find(row=>row.objectId===rootId);
+      for(const [k,v] of Object.entries(flags)){assert.equal(part[k],v);assert.equal(sibling[k],undefined);assert.equal(root[k],undefined);}
+      assert.equal(part.objectSettingsChanged,label==="settings"?true:undefined);
+    };
+    inspect(applied.changedObjects);
+    const received=await next(observer.inbox,"hierarchy_applied");assert.deepEqual(received.changedObjects,applied.changedObjects);
+    const late=await connect("late-old",true);const refused=await late.inbox.next();assert.equal(refused.type,"error");assert.equal(refused.code,lateCode);
+    const modern=await join("late-modern");inspect((await next(modern.inbox,"hierarchy_snapshot")).objects);
+  }finally{for(const {socket,inbox} of clients.reverse()){inbox.dispose();await closeWebSocket(socket);}}
+});
+
 test("witnessed Prefab child scale requires modern peers and fences late legacy Editors", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "prefab-child-scale-session";
