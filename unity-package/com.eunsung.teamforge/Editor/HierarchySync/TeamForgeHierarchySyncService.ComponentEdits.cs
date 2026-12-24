@@ -382,9 +382,11 @@ namespace EunSung.TeamForge
         private static void FindUnsentComponents(TeamForgeHierarchyState state, GameObject target)
         {
             var key = Key(state.SceneId, state.ObjectId);
-            if (!TeamForgeConnectionService.ComponentEditsAvailable || !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) ||
-                ComponentEdits.Structure.IsRecorded(key, target)) return;
-            ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component) ||
+            if (!TeamForgeConnectionService.ComponentEditsAvailable) return;
+            // One a script added or removed raises no event.
+            var recorded = ComponentEdits.Structure.IsRecorded(key, target);
+            if (!recorded && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) return;
+            if (!recorded) ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component) ||
                 (state.ComponentEdits != null && Array.Exists(state.ComponentEdits,
                     shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component))));
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
