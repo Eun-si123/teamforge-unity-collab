@@ -57,13 +57,16 @@ namespace EunSung.TeamForge
             return null;
         }
 
+        // The scan's own rule for the shared row an Inspector edit compares with.
+        private delegate bool InspectorStateLookup(TeamForgeHierarchyState row, out TeamForgeHierarchyState shared);
+
         // Sends the first local change to shared Light or Camera values.
-        private static bool TrySendComponentValueEdit(
-            List<TeamForgeHierarchyState> current, Dictionary<string, GameObject> currentObjects)
+        private static bool TrySendComponentValueEdit(List<TeamForgeHierarchyState> current,
+            Dictionary<string, GameObject> currentObjects, InspectorStateLookup tryGetInspectorState)
         {
             foreach (var currentState in current)
             {
-                if (!TryGetInspectorState(currentState, out var previousState)) continue;
+                if (!tryGetInspectorState(currentState, out var previousState)) continue;
                 var kind =
                     TeamForgeConnectionService.LightEditAvailable && currentState.Light != null &&
                     previousState.Light != null && !currentState.Light.SameAs(previousState.Light) ? "set_light"

@@ -1405,7 +1405,7 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                if (TrySendComponentValueEdit(current, currentObjects)) return;
+                if (TrySendComponentValueEdit(current, currentObjects, TryGetInspectorState)) return;
 
                 // A retained local copy can become unsupported even between the
                 // first Hierarchy ACK and Collider adoption. Never send an index
