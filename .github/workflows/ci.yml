@@ -370,7 +370,7 @@ jobs:
         run: node --test --test-reporter=spec project-peer/test/project-identity-concurrency.test.mjs project-peer/test/process-bound-lock.test.mjs project-peer/test/orphan-active-activation.test.mjs
 
       - name: Verify signed empty Asset folder transfer on Windows
-        run: node --test --test-reporter=spec --test-name-pattern="preserves nested empty Asset folders" project-peer/test/project-transfer-integration.test.mjs
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "signed Project transfer preserves nested empty Asset folders and their GUIDs across updates (#674)" project-peer/test/project-transfer-integration.test.mjs
 
       - name: Verify opt-in Guest copy reuse and Publisher approval on Windows
         run: |
@@ -388,7 +388,10 @@ jobs:
         run: node --test --test-reporter=spec project-peer/test/guest-bridge.test.mjs
 
       - name: Verify Guest cancellation and Project record restoration on Windows
-        run: node --test --test-reporter=spec --test-name-pattern="cancelling the Guest bridge before its first chunk|reopens after target repair" project-peer/test/guest-refresh.test.mjs
+        shell: bash
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "cancelling the Guest bridge before its first chunk allows an explicit receive on the same child" project-peer/test/guest-refresh.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Guest receives beside a damaged sibling and reopens after target repair (#678)" project-peer/test/guest-refresh.test.mjs
 
       - name: Verify bounded Host NDJSON bridge on Windows
         run: node --test --test-reporter=spec project-peer/test/host-orchestrator-cli-json-error.test.mjs
@@ -400,7 +403,13 @@ jobs:
         run: node --test --test-reporter=spec project-peer/test/process-seed-startup-cleanup.test.mjs project-peer/test/process-startup-cleanup.test.mjs project-peer/test/host-stop-unconfirmed-child.test.mjs
 
       - name: Verify bounded owned Seed availability and repair on Windows
-        run: node --test --test-reporter=spec --test-name-pattern='#666|#745' project-peer/test/host-orchestrator.test.mjs project-peer/test/seed-availability.test.mjs project-peer/test/server-engine-e2e.test.mjs
+        shell: bash
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "#745 Ready Host refuses repeat publication without disturbing the owned Seed" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Host and Coordinator reflect verified owned Seed loss, corruption, and repair (#666)" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Seed audit rotates with a ceiling on chunks and signed bytes per pass (#666)" project-peer/test/seed-availability.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "unreadable chunks stay unavailable and disconnected reads cannot restore availability (#666)" project-peer/test/seed-availability.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Seed re-verifies after restart and replaces an unacknowledged registration (#666)" project-peer/test/server-engine-e2e.test.mjs
 
       - name: Verify publication approval and metadata crash recovery on Windows
         run: node --test --test-reporter=spec project-peer/test/publication-recovery.test.mjs project-peer/test/publication-metadata.test.mjs
