@@ -1561,8 +1561,8 @@ namespace EunSung.TeamForge.Tests
 
                     // Undo of a color goes back to the built-in Material.
                     ITeamForgeComponentValues values = standard;
-                    Assert.That(values.CanApply, Is.True);
-                    values.ApplyTo(cube.GetComponent<MeshRenderer>());
+                    Assert.That(values.FirstMissing(), Is.Null);
+                    values.ApplyTo(cube);
                     Assert.That(cube.GetComponent<MeshRenderer>().sharedMaterial, Is.EqualTo(defaultMaterial));
 
                     materials.SetAvailable(false);
