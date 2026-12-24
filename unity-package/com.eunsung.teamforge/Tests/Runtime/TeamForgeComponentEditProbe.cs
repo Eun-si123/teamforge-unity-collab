@@ -6,7 +6,8 @@ using UnityEngine.Events;
 namespace EunSung.TeamForge.Tests
 {
     // Stands in for a script of the user's own: one field of each kind Unity
-    // can serialize.
+    // can serialize. Unity adds no script of an Editor assembly to an object,
+    // so it is in one of its own.
     public sealed class TeamForgeComponentEditProbe : MonoBehaviour
     {
         public enum Mood { Calm = 0, Angry = 7 }
