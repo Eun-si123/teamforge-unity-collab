@@ -51,6 +51,12 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A scan that is due goes first, and one tick does only so much.
+        private static void Settle(SceneLifecycleScenario scenario)
+        {
+            for (var tick = 0; tick < 5; tick++) scenario.Update();
+        }
+
         private static TeamForgeComponentValueDto Value(string path, string kind, string value) =>
             new TeamForgeComponentValueDto { path = path, kind = kind, value = value };
 
@@ -62,7 +68,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
             row.ComponentEdits = ProbeEdit(values);
             scenario.ReceiveTeammateChange("set_component_edits", scenario.FirstRootId, row);
-            scenario.Update();
+            Settle(scenario);
         }
 
         private static string[] Sent(HierarchyOperationMessage message) =>
@@ -178,7 +184,7 @@ namespace EunSung.TeamForge.Tests
                 for (var index = 0; index < 1025; index++) probe.items.Add(new TeamForgeComponentEditProbe.Item());
                 probe.speed = 3f;
                 EditTracker.NoteChanged(probe);
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(Sent(scenario.SentOperations.Single()), Is.EqualTo(new[] { "speed=3" }));
 
                 probe.items.RemoveRange(1000, 25);
@@ -188,7 +194,7 @@ namespace EunSung.TeamForge.Tests
                 InvokeHierarchy("HandleHierarchyConflict", new HierarchyConflictMessage
                     { requestId = scenario.SentOperations[0].requestId, reason = "answered" });
                 EditTracker.NoteChanged(probe);
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
                 Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("too many values"));
                 Assert.That(probe.speed, Is.EqualTo(4f));
@@ -211,7 +217,7 @@ namespace EunSung.TeamForge.Tests
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "key" });
                 probe.target = scenario.FirstRoot.transform.GetChild(0).gameObject;
                 EditTracker.NoteChanged(probe);
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
                 var sent = scenario.SentOperations[0];
                 Assert.That(sent.kind, Is.EqualTo("set_component_edits"));
@@ -222,7 +228,7 @@ namespace EunSung.TeamForge.Tests
 
                 ComponentEditScope.Wait();
                 EditTracker.NoteChanged(probe);
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "nothing changed since");
 
                 // Unsaved here: the file still has the old values.
@@ -232,8 +238,8 @@ namespace EunSung.TeamForge.Tests
                 scenario.Registry.Upsert(row);
                 probe = scenario.ReopenFirstRoot().GetComponent<TeamForgeComponentEditProbe>();
                 Assert.That(probe.speed, Is.EqualTo(1f));
-                scenario.Update();
-                scenario.Update();
+                Settle(scenario);
+                Settle(scenario);
                 Assert.That(probe.speed, Is.EqualTo(6f));
                 Assert.That(probe.items.Single().name, Is.EqualTo("key"));
                 Assert.That(probe.target, Is.EqualTo(probe.transform.GetChild(0).gameObject));
@@ -274,7 +280,7 @@ namespace EunSung.TeamForge.Tests
                 var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
                 probe.title = "by a tool";
                 EditTracker.NoteChanged(probe);
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(Sent(scenario.SentOperations.Single()), Has.Member("title=by a tool").And.Member("speed=1"));
             }
         }
@@ -289,23 +295,23 @@ namespace EunSung.TeamForge.Tests
                 EditTracker.Observe(probe);
                 probe.speed = 2f;
                 EditTracker.NoteChanged(probe);
-                scenario.Update();
+                Settle(scenario);
                 var sent = scenario.SentOperations.Single();
                 HierarchyConflictMessage Refusal(string request, string reason) => new HierarchyConflictMessage
                     { requestId = request, operationId = "x", sceneId = sent.sceneId, objectId = sent.objectId, reason = reason };
                 InvokeHierarchy("HandleHierarchyConflict", Refusal(sent.requestId, "locked_by_other_user"));
                 Assert.That(probe.speed, Is.EqualTo(2f));
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "not at once");
                 ComponentEditScope.Wait();
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(2));
                 Assert.That(Sent(scenario.SentOperations[1]), Is.EqualTo(new[] { "speed=2" }));
 
                 InvokeHierarchy("HandleHierarchyConflict", Refusal(scenario.SentOperations[1].requestId, "hierarchy_component_edits_peer_unsupported"));
                 ComponentEditScope.Wait();
                 EditTracker.NoteChanged(probe);
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(probe.speed, Is.EqualTo(2f), "nothing the user typed is undone");
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), "nor sent again and again");
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, "and nothing pauses");
@@ -323,7 +329,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("TeamForgeComponentEditProbe"));
                 var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
                 InvokeHierarchy("RetryWaitingComponentEdits");
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(probe.speed, Is.EqualTo(4f));
 
                 var slot = SharedMaterialAssets.Slot(materials.Create("Later"));
@@ -333,7 +339,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(probe.material == null, Is.True);
                 materials.Restore("Later");
                 InvokeHierarchy("RetryWaitingComponentEdits");
-                scenario.Update();
+                Settle(scenario);
                 Assert.That(SharedMaterialAssets.Slot(probe.material), Is.EqualTo(slot));
                 Assert.That(scenario.SentOperations, Is.Empty);
             }
