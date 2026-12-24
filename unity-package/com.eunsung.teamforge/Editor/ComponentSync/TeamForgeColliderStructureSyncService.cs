@@ -437,17 +437,21 @@ namespace EunSung.TeamForge
 
             // Capture local intent under the PREVIOUS verified context. Switching
             // epoch/bindings cannot be allowed to erase a pending before-image.
-            var livePeer = broadcast && StructureReady && !Pending && !_awaitingJoinSnapshot &&
+            var livePeer = broadcast && StructureReady && _structurePending == null && !_awaitingJoinSnapshot &&
                 string.IsNullOrEmpty(_snapshotRequest) && message.epoch == _epoch && CurrentContext();
             // Peer broadcasts have no own-ACK history. A fully validated,
             // already-current copy must not consume a subsequent local edit.
             if (livePeer && message.serverRevision == _revision && message.snapshotHash == _snapshotHash) return true;
-            var ordinary = livePeer && message.baseRevision == _revision && message.structureRevision > _structureRevision &&
-                Recovery.Count == 0 && StructureRecovery.Count == 0 && !string.IsNullOrEmpty(message.objectId);
-            if (_sibling != null && (!requested || !_sibling.MatchingSnapshot(message))) _sibling = null;
+            var next = livePeer && message.baseRevision >= _revision && message.structureRevision > _structureRevision;
+            var ordinary = next && Recovery.Count == 0 && StructureRecovery.Count == 0 && !string.IsNullOrEmpty(message.objectId);
+            // The server still answers an edit of ours that is on its way to a
+            // property this change left alone, so it keeps waiting for its reply.
+            TeamForgeColliderProperty beforeSent = null;
+            var sent = next && _pending != null && Authoritative.TryGetValue(_pending.Desired.Key, out beforeSent) &&
+                rows.Exists(row => row.Key == beforeSent.Key && row.Revision == beforeSent.Revision && row.SameValue(beforeSent))
+                ? beforeSent.Key : string.Empty;
+            Recovery.TryGetValue(sent, out var draft);
             CaptureUnconfirmedChanges(); PreservePendingLocal();
-            var sibling = _sibling;
-            var held = sibling?.Captured();
             // Unsent values stay in recovery until the entire transaction
             // commits. Only the same live, independently leased Component
             // can continue through the ordinary observer after that.
@@ -494,14 +498,13 @@ namespace EunSung.TeamForge
                 foreach (var incoming in rows)
                 {
                     if (!TeamForgeColliderProperty.TryRead(incoming, out var local, out error)) { applied = false; break; }
+                    if (incoming.Key == sent) continue;
                     if (Authoritative.TryGetValue(incoming.Key, out var previous) &&
                         !local.SameValue(previous) && !local.SameValue(incoming))
                     {
                         // A replaced or revived catalog entry must have a
                         // newer property revision (ValidCatalog). Do not
                         // merge changes to the same authoritative field.
-                        if (held != null && previous == sibling.Sent.Before && incoming.Revision == previous.Revision &&
-                            incoming.SameValue(previous) && sibling.Unchanged(held, local)) continue;
                         if (incoming.Revision == previous.Revision && incoming.SameValue(previous) && SameLiveEdit(local))
                         {
                             retained ??= new List<TeamForgeColliderProperty>();
@@ -534,7 +537,7 @@ namespace EunSung.TeamForge
             Authoritative.Clear(); RowOrder.Clear();
             foreach (var row in rows)
             {
-                Authoritative.Add(row.Key, row); RowOrder.Add(row.Key);
+                Authoritative.Add(row.Key, row.Key == sent ? beforeSent : row); RowOrder.Add(row.Key);
                 if (Recovery.TryGetValue(row.Key, out var recovered) && recovered.SameValue(row)) Recovery.Remove(row.Key);
             }
             _reopenedInbox = null;
@@ -542,7 +545,10 @@ namespace EunSung.TeamForge
             _durableSessionId = TeamForgeConnectionService.DurableSessionRecoveryAvailable ? TeamForgeConnectionService.DurableSessionId : string.Empty;
             _structureRevision = message.structureRevision; _revision = message.serverRevision; _snapshotHash = message.snapshotHash;
             _awaitingJoinSnapshot = false; _snapshotRequest = string.Empty; _requestDeadline = 0;
-            _manualRetryRequired = false; _rejoinRequested = false; _joinRetries = 0; _ready = true; _pending = null;
+            _manualRetryRequired = false; _rejoinRequested = false; _joinRetries = 0; _ready = true;
+            if (sent.Length == 0) _pending = null;
+            else if (draft == null) Recovery.Remove(sent);
+            else Recovery[sent] = draft;
             if (requested) _structurePending = null;
             StructureRecovery.RemoveAll(intent => intent.sceneId == _sceneId &&
                 (intent.kind == "add_component" ? Catalog.ContainsKey(intent.componentId)
@@ -553,21 +559,10 @@ namespace EunSung.TeamForge
             var savedCheckpoint = SaveColliderCheckpoint(out var persisted);
             // Keep the checkpoint until the next normal send, and never
             // transfer ownership if the transaction or live identity changed.
-            if (savedCheckpoint && persisted && retained != null && !Pending && CurrentContext())
+            if (savedCheckpoint && persisted && retained != null && (!Pending || sent.Length != 0) && CurrentContext())
                 foreach (var item in retained)
                     if (TeamForgeColliderProperty.TryRead(item, out var actual, out _) && SameLiveEdit(actual))
                         Recovery.Remove(item.Key);
-            if (held != null && savedCheckpoint && persisted && !Pending && CurrentContext() &&
-                Authoritative.TryGetValue(held.Key, out var fresh) && fresh.Revision == sibling.Sent.Before.Revision &&
-                fresh.SameValue(sibling.Sent.Before) && TeamForgeColliderProperty.TryRead(fresh, out var actualNow, out _) &&
-                sibling.Unchanged(held, actualNow))
-            {
-                // Do not remove Recovery. Its presence also prevents a second
-                // continuation. Only the actual new ACK can create history.
-                _sibling = null;
-                if (Send(fresh, actualNow, string.Empty, 0)) return true;
-            }
-            _sibling = null;
             SetStatus("Shared Collider structure ready · " + Catalog.Count + " Components. Local recovery remains explicit.");
             return true;
         }
