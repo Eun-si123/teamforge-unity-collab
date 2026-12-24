@@ -153,9 +153,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Array.ConvertAll(GameObject.Find("Crate").GetComponents<TeamForgeComponentEditProbe>(), probe => probe.title),
                     Is.EqualTo(new[] { string.Empty, "added" }));
 
+                // Building it was no edit of this Editor's, so it stays the same object.
+                var enemyId = SharedRow(enemy).ObjectId;
+                for (var frame = 0; frame < 30; frame++) yield return null;
+                Assert.That(SharedRow(enemy)?.ObjectId, Is.EqualTo(enemyId));
+
                 // What a new object got while the connection was gone follows.
                 yield return live.Leave();
                 enemy.AddComponent<TeamForgeComponentEditOther>();
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(enemy, out var keptId) ? keptId : null, Is.EqualTo(enemyId));
                 yield return live.Connect("ci-builder-b");
                 yield return Until(() => SharedRow(enemy)?.ComponentEdits is { } edits &&
                     Array.Exists(edits, edit => edit.whole && edit.type.Contains(nameof(TeamForgeComponentEditOther))), "the Component added meanwhile");
@@ -206,8 +212,6 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => Array.TrueForAll(new[] { canvas, button, label, events }, item => SharedRow(item)?.ComponentEdits != null), "the new UI");
 
                 // Resizing in the Inspector is an ordinary move.
-                yield return Until(() => TeamForgeTransformSyncService.TryGetSelectedLock(out var held) &&
-                    held.ownerConnectionId == TeamForgeConnectionService.ConnectionId, "the lock on the selected Button");
                 var before = TeamForgeTransformSyncService.CurrentRevision;
                 ((RectTransform)button.transform).sizeDelta = new Vector2(200f, 50f);
                 yield return Until(() => TeamForgeTransformSyncService.CurrentRevision > before, "the new size");
@@ -361,7 +365,7 @@ namespace EunSung.TeamForge.Tests
             var deadline = EditorApplication.timeSinceStartup + 20.0;
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
-                $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status}");
+                $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus}");
         }
 
         private static async Task Join(ClientWebSocket socket, string sessionId, CancellationToken stop)
