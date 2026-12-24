@@ -520,9 +520,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var heldRename = false;
-            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out heldRename);
-            if (heldRename) RebindDuringRename(pending);
+            var retainedLease = false;
+            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out retainedLease);
+            if (retainedLease) RebindWithHeldLeases(pending);
             else
             {
                 FinishTrackingSelection(changingSelection: true);
@@ -757,7 +757,7 @@ namespace EunSung.TeamForge
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
             if (pending != null && pending.TryGetValue(selected, out var prior) &&
-                (prior.RenameLease != null ||
+                (prior.SelectionLease != null ||
                     (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId) &&
                 prior.SceneId == _selectedSceneId &&
                 prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
@@ -769,7 +769,7 @@ namespace EunSung.TeamForge
                 _lastObservedState = prior.LastObserved;
                 _lastConfirmedState = prior.LastConfirmed;
                 _stateAtLockRequest = prior.StateAtLockRequest;
-                if (prior.RenameLease != null) ResumeRenameLease(prior);
+                if (prior.SelectionLease != null) ResumeSelectionLease(prior);
                 else SetStatus(prior.Status);
                 return;
             }
