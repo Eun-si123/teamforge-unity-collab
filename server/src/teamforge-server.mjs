@@ -279,6 +279,7 @@ export function createTeamForgeServer(options = {}) {
   // Releasing a retained Collider ledger is destructive authority state, so it
   // is also application-only and off unless the operator opts in explicitly.
   const enableComponentLedgerRetirement = options.enableComponentLedgerRetirement === true;
+  const durableCoalescing = durableCoalescingPolicy(options.durableCommitCoalescing);
   const enableComponentPropertySync = config.enableComponentPropertySync === true &&
     typeof config.componentProjectManagedRoot === "string" && config.componentProjectManagedRoot.trim() !== "";
   const enableComponentStructureSync = config.enableComponentStructureSync === true;
@@ -373,6 +374,7 @@ export function createTeamForgeServer(options = {}) {
       refuse("invalid_private_pause");
     for (const key of privatePauses.keys()) pausedProject(key);
     if (pausedProject(projectId)) refuse("private_pause_exists");
+    flushDeferredGroup();
     // Synchronous fence and observation: there is no await between the admission
     // gate, membership check and SQLite read. Never force-disconnect a member.
     const pause = { token:pauseToken ?? randomUUID(), descriptorHash, deadline:performance.now() + ttlMilliseconds };
@@ -406,6 +408,7 @@ export function createTeamForgeServer(options = {}) {
     if(!pause || pause.token!==token || pause.descriptorHash!==descriptorHash)
       refuse("private_pause_stop_unconfirmed");
     if(!isDeepStrictEqual(pause.checkpoints,checkpoints)) refuse("private_pause_checkpoint_mismatch");
+    flushDeferredGroup();
     if([...clientsByConnectionId.values()].some(({state})=>state.projectId===projectId) ||
        [...sessions].some(([key,s])=>JSON.parse(key)[0]===projectId && (s.members.size || s.locks.size)) ||
        [...projectSessions].some(([key,s])=>JSON.parse(key)[0]===projectId && s.members.size) ||
@@ -442,8 +445,8 @@ export function createTeamForgeServer(options = {}) {
     try {
       if (durableFaulted || !durable) throw new Error("Durable storage is unavailable.");
       if (session.operations.has(operationId)) return null;
-      const pending = durableGroup?.connection === connection && durableGroup.session === session
-        ? durableGroup.operationIds.length : 0;
+      const pending = (deferredGroup?.session === session ? deferredGroup.operationIds.length : 0) +
+        (durableGroup?.session === session ? durableGroup.operationIds.length : 0);
       return durable.inspectOperation(connection, session, operationId, fingerprint, pending);
     } catch (error) {
       faultDurableStorage(error);
@@ -452,22 +455,35 @@ export function createTeamForgeServer(options = {}) {
   };
 
   // operationId: null, one accepted operation's ID, or a list of them.
-  function persistDurableResult(connection, session, operationId = null, response = null) {
+  // A deferred realtime batch of the same Session is saved first in the same
+  // checkpoint, and its replies go out before the caller's (J5).
+  // owners: for a list, the connection that sent each operation.
+  function persistDurableResult(connection, session, operationId = null, response = null, owners = null) {
+    if (deferredGroup && deferredGroup.session !== session) flushDeferredGroup();
+    const pending = deferredGroup ? takeDeferredGroup() : null;
     try {
       if (durableFaulted || !durable || !session) throw new Error("Durable storage is unavailable.");
-      const record = id => {
+      const record = (id, owner = connection, result = response) => {
         const entry = session.operations.get(id);
         if (!entry) throw new Error("An accepted operation is missing its authoritative result and fingerprint.");
-        return {operationId:id,userId:connection.userId,fingerprint:entry.fingerprint,result:response ?? entry.applied};
+        return {operationId:id,userId:owner.userId,fingerprint:entry.fingerprint,result:result ?? entry.applied};
       };
-      const operation = operationId === null ? null
-        : Array.isArray(operationId) ? operationId.map(record) : record(operationId);
+      const own = operationId === null ? []
+        : Array.isArray(operationId) ? operationId.map((id, index) => record(id, owners?.[index] ?? connection))
+        : [record(operationId)];
+      const operation = pending
+        ? [...pending.operationIds.map((id, index) => record(id, pending.owners[index], null)), ...own]
+        : operationId === null ? null : Array.isArray(operationId) ? own : own[0];
+      const startedAt = performance.now();
       durable.commit(connection,session,operation);
-      return true;
+      const endedAt = performance.now();
+      durableCommitTimes.set(session, {milliseconds:endedAt - startedAt, endedAt});
     } catch (error) {
       faultDurableStorage(error);
       return false;
     }
+    if (pending) executeAuthorityEffects(pending.effects);
+    return true;
   }
 
   // Per-connection causal order in durable mode (#673). A message that waits
@@ -643,14 +659,61 @@ export function createTeamForgeServer(options = {}) {
   // the whole Session once per selected object (#1143). A command that runs
   // later, after asynchronous durable admission, commits on its own.
   let durableGroup = null;
+  // When a Session's checkpoint takes long to write (a large Scene), saving
+  // after every realtime batch keeps the Coordinator busy writing. A batch
+  // that ends soon after the last write instead waits, with its replies, for
+  // the next write, which saves the Session's following batches, from any of
+  // its Editors, with it (#1143). Any other command saves it first, so nothing
+  // overtakes it, and a small Scene still saves each batch at once.
+  let deferredGroup = null;
+  let deferredTimer = null;
+  const durableCommitTimes = new WeakMap();
 
-  function finishDurableGroup(group) {
+  function takeDeferredGroup() {
+    const group = deferredGroup;
+    deferredGroup = null;
+    if (deferredTimer) clearTimeout(deferredTimer);
+    deferredTimer = null;
+    return group;
+  }
+
+  function flushDeferredGroup() {
+    const group = takeDeferredGroup();
+    if (group) finishDurableGroupNow(group);
+  }
+
+  function finishDurableGroupNow(group) {
     if (group.operationIds.length > 0 &&
-        !persistDurableResult(group.connection, group.session, group.operationIds)) return;
+        !persistDurableResult(group.connection, group.session, group.operationIds, null, group.owners)) return;
     executeAuthorityEffects(group.effects);
   }
 
+  // When this batch may wait for the next write, or 0 to save it now.
+  function deferredSaveDeadline(group, now) {
+    const last = durableCommitTimes.get(group.session);
+    if (!last || last.milliseconds < durableCoalescing.slowCommitMs || durableFaulted || stopping) return 0;
+    // Leave the Coordinator at least a quarter of its time for other work.
+    const window = Math.max(last.milliseconds * durableCoalescing.idleRatio, durableCoalescing.minWindowMs);
+    const deadline = Math.min(last.endedAt + window,
+      (group.deferredSince ?? now) + durableCoalescing.maxDelayMs);
+    return deadline > now ? deadline : 0;
+  }
+
+  function finishDurableGroup(group) {
+    const now = performance.now();
+    const deadline = group.operationIds.length > 0 ? deferredSaveDeadline(group, now) : 0;
+    if (!deadline) {
+      finishDurableGroupNow(group);
+      return;
+    }
+    group.deferredSince ??= now;
+    deferredGroup = group;
+    deferredTimer = setTimeout(flushDeferredGroup, Math.ceil(deadline - now));
+    deferredTimer.unref?.();
+  }
+
   function executeAuthorityCommand(command) {
+    if (deferredGroup && command.type !== "presence_update") flushDeferredGroup();
     const session = durable && DURABLE_REALTIME_WRITES.has(command.type) ? authority.activeSession(command.connection)?.session : null;
     if (session && !durableFaulted) {
       let admitted;
@@ -668,13 +731,15 @@ export function createTeamForgeServer(options = {}) {
     }
     const revisionBefore = session?.revision;
     const result = authority.dispatch(command);
-    const group = durableGroup?.connection === command.connection ? durableGroup : null;
+    // Set only while a realtime batch runs, for that batch's own items.
+    const group = durableGroup;
     if (session && (session.revision !== revisionBefore || result.effects.some(effect =>
         effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent))) {
       const operationId = session.revision !== revisionBefore ? command.message.operationId.trim() : null;
       if (group && operationId !== null && (group.session ?? session) === session) {
         group.session = session;
         group.operationIds.push(operationId);
+        group.owners.push(command.connection);
       } else if (!persistDurableResult(command.connection,session,operationId)) return {effects:[]};
     }
     if (group) group.effects.push(...result.effects);
@@ -944,7 +1009,10 @@ export function createTeamForgeServer(options = {}) {
       socket.close(1008, "rate_limited");
       return;
     }
-    const group = durable ? {connection: state, session: null, operationIds: [], effects: []} : null;
+    // The Session's next batch joins a batch still waiting to be saved.
+    if (deferredGroup && deferredGroup.session !== authority.activeSession(state)?.session) flushDeferredGroup();
+    const group = !durable ? null : deferredGroup ? takeDeferredGroup()
+      : {connection: state, session: null, operationIds: [], owners: [], effects: []};
     durableGroup = group;
     try {
       for (const item of message.messages) {
@@ -1876,6 +1944,7 @@ export function createTeamForgeServer(options = {}) {
 
   function stop() {
     if (stopPromise) return stopPromise;
+    flushDeferredGroup();
     stopping = true;
     privatePauses.clear();
     stopPromise = stopListening();
@@ -1947,4 +2016,19 @@ export function createTeamForgeServer(options = {}) {
       return coordinator.countMembers(true);
     },
   };
+}
+
+// How long a realtime batch may wait to share a slow checkpoint write (#1143).
+// slowCommitMs: a write shorter than this never makes a batch wait.
+// idleRatio: after a write, the share of its time left for other work.
+// minWindowMs: the shortest wait after a write (tests use it).
+// maxDelayMs: the longest a batch's replies may wait.
+function durableCoalescingPolicy(value = {}) {
+  const pick = (name, fallback) => Number.isFinite(value?.[name]) && value[name] >= 0 ? value[name] : fallback;
+  return Object.freeze({
+    slowCommitMs: pick("slowCommitMs", 25),
+    idleRatio: Math.min(pick("idleRatio", 1 / 3), 1),
+    minWindowMs: pick("minWindowMs", 0),
+    maxDelayMs: Math.min(pick("maxDelayMs", 250), 1_000),
+  });
 }
