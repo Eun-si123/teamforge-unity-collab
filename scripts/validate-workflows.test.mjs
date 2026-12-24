@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow, assertReviewedUnityRetryWorkflow } from "./validate-workflows.mjs";
+import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow, assertReviewedUnityRetryWorkflow, assertVerifiedNodeCaseSelection } from "./validate-workflows.mjs";
 
 const reviewedGitleaksWorkflow = await readFile(
   new URL("../.github/workflows/gitleaks.yml", import.meta.url), "utf8");
@@ -395,4 +395,22 @@ test("privileged Unity retry binds the reviewed default-branch workflow and cont
   assert.doesNotThrow(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace(/\n/gu, "\r\n"), retryController));
   assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace("github.sha", "github.event.workflow_run.head_sha"), retryController), /security review/u);
   assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow, retryController.replace('run.get("run_attempt") == 1', 'True')), /security review/u);
+});
+
+
+test("CI named Node checks reject raw filtering that can pass without executing a case", async () => {
+  const workflowPath = ".github/workflows/ci.yml";
+  const source = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.doesNotThrow(() => assertVerifiedNodeCaseSelection(source, workflowPath));
+  for (const command of [
+    'run: node --test --test-name-pattern="missing case" example.test.mjs',
+    'run: node --test --test-name-pattern "missing case" example.test.mjs',
+    'run: |\n          node --test \\\n            --test-name-pattern="missing case" example.test.mjs',
+  ]) {
+    assert.throws(() => assertVerifiedNodeCaseSelection(command, workflowPath),
+      /must use test-lab-verified-node-tests\.mjs --exact/u);
+  }
+  assert.doesNotThrow(() => assertVerifiedNodeCaseSelection(
+    '# never use --test-name-pattern for a required case\nrun: node scripts/test-lab-verified-node-tests.mjs --exact "real case" example.test.mjs',
+    workflowPath));
 });

@@ -102,6 +102,16 @@ export function assertReviewedUnityRetryWorkflow(workflow, controller) {
   }
 }
 
+// A raw Node name filter can report a successful file wrapper even when the
+// requested case never runs. For verification steps, use the existing exact
+// runner so missing, skipped, or misnamed cases fail rather than look green.
+export function assertVerifiedNodeCaseSelection(source, relativePath) {
+  if (relativePath !== ".github/workflows/ci.yml") return;
+  const commands = source.split(/\r?\n/u).filter(line => !/^\s*#/u.test(line)).join("\n");
+  assert.doesNotMatch(commands, /(?:^|\s)--test-name-pattern(?=[=\s"']|$)/mu,
+    relativePath + " must use test-lab-verified-node-tests.mjs --exact for named Node CI cases.");
+}
+
 for (const name of workflowNames) {
   const relativePath = `.github/workflows/${name}`;
   const text = await readFile(join(workflowDir, name), "utf8");
@@ -156,6 +166,7 @@ for (const name of workflowNames) {
 
   assertJobTimeouts(text, relativePath);
   assertCacheAccessPolicy(text, relativePath);
+  assertVerifiedNodeCaseSelection(text, relativePath);
 }
 
 console.log(`GitHub Actions policy passed for ${workflowNames.length} workflow(s).`);
