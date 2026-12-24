@@ -185,6 +185,9 @@ namespace EunSung.TeamForge
         public static bool RealtimeBatchAvailable { get; private set; }
         // The server's lock limit for this connection; 0 when not advertised.
         internal static int MaxLocksPerConnection { get; private set; }
+        // 0 from an older server: pace by the Editor's own conservative budget.
+        internal static int RealtimeBatchItemsPerRateUnit { get; private set; }
+        internal static int ServerRateLimitPerSecond { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -754,7 +757,10 @@ namespace EunSung.TeamForge
                 (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0) ||
                 (acknowledgement.realtimeBatchEnabled && !acknowledgement.transformSyncEnabled) ||
                 !TeamForgeRealtimeBatch.IsValidAdvertisement(acknowledgement.realtimeBatchEnabled,
-                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection))
+                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection) ||
+                !TeamForgeRealtimeBatch.IsValidPacing(acknowledgement.realtimeBatchEnabled,
+                    acknowledgement.realtimeBatchItemsPerRateUnit, acknowledgement.rateLimitPerSecond,
+                    acknowledgement.maxRealtimeBatchItems))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -788,6 +794,8 @@ namespace EunSung.TeamForge
                 acknowledgement.prefabInstanceCreateEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
+            RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
+            ServerRateLimitPerSecond = RealtimeBatchAvailable ? acknowledgement.rateLimitPerSecond : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
@@ -1081,6 +1089,8 @@ namespace EunSung.TeamForge
             RectTransformCreateAvailable = false;
             PrefabInstanceCreateAvailable = false;
             MaxLocksPerConnection = 0;
+            RealtimeBatchItemsPerRateUnit = 0;
+            ServerRateLimitPerSecond = 0;
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;

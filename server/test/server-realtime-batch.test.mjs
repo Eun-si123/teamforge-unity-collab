@@ -96,11 +96,14 @@ test("hello_ack advertises realtime batches and the lock budget only when asked"
     assert.equal(asked.ack.realtimeBatchEnabled, true);
     assert.equal(asked.ack.maxLocksPerConnection, LEGACY_SERVER_CONNECTION_DEFAULTS.maxLocksPerConnection);
     assert.equal(asked.ack.maxRealtimeBatchItems, 2 * LEGACY_SERVER_CONNECTION_DEFAULTS.maxLocksPerConnection);
+    assert.equal(asked.ack.realtimeBatchItemsPerRateUnit, REALTIME_BATCH_ITEMS_PER_RATE_UNIT);
+    assert.equal(asked.ack.rateLimitPerSecond, LEGACY_SERVER_CONNECTION_DEFAULTS.rateLimitPerSecond);
     asked.socket.close();
 
     const legacy = await connect(url, { userId: "editor-b", batch: null });
     assert.equal(legacy.ack.type, "hello_ack");
-    for (const field of ["realtimeBatchEnabled", "maxRealtimeBatchItems", "maxLocksPerConnection"])
+    for (const field of ["realtimeBatchEnabled", "maxRealtimeBatchItems", "maxLocksPerConnection",
+      "realtimeBatchItemsPerRateUnit", "rateLimitPerSecond"])
       assert.equal(Object.hasOwn(legacy.ack, field), false, field);
     legacy.socket.close();
 

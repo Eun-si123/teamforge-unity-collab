@@ -34,7 +34,8 @@ import {
   inboundMessageBudget,
 } from "./policy-profile.mjs";
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
-import { REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight } from "./realtime-batch.mjs";
+import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
+  from "./realtime-batch.mjs";
 import { hasSessionObjectSettingsChange, isSessionCreatedUiRow, isStockSurface } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
@@ -1400,9 +1401,13 @@ export function createTeamForgeServer(options = {}) {
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
       // its lock, Transform and release messages of one tick may share a frame.
+      // The rate figures let the Editor pace a large drag to this server's
+      // own message budget instead of a guess that fits every server.
       ...(state.supportsRealtimeBatch ? { realtimeBatchEnabled: true,
         maxRealtimeBatchItems: realtimeBatchItemLimit(config),
-        maxLocksPerConnection: config.maxLocksPerConnection } : {}),
+        maxLocksPerConnection: config.maxLocksPerConnection,
+        realtimeBatchItemsPerRateUnit: REALTIME_BATCH_ITEMS_PER_RATE_UNIT,
+        rateLimitPerSecond: config.rateLimitPerSecond } : {}),
       projectTransferEnabled: state.supportsProjectTransfer,
       userId: state.userId,
       userColor: state.userColor,
