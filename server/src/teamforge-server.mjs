@@ -34,8 +34,10 @@ import {
   inboundMessageBudget,
 } from "./policy-profile.mjs";
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
-import { REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight } from "./realtime-batch.mjs";
-import { requiresHierarchyObjectSettings, isSessionCreatedUiRow, isStockSurface } from "./hierarchy-model.mjs";
+import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
+  from "./realtime-batch.mjs";
+import { isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface, requiresHierarchyObjectSettings }
+  from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -1261,6 +1263,15 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync && !wants.supportsLightCreate &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionCreatedLightRow)) {
+      // An older Editor would build an empty GameObject for a Light created
+      // in this Session.
+      closeWithProtocolError(socket, "light_create_upgrade_required",
+        "This Session shared new Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     if (wants.supportsHierarchySync &&
         !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate) &&
         Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionPrefabRow)) {
@@ -1314,6 +1325,8 @@ export function createTeamForgeServer(options = {}) {
     // its layout, so creating one needs both the layout and Hierarchy Sync.
     state.supportsRectTransformCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsRectTransformCreate;
+    // A created Light is a new GameObject with a Light component.
+    state.supportsLightCreate = wants.supportsHierarchySync && wants.supportsLightCreate;
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
@@ -1413,6 +1426,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
       ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
+      ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
       ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
       ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
@@ -1421,9 +1435,13 @@ export function createTeamForgeServer(options = {}) {
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
       // its lock, Transform and release messages of one tick may share a frame.
+      // The rate figures let the Editor pace a large drag to this server's
+      // own message budget instead of a guess that fits every server.
       ...(state.supportsRealtimeBatch ? { realtimeBatchEnabled: true,
         maxRealtimeBatchItems: realtimeBatchItemLimit(config),
-        maxLocksPerConnection: config.maxLocksPerConnection } : {}),
+        maxLocksPerConnection: config.maxLocksPerConnection,
+        realtimeBatchItemsPerRateUnit: REALTIME_BATCH_ITEMS_PER_RATE_UNIT,
+        rateLimitPerSecond: config.rateLimitPerSecond } : {}),
       projectTransferEnabled: state.supportsProjectTransfer,
       userId: state.userId,
       userColor: state.userColor,
@@ -1545,6 +1563,7 @@ export function createTeamForgeServer(options = {}) {
       supportsHierarchyObjectSettings: false,
       supportsRectTransformLayout: false,
       supportsRectTransformCreate: false,
+      supportsLightCreate: false,
       supportsPrefabInstanceCreate: false,
       supportsPrefabSourceOrder: false,
       supportsPrefabChildScale: false,

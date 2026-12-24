@@ -914,7 +914,8 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
               last.state === progress.state && last.operationId === active.operationId &&
               last.completedBytes === progress.completedBytes && last.remainingBytes === progress.remainingBytes &&
               last.totalBytes === progress.totalBytes && last.completedChunks === progress.completedChunks &&
-              last.totalChunks === progress.totalChunks && last.resumedChunks === progress.resumedChunks) return;
+              last.totalChunks === progress.totalChunks && last.resumedChunks === progress.resumedChunks &&
+              last.resumedBytes === progress.resumedBytes && last.transferredBytes === progress.transferredBytes) return;
           this.#event(active, {
             event: "progress",
             state: progress.state,
@@ -924,11 +925,14 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
             completedChunks: progress.completedChunks,
             totalChunks: progress.totalChunks,
             resumedChunks: progress.resumedChunks,
+            resumedBytes: progress.resumedBytes,
+            transferredBytes: progress.transferredBytes,
           });
         },
-        onActivationProgress: ({ state, completedFiles, totalFiles }) => {
+        onActivationProgress: ({ state, completedFiles, totalFiles, stagingSpace }) => {
           if (transferSignal.aborted) return;
-          this.#event(active, { event: "progress", state, completedFiles, totalFiles });
+          this.#event(active, { event: "progress", state, completedFiles, totalFiles,
+            ...(stagingSpace ? { stagingSpace } : {}) });
         },
         onActivationCommitStart: () => {
           // Shared exactly with ManagedProjectStore's final pre-rename gate.

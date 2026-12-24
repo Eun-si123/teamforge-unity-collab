@@ -16,10 +16,14 @@ export const REALTIME_BATCH_TYPE = "realtime_batch";
 export const REALTIME_BATCH_ITEM_TYPES = Object.freeze(new Set(["lock_request", "lock_release", "transform_update"]));
 
 // Every batched item still counts toward the message rate limit, at one unit
-// per started group of this many items. A frame of up to eight items costs
+// per started group of this many items. A frame of up to sixteen items costs
 // what one frame always cost; the largest batch costs a fraction of sending
 // its items one by one, and the work one frame can ask for stays bounded.
-export const REALTIME_BATCH_ITEMS_PER_RATE_UNIT = 8;
+// At 8, releasing a selection of more than 240 objects (a final pose and a
+// release each) passed a whole second's 60 units by itself, so the lock
+// budget could not grow past 64 safely (#1143). An Editor that still paces
+// its moves by 8 items per unit only sends more slowly than allowed.
+export const REALTIME_BATCH_ITEMS_PER_RATE_UNIT = 16;
 
 /**
  * The most items one batch may carry: a lock or Transform and a release for

@@ -22,6 +22,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsHierarchyObjectSettings",
   "supportsRectTransformLayout",
   "supportsRectTransformCreate",
+  "supportsLightCreate",
   "supportsPrefabInstanceCreate",
   "supportsPrefabSourceOrder",
   "supportsPrefabChildScale",

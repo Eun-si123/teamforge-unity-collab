@@ -1,4 +1,5 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { carriesLight } from "./light-settings.mjs";
 import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
 import {
   PROTOCOL_VERSION,
@@ -701,6 +702,7 @@ export class SessionAuthority {
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
       supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
+      supportsLightCreate: connection.supportsLightCreate === true,
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
       supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
@@ -1131,6 +1133,25 @@ export class SessionAuthority {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_rect_transform_create_peer_unsupported",
           "Another Editor in this Session cannot create UI objects yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    // A created Light needs its Light on every Editor. One without the
+    // capability would build an empty GameObject and diverge.
+    if (message.kind === "create_object" && carriesLight(message)) {
+      if (connection.supportsLightCreate !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "light_create_not_negotiated",
+          "Creating a Light requires the negotiated Light create capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsLightCreate")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_light_create_peer_unsupported",
+          "Another Editor in this Session cannot create Lights yet. Update TeamForge there first.",
           existingHierarchyRecord, timestamp,
         )));
         return { effects };

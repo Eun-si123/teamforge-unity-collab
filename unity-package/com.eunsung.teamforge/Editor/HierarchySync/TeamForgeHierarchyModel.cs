@@ -28,6 +28,8 @@ namespace EunSung.TeamForge
         public bool PrefabPart;
         public bool PrefabChildScale;
         public bool PrefabChildActive;
+        // A Light created in this Session, or null (#1143).
+        internal TeamForgeLightSettings Light;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -51,6 +53,7 @@ namespace EunSung.TeamForge
                 PrefabPart = PrefabPart,
                 PrefabChildScale = PrefabChildScale,
                 PrefabChildActive = PrefabChildActive,
+                Light = Light?.Clone(),
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -76,6 +79,8 @@ namespace EunSung.TeamForge
                 localScale = transform.ScaleDto(),
                 hasRectLayout = transform.HasRectLayout,
                 rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
+                hasLight = Light != null,
+                light = Light?.ToDto(),
                 prefabAssetGuid = PrefabAssetGuid,
                 prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
@@ -115,6 +120,16 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            TeamForgeLightSettings light = null;
+            if (record.hasLight &&
+                (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId) || record.hasRectLayout ||
+                 !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                 record.prefabPart || !TeamForgeLightSettings.TryFromDto(record.light, out light)))
+            {
+                error = "Hierarchy Light metadata is invalid.";
+                return false;
+            }
+
             var synthetic = new TransformAppliedMessage
             {
                 localPosition = record.localPosition,
@@ -146,6 +161,7 @@ namespace EunSung.TeamForge
                 PrefabPart = record.prefabPart,
                 PrefabChildScale = record.prefabChildScale,
                 PrefabChildActive = record.prefabChildActive,
+                Light = light,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };

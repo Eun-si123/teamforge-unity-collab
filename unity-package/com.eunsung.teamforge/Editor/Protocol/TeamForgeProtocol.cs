@@ -80,6 +80,8 @@ namespace EunSung.TeamForge
         public bool supportsRectTransformLayout = true;
         // Build a UI object a teammate created with a RectTransform (#1143).
         public bool supportsRectTransformCreate = true;
+        // Build a Light a teammate created with its Inspector values (#1143).
+        public bool supportsLightCreate = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         public bool supportsPrefabSourceOrder = true;
@@ -141,6 +143,7 @@ namespace EunSung.TeamForge
         public bool hierarchyObjectSettingsEnabled;
         public bool rectTransformLayoutEnabled;
         public bool rectTransformCreateEnabled;
+        public bool lightCreateEnabled;
         public bool prefabInstanceCreateEnabled;
         public bool prefabSourceOrderEnabled;
         public bool prefabChildScaleEnabled;
@@ -176,6 +179,11 @@ namespace EunSung.TeamForge
         public bool realtimeBatchEnabled;
         public int maxRealtimeBatchItems;
         public int maxLocksPerConnection;
+        // Sent with realtimeBatchEnabled by newer servers only; 0 otherwise.
+        // How many batched items one rate unit covers, and the units allowed
+        // per second, so a large drag can be paced to this server.
+        public int realtimeBatchItemsPerRateUnit;
+        public int rateLimitPerSecond;
     }
 
     // One slice of a larger message's exact JSON text (#1143).
@@ -312,6 +320,27 @@ namespace EunSung.TeamForge
         public TeamForgeVector2Dto anchorMax = new TeamForgeVector2Dto();
         public TeamForgeVector2Dto pivot = new TeamForgeVector2Dto();
         public TeamForgeVector2Dto sizeDelta = new TeamForgeVector2Dto();
+    }
+
+    // A Light's Inspector values; see server/src/light-settings.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeColorDto
+    {
+        public float r;
+        public float g;
+        public float b;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeLightDto
+    {
+        public string type;
+        public TeamForgeColorDto color = new TeamForgeColorDto();
+        public float intensity;
+        public float range;
+        public float spotAngle;
+        public string shadows;
+        public string mode;
     }
 
     [Serializable]
@@ -499,6 +528,9 @@ namespace EunSung.TeamForge
         // A UI object's anchored layout, when the server has one (#1143).
         public bool hasRectLayout;
         public TeamForgeRectLayoutDto rectLayout;
+        // A Light created in this Session and its Inspector values (#1143).
+        public bool hasLight;
+        public TeamForgeLightDto light;
         // The asset GUID of a Prefab instance placed in this Session, or empty.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;
@@ -593,6 +625,10 @@ namespace EunSung.TeamForge
         // a connection that negotiated it (#1143).
         public bool hasRectLayout;
         public TeamForgeRectLayoutDto rectLayout;
+        // A created Light's Inspector values; sent only on a connection that
+        // negotiated Light creation (#1143).
+        public bool hasLight;
+        public TeamForgeLightDto light;
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;

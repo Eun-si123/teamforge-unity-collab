@@ -1155,6 +1155,103 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // With every Editor able to build one, a Light from Unity's Light menu
+        // is shared on creation with its Inspector values; an Area Light,
+        // which TeamForge cannot describe, stays local (#1143).
+        [Test]
+        public void NewLightIsSharedWithItsValuesWhenEveryEditorCanBuildIt()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var field = Field(typeof(TeamForgeConnectionService), "<LightCreateAvailable>k__BackingField");
+                var saved = field.GetValue(null);
+                try
+                {
+                    field.SetValue(null, true);
+                    var area = new GameObject("Local area light", typeof(Light));
+                    area.GetComponent<Light>().type = LightType.Rectangle;
+                    if (area.scene != scenario.SecondRoot.scene)
+                        SceneManager.MoveGameObjectToScene(area, scenario.SecondRoot.scene);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty, "An Area Light stays local.");
+
+                    var spot = new GameObject("Spot Light", typeof(Light));
+                    if (spot.scene != scenario.SecondRoot.scene)
+                        SceneManager.MoveGameObjectToScene(spot, scenario.SecondRoot.scene);
+                    spot.transform.SetSiblingIndex(area.transform.GetSiblingIndex());
+                    var light = spot.GetComponent<Light>();
+                    light.type = LightType.Spot;
+                    light.color = new Color(1f, 0.5f, 0.25f);
+                    light.intensity = 3f;
+                    light.range = 12f;
+                    light.spotAngle = 45f;
+                    light.shadows = LightShadows.Hard;
+                    light.lightmapBakeType = LightmapBakeType.Mixed;
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("create_object"));
+                    Assert.That(sent.name, Is.EqualTo("Spot Light"));
+                    Assert.That(sent.hasLight, Is.True);
+                    Assert.That(sent.light.type, Is.EqualTo("spot"));
+                    Assert.That(sent.light.color.g, Is.EqualTo(0.5f));
+                    Assert.That(sent.light.intensity, Is.EqualTo(3f));
+                    Assert.That(sent.light.range, Is.EqualTo(12f));
+                    Assert.That(sent.light.spotAngle, Is.EqualTo(45f));
+                    Assert.That(sent.light.shadows, Is.EqualTo("hard"));
+                    Assert.That(sent.light.mode, Is.EqualTo("mixed"));
+                }
+                finally
+                {
+                    field.SetValue(null, saved);
+                }
+            }
+        }
+
+        [Test]
+        public void TeammatesLightIsBuiltWithItsValues()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var field = Field(typeof(TeamForgeConnectionService), "<LightCreateAvailable>k__BackingField");
+                var saved = field.GetValue(null);
+                try
+                {
+                    field.SetValue(null, true);
+                    const string id = "tf:abcdefabcdefabcdefabcdefabcdef02";
+                    scenario.ReceiveTeammateChange("create_object", id, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = id, Name = "Directional Light",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = scenario.FirstRoot.transform.childCount,
+                        Transform = new TeamForgeTransformState { LocalRotation = Quaternion.Euler(50f, -30f, 0f) },
+                        Light = new TeamForgeLightSettings
+                        {
+                            Type = TeamForgeLightSettings.Directional, LightColor = new Color(1f, 0.9568627f, 0.8392157f),
+                            Intensity = 1f, Range = 10f, SpotAngle = 30f, Shadows = "soft", Mode = "mixed",
+                        },
+                    });
+                    scenario.Update();
+
+                    var built = scenario.FirstRoot.transform.Find("Directional Light");
+                    Assert.That(built, Is.Not.Null);
+                    var light = built.GetComponent<Light>();
+                    Assert.That(light, Is.Not.Null, "an empty GameObject would light nothing");
+                    Assert.That(light.type, Is.EqualTo(LightType.Directional));
+                    Assert.That(light.color.b, Is.EqualTo(0.8392157f).Within(1e-6f));
+                    Assert.That(light.intensity, Is.EqualTo(1f));
+                    Assert.That(light.shadows, Is.EqualTo(LightShadows.Soft));
+                    Assert.That(light.lightmapBakeType, Is.EqualTo(LightmapBakeType.Mixed));
+                }
+                finally
+                {
+                    field.SetValue(null, saved);
+                }
+            }
+        }
+
         [Test]
         public void TeammatesUiContainerIsBuiltWithARectTransformAtItsLayout()
         {
