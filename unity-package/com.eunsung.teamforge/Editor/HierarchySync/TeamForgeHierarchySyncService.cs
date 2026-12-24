@@ -176,8 +176,8 @@ namespace EunSung.TeamForge
 
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
-            ComponentEdits.Clear();
             _wasConnected = connected;
+            CarryComponentEdits(connected);
             _retrySeedScanInEditMode = false;
             ResetPrimitiveOperations();
             RetriedSeedSceneIds.Clear();
@@ -339,6 +339,7 @@ namespace EunSung.TeamForge
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
+            if (!_wasConnected) ObserveQueuedComponents(EditorApplication.timeSinceStartup + TickBudgetSeconds);
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
             {
                 return;

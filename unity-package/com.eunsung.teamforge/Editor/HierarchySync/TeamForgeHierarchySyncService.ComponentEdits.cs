@@ -38,6 +38,8 @@ namespace EunSung.TeamForge
             internal static readonly Queue<GameObject> ToObserve = new Queue<GameObject>();
             internal static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
             internal static double NextSend;
+            // The Session these edits belong to, also while the connection is gone.
+            internal static string Session = string.Empty;
 
             internal static void Clear()
             {
@@ -51,6 +53,7 @@ namespace EunSung.TeamForge
                 ToObserve.Clear();
                 Notices.Clear();
                 NextSend = 0;
+                Session = string.Empty;
             }
         }
 
@@ -63,8 +66,35 @@ namespace EunSung.TeamForge
             internal Component[] Before;
         }
 
-        private static bool TracksComponentEdits => _wasConnected && TeamForgeConnectionService.ComponentEditsAvailable &&
-            !EditorApplication.isPlayingOrWillChangePlaymode;
+        // Also while the connection is gone, until this Editor joins something else.
+        private static bool TracksComponentEdits => !EditorApplication.isPlayingOrWillChangePlaymode &&
+            (_wasConnected ? TeamForgeConnectionService.ComponentEditsAvailable : ComponentEdits.Session.Length != 0);
+
+        // What was not answered or not sent when the connection went is sent
+        // once the same Session is back. Its snapshot is applied around it.
+        private static void CarryComponentEdits(bool connected)
+        {
+            foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
+            ComponentEdits.InFlight.Clear();
+            ComponentEdits.NotBefore.Clear();
+            ComponentEdits.ToApply.Clear();
+            ComponentEdits.Waiting.Clear();
+            ComponentEdits.Notices.Clear();
+            ComponentEdits.NextSend = 0;
+            if (!connected) return;
+            var settings = TeamForgeConnectionService.Settings;
+            var session = TeamForgeConnectionService.ComponentEditsAvailable
+                ? settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId : string.Empty;
+            if (session != ComponentEdits.Session) ComponentEdits.Clear();
+            ComponentEdits.Session = session;
+        }
+
+        // Without a connection, only a change to what this Editor saw before it
+        // can be told from what teammates did meanwhile.
+        private static bool CanTellChange(Component component) => _wasConnected || ComponentEdits.Tracker.IsKnown(component);
+
+        private static bool CanTellStructure(GameObject target) => _wasConnected ||
+            (TryFindSharedRow(target, out var state) && ComponentEdits.Structure.IsRecorded(Key(state.SceneId, state.ObjectId), target));
 
         private static void InitializeComponentEdits()
         {
@@ -83,11 +113,11 @@ namespace EunSung.TeamForge
                 {
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-                        if (ObjectOf(change) is Component component) ComponentEdits.Tracker.NoteChanged(component);
+                        if (ObjectOf(change) is Component component && CanTellChange(component)) ComponentEdits.Tracker.NoteChanged(component);
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         stream.GetChangeGameObjectStructureEvent(index, out var structure);
-                        if (ObjectOf(structure) is GameObject target) ComponentEdits.StructureChanged.Add(target);
+                        if (ObjectOf(structure) is GameObject target && CanTellStructure(target)) ComponentEdits.StructureChanged.Add(target);
                         // What a waiting value needs may be here now.
                         RetryWaitingComponentEdits();
                         break;
@@ -211,6 +241,13 @@ namespace EunSung.TeamForge
                     ApplySharedComponentEdits(key);
                     if (EditorApplication.timeSinceStartup >= end) return;
                 }
+            if (!ObserveQueuedComponents(end)) return;
+            SendComponentEdits(now);
+        }
+
+        // False when there was no time for all of them.
+        private static bool ObserveQueuedComponents(double end)
+        {
             while (ComponentEdits.ToObserve.Count != 0)
             {
                 var target = ComponentEdits.ToObserve.Dequeue();
@@ -221,9 +258,9 @@ namespace EunSung.TeamForge
                     if (!ComponentEdits.StructureChanged.Contains(target) && !ComponentEdits.Structure.IsRecorded(key, target))
                         ComponentEdits.Structure.Record(key, target);
                 }
-                if (EditorApplication.timeSinceStartup >= end) return;
+                if (EditorApplication.timeSinceStartup >= end) return false;
             }
-            SendComponentEdits(now);
+            return true;
         }
 
         private static void SendComponentEdits(double now)
@@ -276,6 +313,8 @@ namespace EunSung.TeamForge
             var added = ComponentEdits.StructureChanged.Remove(target);
             if (!added && !ComponentEdits.Structure.IsRecorded(key, target)) ComponentEdits.Structure.Record(key, target);
             var components = Array.FindAll(target.GetComponents<Component>(), TeamForgeComponentProperties.IsShareable);
+            foreach (var component in target.GetComponents<Component>())
+                if (component != null && Array.IndexOf(components, component) < 0) ComponentEdits.Tracker.ForgetChange(component);
             var types = added || Array.Exists(components, component => ComponentEdits.Tracker.IsChanged(component) &&
                 !ComponentEdits.Structure.Contains(key, component)) ? ComponentEdits.Structure.ChangedTypes(key, target) : new HashSet<string>();
             var edits = new List<TeamForgeComponentEditTracker.Edit>();

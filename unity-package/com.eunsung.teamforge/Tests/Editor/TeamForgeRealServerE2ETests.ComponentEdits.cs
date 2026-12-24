@@ -60,6 +60,7 @@ namespace EunSung.TeamForge.Tests
                 EditorSettings.enterPlayModeOptionsEnabled = true;
                 EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
                 var duringPlay = TeammateEdit(lamp, probe, "title", TeamForgeComponentEdits.Text, "during Play Mode");
+                var whileAway = TeammateEdit(lamp, probe, "large", TeamForgeComponentEdits.Integer, "42");
                 var sceneId = SharedRow(lamp).SceneId;
                 var lampId = SharedRow(lamp).ObjectId;
                 yield return new EnterPlayMode(false);
@@ -85,6 +86,15 @@ namespace EunSung.TeamForge.Tests
                 Edit(probe, "hidden", property => property.intValue = 4);
                 yield return Until(() => HasShared(sceneId, lampId, "hidden", "4"), "an edit after Play Mode");
                 Assert.That(HasShared(sceneId, lampId, "speed", "7.5"), Is.True, "nothing from Play Mode was shared");
+
+                // The connection goes and comes back: what was changed meanwhile
+                // follows, and what a teammate changed is not undone by it.
+                yield return live.Leave();
+                Edit(probe, "precise", property => property.doubleValue = 0.25);
+                live.SendAsTeammate(whileAway);
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                yield return live.Connect("ci-inspector-a");
+                yield return Until(() => probe.large == 42UL && HasShared(sceneId, lampId, "precise", "0.25"), "both changes after the reconnect");
 
                 yield return live.LeaveAndReopen();
                 lamp = GameObject.Find("Lamp");
