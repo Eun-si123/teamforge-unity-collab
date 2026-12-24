@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1297,36 +1298,161 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void UnmodifiedProjectPrefabIsPlacedForEveryoneWithItsParts(bool modified)
+        [TestCase("unchanged")]
+        [TestCase("child-name")]
+        [TestCase("root-scale")]
+        [TestCase("root-scale-and-name")]
+        [TestCase("root-scale-and-component")]
+        [TestCase("root-deactivated")]
+        [TestCase("root-activated")]
+        [TestCase("root-deactivated-legacy")]
+        [TestCase("root-deactivated-and-child-active")]
+        [TestCase("mixed-property")]
+        [TestCase("added-component")]
+        [TestCase("root-settings")]
+        [TestCase("root-settings-and-name")]
+        [TestCase("root-settings-reset-layer")]
+        [TestCase("root-settings-default-reset")]
+        [TestCase("root-settings-legacy")]
+        [TestCase("root-settings-and-child-layer")]
+        [TestCase("root-settings-and-component")]
+        [TestCase("child-scale")]
+        [TestCase("child-scale-and-name")]
+        [TestCase("child-scale-legacy")]
+        [TestCase("child-scale-and-position")]
+        [TestCase("child-scale-and-component")]
+        public void ProjectPrefabPlacementSharesOnlySupportedOverrides(string edit)
         {
             var path = $"Assets/__TeamForgePlacedPrefab_{Guid.NewGuid():N}.prefab";
             var available = Field(typeof(TeamForgeConnectionService), "<PrefabInstanceCreateAvailable>k__BackingField");
+            var active = Field(typeof(TeamForgeConnectionService), "<HierarchyActiveStateAvailable>k__BackingField");
+            var settings = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
             var was = available.GetValue(null);
+            var oldActive = active.GetValue(null);
+            var oldSettings = settings.GetValue(null);
+            var sourceOrder = Field(typeof(TeamForgeConnectionService), "<PrefabSourceOrderAvailable>k__BackingField");
+            var childScale = Field(typeof(TeamForgeConnectionService), "<PrefabChildScaleAvailable>k__BackingField");
+            var oldOrder = sourceOrder.GetValue(null);
+            var oldChildScale = childScale.GetValue(null);
             try
             {
                 using (var scenario = new SceneLifecycleScenario())
                 {
                     available.SetValue(null, true);
+                    var scaledChild = edit.StartsWith("child-scale", StringComparison.Ordinal);
+                    sourceOrder.SetValue(null, scaledChild);
+                    childScale.SetValue(null, scaledChild && edit != "child-scale-legacy");
+                    var toggle = edit.StartsWith("root-deactivated", StringComparison.Ordinal) || edit == "root-activated";
+                    if (toggle) active.SetValue(null, edit != "root-deactivated-legacy");
+                    var rootSettings = edit.StartsWith("root-settings", StringComparison.Ordinal);
+                    if (rootSettings) settings.SetValue(null, edit != "root-settings-legacy");
                     var prefab = PrefabUtility.SaveAsPrefabAsset(scenario.FirstRoot, path);
                     Assert.That(prefab, Is.Not.Null);
+                    if (edit == "root-settings-reset-layer" || edit == "root-settings-default-reset")
+                    {
+                        var contents = PrefabUtility.LoadPrefabContents(path);
+                        try
+                        {
+                            contents.layer = 2;
+                            Assert.That(PrefabUtility.SaveAsPrefabAsset(contents, path), Is.Not.Null);
+                        }
+                        finally { PrefabUtility.UnloadPrefabContents(contents); }
+                        prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    }
+                    if (edit == "root-activated")
+                    {
+                        var contents = PrefabUtility.LoadPrefabContents(path);
+                        try
+                        {
+                            contents.SetActive(false);
+                            Assert.That(PrefabUtility.SaveAsPrefabAsset(contents, path), Is.Not.Null);
+                        }
+                        finally { PrefabUtility.UnloadPrefabContents(contents); }
+                        prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    }
                     var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scenario.SecondRoot.scene);
                     instance.transform.localPosition = new Vector3(2f, 0f, -3f);
                     Assert.That(instance.transform.childCount, Is.EqualTo(1));
                     var part = instance.transform.GetChild(0).gameObject;
-                    if (modified)
+                    var assetBytes = File.ReadAllBytes(path);
+                    if (rootSettings)
+                    {
+                        if (edit == "root-settings-reset-layer" || edit == "root-settings-default-reset")
+                        {
+                            Assert.That(prefab.layer, Is.EqualTo(2));
+                            instance.layer = 0;
+                            if (edit == "root-settings-reset-layer") instance.tag = "Player";
+                        }
+                        else
+                        {
+                            instance.tag = "Player";
+                            instance.layer = 2;
+                            GameObjectUtility.SetStaticEditorFlags(instance, StaticEditorFlags.BatchingStatic);
+                        }
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
+                        if (edit == "root-settings-and-child-layer")
+                        {
+                            part.layer = 2;
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(part);
+                        }
+                        if (edit == "root-settings-and-component") Undo.AddComponent<BoxCollider>(part);
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
+                    }
+                    if (toggle)
+                    {
+                        instance.SetActive(!prefab.activeSelf);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance);
+                        if (edit == "root-deactivated-and-child-active")
+                        {
+                            part.SetActive(false);
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(part);
+                        }
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
+                    }
+                    var scaled = edit.StartsWith("root-scale", StringComparison.Ordinal);
+                    var scale = new Vector3(2f, 0.5f, 1.5f);
+                    if (scaled)
+                    {
+                        instance.transform.localScale = scale;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(instance.transform);
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
+                    }
+                    if (edit == "child-name" || edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-name" || edit == "root-settings-and-name" || edit == "child-scale-and-name")
                     {
                         part.name = "Changed inside the instance";
                         PrefabUtility.RecordPrefabInstancePropertyModifications(part);
+                        Assert.That(PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false), Is.True);
                     }
+                    var partScale = new Vector3(0.5f, 2f, 1.25f);
+                    if (edit == "mixed-property" || scaledChild)
+                    {
+                        part.transform.localScale = partScale;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(part.transform);
+                        if (edit == "child-scale-and-position")
+                        {
+                            part.transform.localPosition = Vector3.right;
+                            PrefabUtility.RecordPrefabInstancePropertyModifications(part.transform);
+                        }
+                        if (edit == "child-scale-and-component") Undo.AddComponent<BoxCollider>(part);
+                    }
+                    if (edit == "added-component" || edit == "root-scale-and-component") Undo.AddComponent<BoxCollider>(part);
                     Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
                     scenario.Update();
 
-                    if (modified)
+                    if (edit == "mixed-property" || edit == "added-component" || edit == "root-scale-and-component" ||
+                        edit == "root-activated" || edit == "root-deactivated-legacy" || edit == "root-deactivated-and-child-active" ||
+                        edit == "root-settings-default-reset" || edit == "root-settings-legacy" ||
+                        edit == "root-settings-and-child-layer" || edit == "root-settings-and-component" ||
+                        edit == "child-scale-legacy" || edit == "child-scale-and-position" || edit == "child-scale-and-component")
                     {
-                        Assert.That(scenario.SentOperations, Is.Empty, "An instance with overrides keeps the local Prefab slot.");
+                        Assert.That(scenario.SentOperations, Is.Empty, "Do not publish a partial instance.");
                         Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Prefab"));
+                        Assert.That(instance != null && part != null, Is.True);
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                        if (edit == "root-settings-and-child-layer") Assert.That(part.layer, Is.EqualTo(2));
+                        if (edit == "root-settings-and-component") Assert.That(part.GetComponent<BoxCollider>(), Is.Not.Null);
+                        if (rootSettings) Assert.That(instance.layer, Is.EqualTo(edit == "root-settings-default-reset" ? 0 : 2));
+                        if (scaledChild) Assert.That(part.transform.localScale, Is.EqualTo(partScale));
                         return;
                     }
                     Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
@@ -1334,19 +1460,61 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(sent.kind, Is.EqualTo("create_object"));
                     Assert.That(sent.prefabAssetGuid, Is.EqualTo(AssetDatabase.AssetPathToGUID(path)));
                     Assert.That(sent.localPosition.x, Is.EqualTo(2f));
+                    if (toggle)
+                    {
+                        Assert.That(sent.activeState, Is.EqualTo("inactive"));
+                        Assert.That(sent.prefabParts[0].activeState, Is.EqualTo("active"));
+                        Assert.That(prefab.activeSelf, Is.Not.EqualTo(instance.activeSelf));
+                    }
+                    if (scaled)
+                    {
+                        Assert.That(new Vector3(sent.localScale.x, sent.localScale.y, sent.localScale.z), Is.EqualTo(scale));
+                        Assert.That(prefab.transform.localScale, Is.EqualTo(Vector3.one));
+                    }
+                    if (rootSettings)
+                    {
+                        Assert.That(sent.tag, Is.EqualTo("Player"));
+                        Assert.That(sent.layer, Is.EqualTo(edit == "root-settings-reset-layer" ? 0 : 2));
+                        Assert.That(sent.staticFlags, Is.EqualTo(edit == "root-settings-reset-layer" ? 0 : (int)StaticEditorFlags.BatchingStatic));
+                        Assert.That(prefab.tag, Is.EqualTo("Untagged"));
+                        Assert.That(prefab.layer, Is.EqualTo(edit == "root-settings-reset-layer" ? 2 : 0));
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(prefab), Is.EqualTo((StaticEditorFlags)0));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    }
                     Assert.That(sent.prefabParts, Has.Length.EqualTo(1));
                     Assert.That(sent.prefabParts[0].parentObjectId, Is.EqualTo(sent.objectId));
                     Assert.That(sent.prefabParts[0].siblingIndex, Is.Zero);
                     Assert.That(sent.prefabParts[0].name, Is.EqualTo(part.name));
+                    if (rootSettings)
+                    {
+                        Assert.That(sent.prefabParts[0].tag, Is.EqualTo(prefab.transform.GetChild(0).tag));
+                        Assert.That(sent.prefabParts[0].layer, Is.EqualTo(prefab.transform.GetChild(0).gameObject.layer));
+                        Assert.That(sent.prefabParts[0].staticFlags, Is.EqualTo((int)GameObjectUtility.GetStaticEditorFlags(prefab.transform.GetChild(0).gameObject)));
+                    }
                     Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(part, out var partId), Is.True);
                     Assert.That(sent.prefabParts[0].objectId, Is.EqualTo(partId));
                     var json = TeamForgePrimitiveHierarchyWire.SerializeOperation(sent);
                     Assert.That(json, Does.Contain("\"prefabAssetGuid\""));
                     Assert.That(json, Does.Contain("\"prefabParts\""));
+                    if (scaledChild)
+                    {
+                        Assert.That(sent.prefabChildScaleIds, Is.EqualTo(new[] { partId }));
+                        Assert.That(sent.prefabSourceOrderHash, Has.Length.EqualTo(64));
+                        Assert.That(new Vector3(sent.prefabParts[0].localScale.x, sent.prefabParts[0].localScale.y, sent.prefabParts[0].localScale.z),
+                            Is.EqualTo(partScale));
+                        Assert.That(prefab.transform.GetChild(0).localScale, Is.EqualTo(Vector3.one));
+                        Assert.That(json, Does.Contain("\"prefabChildScaleIds\""));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    }
+                    else Assert.That(json, Does.Not.Contain("\"prefabChildScaleIds\""));
                 }
             }
             finally
             {
+                childScale.SetValue(null, oldChildScale);
+                sourceOrder.SetValue(null, oldOrder);
+                settings.SetValue(null, oldSettings);
+                active.SetValue(null, oldActive);
                 available.SetValue(null, was);
                 AssetDatabase.DeleteAsset(path);
             }
@@ -1358,7 +1526,12 @@ namespace EunSung.TeamForge.Tests
         {
             var path = $"Assets/__TeamForgeTeammatePrefab_{Guid.NewGuid():N}.prefab";
             var source = new GameObject("Lamp");
-            new GameObject("Bulb").transform.SetParent(source.transform, false);
+            for (var index = 0; index < 2; index++)
+            {
+                var bulb = new GameObject("Bulb");
+                bulb.transform.SetParent(source.transform, false);
+                bulb.AddComponent<BoxCollider>().center = new Vector3(index + 1f, 0f, 0f);
+            }
             try
             {
                 var prefab = PrefabUtility.SaveAsPrefabAsset(source, path);
@@ -1371,6 +1544,8 @@ namespace EunSung.TeamForge.Tests
                 {
                     const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef11";
                     const string partId = "tf:abcdefabcdefabcdefabcdefabcdef12";
+                    const string otherPartId = "tf:abcdefabcdefabcdefabcdefabcdef13";
+                    var assetBytes = File.ReadAllBytes(path);
                     var guid = missingAsset ? "0123456789abcdef0123456789abcdef" : AssetDatabase.AssetPathToGUID(path);
                     var before = scenario.FirstRoot.transform.childCount;
                     scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
@@ -1382,14 +1557,21 @@ namespace EunSung.TeamForge.Tests
                     {
                         new TeamForgeHierarchyState
                         {
-                            SceneId = scenario.FirstSceneId, ObjectId = partId, Name = "Bulb", PrefabPart = true,
+                            SceneId = scenario.FirstSceneId, ObjectId = partId, Name = "Renamed Bulb", PrefabPart = true,
                             ParentObjectId = rootId, SiblingIndex = 0, Transform = new TeamForgeTransformState(),
+                        },
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = otherPartId, Name = "Bulb", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 1, Transform = new TeamForgeTransformState(),
                         },
                     });
                     scenario.Update();
 
                     if (missingAsset)
                     {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("not in this Project"));
                         Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(before), "Nothing partial is built.");
                         Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out _), Is.False);
                         return;
@@ -1402,6 +1584,905 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var bulb), Is.True);
                     Assert.That(bulb, Is.EqualTo(root.transform.GetChild(0).gameObject));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherPartId, out var otherBulb), Is.True);
+                    Assert.That(otherBulb, Is.EqualTo(root.transform.GetChild(1).gameObject));
+                    var originalRoot = AssetDatabase.LoadAssetAtPath<GameObject>(path).transform;
+                    var firstSource = PrefabUtility.GetCorrespondingObjectFromSource(bulb);
+                    var secondSource = PrefabUtility.GetCorrespondingObjectFromSource(otherBulb);
+                    Assert.That(firstSource, Is.EqualTo(originalRoot.GetChild(0).gameObject));
+                    Assert.That(secondSource, Is.EqualTo(originalRoot.GetChild(1).gameObject));
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(firstSource, out string firstGuid, out long firstId), Is.True);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(secondSource, out string secondGuid, out long secondId), Is.True);
+                    Assert.That(firstGuid, Is.EqualTo(guid));
+                    Assert.That(secondGuid, Is.EqualTo(guid));
+                    Assert.That(firstId, Is.Not.EqualTo(secondId));
+                    Assert.That(bulb.GetComponent<BoxCollider>().center.x, Is.EqualTo(1f));
+                    Assert.That(otherBulb.GetComponent<BoxCollider>().center.x, Is.EqualTo(2f));
+                    Assert.That(bulb.name, Is.EqualTo("Renamed Bulb"));
+                    Assert.That(otherBulb.name, Is.EqualTo("Bulb"));
+                    Assert.That(firstSource.name, Is.EqualTo("Bulb"));
+                    Assert.That(secondSource.name, Is.EqualTo("Bulb"));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                }
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [TestCase("matching")]
+        [TestCase("missing-tag")]
+        [TestCase("unknown-static")]
+        [TestCase("legacy")]
+        public void TeammatesPrefabRootSettingsAreAppliedAndSavedOrRefusedBeforePlacement(string mode)
+        {
+            var path = $"Assets/__TeamForgePrefabRootSettings_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            source.layer = 2;
+            new GameObject("Child").transform.SetParent(source.transform, false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var capability = Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField");
+            var previous = capability.GetValue(null);
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    capability.SetValue(null, mode != "legacy");
+                    var bytes = File.ReadAllBytes(path);
+                    var scene = scenario.FirstRoot.scene;
+                    var sceneBytes = File.ReadAllBytes(scene.path);
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef41";
+                    const string childId = "tf:abcdefabcdefabcdefabcdefabcdef42";
+                    var index = scenario.FirstRoot.transform.childCount;
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index,
+                        PrefabAssetGuid = AssetDatabase.AssetPathToGUID(path),
+                        Tag = mode == "missing-tag" ? "TeamForgeMissingTag_" + Guid.NewGuid().ToString("N") : "Player",
+                        Layer = 0, StaticFlags = mode == "unknown-static" ? 1 << 29 : (int)StaticEditorFlags.BatchingStatic,
+                        Transform = new TeamForgeTransformState { LocalPosition = new Vector3(2f, 3f, 4f) },
+                    }, new[]
+                    {
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = childId, Name = "Child", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 0, Transform = new TeamForgeTransformState(),
+                            Tag = "Untagged", Layer = 0, StaticFlags = 0,
+                        },
+                    });
+                    scenario.Update();
+                    if (mode != "matching")
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain(mode == "missing-tag" ? "not defined" :
+                            mode == "unknown-static" ? "Static flags unknown" : "cannot apply the shared Prefab root"));
+                        Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, rootId, out _), Is.False);
+                        Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, childId, out _), Is.False);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out _), Is.False);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out _), Is.False);
+                        Assert.That(scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(scene.path), Is.EqualTo(sceneBytes));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+
+                    void CheckInstance()
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out var child), Is.True);
+                        Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.True);
+                        Assert.That(AssetDatabase.GetAssetPath(PrefabUtility.GetCorrespondingObjectFromSource(root)), Is.EqualTo(path));
+                        Assert.That(root.tag, Is.EqualTo("Player"));
+                        Assert.That(root.layer, Is.Zero, "A reset from the source's non-default layer is explicit.");
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(root), Is.EqualTo(StaticEditorFlags.BatchingStatic));
+                        Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(2f, 3f, 4f)));
+                        Assert.That(child, Is.SameAs(root.transform.GetChild(0).gameObject));
+                        Assert.That(child.tag, Is.EqualTo("Untagged"));
+                        Assert.That(child.layer, Is.Zero);
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(child), Is.EqualTo((StaticEditorFlags)0));
+                        var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                        Assert.That(asset.tag, Is.EqualTo("Untagged"));
+                        Assert.That(asset.layer, Is.EqualTo(2));
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(asset), Is.EqualTo((StaticEditorFlags)0));
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(child), Is.EqualTo(asset.transform.GetChild(0).gameObject));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                    }
+
+                    CheckInstance();
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    scenario.ReopenFirstRoot();
+                    scenario.Update();
+                    CheckInstance();
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+            }
+            finally
+            {
+                capability.SetValue(null, previous);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("matching")]
+        [TestCase("active-legacy")]
+        [TestCase("settings-legacy")]
+        [TestCase("missing-tag")]
+        [TestCase("unknown-static")]
+        [TestCase("legacy-defaults")]
+        public void PrefabChildFlagsUseExactSourceAndRefuseBeforePlacement(string mode)
+        {
+            var path = $"Assets/__TeamForgePrefabChildFlags_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            var left = new GameObject("Twin");
+            var right = new GameObject("Twin");
+            left.transform.SetParent(source.transform, false);
+            right.transform.SetParent(source.transform, false);
+            left.transform.localPosition = Vector3.left;
+            right.transform.localPosition = Vector3.right;
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var connection = typeof(TeamForgeConnectionService);
+            var active = Field(connection, "<HierarchyActiveStateAvailable>k__BackingField");
+            var settings = Field(connection, "<HierarchyObjectSettingsAvailable>k__BackingField");
+            var witnessed = Field(connection, "<PrefabSourceOrderAvailable>k__BackingField");
+            var saved = new[] { active.GetValue(null), settings.GetValue(null), witnessed.GetValue(null) };
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    var defaults = mode == "legacy-defaults";
+                    active.SetValue(null, mode != "active-legacy" && !defaults);
+                    settings.SetValue(null, mode != "settings-legacy" && !defaults);
+                    witnessed.SetValue(null, true);
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    var order = (string)typeof(TeamForgeHierarchySyncService)
+                        .GetMethod("PrefabSourceOrderHash", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { asset });
+                    Assert.That(order, Has.Length.EqualTo(64));
+                    var assetBytes = File.ReadAllBytes(path);
+                    var scene = scenario.FirstRoot.scene;
+                    var sceneBytes = File.ReadAllBytes(scene.path);
+                    var index = scenario.FirstRoot.transform.childCount;
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef61";
+                    const string leftId = "tf:abcdefabcdefabcdefabcdefabcdef62";
+                    const string rightId = "tf:abcdefabcdefabcdefabcdefabcdef63";
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index,
+                        PrefabAssetGuid = AssetDatabase.AssetPathToGUID(path), PrefabSourceOrderHash = order,
+                        Transform = new TeamForgeTransformState(),
+                    }, new[]
+                    {
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = leftId, Name = "Twin", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 0,
+                            Transform = new TeamForgeTransformState { LocalPosition = Vector3.left },
+                            ActiveState = defaults ? TeamForgeHierarchyState.Active : TeamForgeHierarchyState.Inactive,
+                            Tag = defaults ? "Untagged" : mode == "missing-tag" ? "TeamForgeMissingTag_" + Guid.NewGuid().ToString("N") : "Player",
+                            Layer = defaults ? 0 : 3,
+                            StaticFlags = defaults ? 0 : mode == "unknown-static" ? 1 << 29 : (int)StaticEditorFlags.BatchingStatic,
+                        },
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = rightId, Name = "Twin", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 1,
+                            Transform = new TeamForgeTransformState { LocalPosition = Vector3.right },
+                            ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged", Layer = 0, StaticFlags = 0,
+                        },
+                    });
+                    scenario.Update();
+                    if (mode != "matching" && !defaults)
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False, TeamForgeHierarchySyncService.Status);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain(mode == "active-legacy" ? "Prefab active state" :
+                            mode == "settings-legacy" ? "Prefab child's Tag" : mode == "missing-tag" ? "not defined" : "Static flags unknown"));
+                        Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        foreach (var id in new[] { rootId, leftId, rightId })
+                        {
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out _), Is.False);
+                            Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out _), Is.False);
+                        }
+                        Assert.That(scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(scene.path), Is.EqualTo(sceneBytes));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+                    void Check()
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var first), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var second), Is.True);
+                        Assert.That(root.activeSelf, Is.True);
+                        Assert.That(first, Is.SameAs(root.transform.GetChild(0).gameObject));
+                        Assert.That(second, Is.SameAs(root.transform.GetChild(1).gameObject));
+                        Assert.That(first.activeSelf, Is.EqualTo(defaults));
+                        Assert.That(first.tag, Is.EqualTo(defaults ? "Untagged" : "Player"));
+                        Assert.That(first.layer, Is.EqualTo(defaults ? 0 : 3));
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(first), Is.EqualTo(defaults ? (StaticEditorFlags)0 : StaticEditorFlags.BatchingStatic));
+                        Assert.That(first.transform.localPosition, Is.EqualTo(Vector3.left));
+                        Assert.That(second.activeSelf, Is.True);
+                        Assert.That(second.tag, Is.EqualTo("Untagged"));
+                        Assert.That(second.layer, Is.Zero);
+                        Assert.That(GameObjectUtility.GetStaticEditorFlags(second), Is.EqualTo((StaticEditorFlags)0));
+                        Assert.That(second.transform.localPosition, Is.EqualTo(Vector3.right));
+                        var original = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(first), Is.EqualTo(original.transform.GetChild(0).gameObject));
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(second), Is.EqualTo(original.transform.GetChild(1).gameObject));
+                        Assert.That(original.transform.GetChild(0).gameObject.activeSelf, Is.True);
+                        Assert.That(original.transform.GetChild(0).gameObject.tag, Is.EqualTo("Untagged"));
+                        Assert.That(original.transform.GetChild(0).gameObject.layer, Is.Zero);
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    }
+                    Check();
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    scenario.ReopenFirstRoot();
+                    scenario.Update();
+                    Check();
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+            }
+            finally
+            {
+                active.SetValue(null,saved[0]); settings.SetValue(null,saved[1]); witnessed.SetValue(null,saved[2]);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("disable")]
+        [TestCase("enable")]
+        [TestCase("legacy")]
+        [TestCase("two-children")]
+        [TestCase("mixed")]
+        public void NativePrefabChildCheckboxPlacementIsWitnessedOrKeptLocal(string mode)
+        {
+            var path = $"Assets/__TeamForgeNativeChildActive_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            var first = new GameObject("Twin");
+            var second = new GameObject("Twin");
+            first.transform.SetParent(source.transform, false);
+            second.transform.SetParent(source.transform, false);
+            first.SetActive(mode != "enable");
+            source.SetActive(false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var connection = typeof(TeamForgeConnectionService);
+            var fields = new[] { "PrefabInstanceCreateAvailable", "PrefabSourceOrderAvailable",
+                "PrefabChildScaleAvailable", "PrefabChildActiveAvailable", "HierarchyActiveStateAvailable" }
+                .Select(name => Field(connection, "<" + name + ">k__BackingField")).ToArray();
+            var saved = fields.Select(field => field.GetValue(null)).ToArray();
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    foreach (var field in fields) field.SetValue(null, true);
+                    fields[3].SetValue(null, mode != "legacy");
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    var bytes = File.ReadAllBytes(path);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.SecondRoot.scene);
+                    var edited = instance.transform.GetChild(0).gameObject;
+                    var other = instance.transform.GetChild(1).gameObject;
+                    var desired = !edited.activeSelf;
+                    edited.SetActive(desired);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(edited);
+                    if (mode == "two-children")
+                    {
+                        other.SetActive(false);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(other);
+                    }
+                    if (mode == "mixed") Undo.AddComponent<BoxCollider>(edited);
+                    Assert.That(edited.activeInHierarchy, Is.False);
+                    Assert.That(other.activeInHierarchy, Is.False);
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    if (mode == "legacy" || mode == "two-children" || mode == "mixed")
+                    {
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        Assert.That(edited.activeSelf, Is.EqualTo(desired));
+                    }
+                    else
+                    {
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+                        var message = scenario.SentOperations[0];
+                        Assert.That(message.kind, Is.EqualTo("create_object"));
+                        Assert.That(message.activeState, Is.EqualTo("inactive"));
+                        Assert.That(message.prefabParts, Has.Length.EqualTo(2));
+                        Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(edited, out var id), Is.True);
+                        Assert.That(message.prefabChildActiveIds, Is.EqualTo(new[] { id }));
+                        Assert.That(message.prefabChildScaleIds, Is.Null);
+                        Assert.That(message.prefabParts[0].objectId, Is.EqualTo(id));
+                        Assert.That(message.prefabParts[0].activeState, Is.EqualTo(desired ? "active" : "inactive"));
+                        Assert.That(message.prefabParts[1].activeState, Is.EqualTo("active"));
+                        Assert.That(message.prefabSourceOrderHash, Has.Length.EqualTo(64));
+                        Assert.That(TeamForgePrimitiveHierarchyWire.SerializeOperation(message), Does.Contain("\"prefabChildActiveIds\""));
+                    }
+                    var twin = (GameObject)PrefabUtility.InstantiatePrefab(asset, scenario.SecondRoot.scene);
+                    Assert.That(twin.transform.GetChild(0).gameObject.activeSelf, Is.EqualTo(!desired));
+                    Assert.That(asset.transform.GetChild(0).gameObject.activeSelf, Is.EqualTo(!desired));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                }
+            }
+            finally
+            {
+                for (var index = 0; index < fields.Length; index++) fields[index].SetValue(null, saved[index]);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("disable")]
+        [TestCase("enable")]
+        [TestCase("legacy")]
+        [TestCase("wrong-witness")]
+        public void WitnessedPrefabChildCheckboxAppliesToExactChildAndNeverReplaysOldValue(string mode)
+        {
+            var path = $"Assets/__TeamForgeSharedChildActive_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            var first = new GameObject("Twin");
+            var second = new GameObject("Twin");
+            first.transform.SetParent(source.transform, false);
+            second.transform.SetParent(source.transform, false);
+            first.SetActive(mode != "enable");
+            source.SetActive(false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var connection = typeof(TeamForgeConnectionService);
+            var fields = new[] { "PrefabInstanceCreateAvailable", "PrefabSourceOrderAvailable",
+                "PrefabChildScaleAvailable", "PrefabChildActiveAvailable", "HierarchyActiveStateAvailable" }
+                .Select(name => Field(connection, "<" + name + ">k__BackingField")).ToArray();
+            var saved = fields.Select(field => field.GetValue(null)).ToArray();
+            var revisionField = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+            var oldRevision = revisionField.GetValue(null);
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    foreach (var field in fields) field.SetValue(null, true);
+                    fields[3].SetValue(null, mode != "legacy");
+                    revisionField.SetValue(null, 0L);
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    var bytes = File.ReadAllBytes(path);
+                    var desired = mode == "enable";
+                    var witness = (string)typeof(TeamForgeHierarchySyncService)
+                        .GetMethod("PrefabSourceOrderHash", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { asset });
+                    var scene = scenario.FirstRoot.scene;
+                    var index = scenario.FirstRoot.transform.childCount;
+                    var sceneBytes = File.ReadAllBytes(scene.path);
+                    var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef71";
+                    const string firstId = "tf:abcdefabcdefabcdefabcdefabcdef72";
+                    const string secondId = "tf:abcdefabcdefabcdefabcdefabcdef73";
+                    var rootRow = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index, ActiveState = "inactive",
+                        PrefabAssetGuid = AssetDatabase.AssetPathToGUID(path),
+                        PrefabSourceOrderHash = mode == "wrong-witness" ? new string('0', 64) : witness,
+                        CreatedRevision = revision, HierarchyRevision = revision,
+                    };
+                    var marked = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = firstId, Name = "Twin",
+                        ParentObjectId = rootId, SiblingIndex = 0, PrefabPart = true, PrefabChildActive = true,
+                        ActiveState = desired ? "active" : "inactive", CreatedRevision = revision, HierarchyRevision = revision,
+                    };
+                    var unmarked = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = secondId, Name = "Twin",
+                        ParentObjectId = rootId, SiblingIndex = 1, PrefabPart = true,
+                        ActiveState = "active", CreatedRevision = revision, HierarchyRevision = revision,
+                    };
+                    var receipt = new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = Guid.NewGuid().ToString("N"), userId = "checkbox-peer",
+                        kind = "create_object", sceneId = scenario.FirstSceneId, objectId = rootId,
+                        baseRevision = revision - 1, serverRevision = revision, deletedObjectIds = Array.Empty<string>(),
+                        changedObjects = new[] { rootRow.ToRecord(), marked.ToRecord(), unmarked.ToRecord() },
+                    };
+                    var receive = typeof(TeamForgeHierarchySyncService).GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
+                    receive.Invoke(null, new object[] { receipt });
+                    scenario.Update();
+                    if (mode == "legacy" || mode == "wrong-witness")
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False, TeamForgeHierarchySyncService.Status);
+                        Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(firstId, out _), Is.False);
+                        Assert.That(File.ReadAllBytes(scene.path), Is.EqualTo(sceneBytes));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                        return;
+                    }
+                    void Check(bool expected)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(firstId, out var a), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(secondId, out var b), Is.True);
+                        Assert.That(a, Is.SameAs(root.transform.GetChild(0).gameObject));
+                        Assert.That(b, Is.SameAs(root.transform.GetChild(1).gameObject));
+                        Assert.That(a.activeSelf, Is.EqualTo(expected));
+                        Assert.That(a.activeInHierarchy, Is.False);
+                        Assert.That(b.activeSelf, Is.True);
+                        Assert.That(b.activeInHierarchy, Is.False);
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(a), Is.EqualTo(asset.transform.GetChild(0).gameObject));
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(b), Is.EqualTo(asset.transform.GetChild(1).gameObject));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                    }
+                    Check(desired);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, firstId, out var row), Is.True);
+                    Assert.That(row.PrefabChildActive, Is.True);
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    scenario.ReopenFirstRoot();
+                    scenario.Update();
+                    Check(desired);
+                    var later = marked.Clone();
+                    later.ActiveState = desired ? "inactive" : "active";
+                    later.HierarchyRevision = revision + 1;
+                    receive.Invoke(null, new object[] { new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = Guid.NewGuid().ToString("N"), userId = "checkbox-peer",
+                        kind = "set_active_state", sceneId = scenario.FirstSceneId, objectId = firstId,
+                        baseRevision = revision, serverRevision = revision + 1, deletedObjectIds = Array.Empty<string>(),
+                        changedObjects = new[] { later.ToRecord() },
+                    }});
+                    scenario.Update();
+                    Check(!desired);
+                    receive.Invoke(null, new object[] { receipt });
+                    scenario.Update();
+                    Check(!desired);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                }
+            }
+            finally
+            {
+                revisionField.SetValue(null, oldRevision);
+                for (var index = 0; index < fields.Length; index++) fields[index].SetValue(null, saved[index]);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("matching")]
+        [TestCase("legacy")]
+        [TestCase("missing-witness")]
+        [TestCase("wrong-witness")]
+        [TestCase("rect-child")]
+        public void WitnessedPrefabChildScaleAppliesOnlyToExactPartOrRefusesAtomically(string mode)
+        {
+            var path = $"Assets/__TeamForgePrefabChildScale_{Guid.NewGuid():N}.prefab";
+            var source = new GameObject("Fixture");
+            var left = mode == "rect-child" ? new GameObject("Twin", typeof(RectTransform)) : new GameObject("Twin");
+            var right = new GameObject("Twin");
+            left.transform.SetParent(source.transform, false);
+            right.transform.SetParent(source.transform, false);
+            left.transform.localPosition = Vector3.left;
+            left.transform.localRotation = Quaternion.Euler(0f, 30f, 0f);
+            right.transform.localPosition = Vector3.right;
+            left.AddComponent<BoxCollider>().center = Vector3.left;
+            right.AddComponent<BoxCollider>().center = Vector3.right;
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(source, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(source); }
+            var connection = typeof(TeamForgeConnectionService);
+            var witnessed = Field(connection, "<PrefabSourceOrderAvailable>k__BackingField");
+            var capability = Field(connection, "<PrefabChildScaleAvailable>k__BackingField");
+            var oldWitness = witnessed.GetValue(null);
+            var oldCapability = capability.GetValue(null);
+            var revisionField = Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision");
+            var oldRevision = revisionField.GetValue(null);
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    witnessed.SetValue(null, true);
+                    capability.SetValue(null, mode != "legacy");
+                    revisionField.SetValue(null, 0L);
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    var actualWitness = (string)typeof(TeamForgeHierarchySyncService)
+                        .GetMethod("PrefabSourceOrderHash", BindingFlags.Static | BindingFlags.NonPublic)
+                        .Invoke(null, new object[] { asset });
+                    Assert.That(actualWitness, Has.Length.EqualTo(64));
+                    var bytes = File.ReadAllBytes(path);
+                    var scene = scenario.FirstRoot.scene;
+                    var sceneBytes = File.ReadAllBytes(scene.path);
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef51";
+                    const string leftId = "tf:abcdefabcdefabcdefabcdefabcdef52";
+                    const string rightId = "tf:abcdefabcdefabcdefabcdefabcdef53";
+                    var index = scenario.FirstRoot.transform.childCount;
+                    var desired = new Vector3(0.5f, 2f, 1.25f);
+                    // Use ordinary poses even for the malformed RectTransform case:
+                    // the asset, not an untrusted row flag, must prove compatibility.
+                    var revision = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                    var rootRow = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index,
+                        PrefabAssetGuid = AssetDatabase.AssetPathToGUID(path),
+                        PrefabSourceOrderHash = mode == "missing-witness" ? string.Empty :
+                            mode == "wrong-witness" ? new string('0', 64) : actualWitness,
+                        Transform = new TeamForgeTransformState(), CreatedRevision = revision, HierarchyRevision = revision,
+                    };
+                    var children = new[]
+                    {
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = leftId, Name = "Renamed Twin",
+                            PrefabPart = true, PrefabChildScale = true, ParentObjectId = rootId, SiblingIndex = 0,
+                            Transform = new TeamForgeTransformState { LocalPosition = Vector3.left,
+                                LocalRotation = Quaternion.Euler(0f, 30f, 0f), LocalScale = desired },
+                            CreatedRevision = revision, HierarchyRevision = revision,
+                        },
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = rightId, Name = "Twin",
+                            PrefabPart = true, ParentObjectId = rootId, SiblingIndex = 1,
+                            Transform = new TeamForgeTransformState { LocalPosition = Vector3.right },
+                            CreatedRevision = revision, HierarchyRevision = revision,
+                        },
+                    };
+                    var receipt = new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", operationId = Guid.NewGuid().ToString("N"),
+                        userId = "scale-peer", kind = "create_object", sceneId = scenario.FirstSceneId, objectId = rootId,
+                        baseRevision = revision - 1, serverRevision = revision,
+                        changedObjects = new[] { rootRow.ToRecord(), children[0].ToRecord(), children[1].ToRecord() },
+                        deletedObjectIds = Array.Empty<string>(),
+                    };
+                    var receive = typeof(TeamForgeHierarchySyncService)
+                        .GetMethod("HandleHierarchyApplied", BindingFlags.Static | BindingFlags.NonPublic);
+                    receive.Invoke(null, new object[] { receipt });
+                    scenario.Update();
+                    if (mode != "matching")
+                    {
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False, TeamForgeHierarchySyncService.Status);
+                        Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Prefab child scale"));
+                        Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(index));
+                        foreach (var id in new[] { rootId, leftId, rightId })
+                        {
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out _), Is.False);
+                            Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, id, out _), Is.False);
+                        }
+                        Assert.That(scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(scene.path), Is.EqualTo(sceneBytes));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                        Assert.That(scenario.SentOperations, Is.Empty);
+                        return;
+                    }
+
+                    void CheckInstance()
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var first), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var second), Is.True);
+                        Assert.That(first, Is.SameAs(root.transform.GetChild(0).gameObject));
+                        Assert.That(second, Is.SameAs(root.transform.GetChild(1).gameObject));
+                        Assert.That(first.name, Is.EqualTo("Renamed Twin"));
+                        Assert.That(first.transform.localScale, Is.EqualTo(desired));
+                        Assert.That(first.transform.localPosition, Is.EqualTo(Vector3.left));
+                        Assert.That(Quaternion.Angle(first.transform.localRotation, Quaternion.Euler(0f, 30f, 0f)), Is.LessThan(0.01f));
+                        Assert.That(second.name, Is.EqualTo("Twin"));
+                        Assert.That(second.transform.localScale, Is.EqualTo(Vector3.one));
+                        Assert.That(second.transform.localPosition, Is.EqualTo(Vector3.right));
+                        Assert.That(first.GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.left));
+                        Assert.That(second.GetComponent<BoxCollider>().center, Is.EqualTo(Vector3.right));
+                        var original = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(first), Is.EqualTo(original.transform.GetChild(0).gameObject));
+                        Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(second), Is.EqualTo(original.transform.GetChild(1).gameObject));
+                        Assert.That(original.transform.GetChild(0).localScale, Is.EqualTo(Vector3.one));
+                        Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                    }
+                    CheckInstance();
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, leftId, out var marked), Is.True);
+                    Assert.That(marked.PrefabChildScale, Is.True);
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    scenario.ReopenFirstRoot();
+                    scenario.Update();
+                    CheckInstance();
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    // An identical stale create must not overwrite a later local
+                    // scale edit on the already-bound selected child.
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var local), Is.True);
+                    var newerShared = marked.Transform.Clone();
+                    newerShared.LocalScale = new Vector3(desired.x, desired.y, 1.5f);
+                    TeamForgeHierarchySyncService.ObserveAuthoritativeTransform(scenario.FirstSceneId, leftId, newerShared, revision + 1);
+                    var laterScale = new Vector3(desired.x, desired.y, 1.75f);
+                    local.transform.localScale = laterScale;
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(local.transform);
+                    receive.Invoke(null, new object[] { receipt }); // ordinary duplicate has no replay flag
+                    Assert.That(local.transform.localScale, Is.EqualTo(laterScale));
+                    receipt.replayed = true;
+                    receive.Invoke(null, new object[] { receipt });
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, leftId, out var newer), Is.True);
+                    Assert.That(newer.Transform.LocalScale, Is.EqualTo(newerShared.LocalScale));
+                    Assert.That(local.transform.localScale, Is.EqualTo(laterScale));
+                    Assert.That(local.transform.localPosition, Is.EqualTo(Vector3.left));
+                    Assert.That(Quaternion.Angle(local.transform.localRotation, Quaternion.Euler(0f, 30f, 0f)), Is.LessThan(0.01f));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var twin), Is.True);
+                    Assert.That(twin.transform.localScale, Is.EqualTo(Vector3.one));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes));
+                }
+            }
+            finally
+            {
+                revisionField.SetValue(null, oldRevision);
+                capability.SetValue(null, oldCapability);
+                witnessed.SetValue(null, oldWitness);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase("matching", false, false)]
+        [TestCase("unpacked", false, false)]
+        [TestCase("different-source", false, false)]
+        [TestCase("matching", true, false)]
+        [TestCase("unpacked", true, false)]
+        [TestCase("different-source", true, false)]
+        [TestCase("matching", false, true)]
+        [TestCase("unpacked", false, true)]
+        [TestCase("different-source", true, true)]
+        public void AlreadyBoundPrefabRequiresItsSharedAssetGuidOnRejoin(string localState, bool witnessed, bool mixedTombstone) =>
+            CheckBoundPrefabSourceAndTombstone(localState, witnessed, mixedTombstone, reopen: false);
+
+        [TestCase("matching", false)]
+        [TestCase("matching", true)]
+        [TestCase("unpacked", false)]
+        [TestCase("different-source", true)]
+        public void ReopenedBoundPrefabChecksSourceBeforeUnrelatedLeafDeletion(string localState, bool witnessed) =>
+            CheckBoundPrefabSourceAndTombstone(localState, witnessed, mixedTombstone: true, reopen: true);
+
+        private static void CheckBoundPrefabSourceAndTombstone(string localState, bool witnessed, bool mixedTombstone, bool reopen)
+        {
+            var path = $"Assets/__TeamForgeBoundPrefabGuid_{Guid.NewGuid():N}.prefab";
+            var replacementPath = $"Assets/__TeamForgeReplacementPrefab_{Guid.NewGuid():N}.prefab";
+            var original = new GameObject("Lamp");
+            new GameObject("Bulb").transform.SetParent(original.transform, false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(original, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(original); }
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string rootGuid, out long rootFile), Is.True);
+                    Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset.transform.GetChild(0).gameObject,
+                        out string childGuid, out long childFile), Is.True);
+                    Assert.That(rootGuid, Is.EqualTo(guid));
+                    Assert.That(childGuid, Is.EqualTo(guid));
+                    var order = FormattableString.Invariant($"{guid}:{rootFile}:1\n{guid}:{childFile}:0\n");
+                    using var sha = System.Security.Cryptography.SHA256.Create();
+                    var witness = witnessed ? BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(order)))
+                        .Replace("-", string.Empty).ToLowerInvariant() : string.Empty;
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef31";
+                    const string partId = "tf:abcdefabcdefabcdefabcdefabcdef32";
+                    var firstRoot = scenario.FirstRoot;
+                    var before = reopen ? firstRoot.scene.rootCount : firstRoot.transform.childCount;
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Lamp", PrefabAssetGuid = guid,
+                        PrefabSourceOrderHash = witness, ParentObjectId = reopen ? string.Empty : scenario.FirstRootId, SiblingIndex = before,
+                        Transform = new TeamForgeTransformState { LocalPosition = new Vector3(1f, 2f, 3f) },
+                    }, new[]
+                    {
+                        new TeamForgeHierarchyState
+                        {
+                            SceneId = scenario.FirstSceneId, ObjectId = partId, Name = "Bulb", PrefabPart = true,
+                            ParentObjectId = rootId, SiblingIndex = 0, Transform = new TeamForgeTransformState(),
+                        },
+                    });
+                    scenario.Update();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var bulb), Is.True);
+                    Assert.That(bulb, Is.SameAs(root.transform.GetChild(0).gameObject));
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, rootId, out var placed), Is.True);
+                    Assert.That(placed.PrefabSourceOrderHash ?? string.Empty, Is.EqualTo(witness));
+                    var unpack = localState == "unpacked";
+                    var swap = localState == "different-source";
+                    if (unpack)
+                        PrefabUtility.UnpackPrefabInstance(root, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                    if (swap)
+                    {
+                        Assert.That(AssetDatabase.CopyAsset(path, replacementPath), Is.True);
+                        Assert.That(AssetDatabase.AssetPathToGUID(replacementPath), Is.Not.Empty.And.Not.EqualTo(guid));
+                        PrefabUtility.ReplacePrefabAssetOfPrefabInstance(root, AssetDatabase.LoadAssetAtPath<GameObject>(replacementPath),
+                            new PrefabReplacingSettings { objectMatchMode = ObjectMatchMode.ByHierarchy }, InteractionMode.AutomatedAction);
+                    }
+                    var refuse = unpack || swap;
+                    if (refuse)
+                    {
+                        root.name = "Saved local Lamp";
+                        if (!unpack) PrefabUtility.RecordPrefabInstancePropertyModifications(root);
+                    }
+                    var expectedSource = swap ? replacementPath : path;
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpack));
+                    if (!unpack) Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
+                    Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                    Assert.That(EditorSceneManager.SaveScene(root.scene), Is.True);
+                    TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var beforeRejoin), Is.True);
+                    Assert.That(beforeRejoin, Is.SameAs(root), "The already-bound logical root must survive the source change.");
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var beforePart), Is.True);
+                    Assert.That(beforePart, Is.SameAs(bulb));
+                    var sceneBytes = File.ReadAllBytes(root.scene.path);
+                    var assetBytes = File.ReadAllBytes(path);
+                    var replacementBytes = swap ? File.ReadAllBytes(replacementPath) : null;
+                    var unrelatedScene = reopen ? root.scene : scenario.SecondRoot.scene;
+                    var unrelatedBytes = File.ReadAllBytes(unrelatedScene.path);
+                    var unrelated = reopen ? firstRoot.transform.GetChild(0).gameObject : scenario.SecondRoot;
+                    if (reopen)
+                    {
+                        // Real clean close/open, not a synthetic snapshot call.
+                        // The Prefab is a separate root: this leaf deletion does
+                        // not shift any of the Prefab rows' sibling indices.
+                        scenario.CloseFirstScene();
+                        scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                        Assert.That(scenario.Registry.IsTombstoned(scenario.FirstSceneId, scenario.FirstChildId), Is.True);
+                        firstRoot = scenario.OpenFirstScene();
+                        unrelatedScene = firstRoot.scene;
+                        unrelated = firstRoot.transform.GetChild(0).gameObject;
+                        Assert.That(unrelated != null, Is.True, "The authoritative deletion must still be pending in the reopened Scene.");
+                        Assert.That(TeamForgeObjectIdentity.TryGetCanonicalObjectId(unrelated, null, out var victimId), Is.True);
+                        Assert.That(victimId, Is.EqualTo(scenario.FirstChildId));
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out root), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out bulb), Is.True);
+                        Assert.That(root.scene, Is.EqualTo(unrelatedScene));
+                        Assert.That(bulb.scene, Is.EqualTo(unrelatedScene));
+                        Assert.That(root.transform.parent, Is.Null);
+                        Assert.That(root.transform.GetSiblingIndex(), Is.EqualTo(before));
+                        Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                        Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpack));
+                        if (!unpack) Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
+                        Assert.That(root.scene.isDirty, Is.False);
+                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(1));
+                        scenario.Update();
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.EqualTo(!refuse),
+                            TeamForgeHierarchySyncService.Status);
+                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(refuse ? 1 : 0));
+                        if (refuse) Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("no longer uses the shared Prefab"));
+                    }
+                    else
+                    {
+                        var tombstones = mixedTombstone ? new[] { new TeamForgeHierarchyTombstoneRecord
+                        {
+                            sceneId = scenario.SecondSceneId, objectId = scenario.SecondRootId, deletedRevision = 2,
+                        } } : Array.Empty<TeamForgeHierarchyTombstoneRecord>();
+                        scenario.ReceiveFirstSnapshot(refuse ? "no longer uses the shared Prefab" : null, tombstones);
+                    }
+                    if (mixedTombstone)
+                    {
+                        if (refuse)
+                        {
+                            Assert.That(unrelated != null, Is.True, "Do not apply an unrelated tombstone before known Prefab refusal.");
+                            Assert.That(unrelatedScene.isDirty, Is.False);
+                            Assert.That(File.ReadAllBytes(unrelatedScene.path), Is.EqualTo(unrelatedBytes));
+                        }
+                        else Assert.That(unrelated == null, Is.True, "A matching Prefab must not prevent an authoritative deletion.");
+                    }
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var afterRejoin), Is.True);
+                    Assert.That(afterRejoin, Is.SameAs(root));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(partId, out var afterPart), Is.True);
+                    Assert.That(afterPart, Is.SameAs(bulb));
+                    Assert.That(root.transform.GetChild(0).gameObject, Is.SameAs(bulb));
+                    Assert.That(root.name, Is.EqualTo(refuse ? "Saved local Lamp" : "Lamp"));
+                    Assert.That(root.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
+                    Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(root), Is.EqualTo(!unpack));
+                    if (!unpack) Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(expectedSource));
+                    Assert.That(reopen ? root.scene.rootCount : firstRoot.transform.childCount, Is.EqualTo(before + 1));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    if (swap) Assert.That(File.ReadAllBytes(replacementPath), Is.EqualTo(replacementBytes));
+                    if (refuse)
+                    {
+                        Assert.That(root.scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(root.scene.path), Is.EqualTo(sceneBytes));
+                    }
+                }
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(replacementPath);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AlreadyBoundPrefabChecksPlacementSourceOrderOnRejoin(bool reorderSource)
+        {
+            var path = $"Assets/__TeamForgeBoundPrefabOrder_{Guid.NewGuid():N}.prefab";
+            var original = new GameObject("Fixture");
+            new GameObject("Left").transform.SetParent(original.transform, false);
+            new GameObject("Right").transform.SetParent(original.transform, false);
+            try { Assert.That(PrefabUtility.SaveAsPrefabAsset(original, path), Is.Not.Null); }
+            finally { Object.DestroyImmediate(original); }
+            try
+            {
+                using (var scenario = new SceneLifecycleScenario())
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    GameObject Asset() => AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    long FileId(GameObject go)
+                    {
+                        Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(go, out var g, out long id), Is.True);
+                        Assert.That(g, Is.EqualTo(guid));
+                        Assert.That(id, Is.Not.Zero);
+                        return id;
+                    }
+                    var asset = Asset();
+                    var rootFile = FileId(asset);
+                    var left = FileId(asset.transform.GetChild(0).gameObject);
+                    var right = FileId(asset.transform.GetChild(1).gameObject);
+                    Assert.That(left, Is.Not.EqualTo(right));
+                    var order = FormattableString.Invariant($"{guid}:{rootFile}:2\n{guid}:{left}:0\n{guid}:{right}:0\n");
+                    using var sha = System.Security.Cryptography.SHA256.Create();
+                    var witness = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(order)))
+                        .Replace("-", string.Empty).ToLowerInvariant();
+                    const string rootId = "tf:abcdefabcdefabcdefabcdefabcdef21";
+                    const string leftId = "tf:abcdefabcdefabcdefabcdefabcdef22";
+                    const string rightId = "tf:abcdefabcdefabcdefabcdefabcdef23";
+                    var index = scenario.FirstRoot.transform.childCount;
+                    TeamForgeHierarchyState Part(string id, string name, int slot) => new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = id, ParentObjectId = rootId, PrefabPart = true,
+                        Name = name, SiblingIndex = slot,
+                    };
+                    scenario.ReceiveTeammateChange("create_object", rootId, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = rootId, Name = "Fixture",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = index, PrefabAssetGuid = guid,
+                        PrefabSourceOrderHash = witness,
+                    }, new[] { Part(leftId, "Left", 0), Part(rightId, "Right", 1) });
+                    scenario.Update();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var root), Is.True);
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, rootId, out var placed), Is.True);
+                    Assert.That(placed.PrefabSourceOrderHash, Is.EqualTo(witness));
+                    if (reorderSource)
+                    {
+                        // Distinct names allow Unity to preserve file IDs on overwrite.
+                        var contents = PrefabUtility.LoadPrefabContents(path);
+                        try
+                        {
+                            contents.transform.GetChild(1).SetSiblingIndex(0);
+                            Assert.That(PrefabUtility.SaveAsPrefabAsset(contents, path), Is.Not.Null);
+                        }
+                        finally { PrefabUtility.UnloadPrefabContents(contents); }
+                        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    }
+                    Assert.That(FileId(Asset()), Is.EqualTo(rootFile));
+                    Assert.That(FileId(Asset().transform.GetChild(0).gameObject), Is.EqualTo(reorderSource ? right : left));
+                    Assert.That(FileId(Asset().transform.GetChild(1).gameObject), Is.EqualTo(reorderSource ? left : right));
+                    Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root), Is.EqualTo(path));
+                    root.name = "Saved local name";
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(root);
+                    Assert.That(EditorSceneManager.SaveScene(root.scene), Is.True);
+                    TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var boundLeft), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var boundRight), Is.True);
+                    Assert.That(FileId(PrefabUtility.GetCorrespondingObjectFromSource(boundLeft)), Is.EqualTo(left));
+                    Assert.That(FileId(PrefabUtility.GetCorrespondingObjectFromSource(boundRight)), Is.EqualTo(right));
+                    var assetBytes = File.ReadAllBytes(path);
+                    var sceneBytes = File.ReadAllBytes(root.scene.path);
+
+                    scenario.ReceiveFirstSnapshot(reorderSource ? "source order of the shared Prefab" : null);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rootId, out var after), Is.True);
+                    Assert.That(after, Is.SameAs(root));
+                    Assert.That(root.name, Is.EqualTo(reorderSource ? "Saved local name" : "Fixture"));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(leftId, out var afterLeft), Is.True);
+                    Assert.That(afterLeft, Is.SameAs(boundLeft));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(rightId, out var afterRight), Is.True);
+                    Assert.That(afterRight, Is.SameAs(boundRight));
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(assetBytes));
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    if (reorderSource)
+                    {
+                        Assert.That(root.scene.isDirty, Is.False);
+                        Assert.That(File.ReadAllBytes(root.scene.path), Is.EqualTo(sceneBytes));
+                    }
                 }
             }
             finally { AssetDatabase.DeleteAsset(path); }
@@ -4749,16 +5830,19 @@ namespace EunSung.TeamForge.Tests
                 Registry.Upsert(state);
             }
 
-            internal void ReceiveFirstSnapshot(string expectedRefusal = null)
+            internal void ReceiveFirstSnapshot(string expectedRefusal = null, TeamForgeHierarchyTombstoneRecord[] tombstones = null)
             {
                 var incoming = Registry.SceneSnapshot(FirstSceneId);
                 incoming.AddRange(Registry.SceneSnapshot(SecondSceneId));
+                tombstones ??= Array.Empty<TeamForgeHierarchyTombstoneRecord>();
+                incoming.RemoveAll(row => Array.Exists(tombstones, tombstone =>
+                    row.SceneId == tombstone.sceneId && row.ObjectId == tombstone.objectId));
                 var message = new HierarchySnapshotMessage
                 {
                     type = "hierarchy_snapshot", serverRevision = 3,
                     sceneIds = new[] { FirstSceneId, SecondSceneId },
                     objects = incoming.ConvertAll(state => state.ToRecord()).ToArray(),
-                    tombstones = Array.Empty<TeamForgeHierarchyTombstoneRecord>(),
+                    tombstones = tombstones,
                 };
                 Registry.ReplaceAll(Array.Empty<TeamForgeHierarchyState>(), message.tombstones);
                 var service = typeof(TeamForgeHierarchySyncService);

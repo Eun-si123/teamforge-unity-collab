@@ -447,6 +447,18 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            // Initial and later snapshots can carry unrelated authoritative
+            // tombstones. Check loaded Prefab identity before either path
+            // destroys anything. Retain the existing materialization check
+            // afterward because native delete callbacks can change live state.
+            if (snapshot.tombstones.Length != 0 &&
+                states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabChildScale || state.PrefabChildActive) &&
+                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _)), out var prefabError))
+            {
+                RejectSnapshot(prefabError);
+                return;
+            }
+
             if (states.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
                 Array.Exists(snapshot.tombstones, item =>
                     TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(item.sceneId, item.objectId)))
@@ -597,6 +609,24 @@ namespace EunSung.TeamForge
                 changed.Add(state);
             }
 
+            if (message.kind == "create_object" && changed.Exists(row => row.PrefabChildScale || row.PrefabChildActive) &&
+                message.serverRevision <= _appliedHierarchyRevision)
+            {
+                // An ordinary duplicate create can carry historical full rows
+                // without a replay flag. Do not restore old child scales (or
+                // their shared baseline) over a later edit. Unknown identity
+                // is not a safe duplicate; preserve the local Scene for review.
+                if (!ownPending && changed.TrueForAll(row =>
+                    Authoritative.IsTombstoned(row.SceneId, row.ObjectId) ||
+                    (Authoritative.TryGet(row.SceneId, row.ObjectId, out var current) &&
+                     current.CreatedRevision == row.CreatedRevision && current.HierarchyRevision >= row.HierarchyRevision &&
+                     current.PrefabPart == row.PrefabPart && current.PrefabChildScale == row.PrefabChildScale && current.PrefabChildActive == row.PrefabChildActive &&
+                     current.PrefabAssetGuid == row.PrefabAssetGuid && current.PrefabSourceOrderHash == row.PrefabSourceOrderHash)))
+                    return;
+                PauseHierarchyRecovery("A historical Prefab child override receipt cannot be reconciled with the current Hierarchy.");
+                return;
+            }
+
             if (!ValidateNativePrimitiveBeforeApply(message, changed, out var nativeError))
             {
                 PauseHierarchyRecovery(nativeError);
@@ -629,6 +659,19 @@ namespace EunSung.TeamForge
                 return;
             }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
+            // A committed remote Prefab create that this Editor cannot apply
+            // leaves its Hierarchy behind authority. Pause before any sibling
+            // restoration or native creation, instead of simply reporting a
+            // warning and allowing later local edits against the missing row.
+            var remotePrefabCreate = !ownPending && !deferWrite && message.kind == "create_object" &&
+                changed.Exists(row => !string.IsNullOrEmpty(row.PrefabAssetGuid) || row.PrefabChildScale || row.PrefabChildActive);
+            if (remotePrefabCreate && !TryValidatePrefabRows(changed, out var prefabError))
+            {
+                _conflictCount += 1;
+                PauseHierarchyRecovery(prefabError);
+                TeamForgeDiagnostics.Warning(prefabError);
+                return;
+            }
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
@@ -659,7 +702,7 @@ namespace EunSung.TeamForge
                     if (!ApplyRemoteAppliedMessage(message, nativeChanges, out var applyError))
                     {
                         _conflictCount += 1;
-                        if (message.componentTopologyChanged || restoredSiblingGroup) PauseHierarchyRecovery(applyError);
+                        if (message.componentTopologyChanged || restoredSiblingGroup || remotePrefabCreate) PauseHierarchyRecovery(applyError);
                         else if (!_recoveryBlocked) SetStatus($"Hierarchy apply blocked: {applyError}");
                         TeamForgeDiagnostics.Warning(applyError);
                         RaiseChanged();
@@ -1045,7 +1088,7 @@ namespace EunSung.TeamForge
                 if (prefabSlots != null)
                 {
                     const string message = "The new Prefab instance and its new local parents were NOT shared. " +
-                        "Only an instance of a Prefab in Assets with no overrides, placed outside other Prefab instances, " +
+                        "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, " +
                         "is shared with compatible Editors. Dependent placements stay local. " +
                         "Publish a saved Project baseline to include the Prefab.";
                     SetStatus(message);
@@ -2466,7 +2509,8 @@ namespace EunSung.TeamForge
                             _receivedSnapshot && !EditorApplication.isPlayingOrWillChangePlaymode &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
                         if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
-                                liveObjectEdit, isolatedBefore, freshInspectorEdit, siblingShift, groupMove))
+                                liveObjectEdit, isolatedBefore, freshInspectorEdit, siblingShift, groupMove,
+                                message.kind == "create_object"))
                         {
                             return false;
                         }
@@ -2963,7 +3007,8 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyState isolatedBefore = null,
             bool freshInspectorEdit = false,
             int siblingShift = 0,
-            bool groupMove = false)
+            bool groupMove = false,
+            bool primePrefabChildScale = false)
         {
             target = null;
             error = string.Empty;
@@ -3052,10 +3097,13 @@ namespace EunSung.TeamForge
 
             var transformState = state.Transform ?? new TeamForgeTransformState();
             var capturedTransform = TeamForgeTransformState.Capture(target.transform);
+            // The create record traditionally applies pose only to the root.
+            // A witnessed child has an independently authorized scale only on
+            // first materialization; do not overwrite other native axes.
+            var initialChildScale = primePrefabChildScale && !exists && state.PrefabChildScale && !applyTransform;
             var transformChanged =
-                applyTransform &&
-                capturedTransform != null &&
-                !capturedTransform.ApproximatelyEquals(transformState);
+                (applyTransform && capturedTransform != null && !capturedTransform.ApproximatelyEquals(transformState)) ||
+                (initialChildScale && !target.transform.localScale.Equals(transformState.LocalScale));
             var nameChanged = target.name != state.Name;
             var parentChanged = target.transform.parent != parentTransform;
             var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
@@ -3185,6 +3233,10 @@ namespace EunSung.TeamForge
             if (applyTransform)
             {
                 transformState.WritePose(target.transform);
+            }
+            else if (initialChildScale)
+            {
+                target.transform.localScale = transformState.LocalScale;
             }
             // SetParent can change the index even when the old index matched.
             if (parentChanged ? target.transform.GetSiblingIndex() != state.SiblingIndex : siblingChanged)

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { openDurableSessionStore } from "../src/durable-session-store.mjs";
 import { DEFAULTS } from "../src/config.mjs";
-import { hierarchySnapshotMessage, validateHierarchyOperation } from "../src/hierarchy-model.mjs";
+import { hierarchySnapshotMessage, requiresHierarchyObjectSettings, validateHierarchyOperation } from "../src/hierarchy-model.mjs";
 import {
   captureRealtimeCheckpoint,
   createSessionAuthority,
@@ -21,7 +25,8 @@ const key = (objectId) => JSON.stringify(["scene", objectId]);
 function connection(overrides = {}) {
   const value = {
     connectionId: "connection-a", supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
-    supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, userId: "editor-a", userName: "Editor A",
+    supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsHierarchyActiveState: true,
+    supportsHierarchyObjectSettings: true, userId: "editor-a", userName: "Editor A",
     userColor: "#336699", projectId: "project-a", sessionId: "session-a", ...overrides,
   };
   value.sessionKey = makeSessionKey(value.projectId, value.sessionId);
@@ -80,6 +85,76 @@ test("a placed Prefab instance commits its root and every part in one revision (
   const broken = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
   broken.hierarchy.objects.find((row) => row.objectId === rootId).prefabAssetGuid = "not-a-guid";
   assert.throws(() => restoreRealtimeCheckpoint(broken, config), /invalid object record/);
+});
+
+test("a disabled Prefab root keeps descendant activeSelf after checkpoint, and never commits beside a legacy Editor", () => {
+  const editor = connection({ supportsHierarchyActiveState: true });
+  const fields = { activeState: "inactive", prefabParts: [
+    part(id("b"), rootId, 0, "Still active", { activeState: "active" }),
+    part(id("c"), rootId, 1, "Already inactive", { activeState: "inactive" }),
+  ] };
+  const { place, session } = setup(editor);
+  const accepted = place("disable", fields).effects.at(-1).message;
+  assert.equal(accepted.type, "hierarchy_applied");
+  const restored = restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))), config);
+  assert.equal(restored.hierarchyObjects.get(key(rootId)).activeState, "inactive");
+  assert.equal(restored.hierarchyObjects.get(key(id("b"))).activeState, "active");
+  assert.equal(restored.hierarchyObjects.get(key(id("c"))).activeState, "inactive");
+
+  const blocked = setup(editor);
+  const legacy = connection({ connectionId: "legacy", userId: "legacy", supportsHierarchyActiveState: false });
+  blocked.authority.dispatch({ type: "register_presence", connection: legacy, requestId: "legacy", nowUnixMs: 2_100 });
+  const revision = blocked.session.revision;
+  // Isolate the root: no inactive child can be the reason for refusal.
+  const onlyRootInactive = { ...fields, prefabParts: [fields.prefabParts[0]] };
+  assert.equal(blocked.place("disable", onlyRootInactive).effects[0].message.reason, "hierarchy_active_state_peer_unsupported");
+  assert.equal(blocked.session.revision, revision);
+  assert.equal(blocked.session.hierarchyObjects.size, 0);
+});
+
+test("Prefab part flags use the same sender, present-peer and stored-state capability gates as the root", () => {
+  for (const [capability, fields, denial, conflict] of [
+    ["supportsHierarchyActiveState", {activeState:"inactive"}, "hierarchy_active_state_not_negotiated", "hierarchy_active_state_peer_unsupported"],
+    ["supportsHierarchyObjectSettings", {tag:"Player",layer:3,staticFlags:0}, "hierarchy_object_settings_not_negotiated", "hierarchy_object_settings_peer_unsupported"],
+  ]) {
+    const payload={prefabParts:[part(id("b"),rootId,0,"Child",fields)]};
+    const bare=connection({[capability]:false});
+    const refusedSender=setup(bare);
+    const missing=refusedSender.place("no-cap",payload).effects[0].message;
+    assert.equal(missing.code,denial,JSON.stringify(missing));
+    assert.equal(refusedSender.session.revision,0);
+    const mixed=setup();
+    mixed.authority.dispatch({type:"register_presence",connection:connection({connectionId:"legacy",userId:"legacy",[capability]:false}),requestId:"legacy",nowUnixMs:2001});
+    const denied=mixed.place("no-peer",payload).effects[0].message;
+    assert.equal(denied.reason,conflict,JSON.stringify(denied));
+    assert.equal(mixed.session.revision,0);
+    assert.equal(mixed.session.hierarchyObjects.size,0);
+    assert.equal(mixed.session.operations.size,0);
+    const modern=setup();
+    const accepted=modern.place("modern",payload).effects.at(-1).message;
+    assert.equal(accepted.type,"hierarchy_applied",JSON.stringify(accepted));
+    const check=rows=>{
+      const child=rows.find(row=>row.objectId===id("b"));
+      const root=rows.find(row=>row.objectId===rootId);
+      assert.equal(root.activeState,undefined);
+      assert.equal(root.objectSettingsChanged,undefined);
+      for(const [k,v] of Object.entries(fields)) assert.equal(child[k],v);
+      assert.equal(child.objectSettingsChanged,capability==="supportsHierarchyObjectSettings"?true:undefined);
+    };
+    check(accepted.changedObjects);
+    const stored=JSON.parse(JSON.stringify(captureRealtimeCheckpoint(modern.session)));
+    check(hierarchySnapshotMessage(restoreRealtimeCheckpoint(stored,config)).objects);
+    if(capability==="supportsHierarchyObjectSettings") {
+      // Older writers retained the child's actual values but lacked the marker.
+      delete stored.hierarchy.objects.find(row=>row.objectId===id("b")).objectSettingsChanged;
+      const old=restoreRealtimeCheckpoint(stored,config);
+      const child=old.hierarchyObjects.get(key(id("b")));
+      assert.equal(child.objectSettingsChanged,undefined);
+      assert.equal(requiresHierarchyObjectSettings(child),true);
+      assert.equal(requiresHierarchyObjectSettings(old.hierarchyObjects.get(key(rootId))),false);
+      assert.equal(requiresHierarchyObjectSettings({...child,tag:"Untagged",layer:0,staticFlags:0}),false);
+    }
+  }
 });
 
 test("a Prefab placement must list its parts in the asset's exact order (#1143)", () => {
@@ -154,4 +229,275 @@ test("the inside of a placed instance follows its asset; the instance itself mov
   assert.equal(deleted.type, "hierarchy_applied");
   assert.deepEqual(deleted.deletedObjectIds.toSorted(), [rootId, id("b"), id("c"), id("d")].toSorted());
   assert.equal(session.hierarchyObjects.size, 1);
+});
+
+test("ordered Prefab sources survive retries, snapshots and checkpoint restore (#1143)", () => {
+  const prefabSourceOrderHash = "a6".repeat(32);
+  const { session, place } = setup(connection({ supportsPrefabSourceOrder: true }));
+  const first = place("place", { prefabSourceOrderHash, baseRevision: 0 }).effects.at(-1).message;
+  assert.equal(first.type, "hierarchy_applied", JSON.stringify(first));
+  const check = rows => {
+    assert.equal(rows.find(row => row.objectId === rootId).prefabSourceOrderHash, prefabSourceOrderHash);
+    assert.equal(rows.filter(row => Object.hasOwn(row, "prefabSourceOrderHash")).length, 1);
+  };
+  check(first.changedObjects);
+  check(place("place", { prefabSourceOrderHash, baseRevision: 0 }).effects.at(-1).message.changedObjects);
+  const conflict = place("place", { prefabSourceOrderHash: "bb".repeat(32), baseRevision: 0 });
+  assert.equal(conflict.effects[0].message.code, "operation_id_conflict");
+  check(hierarchySnapshotMessage(session).objects);
+  const stored = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  check(hierarchySnapshotMessage(restoreRealtimeCheckpoint(stored, config)).objects);
+  stored.hierarchy.objects.find(row => row.prefabPart).prefabSourceOrderHash = prefabSourceOrderHash;
+  assert.throws(() => restoreRealtimeCheckpoint(stored, config), /invalid object record/);
+});
+
+test("nondefault Prefab root settings preserve explicit zero and upgrade marker through replay and checkpoint", () => {
+  const editor = connection({supportsHierarchyObjectSettings: true, supportsPrefabSourceOrder: true});
+  const {session, place} = setup(editor);
+  const fields = {
+    baseRevision: 0, prefabSourceOrderHash: "a6".repeat(32),
+    tag: "Player", layer: 0, staticFlags: 8,
+    prefabParts: [part(id("b"), rootId, 0, "Child", {tag: "Untagged", layer: 0, staticFlags: 0})],
+  };
+  const inspect = rows => {
+    const root = rows.find(row => row.objectId === rootId);
+    const child = rows.find(row => row.objectId === id("b"));
+    assert.deepEqual([root.tag, root.layer, root.staticFlags, root.objectSettingsChanged], ["Player", 0, 8, true]);
+    assert.equal(root.prefabAssetGuid, guid);
+    assert.equal(root.prefabSourceOrderHash, fields.prefabSourceOrderHash);
+    assert.deepEqual([child.tag, child.layer, child.staticFlags, child.objectSettingsChanged], ["Untagged", 0, 0, undefined]);
+    assert.equal(child.parentObjectId, rootId);
+  };
+  const f = place("configured", fields).effects.at(-1).message;
+  assert.equal(f.type, "hierarchy_applied", JSON.stringify(f));
+  inspect(f.changedObjects);
+  inspect(place("configured", fields).effects.at(-1).message.changedObjects);
+  assert.equal(place("configured", {...fields, layer: 2}).effects[0].message.code, "operation_id_conflict");
+  inspect(hierarchySnapshotMessage(session).objects);
+  const stored = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  inspect(hierarchySnapshotMessage(restoreRealtimeCheckpoint(stored, config)).objects);
+  stored.hierarchy.objects.find(row => row.objectId === rootId).objectSettingsChanged = false;
+  assert.throws(() => restoreRealtimeCheckpoint(stored, config), /invalid object record/);
+});
+
+test("only negotiated placements with children carry an ordered source hash (#1143)", () => {
+  const modern = setup(connection({ supportsPrefabSourceOrder: true }));
+  const legacy = setup();
+  const field = { prefabSourceOrderHash: "ab".repeat(32) };
+  assert.equal(modern.place().effects[0].message.code, "prefab_source_order_mismatch");
+  assert.equal(legacy.place("extra", field).effects[0].message.code, "prefab_source_order_mismatch");
+  for (const fields of [
+    ...[null, 1, "", "AB".repeat(32), "a".repeat(65)].map(prefabSourceOrderHash => ({ prefabSourceOrderHash })),
+    { ...field, prefabParts: [] }, { ...field, prefabParts: [], prefabAssetGuid: "" },
+  ]) assert.equal(modern.place("invalid", fields).effects[0].message.code, "invalid_hierarchy_operation");
+  assert.equal(modern.session.hierarchyObjects.size, 0);
+  assert.equal(legacy.session.hierarchyObjects.size, 0);
+  assert.equal(modern.place("single", { prefabParts: [] }).effects.at(-1).message.type, "hierarchy_applied");
+  assert.equal(legacy.place().effects.at(-1).message.type, "hierarchy_applied");
+});
+
+test("negotiated Prefab child scales survive exact replay and versioned checkpoint", () => {
+  const editor = connection({ supportsPrefabSourceOrder: true, supportsPrefabChildScale: true });
+  const {authority, session, place, operation} = setup(editor);
+  const changed = parts();
+  changed[0].localScale = { x: 2, y: 0.5, z: 1.5 };
+  changed[0].name = "Scaled Body";
+  const fields = {baseRevision: 0, prefabSourceOrderHash: "a6".repeat(32),
+    prefabParts: changed, prefabChildScaleIds: [id("b")]};
+  const legacy = connection({connectionId:"legacy", userId:"legacy", supportsPrefabSourceOrder:true});
+  authority.dispatch({type:"register_presence",connection:legacy,requestId:"old",nowUnixMs:2001});
+  const denied = place("scale", fields).effects.at(-1).message;
+  assert.equal(denied.reason, "hierarchy_prefab_child_scale_peer_unsupported");
+  assert.equal(session.revision, 0);
+  assert.equal(session.hierarchyObjects.size, 0);
+  // A second isolated session proves the supported path without relying on a synthetic disconnect.
+  const modern = setup(editor);
+  const first = modern.place("scale", fields).effects.at(-1).message;
+  assert.equal(first.type, "hierarchy_applied");
+  const check = rows => {
+    assert.equal(rows.find(row => row.objectId === rootId).prefabSourceOrderHash, fields.prefabSourceOrderHash);
+    const marked = rows.filter(row=>row.prefabChildScale === true);
+    assert.deepEqual(marked.map(row=>row.objectId), [id("b")]);
+    assert.deepEqual(marked[0].localScale, changed[0].localScale);
+    assert.equal(marked[0].name, "Scaled Body");
+  };
+  check(first.changedObjects);
+  check(modern.place("scale",fields).effects.at(-1).message.changedObjects);
+  assert.equal(modern.place("scale",{...fields,prefabChildScaleIds:[id("c")]}).effects[0].message.code,"operation_id_conflict");
+  const checkpoint = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(modern.session)));
+  assert.equal(checkpoint.version, 2);
+  const restored = restoreRealtimeCheckpoint(checkpoint,config);
+  check(hierarchySnapshotMessage(restored).objects);
+  assert.throws(()=>restoreRealtimeCheckpoint({...checkpoint,version:1},config), /checkpoint format/);
+  const corrupt = structuredClone(checkpoint);
+  delete corrupt.hierarchy.objects.find(row=>row.objectId===rootId).prefabSourceOrderHash;
+  assert.throws(()=>restoreRealtimeCheckpoint(corrupt,config), /Prefab child scale/);
+  const wrongRevision=structuredClone(checkpoint);
+  wrongRevision.hierarchy.objects.find(row=>row.objectId===id("b")).createdRevision=0;
+  assert.throws(()=>restoreRealtimeCheckpoint(wrongRevision,config),/Prefab child scale/);
+  const wrongRoot=structuredClone(checkpoint);
+  wrongRoot.hierarchy.objects.find(row=>row.objectId===id("b")).parentObjectId="";
+  assert.throws(()=>restoreRealtimeCheckpoint(wrongRoot,config),/Prefab child scale|sibling ordering/);
+  const duplicate=structuredClone(checkpoint);
+  duplicate.hierarchy.objects.push(structuredClone(duplicate.hierarchy.objects.find(row=>row.objectId===id("b"))));
+  assert.throws(()=>restoreRealtimeCheckpoint(duplicate,config),/duplicate object identity/);
+  const malformed=structuredClone(checkpoint);
+  malformed.hierarchy.objects.find(row=>row.objectId===rootId).prefabChildScale=true;
+  assert.throws(()=>restoreRealtimeCheckpoint(malformed,config),/invalid object record/);
+  const deleted=modern.operation("delete","delete_object",{objectId:rootId}).effects.at(-1).message;
+  assert.equal(deleted.type,"hierarchy_applied");
+  assert.equal(captureRealtimeCheckpoint(modern.session).version,2, "Do not let old Coordinator reopen historical operation receipts");
+});
+
+test("invalid or unnegotiated Prefab child scale requests never mutate authority", () => {
+  const editor = connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true});
+  const modern = setup(editor);
+  const witness = {prefabSourceOrderHash:"a6".repeat(32)};
+  for (const payload of [
+    {prefabChildScaleIds:[id("b")]}, {...witness,prefabChildScaleIds:[]},
+    {...witness,prefabChildScaleIds:[rootId]}, {...witness,prefabChildScaleIds:[id("f")]},
+    {...witness,prefabChildScaleIds:[id("b"),id("b")]},
+    {...witness,prefabChildScaleIds:[id("d"),id("b")]},
+    {...witness,prefabChildScaleIds:"invalid"},
+    {...witness,prefabChildScaleIds:[id("b")],prefabParts:[part(id("b"),rootId,0,"UI",{
+      hasRectLayout:true,rectLayout:{anchoredPosition:{x:0,y:0,z:0},anchorMin:{x:0,y:0},anchorMax:{x:1,y:1},pivot:{x:0.5,y:0.5},sizeDelta:{x:0,y:0}}
+    })]},
+  ]) assert.equal(modern.place("invalid",payload).effects[0].message.code,"invalid_hierarchy_operation");
+  assert.equal(modern.session.hierarchyObjects.size,0);
+  const legacy=setup(connection({supportsPrefabSourceOrder:true}));
+  assert.equal(legacy.place("unsupported",{...witness,prefabChildScaleIds:[id("b")]}).effects[0].message.code,"prefab_child_scale_not_negotiated");
+  assert.equal(legacy.session.hierarchyObjects.size,0);
+  const ordinary=legacy.place("ordinary",witness).effects.at(-1).message;
+  assert.equal(ordinary.type,"hierarchy_applied");
+  assert.equal(captureRealtimeCheckpoint(legacy.session).version,1);
+});
+
+test("real SQLite retains the Prefab child scale format fence after the last marked part is deleted", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),"teamforge-prefab-scale-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const filePath=path.join(root,"scope.sqlite");
+  const scope={projectId:"project-a",sessionId:"session-a",projectUuid:"11111111-1111-4111-8111-111111111111"};
+  const epoch="22222222-2222-4222-8222-222222222222";
+  const {session,place,operation}=setup(connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true}));
+  const accepted=place("scale",{prefabSourceOrderHash:"a6".repeat(32),prefabChildScaleIds:[id("b")]}).effects.at(-1).message;
+  assert.equal(accepted.type,"hierarchy_applied");
+  const durableOperation = operationId => {
+    const entry=session.operations.get(operationId);
+    return {operationId,userId:"editor-a",fingerprint:entry.fingerprint,result:entry.applied};
+  };
+  let db=openDurableSessionStore({filePath});
+  try {
+    db.commit({scope,epoch,baseRevision:0,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("scale")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,2);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildScaleUsed,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("b"))).prefabChildScale,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("c"))).activeState,"inactive");
+    assert.equal(restored.hierarchyObjects.get(key(id("d"))).objectSettingsChanged,true);
+    const deleted=operation("remove","delete_object",{objectId:rootId}).effects.at(-1).message;
+    assert.equal(deleted.type,"hierarchy_applied");
+    db.commit({scope,epoch,baseRevision:accepted.serverRevision,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("remove")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,2);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildScaleUsed,true);
+    assert.equal(restored.hierarchyObjects.size,0);
+    assert.equal(captureRealtimeCheckpoint(restored).version,2);
+  } finally {db.close();}
+});
+
+test("one witnessed child activeSelf override has its own sticky checkpoint and can be edited later", () => {
+  const editor=connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true,supportsPrefabChildActive:true});
+  const changed=parts();changed[0].activeState="active";
+  const fields={baseRevision:0,prefabSourceOrderHash:"a6".repeat(32),prefabParts:changed,prefabChildActiveIds:[id("b")]};
+  const absent=setup(connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true}));
+  assert.equal(absent.place("active",fields).effects[0].message.code,"prefab_child_active_not_negotiated");
+  for(const bad of [
+    {...fields,prefabChildActiveIds:[]},{...fields,prefabChildActiveIds:[rootId]},
+    {...fields,prefabChildActiveIds:[id("b"),id("c")]},{...fields,prefabChildActiveIds:[id("f")]},
+    {...fields,prefabChildActiveIds:"invalid"},{...fields,prefabSourceOrderHash:undefined},
+    {...fields,prefabParts:parts()},
+  ]) {
+    const invalid=setup(editor);
+    assert.equal(invalid.place("invalid",bad).effects[0].message.code,"invalid_hierarchy_operation");
+    assert.equal(invalid.session.revision,0);
+  }
+  const blocked=setup(editor);
+  blocked.authority.dispatch({type:"register_presence",connection:connection({connectionId:"old",userId:"old",
+    supportsPrefabSourceOrder:true,supportsPrefabChildScale:true}),requestId:"old",nowUnixMs:2001});
+  assert.equal(blocked.place("active",fields).effects.at(-1).message.reason,"hierarchy_prefab_child_active_peer_unsupported");
+  assert.equal(blocked.session.hierarchyObjects.size,0);
+  const modern=setup(editor);
+  const first=modern.place("active",fields).effects.at(-1).message;
+  assert.equal(first.type,"hierarchy_applied");
+  const marked=first.changedObjects.filter(row=>row.prefabChildActive===true);
+  assert.deepEqual(marked.map(row=>row.objectId),[id("b")]);
+  assert.equal(marked[0].activeState,"active");
+  const edit=modern.operation("later","set_active_state",{objectId:id("b"),activeState:"inactive"}).effects.at(-1).message;
+  assert.equal(edit.type,"hierarchy_applied");
+  assert.equal(modern.place("active",fields).effects.at(-1).message.type,"hierarchy_applied");
+  assert.equal(modern.session.hierarchyObjects.get(key(id("b"))).activeState,"inactive");
+  assert.equal(modern.place("active",{...fields,prefabChildActiveIds:[id("c")]}).effects[0].message.code,"operation_id_conflict");
+  const checkpoint=JSON.parse(JSON.stringify(captureRealtimeCheckpoint(modern.session)));
+  assert.equal(checkpoint.version,3);
+  assert.throws(()=>restoreRealtimeCheckpoint({...checkpoint,version:2},config),/checkpoint format/);
+  const restored=restoreRealtimeCheckpoint(checkpoint,config);
+  assert.equal(restored.hierarchyObjects.get(key(id("b"))).prefabChildActive,true);
+  assert.equal(restored.hierarchyObjects.get(key(id("b"))).activeState,"inactive");
+  const corrupt=structuredClone(checkpoint);
+  delete corrupt.hierarchy.objects.find(row=>row.objectId===rootId).prefabSourceOrderHash;
+  assert.throws(()=>restoreRealtimeCheckpoint(corrupt,config),/Prefab child activation/);
+  assert.equal(modern.operation("remove","delete_object",{objectId:rootId}).effects.at(-1).message.type,"hierarchy_applied");
+  const empty=restoreRealtimeCheckpoint(captureRealtimeCheckpoint(modern.session),config);
+  assert.equal(empty.hierarchyObjects.size,0);
+  assert.equal(captureRealtimeCheckpoint(empty).version,3);
+});
+
+
+test("real SQLite retains the Prefab child active format fence after the last marked part is deleted", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),"teamforge-prefab-active-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const filePath=path.join(root,"scope.sqlite");
+  const scope={projectId:"project-a",sessionId:"session-a",projectUuid:"11111111-1111-4111-8111-111111111111"};
+  const epoch="22222222-2222-4222-8222-222222222222";
+  const {session,place,operation}=setup(connection({supportsPrefabSourceOrder:true,supportsPrefabChildScale:true,supportsPrefabChildActive:true}));
+  const accepted=place("scale",{prefabSourceOrderHash:"a6".repeat(32),prefabChildActiveIds:[id("c")]}).effects.at(-1).message;
+  assert.equal(accepted.type,"hierarchy_applied");
+  const durableOperation = operationId => {
+    const entry=session.operations.get(operationId);
+    return {operationId,userId:"editor-a",fingerprint:entry.fingerprint,result:entry.applied};
+  };
+  let db=openDurableSessionStore({filePath});
+  try {
+    db.commit({scope,epoch,baseRevision:0,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("scale")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,3);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildActiveUsed,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("c"))).prefabChildActive,true);
+    assert.equal(restored.hierarchyObjects.get(key(id("c"))).activeState,"inactive");
+    assert.equal(restored.hierarchyObjects.get(key(id("d"))).objectSettingsChanged,true);
+    const deleted=operation("remove","delete_object",{objectId:rootId}).effects.at(-1).message;
+    assert.equal(deleted.type,"hierarchy_applied");
+    db.commit({scope,epoch,baseRevision:accepted.serverRevision,revision:session.revision,checkpoint:{realtime:captureRealtimeCheckpoint(session)},operation:durableOperation("remove")});
+  } finally {db.close();}
+  db=openDurableSessionStore({filePath});
+  try {
+    const stored=db.load(scope).checkpoint.realtime;
+    assert.equal(stored.version,3);
+    const restored=restoreRealtimeCheckpoint(stored,config);
+    assert.equal(restored.prefabChildActiveUsed,true);
+    assert.equal(restored.hierarchyObjects.size,0);
+    assert.equal(captureRealtimeCheckpoint(restored).version,3);
+  } finally {db.close();}
 });
