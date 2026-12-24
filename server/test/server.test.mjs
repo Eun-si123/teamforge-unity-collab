@@ -1421,6 +1421,71 @@ test("a shared Light's changed values reach every Editor that can apply them (#1
   }
 });
 
+test("a Light saved in the Scene shares its changed values, and older Editors wait for an update (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "saved-light-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const open = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    return { socket, inbox };
+  };
+  const join = async (userId, overrides) => {
+    const editor = await open(userId, overrides);
+    await nextOfType(editor.inbox, "hello_ack");
+    await nextOfType(editor.inbox, "transform_snapshot");
+    return editor;
+  };
+  const light = { type: "directional", color: { r: 1, g: 0.96, b: 0.84 }, intensity: 1, range: 10,
+    spotAngle: 30, shadows: "soft", mode: "realtime" };
+  const capable = { supportsLightCreate: true, supportsLightEdit: true };
+  const saved = hierarchyRecord({ name: "Directional Light", hasLight: true, light });
+  try {
+    const legacy = await join("editor-old", {});
+    legacy.socket.send(JSON.stringify({ ...hierarchySeed({ requestId: "legacy-seed", objects: [saved] }), userId: "editor-old" }));
+    assert.equal((await nextOfType(legacy.inbox, "error")).code, "light_edit_not_negotiated");
+
+    const a = await join("editor-a", capable);
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "saved-seed", objects: [saved] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+    // The older Editor's own seed of the same Scene carries no Light values and is the same Hierarchy.
+    legacy.socket.send(JSON.stringify({
+      ...hierarchySeed({ requestId: "legacy-reseed", objects: [hierarchyRecord({ name: "Directional Light" })] }),
+      userId: "editor-old",
+    }));
+    assert.equal((await nextOfType(legacy.inbox, "hierarchy_seed_accepted")).idempotent, true);
+
+    const dusk = { ...light, intensity: 0.4, color: { r: 1, g: 0.5, b: 0.3 } };
+    const edit = (requestId, baseRevision) => hierarchyOperation("set_light", {
+      requestId, operationId: requestId, baseRevision, objectId: saved.objectId, hasLight: true, light: dusk,
+    });
+    a.socket.send(JSON.stringify(edit("dusk-blocked", seeded.serverRevision)));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_conflict")).reason, "hierarchy_light_edit_peer_unsupported");
+    await closeWebSocket(legacy.socket);
+    await nextOfType(a.inbox, "user_left");
+
+    const b = await join("editor-b", capable);
+    a.socket.send(JSON.stringify(edit("dusk", seeded.serverRevision)));
+    await nextOfType(a.inbox, "hierarchy_applied");
+    const row = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.objectId === saved.objectId);
+    assert.deepEqual(row.light, dusk);
+    assert.equal(Object.hasOwn(row, "lightChanged"), false, "the changed mark stays on the server");
+
+    const late = await open("editor-late", {});
+    assert.equal((await nextOfType(late.inbox, "error")).code, "light_edit_upgrade_required");
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";

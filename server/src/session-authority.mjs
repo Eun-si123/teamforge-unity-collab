@@ -425,6 +425,16 @@ function objectSettingsNegotiationError(connection, message) {
     : null;
 }
 
+function lightNegotiationError(connection, message) {
+  return Array.isArray(message.objects) && message.objects.some(carriesLight) && connection.supportsLightEdit !== true
+    ? send(connection.connectionId, errorMessage(
+      "light_edit_not_negotiated",
+      "Saved Scene Light values require the negotiated Light edit capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
 function rectLayoutNegotiationError(connection, message) {
   return carriesRectLayout(message) && connection.supportsRectTransformLayout !== true
     ? send(connection.connectionId, errorMessage(
@@ -866,7 +876,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? lightNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(

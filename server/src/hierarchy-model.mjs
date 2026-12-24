@@ -145,6 +145,7 @@ function cloneRecord(record) {
     localScale: copyVector3(record.localScale),
     ...rectLayoutFieldOf(record),
     ...lightFieldOf(record),
+    ...(record.lightChanged === true && carriesLight(record) ? {lightChanged: true} : {}),
     ...prefabFieldsOf(record),
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
@@ -275,6 +276,12 @@ export function isSessionCreatedLightRow(record) {
   return isLogicalHierarchyObjectId(record?.objectId) && carriesLight(record);
 }
 
+// A saved Scene Light whose values changed in this Session: an Editor that
+// cannot apply them would keep the saved ones (#1143).
+export function isChangedSavedLightRow(record) {
+  return !isLogicalHierarchyObjectId(record?.objectId) && record?.lightChanged === true && carriesLight(record);
+}
+
 export function isLogicalHierarchyObjectId(value) {
   return typeof value === "string" && LOGICAL_OBJECT_ID.test(value);
 }
@@ -312,10 +319,14 @@ export function validateHierarchySeed(message, config) {
       validateTextOrEmpty(record.parentObjectId, `${prefix}.parentObjectId`, 512) ??
       validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
       validateOptionalObjectSettings(record, `${prefix}.`) ??
+      validateOptionalLight(record) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
     }
+    // A saved Scene Light's values, as the Scene has them (#1143).
+    if (carriesLight(record) && isLogicalHierarchyObjectId(record.objectId.trim()))
+      return `${prefix}.light is allowed on a saved Scene object only.`;
     const objectId = record.objectId.trim();
     if (isLogicalHierarchyObjectId(objectId)) {
       return `${prefix}.objectId must use the saved-object identity in a clean baseline seed.`;
@@ -476,8 +487,15 @@ export function hierarchyOperationFingerprint(message) {
   });
 }
 
+// What Editors are sent of a row: whether a saved Light changed in this
+// Session is the server's own bookkeeping (#1143).
+function wireRecord(record) {
+  const { lightChanged, ...rest } = cloneRecord(record);
+  return rest;
+}
+
 function projectHierarchySnapshot(session, requestId, timestamp, ordered,
-    projectRecord = cloneRecord, projectTombstone = cloneTombstone) {
+    projectRecord = wireRecord, projectTombstone = cloneTombstone) {
   const sceneIds = Array.from(session.hierarchySceneIds ?? []);
   const objects = Array.from(session.hierarchyObjects.values(), record => projectRecord(record));
   const tombstones = Array.from(session.hierarchyTombstones.values(), record => projectTombstone(record));
@@ -506,8 +524,8 @@ export function hierarchySnapshotMessage(session, requestId = "", timestamp = Da
   return projectHierarchySnapshot(session, requestId, timestamp, true);
 }
 
-// The same snapshot as hierarchySnapshotMessage(session, "", 0), for a durable
-// checkpoint: each object and tombstone is a deeply frozen copy, and the copy
+// The same snapshot as hierarchySnapshotMessage(session, "", 0), plus the
+// server's own row bookkeeping, for a durable checkpoint: each object and tombstone is a deeply frozen copy, and the copy
 // of a row that did not change is the one handed out last time (#1143).
 const durableRows = new WeakMap();
 
@@ -682,7 +700,7 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
         (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
         validateOptionalRectLayout(row) !== null || hasInvalidStoredPrefabFields(row) ||
-        validateOptionalLight(row) !== null || (carriesLight(row) && !isLogicalHierarchyObjectId(row.objectId)) ||
+        validateOptionalLight(row) !== null || (row.lightChanged !== undefined && !(row.lightChanged === true && carriesLight(row))) ||
         ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
         (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
@@ -738,6 +756,7 @@ function normalizedSeedObjects(message) {
       hierarchyRevision: message.baseRevision,
       ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
       ...objectSettingsOf(source),
+      ...lightFieldOf(source),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -746,12 +765,13 @@ function normalizedSeedObjects(message) {
 }
 
 // A seed carries no UI layout, and the same Scene seeded again is the same
-// Hierarchy whatever layout its UI objects were given since.
+// Hierarchy whatever layout its UI objects were given since. Light values
+// are the same: an older Editor's seed of the same Scene carries none.
 function sceneFingerprint(records, sceneId) {
   return JSON.stringify(
     sceneRecords(records, sceneId)
       .map(record => {
-        const { hasRectLayout, rectLayout, ...rest } = cloneRecord(record);
+        const { hasRectLayout, rectLayout, hasLight, light, lightChanged, ...rest } = cloneRecord(record);
         return rest;
       })
       .sort((left, right) => left.objectId.localeCompare(right.objectId)),
@@ -1012,7 +1032,7 @@ function changedRecords(objects, changedKeys) {
   return Array.from(changedKeys)
     .map((key) => objects.get(key))
     .filter(Boolean)
-    .map(cloneRecord)
+    .map(wireRecord)
     .sort((left, right) =>
       left.parentObjectId.localeCompare(right.parentObjectId) ||
       left.siblingIndex - right.siblingIndex ||
@@ -1267,12 +1287,13 @@ export function prepareHierarchyOperation(
       changedKeys.add(key);
       break;
     case "set_light":
-      // Only a Light this Session created carries its values (#1143).
+      // Only a row that carries Light values can change them: a Light this
+      // Session created, or a saved one a capable Editor seeded (#1143).
       if (!carriesLight(existing)) {
         return { conflict: "hierarchy_light_not_shared",
-          reason: "Only a Light created in this Session shares its values.", authoritativeObject: existing };
+          reason: "This object has no shared Light values.", authoritativeObject: existing };
       }
-      Object.assign(existing, lightFieldOf(message));
+      Object.assign(existing, lightFieldOf(message), {lightChanged: true});
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;

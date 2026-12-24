@@ -36,8 +36,8 @@ import {
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
   from "./realtime-batch.mjs";
-import { hasSessionObjectSettingsChange, isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface }
-  from "./hierarchy-model.mjs";
+import { hasSessionObjectSettingsChange, isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow,
+  isStockSurface } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -1269,6 +1269,14 @@ export function createTeamForgeServer(options = {}) {
       // in this Session.
       closeWithProtocolError(socket, "light_create_upgrade_required",
         "This Session shared new Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
+    if (wants.supportsHierarchySync && !(wants.supportsLightCreate && wants.supportsLightEdit) &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isChangedSavedLightRow)) {
+      // An older Editor would keep the saved values of a Light changed here.
+      closeWithProtocolError(socket, "light_edit_upgrade_required",
+        "This Session changed saved Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
       return;
     }
 
