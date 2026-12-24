@@ -41,7 +41,8 @@ export function validateOptionalActiveState(value, name) {
 }
 export function carriesHierarchyActiveState(message) {
   return isHierarchyActiveState(message?.activeState) ||
-    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState)));
+    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState))) ||
+    (Array.isArray(message?.prefabParts) && message.prefabParts.some(record => isHierarchyActiveState(record?.activeState)));
 }
 
 // A GameObject's Tag, Layer and Static flags (StaticEditorFlags). A record
@@ -80,12 +81,18 @@ export function hasNonDefaultObjectSettings(source) {
 export function hasSessionObjectSettingsChange(source) {
   return source?.objectSettingsChanged === true && isHierarchyObjectSettings(source);
 }
+// Pre-fix Prefab part checkpoints can retain non-default values without
+// the marker used by ordinary creates. A legacy late join cannot apply them.
+export function requiresHierarchyObjectSettings(source) {
+  return hasSessionObjectSettingsChange(source) || (source?.prefabPart === true && hasNonDefaultObjectSettings(source));
+}
 function objectSettingsChangeOf(source) {
   return hasSessionObjectSettingsChange(source) ? {objectSettingsChanged: true} : {};
 }
 export function carriesHierarchyObjectSettings(message) {
   return tracksObjectSettings(message) ||
-    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings));
+    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings)) ||
+    (Array.isArray(message?.prefabParts) && message.prefabParts.some(tracksObjectSettings));
 }
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
@@ -718,6 +725,15 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
   for (const [sceneId, sceneObjects] of objectsByScene) {
     const graphError = validateNoCyclesAndDepth(sceneObjects, sceneId, config.maxHierarchyDepth);
     if (graphError) throw new Error("Stored Hierarchy parent graph is invalid: " + graphError);
+    for (const row of sceneObjects.values()) {
+      if (row.prefabChildScale !== true && row.prefabChildActive !== true) continue;
+      let root = sceneObjects.get(objectKey(sceneId, row.parentObjectId));
+      while (root?.prefabPart === true) root = sceneObjects.get(objectKey(sceneId, root.parentObjectId));
+      if (!root?.prefabAssetGuid || !root.prefabSourceOrderHash || row.createdRevision <= 0 ||
+          root.createdRevision !== row.createdRevision)
+        throw new Error(row.prefabChildScale === true ? "Stored Prefab child scale lacks its witnessed instance root." :
+          "Stored Prefab child activation lacks its witnessed instance root.");
+    }
   }
   for (const row of snapshot.tombstones) {
     if (!row || !hierarchySceneIds.has(row.sceneId) || !validId(row.objectId, "objectId", 512) ||
@@ -1123,6 +1139,8 @@ export function prepareHierarchyOperation(
         };
       }
       const parts = carriesPrefabPlacement(message) ? prefabParts(message) : [];
+      const scaledParts = new Set(message.prefabChildScaleIds ?? []);
+      const activeParts = new Set(message.prefabChildActiveIds ?? []);
       if (nextObjects.size + parts.length >= config.maxHierarchyObjects) {
         return { conflict: "hierarchy_object_limit", reason: "The Hierarchy object safety limit was reached." };
       }
@@ -1159,7 +1177,7 @@ export function prepareHierarchyOperation(
         ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
         ...objectSettingsOf(message),
         ...(hasNonDefaultObjectSettings(message) ? {objectSettingsChanged: true} : {}),
-        ...(carriesPrefabPlacement(message) ? {prefabAssetGuid: message.prefabAssetGuid} : {}),
+        ...(carriesPrefabPlacement(message) ? prefabFieldsOf(message) : {}),
       };
       nextObjects.set(key, record);
       copiedKeys.add(key);
@@ -1181,10 +1199,13 @@ export function prepareHierarchyOperation(
           localScale: copyVector3(part.localScale),
           ...rectLayoutFieldOf(part),
           prefabPart: true,
+          ...(scaledParts.has(part.objectId) ? { prefabChildScale: true } : {}),
+          ...(activeParts.has(part.objectId) ? { prefabChildActive: true } : {}),
           createdRevision: operationRevision,
           hierarchyRevision: operationRevision,
           ...(isHierarchyActiveState(part.activeState) ? {activeState:part.activeState} : {}),
           ...objectSettingsOf(part),
+          ...(hasNonDefaultObjectSettings(part) ? {objectSettingsChanged: true} : {}),
         };
         const partKey = objectKey(sceneId, part.objectId);
         nextObjects.set(partKey, partRecord);

@@ -404,6 +404,10 @@ namespace EunSung.TeamForge
             var states = Authoritative.SceneSnapshot(sceneId);
             if (!CanReplayReopenedPlacement(sceneId, wasDirty, deleted, states, saved, out error)) return false;
             if (!CanReorderReopenedScene(scene, sceneId, states, loaded, wasDirty, out error)) return false;
+            // A known Prefab source mismatch must refuse the reopened batch
+            // before held Transform writes or tombstones destroy unrelated
+            // objects. Keep the later materialization validation for callbacks.
+            if (!TryValidatePrefabRows(states, out error)) return false;
             // Let all sceneOpened callbacks finish before either path writes.
             // A remotely replayed pose must not look like a local edit below.
             TeamForgeTransformSyncService.ApplyClosedSceneTransforms(scene);
