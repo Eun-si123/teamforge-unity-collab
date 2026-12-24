@@ -498,6 +498,16 @@ Classify adjacent findings instead of expanding scope automatically:
 
 A successful primary test should end the main investigation, not situational awareness.
 
+### Practical acceptance for ordinary workflows
+
+For a material design, compatibility or performance decision, investigate the actual current code and relevant authoritative external documentation or upstream implementation before proposing a fix; use real workflow examples and comparable measurements where practical. Cite the source and explain why the chosen approach is better than the simpler alternatives. Do not invent a new limit or abstraction from intuition alone, and do not treat an agent's unverified recommendation as evidence. Routine small fixes only need the research appropriate to their risk.
+
+For a material user-facing change, use the existing change plan and test evidence to answer one ordinary task from the user's point of view. A correct refusal, local-only edit, accepted protocol message or one green subsystem does not establish the normal successful workflow. Test the native sender and actual receiver, including save/reopen or recovery when relevant, and label what was unsupported or unrun.
+
+When introducing or touching a count, byte, time or resource budget, trace **one whole ordinary operation** across Editor admission, batching, server limits, acknowledgments, lock/lease timing, transport and recovery (only the layers it actually crosses). Check the normal workload and the practical boundary on both sides, including repeated operations and interrupted/retried completion. For example, granting a large selection is not success if its subsequent move/release exceeds another layer's budget and disconnects the Editor. A temporary restriction is a product gap, not a requirement: record the affected workflow, why it remains, and the existing issue/next acceptance test. Preserve necessary integrity, authority and resource bounds; prefer bounded progress and safe backpressure over raising unrelated limits. Do not add another subsystem if a simpler existing path can satisfy the same evidence.
+
+Use the [representative product journeys](TEST_LAB.md#representative-product-journeys) for integrated readiness. Reuse existing tasks, tests, PR notes and field observations; routine local fixes do not need a separate checklist or exhaustive product run.
+
 ## Optional multi-perspective surroundings scan (user opt-in)
 
 The bounded completion blindspot review above is **part of verifying substantial changes**, not an optional substitute for required correctness, security, recovery, or evidence checks. A **wider exploratory look** beyond the agreed task is different: it consumes extra context, tokens and time, so leave it to the user's choice.

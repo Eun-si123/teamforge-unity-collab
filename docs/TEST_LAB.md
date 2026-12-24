@@ -387,6 +387,22 @@ means invalid input. This is a completeness check, not proof that any test ran o
 
 **Primitive evidence is candidate-specific.** Use the [exact candidate's documented M3 scope](STATUS.md) to choose the creation command. The r11 ZIP includes the opt-in TeamForge shared Cube/Sphere command; ordinary Unity-menu Cube/Sphere auto-sharing arrived after r11 in [#601](https://github.com/Eun-si123/teamforge-unity-collab/pull/601). Run and record these paths separately rather than substituting one for the other. On the receiving Editor, inspect the actual MeshFilter, MeshRenderer and matching Box/SphereCollider, not just the object name or Transform. Unsupported Prefab or custom Component behavior is a separate boundary. A Test Lab connection smoke PASS does not validate any primitive creation path.
 
+### Representative product journeys
+
+Use these to choose evidence across the existing field rows, not as new worksheet rows, a separate test harness or release claims. Test the intended supported journey on the **same immutable candidate** (including matching runtime/package), with ordinary Editor and Launcher actions.
+
+| Workload | Normal successful result to observe |
+| --- | --- |
+| Small or indie project | Fresh Host and Guest join, verified project import, create/edit/move multiple objects using native tools, save/reopen, reconnect and continue collaboration without manual project repair. |
+| Medium project | Representative existing assets, references, Prefabs, multiple Scenes and concurrent edits; normal multi-selection, Undo/Redo and deselection; Project refresh/rejoin preserves accepted and local dirty changes. |
+| Large project | Representative asset/metadata volume and object count; verified first join and subsequent change transfer, sustained edit and release bursts, reconnect and resume stay responsive, without silent loss or forced disconnection during supported operations. |
+
+Record fixture scale (bytes/files, objects/Scenes, peers and edit burst), expected workflow budget, observed join/import/propagation/recovery time and CPU/RAM/disk/network constraints as relevant. Use realistic disposable fixtures, not token-sized samples relabeled as large projects. For material limits, test immediately below, at and above the effective cross-layer boundary, including completion/release, and record whether over-limit behavior is safe, recoverable and understandable. A successful refusal is a negative test, not evidence that the ordinary task works. Supported scope is measured, not unlimited.
+
+Include ordinary external source edits as part of the claimed workflow: use existing Git tools against a disposable branch, save scripts/assets from outside the Editor as an AI-assisted developer would, and verify .meta/GUID references, import/compile and domain reload, local dirty-work preservation and consistent reconnect. Distinguish supported Git coexistence from live synchronization, signed Project refresh, local-only work and explicit conflicts; do not replace Git or conceal uncommitted edits.
+
+For a remote-collaboration readiness claim, the successful journey must be observed by **two physical PCs with independent Unity Editors across separate networks**, using only authorized connectivity; same-machine Editors, LAN-only results and a Node peer are useful narrower evidence. Preserve earlier exact-scoped results, state which journey and scale remain unverified, and use the existing field log and STATUS for readiness. If a second PC or remote network is unavailable, record NOT RUN instead of substituting a smoke test. The readiness claim does not depend on any particular participant.
+
 ### Reuse the same lab session for open acceptance checks
 
 These are observations to attach to existing worksheet rows, **not additional
