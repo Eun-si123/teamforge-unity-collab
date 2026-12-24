@@ -263,6 +263,59 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void SavingMovedRootDoesNotMigrateItsDurableAliasIntoAnotherScene()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("Preserve the active collaboration session.");
+
+            EnsureTemporaryFolder();
+            var originPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var destinationPath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            var logicalId = "tf:" + Guid.NewGuid().ToString("N");
+            GameObject moved = null;
+            try
+            {
+                var origin = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                moved = new GameObject("Shared root");
+                Assert.That(EditorSceneManager.SaveScene(origin, originPath), Is.True);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.BindLogical(logicalId, moved), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(moved, out var originalId), Is.True);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.SavedAliasFor(logicalId), Is.EqualTo(originalId));
+
+                var destination = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(moved, destination);
+                Assert.That(EditorSceneManager.SaveScene(destination, destinationPath), Is.True);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(moved, out var destinationId), Is.True);
+                Assert.That(destinationId, Is.Not.EqualTo(originalId));
+                TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(destination);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetKnownId(moved, out var liveId), Is.True);
+                Assert.That(liveId, Is.EqualTo(logicalId), "Keep the live identity for detecting the rejected move.");
+                Assert.That(TeamForgeHierarchyIdentityRegistry.SavedAliasFor(logicalId), Is.EqualTo(originalId));
+                Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(logicalId, moved), Is.False);
+
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(logicalId);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(moved, out _), Is.False,
+                    "The destination must not recover a logical ID through the reverse alias either.");
+                // Discard only the fixture's unsaved removal from A, then reopen the
+                // original saved image alongside B (which still contains its copy).
+                Assert.That(EditorSceneManager.CloseScene(origin, true), Is.True);
+                var reopened = EditorSceneManager.OpenScene(originPath, OpenSceneMode.Additive);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryResolve(logicalId, out var restored), Is.True);
+                Assert.That(restored.scene, Is.EqualTo(reopened));
+                Assert.That(restored, Is.Not.SameAs(moved));
+            }
+            finally
+            {
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(logicalId);
+                RemoveIdentityMappings(moved, logicalId);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(originPath);
+                AssetDatabase.DeleteAsset(destinationPath);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        [Test]
         public void DurableDisconnectPreservesUnsavedSharedObjectIdentity()
         {
             using var stateScope = new TeamForgeSharedEditorStateScope();
@@ -1367,6 +1420,8 @@ namespace EunSung.TeamForge.Tests
                 "_wasConnected",
                 "_receivedSnapshot",
                 "_pendingOperation",
+                "_delayedOperation",
+                "_appliedHierarchyRevision",
                 "_conflictCount",
                 "_colliderSceneReady",
                 "_recoveryBlocked",

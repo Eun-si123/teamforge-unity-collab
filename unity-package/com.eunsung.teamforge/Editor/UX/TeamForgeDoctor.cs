@@ -295,17 +295,19 @@ namespace EunSung.TeamForge
             results.Add(CaptureConnectedRealtime(
                 TeamForgeConnectionService.PresenceAvailable, TeamForgeConnectionService.TransformSyncAvailable,
                 TeamForgeConnectionService.HierarchySyncAvailable, TeamForgeConnectionService.ProjectTransferAvailable,
-                TeamForgeHierarchySyncService.SnapshotReady, TeamForgeHierarchySyncService.IsSeedReplyDelayed));
+                TeamForgeHierarchySyncService.SnapshotReady, TeamForgeHierarchySyncService.IsSeedReplyDelayed,
+                TeamForgeHierarchySyncService.IsOperationReplyDelayed));
         }
 
         internal static TeamForgeDoctorResult CaptureConnectedRealtime(bool presence, bool transform,
-            bool hierarchy, bool transfer, bool snapshotReady, bool seedReplyDelayed)
+            bool hierarchy, bool transfer, bool snapshotReady, bool seedReplyDelayed, bool operationReplyDelayed = false)
         {
             // A negotiated capability does not mean this Editor can send Hierarchy edits.
             var hierarchyStatus = !hierarchy ? Flag(false) :
                 !snapshotReady ? "not ready; check Hierarchy Sync in Window > TeamForge > Advanced" :
+                operationReplyDelayed ? "edit reply delayed; outcome unknown, keep a separate local copy before reconnecting" :
                 seedReplyDelayed ? "baseline reply delayed; keep your local changes" : Flag(true);
-            var pass = presence && transform && hierarchy && snapshotReady && !seedReplyDelayed;
+            var pass = presence && transform && hierarchy && snapshotReady && !seedReplyDelayed && !operationReplyDelayed;
             return new TeamForgeDoctorResult(
                 "Realtime",
                 pass ? TeamForgeDoctorLevel.Pass : TeamForgeDoctorLevel.Warning,

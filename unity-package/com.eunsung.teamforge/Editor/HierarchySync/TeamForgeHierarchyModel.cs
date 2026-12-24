@@ -312,6 +312,39 @@ namespace EunSung.TeamForge
             return _tombstones.Contains(Key(sceneId, objectId));
         }
 
+        // The live logical ID resolver is Session-wide. Check the incoming
+        // logical set once across the current model, including retained
+        // tombstones, before an old Coordinator can reuse one in another Scene.
+        internal bool ContainsLogicalIdentityOutsideScene(string sceneId, HashSet<string> logicalIds)
+        {
+            if (logicalIds == null || logicalIds.Count == 0) return false;
+            foreach (var state in _objects.Values)
+                if (state.SceneId != sceneId && logicalIds.Contains(state.ObjectId)) return true;
+            foreach (var key in _tombstones)
+            {
+                var split = key.LastIndexOf('\n');
+                if (split >= 0 && logicalIds.Contains(key.Substring(split + 1)) &&
+                    !string.Equals(key.Substring(0, split), sceneId, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        // Compare a replacement snapshot with the previous accepted scopes
+        // in one pass; do not make large additive Scenes quadratic.
+        internal bool ConflictsWithLogicalSnapshotScopes(IReadOnlyDictionary<string, string> incoming)
+        {
+            if (incoming.Count == 0) return false;
+            foreach (var state in _objects.Values)
+                if (incoming.TryGetValue(state.ObjectId, out var sceneId) && sceneId != state.SceneId) return true;
+            foreach (var key in _tombstones)
+            {
+                var split = key.LastIndexOf('\n');
+                if (split >= 0 && incoming.TryGetValue(key.Substring(split + 1), out var incomingTombstoneScene) &&
+                    !string.Equals(key.Substring(0, split), incomingTombstoneScene, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
         public void Upsert(TeamForgeHierarchyState state)
         {
             if (state == null || string.IsNullOrWhiteSpace(state.SceneId) || string.IsNullOrWhiteSpace(state.ObjectId))
@@ -433,5 +466,8 @@ namespace EunSung.TeamForge
         public string ObjectId { get; }
         public string Kind { get; }
         public bool AuthorityBeforeLocalMutation { get; }
+        internal double SentAt { get; set; } = double.NaN;
+        internal string SentConnectionId { get; set; }
+        internal string SentAuthorityEpoch { get; set; }
     }
 }

@@ -12,6 +12,7 @@ namespace EunSung.TeamForge
     {
         private const int MaximumPendingSeedRequests = 16;
         private const double SeedReplyDelaySeconds = 8;
+        private const double OperationReplyDelaySeconds = 8;
         private const string HierarchyOnlyCreationNotice =
             "A newly received live Hierarchy GameObject has Transform only. " +
             "Mesh, Renderer, Collider, Material, Prefab and other Component data are not synchronized. " +
@@ -31,6 +32,7 @@ namespace EunSung.TeamForge
         private static IAuthorityView Authority => TeamForgeAuthorityView.Current;
 
         private static TeamForgePendingHierarchyOperation _pendingOperation;
+        private static TeamForgePendingHierarchyOperation _delayedOperation;
         private static bool _wasConnected;
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
@@ -66,11 +68,18 @@ namespace EunSung.TeamForge
 
         public static event Action Changed;
         internal static event Action SeedReplyDelayChanged;
+        internal static event Action OperationReplyDelayChanged;
         internal static bool IsSeedReplyDelayed => _seedReplyDelayed;
+        internal static bool IsOperationReplyDelayed => _pendingOperation != null && !_recoveryBlocked &&
+            _wasConnected && ReferenceEquals(_delayedOperation, _pendingOperation);
         internal static string StatusSummary => _status;
-        public static string Status => _seedReplyDelayed
-            ? _status + " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
-            : _status;
+        public static string Status => _status +
+            (_seedReplyDelayed
+                ? " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
+                : string.Empty) +
+            (IsOperationReplyDelayed
+                ? " A Hierarchy operation reply is delayed. Its outcome is unknown; the change may already be shared. Keep a separate copy of local work before reconnecting to compare the shared Scene."
+                : string.Empty);
         public static bool SnapshotReady => _receivedSnapshot && !_recoveryBlocked;
         public static int ConflictCount => _conflictCount;
         public static int TrackedObjectCount => Authoritative.Count;
@@ -217,6 +226,7 @@ namespace EunSung.TeamForge
                         : "Offline");
             }
             if (_seedReplyDelayed) CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
+            if (_delayedOperation != null) CheckOperationReplyDelay(EditorApplication.timeSinceStartup);
         }
 
         private static void OnObjectChangesPublished(ref ObjectChangeEventStream stream)
@@ -323,6 +333,8 @@ namespace EunSung.TeamForge
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
+            if (_pendingOperation != null || _delayedOperation != null)
+                CheckOperationReplyDelay(EditorApplication.timeSinceStartup);
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
             {
                 return;
@@ -400,6 +412,7 @@ namespace EunSung.TeamForge
 
             var states = new List<TeamForgeHierarchyState>();
             var keys = new HashSet<string>(StringComparer.Ordinal);
+            var logicalScenes = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var record in snapshot.objects)
             {
                 if (!TeamForgeHierarchyState.TryFromRecord(record, out var state, out var error))
@@ -416,6 +429,11 @@ namespace EunSung.TeamForge
                 if (!keys.Add(key))
                 {
                     RejectSnapshot("Hierarchy snapshot contains a duplicate Scene/Object identity.");
+                    return;
+                }
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && !logicalScenes.TryAdd(state.ObjectId, state.SceneId))
+                {
+                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical identity across Scenes.", pauseForReview: true);
                     return;
                 }
                 states.Add(state);
@@ -438,6 +456,11 @@ namespace EunSung.TeamForge
                     RejectSnapshot("Hierarchy snapshot contains a live/tombstone identity collision.");
                     return;
                 }
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(tombstone.objectId) && !logicalScenes.TryAdd(tombstone.objectId, tombstone.sceneId.Trim()))
+                {
+                    RejectSnapshot("Hierarchy snapshot contains an ambiguous Session logical live/tombstone identity across Scenes.", pauseForReview: true);
+                    return;
+                }
                 snapshotSceneIds.Add(tombstone.sceneId.Trim());
             }
 
@@ -445,6 +468,35 @@ namespace EunSung.TeamForge
             {
                 RejectSnapshot(graphError);
                 return;
+            }
+
+            // Neither a new snapshot nor a local native move authorizes
+            // cross-Scene migration of a previously accepted logical identity.
+            if (Authoritative.ConflictsWithLogicalSnapshotScopes(logicalScenes))
+            {
+                RejectSnapshot("A Session logical identity changed Scene without migration. Local objects were kept.",
+                    pauseForReview: true);
+                return;
+            }
+            // A native move may precede the next local scan. Check live AND
+            // deleted targets before initial or later snapshots write anything.
+            foreach (var pair in logicalScenes)
+            {
+                var alias = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(pair.Key);
+                if (!string.IsNullOrEmpty(alias) &&
+                    (!GlobalObjectId.TryParse(alias, out var parsed) || parsed.assetGUID.ToString() != pair.Value))
+                {
+                    RejectSnapshot("A Session logical object's saved Scene differs from the snapshot. Local objects were kept.",
+                        pauseForReview: true);
+                    return;
+                }
+                if (TeamForgeObjectIdentity.TryResolveGameObject(pair.Key, out var target) && target != null &&
+                    (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != pair.Value))
+                {
+                    RejectSnapshot("A Session logical object is loaded in a different or unsaved Scene. Local objects were kept.",
+                        pauseForReview: true);
+                    return;
+                }
             }
 
             if (states.Exists(TeamForgeTransformSyncService.ConflictsWithOwnedPlayPlacement) ||
@@ -581,7 +633,25 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (ownPending && IsTrackedOrdinaryOperation(_pendingOperation) &&
+                (message.serverRevision < _appliedHierarchyRevision ||
+                 (OrdinaryReplyOverdue(_pendingOperation, EditorApplication.timeSinceStartup) &&
+                  (message.requestId != _pendingOperation.RequestId || message.sceneId != _pendingOperation.SceneId ||
+                   message.objectId != _pendingOperation.ObjectId || message.kind != _pendingOperation.Kind ||
+                   message.userId != TeamForgeConnectionService.Settings.UserId.Trim() ||
+                   !PendingIdentityIsCurrent(_pendingOperation)))))
+            {
+                // A delayed ordinary acknowledgement may be historical. An
+                // exact review against current authority is safer than replaying
+                // an older row, even for a request whose outcome is now known.
+                PauseHierarchyRecovery(OrdinaryReplyOverdue(_pendingOperation, EditorApplication.timeSinceStartup)
+                    ? "The delayed Hierarchy reply does not match the current request or authoritative revision."
+                    : "The Hierarchy reply is older than the current shared revision.");
+                return;
+            }
+
             var changed = new List<TeamForgeHierarchyState>();
+            var logicalIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var record in message.changedObjects)
             {
                 if (!TeamForgeHierarchyState.TryFromRecord(record, out var state, out var error))
@@ -594,7 +664,26 @@ namespace EunSung.TeamForge
                     PauseHierarchyRecovery(error);
                     return;
                 }
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) &&
+                    (state.SceneId != message.sceneId || !logicalIds.Add(state.ObjectId)))
+                {
+                    PauseHierarchyRecovery("A Hierarchy reply contains ambiguous Scene or Session logical identities. Local objects were kept.");
+                    return;
+                }
                 changed.Add(state);
+            }
+            foreach (var deletedId in message.deletedObjectIds)
+            {
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(deletedId) && !logicalIds.Add(deletedId))
+                {
+                    PauseHierarchyRecovery("A Hierarchy deletion contains an ambiguous Session logical identity. Local objects were kept.");
+                    return;
+                }
+            }
+            if (Authoritative.ContainsLogicalIdentityOutsideScene(message.sceneId, logicalIds))
+            {
+                PauseHierarchyRecovery("A Session logical object belongs to another Scene. Local objects were kept.");
+                return;
             }
 
             if (!ValidateNativePrimitiveBeforeApply(message, changed, out var nativeError))
@@ -629,6 +718,12 @@ namespace EunSung.TeamForge
                 return;
             }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
+            if (!ownPending && !deferWrite && !message.componentTopologyChanged && message.kind == "delete_object" &&
+                !TryPreflightOrdinaryDeleteSurvivors(message, changed, out var survivorError))
+            {
+                PauseHierarchyRecovery(survivorError);
+                return;
+            }
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
@@ -659,7 +754,8 @@ namespace EunSung.TeamForge
                     if (!ApplyRemoteAppliedMessage(message, nativeChanges, out var applyError))
                     {
                         _conflictCount += 1;
-                        if (message.componentTopologyChanged || restoredSiblingGroup) PauseHierarchyRecovery(applyError);
+                        if (message.componentTopologyChanged || restoredSiblingGroup || message.kind == "delete_object")
+                            PauseHierarchyRecovery(applyError);
                         else if (!_recoveryBlocked) SetStatus($"Hierarchy apply blocked: {applyError}");
                         TeamForgeDiagnostics.Warning(applyError);
                         RaiseChanged();
@@ -750,6 +846,19 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrWhiteSpace(message.operationId) && message.operationId == _pendingOperation.OperationId))
             {
                 var rejected = _pendingOperation;
+                if (message.reason == "hierarchy_logical_id_scope_conflict" && !rejected.AuthorityBeforeLocalMutation)
+                {
+                    PauseHierarchyRecovery("The Coordinator found a Session logical identity in another Scene. Keep local work for review.");
+                    return;
+                }
+                if (OrdinaryReplyOverdue(rejected, EditorApplication.timeSinceStartup) &&
+                    (message.requestId != rejected.RequestId || message.sceneId != rejected.SceneId ||
+                     message.objectId != rejected.ObjectId || !PendingIdentityIsCurrent(rejected) ||
+                     message.serverRevision < _appliedHierarchyRevision))
+                {
+                    PauseHierarchyRecovery("The delayed Hierarchy refusal does not match the current request.");
+                    return;
+                }
                 PendingByRequestId.Remove(rejected.RequestId);
                 _pendingOperation = null;
                 if (MarkRenameForReview(rejected, "The Coordinator rejected the rename (" + message.reason + ").") ||
@@ -790,6 +899,22 @@ namespace EunSung.TeamForge
             }
             if (PendingByRequestId.TryGetValue(message.requestId, out var pending))
             {
+                // Unlike a Hierarchy conflict, a generic error has no Scene,
+                // object or revision. A recorded receipt is positive history,
+                // not a refusal of the original edit. Never roll back native
+                // work (or clear its Undo) on an ambiguous correlation.
+                if (_recoveryBlocked) return;
+                if (IsTrackedOrdinaryOperation(pending) &&
+                    (!ReferenceEquals(_pendingOperation, pending) || !PendingIdentityIsCurrent(pending) ||
+                     OrdinaryReplyOverdue(pending, EditorApplication.timeSinceStartup) ||
+                     message.code == "operation_already_recorded" || message.code == "operation_id_conflict" ||
+                     message.code == "durable_storage_unavailable" || string.IsNullOrWhiteSpace(message.code)))
+                {
+                    PauseHierarchyRecovery(message.code == "operation_already_recorded"
+                        ? "The Coordinator already recorded this Hierarchy edit. Its current shared state must be reviewed."
+                        : "The Hierarchy error cannot establish the current edit's outcome. Local work was kept.");
+                    return;
+                }
                 PendingByRequestId.Remove(message.requestId);
                 if (_pendingOperation?.RequestId == message.requestId)
                 {
@@ -1564,6 +1689,9 @@ namespace EunSung.TeamForge
                 SetStatus("Waiting for Collider Scene admission; the local Hierarchy delta is preserved.");
                 return false;
             }
+            pending.SentAt = EditorApplication.timeSinceStartup;
+            pending.SentConnectionId = Authority.ConnectionId;
+            pending.SentAuthorityEpoch = TeamForgeConnectionService.AuthorityEpoch ?? string.Empty;
             _pendingOperation = pending;
             PendingByRequestId[pending.RequestId] = pending;
             if (!TeamForgeConnectionService.SendHierarchy(message, "Hierarchy operation"))
@@ -1981,6 +2109,32 @@ namespace EunSung.TeamForge
             if (delayed == _seedReplyDelayed) return;
             _seedReplyDelayed = delayed;
             SeedReplyDelayChanged?.Invoke();
+            RaiseChanged();
+        }
+
+        private static bool PendingIdentityIsCurrent(TeamForgePendingHierarchyOperation pending) =>
+            Authority.ConnectionId == pending.SentConnectionId &&
+            (TeamForgeConnectionService.AuthorityEpoch ?? string.Empty) == pending.SentAuthorityEpoch;
+
+        private static bool IsTrackedOrdinaryOperation(TeamForgePendingHierarchyOperation pending) =>
+            pending != null && !pending.AuthorityBeforeLocalMutation && !double.IsNaN(pending.SentAt);
+
+        private static bool OrdinaryReplyOverdue(TeamForgePendingHierarchyOperation pending, double now) =>
+            IsTrackedOrdinaryOperation(pending) && now - pending.SentAt >= OperationReplyDelaySeconds;
+
+        private static void CheckOperationReplyDelay(double now)
+        {
+            // Ordinary native edits have no safe generic retry/replay contract.
+            // Keep the exact outstanding request until its result or explicit
+            // reconnect; do not send again, revert, or publish the next edit.
+            // The primitive path owns its distinct exact retry/timeout policy.
+            var pending = _pendingOperation;
+            var delayed = _wasConnected && _receivedSnapshot && !_recoveryBlocked &&
+                OrdinaryReplyOverdue(pending, now)
+                    ? pending : null;
+            if (ReferenceEquals(_delayedOperation, delayed)) return;
+            _delayedOperation = delayed;
+            OperationReplyDelayChanged?.Invoke();
             RaiseChanged();
         }
 
@@ -2403,6 +2557,88 @@ namespace EunSung.TeamForge
             }
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
             error = string.Empty;
+            return true;
+        }
+
+        // An ordinary deletion shifts existing siblings; it does not create
+        // replacements or reparent survivors. Check those rows before native
+        // deletion or sibling restoration can destroy/overwrite local work.
+        // This is a bounded live-frame preflight, not a general rollback of
+        // arbitrary Unity callbacks or snapshot application.
+        private static bool TryPreflightOrdinaryDeleteSurvivors(HierarchyAppliedMessage message,
+            List<TeamForgeHierarchyState> changed, out string error)
+        {
+            error = string.Empty;
+            if (changed.Count == 0) return true;
+            var deleted = new HashSet<string>(message.deletedObjectIds, StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            // The normal exact sibling-shift path preserves independent native
+            // name/flag edits. If its proof is missing, do not destroy the
+            // earlier sibling and then overwrite a still-unsent survivor edit.
+            var exactShift = LiveSiblingShift(message, changed) == -1;
+            foreach (var row in changed)
+            {
+                if (row.SceneId != message.sceneId || !seen.Add(row.ObjectId) || deleted.Contains(row.ObjectId) ||
+                    deleted.Contains(row.ParentObjectId ?? string.Empty) ||
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) || target == null ||
+                    !TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != row.SceneId || IsPrefabModeObject(target))
+                {
+                    error = "A shared deletion has a missing or incompatible surviving object. No local objects were deleted.";
+                    return false;
+                }
+                if (string.IsNullOrEmpty(row.ParentObjectId))
+                {
+                    if (target.transform.parent != null)
+                    {
+                        error = "A surviving object was moved locally before a shared deletion. No local objects were deleted.";
+                        return false;
+                    }
+                }
+                else if (!TeamForgeObjectIdentity.TryResolveGameObject(row.ParentObjectId, out var parent) || parent == null ||
+                         parent != (target.transform.parent != null ? target.transform.parent.gameObject : null) ||
+                         parent.scene != target.scene)
+                {
+                    error = "A surviving object's parent cannot be verified before a shared deletion. No local objects were deleted.";
+                    return false;
+                }
+                if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && !row.CanApplyObjectSettings(out var settingsError))
+                {
+                    error = "A surviving object's settings cannot be applied before a shared deletion: " + settingsError + " No local objects were deleted.";
+                    return false;
+                }
+                // A just-reopened Scene can legitimately retain the older
+                // saved disk flags while authority has advanced. Its separate
+                // WouldLoseReopenedEdit check above compares the saved receipt
+                // to local state, so do not misclassify that disk state here.
+                if (!ReopenedSceneIds.Contains(row.SceneId) &&
+                    !ParentLockedByOther(row.SceneId, row.ObjectId) &&
+                    Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var prior) &&
+                    prior.CreatedRevision == row.CreatedRevision)
+                {
+                    var localName = prior.Name == row.Name && target.name != row.Name;
+                    var localActive = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
+                        prior.ActiveState == row.ActiveState &&
+                        TeamForgeHierarchyState.TryGetActiveSelf(row.ActiveState, out var desiredActive) &&
+                        target.activeSelf != desiredActive;
+                    var localSettings = TeamForgeConnectionService.HierarchyObjectSettingsAvailable &&
+                        prior.TracksObjectSettings && row.TracksObjectSettings &&
+                        prior.Tag == row.Tag && prior.Layer == row.Layer && prior.StaticFlags == row.StaticFlags &&
+                        row.ObjectSettingsDiffer(target);
+                    if (localName || localActive || localSettings)
+                    {
+                        var pose = TeamForgeTransformState.Capture(target.transform);
+                        // Same acceptance condition that EnsureAndApplyObjectCore
+                        // uses after deletion; a changed pose or unavailable
+                        // legacy capability cannot prove this disjoint projection.
+                        if (!exactShift || pose == null || !pose.ApproximatelyEquals(row.Transform) ||
+                            !OnlyShiftedSibling(row, target, -1, keepSavedPrefabFlags: !localName && !pose.HasRectLayout))
+                        {
+                            error = "A surviving object has independent local edits that cannot be safely preserved during this deletion. No local objects were deleted.";
+                            return false;
+                        }
+                    }
+                }
+            }
             return true;
         }
 
@@ -3343,11 +3579,16 @@ namespace EunSung.TeamForge
             Undo.ClearUndo(target);
         }
 
-        private static void RejectSnapshot(string error)
+        private static void RejectSnapshot(string error, bool pauseForReview = false)
         {
             _conflictCount += 1;
-            SetStatus($"Hierarchy snapshot rejected: {error}");
-            TeamForgeDiagnostics.Warning($"Hierarchy snapshot rejected: {error}");
+            var detail = $"Hierarchy snapshot rejected: {error}";
+            // An ambiguous live logical identity has no safe native binding.
+            // Keep the last authority for review and do not accept later frames
+            // or originate local operations until the user reconnects.
+            if (pauseForReview) PauseHierarchyRecovery(detail);
+            else SetStatus(detail);
+            TeamForgeDiagnostics.Warning(detail);
         }
 
         private static bool ValidText(string value, int maximumLength)

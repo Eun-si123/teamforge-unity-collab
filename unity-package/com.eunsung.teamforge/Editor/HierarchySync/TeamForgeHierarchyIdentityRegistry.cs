@@ -329,6 +329,10 @@ namespace EunSung.TeamForge
             var sessionIdentityChanged = false;
             if (GlobalByLogical.TryGetValue(logicalId, out var previousGlobal) && previousGlobal != globalObjectId)
             {
+                // Saving a native cross-Scene move is not authority to migrate the
+                // durable alias. A refreshed file ID in the *same* Scene is fine.
+                if (!GlobalObjectId.TryParse(previousGlobal, out var previous) ||
+                    !previous.assetGUID.Equals(parsed.assetGUID)) return false;
                 LogicalByGlobal.Remove(previousGlobal);
             }
             if (LogicalByGlobal.TryGetValue(globalObjectId, out var previousLogical) && previousLogical != logicalId)

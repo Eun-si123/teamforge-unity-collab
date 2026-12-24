@@ -82,6 +82,7 @@ namespace EunSung.TeamForge
         {
             TeamForgeConnectionService.Changed += Refresh;
             TeamForgeHierarchySyncService.SeedReplyDelayChanged += RefreshHierarchyDelayNotice;
+            TeamForgeHierarchySyncService.OperationReplyDelayChanged += RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed += Refresh;
             TeamForgePresenceService.Registry.Changed += Refresh;
             TeamForgeHostFlow.Changed += Refresh;
@@ -93,6 +94,7 @@ namespace EunSung.TeamForge
             _lanDiagnostics = null;
             TeamForgeConnectionService.Changed -= Refresh;
             TeamForgeHierarchySyncService.SeedReplyDelayChanged -= RefreshHierarchyDelayNotice;
+            TeamForgeHierarchySyncService.OperationReplyDelayChanged -= RefreshHierarchyDelayNotice;
             TeamForgeProjectService.Changed -= Refresh;
             TeamForgePresenceService.Registry.Changed -= Refresh;
             TeamForgeHostFlow.Changed -= Refresh;
@@ -759,10 +761,13 @@ namespace EunSung.TeamForge
         private void RefreshHierarchyDelayNotice()
         {
             if (_hierarchyDelayNotice == null) return;
-            var show = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
-                       TeamForgeHierarchySyncService.IsSeedReplyDelayed;
-            _hierarchyDelayNotice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
-            _hierarchyDelayNotice.text = show ? T(
+            var connected = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected;
+            var operation = connected && TeamForgeHierarchySyncService.IsOperationReplyDelayed;
+            var seed = connected && TeamForgeHierarchySyncService.IsSeedReplyDelayed;
+            _hierarchyDelayNotice.style.display = operation || seed ? DisplayStyle.Flex : DisplayStyle.None;
+            _hierarchyDelayNotice.text = operation ? T(
+                "A Hierarchy edit has no reply yet. It may already be shared; later edits are waiting. If this persists, keep a separate copy of your local work before reconnecting to compare the shared Scene.",
+                "Hierarchy 편집 응답이 아직 없습니다. 이미 공유되었을 수 있으며 이후 편집은 대기 중입니다. 계속되면 로컬 작업을 별도로 보존한 뒤 재접속하여 공유 Scene을 비교하세요.") : seed ? T(
                 "The Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes.",
                 "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
         }

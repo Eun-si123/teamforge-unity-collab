@@ -653,6 +653,10 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
     hierarchySceneIds.add(sceneId);
   }
 
+  // Unity resolves session logical GameObject identities globally, not
+  // independently per Scene. Reject a stored ambiguous mapping before
+  // restoring any state, including a retained tombstone in another Scene.
+  const logicalIds = new Set();
   const siblingCounts = new Map();
   for (const row of snapshot.objects) {
     if (!row || !hierarchySceneIds.has(row.sceneId) || !validId(row.objectId, "objectId", 512) ||
@@ -669,6 +673,10 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
       throw new Error("Stored Hierarchy has an invalid object record.");
     const key = objectKey(row.sceneId, row.objectId);
     if (hierarchyObjects.has(key)) throw new Error("Stored Hierarchy has a duplicate object identity.");
+    if (isLogicalHierarchyObjectId(row.objectId)) {
+      if (logicalIds.has(row.objectId)) throw new Error("Stored Hierarchy has a duplicate Session logical identity across Scenes.");
+      logicalIds.add(row.objectId);
+    }
     const parentKey = objectKey(row.sceneId, row.parentObjectId);
     const expectedIndex = siblingCounts.get(parentKey) ?? 0;
     if (row.siblingIndex !== expectedIndex) throw new Error("Stored Hierarchy has inconsistent sibling ordering.");
@@ -691,6 +699,10 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
     const key = objectKey(row.sceneId, row.objectId);
     if (hierarchyObjects.has(key) || hierarchyTombstones.has(key))
       throw new Error("Stored Hierarchy has a duplicate tombstone or a live object with the same identity.");
+    if (isLogicalHierarchyObjectId(row.objectId)) {
+      if (logicalIds.has(row.objectId)) throw new Error("Stored Hierarchy has a duplicate Session logical live/tombstone identity across Scenes.");
+      logicalIds.add(row.objectId);
+    }
     hierarchyTombstones.set(key, cloneTombstone(row));
   }
 
@@ -1083,6 +1095,21 @@ export function prepareHierarchyOperation(
         };
       }
       const parts = carriesPrefabPlacement(message) ? prefabParts(message) : [];
+      // A tf: logical ID addresses one native GameObject across the entire
+      // Session. Create in a different Scene is not a migration. Check the
+      // whole requested placement before changing any row or revision.
+      const requested = new Set([objectId, ...parts.map(part => part.objectId)]);
+      for (const records of [session.hierarchyObjects, session.hierarchyTombstones]) {
+        for (const row of records.values()) {
+          if (row.sceneId !== sceneId && isLogicalHierarchyObjectId(row.objectId) && requested.has(row.objectId)) {
+            return {
+              conflict: "hierarchy_logical_id_scope_conflict",
+              reason: "A requested logical object identity belongs to another Scene in this Session. Preserve the local object for review.",
+              authoritativeObject: null,
+            };
+          }
+        }
+      }
       if (nextObjects.size + parts.length >= config.maxHierarchyObjects) {
         return { conflict: "hierarchy_object_limit", reason: "The Hierarchy object safety limit was reached." };
       }

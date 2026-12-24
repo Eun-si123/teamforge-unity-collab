@@ -717,3 +717,47 @@ test("snapshot admission counts the envelope and UTF-8 bytes at the exact bounda
   assert.ok(Buffer.byteLength(JSON.stringify(longest)) <= bytes);
   assert.equal(exceedsSnapshotAdmission(longest, bytes), false);
 });
+
+test("Session logical ids cannot be reused across Scenes, including Prefab parts and retained tombstones", () => {
+  const state=session();
+  const id="tf:"+"1".repeat(32), other="tf:"+"2".repeat(32);
+  for(const sceneId of ["scene-a","scene-b"]) {
+    commitPrepared(state,prepareHierarchySeed(state,seed(sceneId,state.revision,[]),wideConfig));
+    state.hierarchySceneIds.add(sceneId);
+  }
+  const create=(sceneId,objectId,extra={})=>prepareHierarchyOperation(state,
+    operation("create_object",{sceneId,objectId,parentObjectId:"",siblingIndex:0,baseRevision:state.revision,...extra}),
+    {userId:"editor-a"},wideConfig,false);
+  commitPrepared(state,create("scene-a",id));
+  const before=JSON.stringify(durableHierarchySnapshot(state));
+  assert.equal(create("scene-b",id).conflict,"hierarchy_logical_id_scope_conflict");
+  const prefabFields={prefabAssetGuid:"ab".repeat(16),prefabParts:[{
+    ...saved(id,other,0),objectId:id,parentObjectId:other,
+  }]};
+  assert.equal(create("scene-b",other,prefabFields).conflict,"hierarchy_logical_id_scope_conflict");
+  assert.equal(JSON.stringify(durableHierarchySnapshot(state)),before);
+  const live=JSON.parse(before);
+  live.objects.push({...live.objects[0],sceneId:"scene-b"});
+  assert.throws(()=>restoreHierarchyCheckpoint(live,state.revision,wideConfig),/duplicate Session logical identity/);
+  const liveTomb=JSON.parse(before);
+  liveTomb.tombstones.push({sceneId:"scene-b",objectId:id,deletedRevision:state.revision,
+    deletedByUserId:"editor-a",serverTimestampUnixMs:1000});
+  assert.throws(()=>restoreHierarchyCheckpoint(liveTomb,state.revision,wideConfig),/duplicate Session logical live\/tombstone identity/);
+  const deleteA=prepareHierarchyOperation(state,operation("delete_object",{sceneId:"scene-a",objectId:id,
+    baseRevision:state.revision}),{userId:"editor-a"},wideConfig,false,1000);
+  commitPrepared(state,deleteA);
+  const deleted=JSON.stringify(durableHierarchySnapshot(state));
+  assert.equal(create("scene-b",id).conflict,"hierarchy_logical_id_scope_conflict");
+  assert.equal(create("scene-b",other,prefabFields).conflict,"hierarchy_logical_id_scope_conflict");
+  assert.equal(JSON.stringify(durableHierarchySnapshot(state)),deleted);
+  const duplicateTomb=JSON.parse(deleted);
+  duplicateTomb.tombstones.push({...duplicateTomb.tombstones[0],sceneId:"scene-b"});
+  assert.throws(()=>restoreHierarchyCheckpoint(duplicateTomb,state.revision,wideConfig),/duplicate Session logical live\/tombstone identity/);
+  commitPrepared(state,create("scene-b",other));
+  assert.equal(restoreHierarchyCheckpoint(durableHierarchySnapshot(state),state.revision,wideConfig).hierarchyObjects.size,1);
+  // Separate independent Sessions still retain their own logical namespace.
+  const independent=session();
+  independent.hierarchySceneIds.add("scene-b");
+  assert.equal(prepareHierarchyOperation(independent,operation("create_object",{sceneId:"scene-b",objectId:id,
+    parentObjectId:"",siblingIndex:0}),{userId:"editor-a"},wideConfig,false).conflict,undefined);
+});

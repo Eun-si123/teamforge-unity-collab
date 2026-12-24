@@ -938,6 +938,67 @@ test("hierarchy capability seeds clean saved state and late join receives Hierar
   }
 });
 
+test("logical objects cannot be created or locked in a different Scene in the same Session", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const a=await openWebSocket(url); const inbox=createJsonInbox(a);
+  const id="tf:"+"e".repeat(32), other="tf:"+"f".repeat(32);
+  const sessionId="logical-scene-scope-2330";
+  let late,lateInbox;
+  try {
+    a.send(JSON.stringify(hierarchyHello({sessionId,supportsRectTransformLayout:true,supportsPrefabInstanceCreate:true})));
+    for(const type of ["hello_ack","presence_snapshot","hierarchy_snapshot","transform_snapshot"])
+      assert.equal((await inbox.next()).type,type);
+    for(const [i,sceneId] of ["scene-a","scene-b"].entries()) {
+      a.send(JSON.stringify(hierarchySeed({requestId:"seed-"+i,sceneId,objects:[]})));
+      assert.equal((await inbox.next()).type,"hierarchy_seed_accepted");
+    }
+    const send=async value=>{ a.send(JSON.stringify(value)); return await inbox.next(); };
+    function create(sceneId,objectId,revision,extra={}) {
+      return hierarchyOperation("create_object",{requestId:"create-"+sceneId+objectId,operationId:"op-"+sceneId+objectId,
+        sceneId,objectId,baseRevision:revision,parentObjectId:"",siblingIndex:0,...extra});
+    }
+    const first=await send(create("scene-a",id,0));assert.equal(first.type,"hierarchy_applied");
+    assert.equal(first.serverRevision,1);
+    const denied=await send(create("scene-b",id,1));
+    assert.equal(denied.type,"hierarchy_conflict");assert.equal(denied.reason,"hierarchy_logical_id_scope_conflict");
+    assert.equal(denied.serverRevision,1);
+    const prefab={prefabAssetGuid:"ab".repeat(16),prefabParts:[hierarchyRecord({objectId:id,parentObjectId:other,siblingIndex:0})]};
+    assert.equal((await send(create("scene-b",other,1,prefab))).reason,"hierarchy_logical_id_scope_conflict");
+    for(const sceneId of ["scene-b","unseeded-scene"]) {
+      const wrongLock=await send(lockRequest({sceneId,objectId:id,requestId:"lock-"+sceneId}));
+      assert.equal(wrongLock.type,"error");assert.equal(wrongLock.code,"hierarchy_object_missing");
+      const wrongTransform=await send(transformUpdate({sceneId,objectId:id,requestId:"move-"+sceneId,
+        operationId:"move-"+sceneId,baseRevision:1}));
+      assert.equal(wrongTransform.type,"error");assert.equal(wrongTransform.code,"hierarchy_object_missing");
+    }
+    const correct=await send(lockRequest({sceneId:"scene-a",objectId:id,requestId:"lock-correct"}));
+    assert.equal(correct.type,"lock_granted");
+    const deletion=await send(hierarchyOperation("delete_object",{sceneId:"scene-a",objectId:id,baseRevision:1,
+      requestId:"delete-a",operationId:"delete-a"}));
+    // A successful same-Scene deletion releases its own lock first.
+    let removed=deletion;
+    if(removed.type==="lock_released") removed=await inbox.next();
+    assert.equal(removed.type,"hierarchy_applied");assert.equal(removed.serverRevision,2);
+    assert.equal((await send(create("scene-b",id,2))).reason,"hierarchy_logical_id_scope_conflict");
+    const good=await send(create("scene-b",other,2));
+    assert.equal(good.type,"hierarchy_applied");assert.equal(good.serverRevision,3);
+    late=await openWebSocket(url);lateInbox=createJsonInbox(late);
+    late.send(JSON.stringify(hierarchyHello({sessionId,userId:"editor-b",userName:"B",userColor:"#AABBCC"})));
+    assert.equal((await lateInbox.next()).type,"hello_ack");
+    assert.equal((await lateInbox.next()).type,"presence_snapshot");
+    const snapshot=await lateInbox.next();
+    assert.equal(snapshot.type,"hierarchy_snapshot");assert.equal(snapshot.serverRevision,3);
+    assert.deepEqual(snapshot.objects.map(row=>[row.sceneId,row.objectId]),[["scene-b",other]]);
+    assert.deepEqual(snapshot.tombstones.map(row=>[row.sceneId,row.objectId]),[["scene-a",id]]);
+    const transforms=await lateInbox.next();assert.equal(transforms.type,"transform_snapshot");
+    assert.ok(!transforms.transforms.some(row=>row.objectId===id));
+  }finally{
+    lateInbox?.dispose();inbox.dispose();
+    if(late) await closeWebSocket(late);
+    await closeWebSocket(a);
+  }
+});
+
 test("Phase 2-only clients cannot transform a Scene once authoritative Phase 4 Hierarchy state exists", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const hierarchyEditor = await openWebSocket(url);
