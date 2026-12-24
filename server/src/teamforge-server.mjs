@@ -1312,6 +1312,8 @@ export function createTeamForgeServer(options = {}) {
       wants.supportsRectTransformCreate;
     // A created Light is a new GameObject with a Light component.
     state.supportsLightCreate = wants.supportsHierarchySync && wants.supportsLightCreate;
+    // Changing one needs an Editor that can build it in the first place.
+    state.supportsLightEdit = state.supportsLightCreate && wants.supportsLightEdit;
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
@@ -1409,6 +1411,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
       ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
+      ...(state.supportsLightEdit ? { lightEditEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
@@ -1543,6 +1546,7 @@ export function createTeamForgeServer(options = {}) {
       supportsRectTransformLayout: false,
       supportsRectTransformCreate: false,
       supportsLightCreate: false,
+      supportsLightEdit: false,
       supportsPrefabInstanceCreate: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,

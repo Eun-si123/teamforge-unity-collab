@@ -25,6 +25,7 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "reorder_sibling",
   "set_active_state",
   "set_object_settings",
+  "set_light",
 ]);
 
 // A GameObject's own active checkbox (activeSelf). Records carry it only when
@@ -384,10 +385,10 @@ export function validateHierarchyOperation(message, config) {
     return "rectLayout is allowed on a create_object or reparent_object only.";
   const lightError = validateOptionalLight(message);
   if (lightError) return lightError;
-  if (carriesLight(message) && (message.kind !== "create_object" || carriesRectLayout(message) ||
+  if (carriesLight(message) && message.kind !== "set_light" && (message.kind !== "create_object" || carriesRectLayout(message) ||
       (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "") ||
       carriesPrefabPlacement(message)))
-    return "light is allowed on a plain create_object only.";
+    return "light is allowed on a plain create_object or set_light only.";
   const prefabError = validatePrefabPlacement(message, config);
   if (prefabError) return prefabError;
   if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
@@ -439,6 +440,8 @@ export function validateHierarchyOperation(message, config) {
       return isHierarchyActiveState(message.activeState) ? null : "set_active_state requires activeState active or inactive.";
     case "set_object_settings":
       return isHierarchyObjectSettings(message) ? null : "set_object_settings requires tag, layer and staticFlags.";
+    case "set_light":
+      return carriesLight(message) ? null : "set_light requires a light.";
     default:
       return "Unsupported Hierarchy operation.";
   }
@@ -761,7 +764,8 @@ function sceneFingerprint(records, sceneId) {
 // and each gets the same verdict as a full walk, so the first error found is
 // the same one.
 const ON_CURRENT_WALK = -1;
-const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "reorder_sibling", "delete_object"]);
+const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "set_light", "reorder_sibling",
+  "delete_object"]);
 
 const DEPTH_LIMIT_ERROR = "Hierarchy exceeds the configured maximum parent depth.";
 
@@ -1259,6 +1263,16 @@ export function prepareHierarchyOperation(
       break;
     case "set_object_settings":
       Object.assign(existing, objectSettingsOf(message), {objectSettingsChanged: true});
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
+    case "set_light":
+      // Only a Light this Session created carries its values (#1143).
+      if (!carriesLight(existing)) {
+        return { conflict: "hierarchy_light_not_shared",
+          reason: "Only a Light created in this Session shares its values.", authoritativeObject: existing };
+      }
+      Object.assign(existing, lightFieldOf(message));
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;
