@@ -342,13 +342,28 @@ namespace EunSung.TeamForge
         {
             if (!TracksComponentEdits) return;
             var key = Key(state.SceneId, state.ObjectId);
-            var isPrefab = state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid);
-            ComponentEdits.Structure.Record(key, target, component =>
-                isPrefab ? !PrefabUtility.IsAddedComponentOverride(component)
-                : !string.IsNullOrEmpty(state.PrimitiveTemplate) ? component is MeshFilter || component is MeshRenderer
-                : component is AudioListener && state.Camera?.AudioListener == true);
+            ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component));
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
             ComponentEdits.Tracker.RetryLocalValues();
+        }
+
+        private static bool IsBuiltByCreation(TeamForgeHierarchyState state, Component component) =>
+            state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid) ? !PrefabUtility.IsAddedComponentOverride(component)
+            : !string.IsNullOrEmpty(state.PrimitiveTemplate) ? component is MeshFilter || component is MeshRenderer
+            : component is AudioListener && state.Camera?.AudioListener == true;
+
+        // Scripts can compile, or the connection end, between creating an object
+        // and sending its Components. The row of an object made in the Session
+        // says all it has, so any other one here is still to be sent.
+        private static void FindUnsentComponents(TeamForgeHierarchyState state, GameObject target)
+        {
+            var key = Key(state.SceneId, state.ObjectId);
+            if (!TeamForgeConnectionService.ComponentEditsAvailable || !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) ||
+                ComponentEdits.Structure.IsRecorded(key, target)) return;
+            ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component) ||
+                (state.ComponentEdits != null && Array.Exists(state.ComponentEdits,
+                    shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component))));
+            if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
         }
 
         // The Coordinator confirmed someone's Component values, ours included.

@@ -152,6 +152,13 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(eye.GetComponent<MeshRenderer>().sharedMaterial, Is.EqualTo(material));
                 Assert.That(Array.ConvertAll(GameObject.Find("Crate").GetComponents<TeamForgeComponentEditProbe>(), probe => probe.title),
                     Is.EqualTo(new[] { string.Empty, "added" }));
+
+                // What a new object got while the connection was gone follows.
+                yield return live.Leave();
+                enemy.AddComponent<TeamForgeComponentEditOther>();
+                yield return live.Connect("ci-builder-b");
+                yield return Until(() => SharedRow(enemy)?.ComponentEdits is { } edits &&
+                    Array.Exists(edits, edit => edit.whole && edit.type.Contains(nameof(TeamForgeComponentEditOther))), "the Component added meanwhile");
             }
         }
 
@@ -287,11 +294,16 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
             }
 
-            // Without saving, so the file has what it had at first.
-            internal IEnumerator LeaveAndReopen()
+            internal IEnumerator Leave()
             {
                 TeamForgeConnectionService.Disconnect();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "this Editor to leave");
+            }
+
+            // Without saving, so the file has what it had at first.
+            internal IEnumerator LeaveAndReopen()
+            {
+                yield return Leave();
                 EditorSceneManager.OpenScene(_path, OpenSceneMode.Single);
             }
 

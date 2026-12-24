@@ -3215,6 +3215,7 @@ namespace EunSung.TeamForge
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
             ApplySharedComponentValues(state, target, exists);
+            if (exists) FindUnsentComponents(state, target);
             ReadSharedComponentEdits(state);
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
