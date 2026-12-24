@@ -181,6 +181,9 @@ namespace EunSung.TeamForge
         public static bool LightCreateAvailable { get; private set; }
         // Changes to such a Light's values are shared too (#1143).
         public static bool LightEditAvailable { get; private set; }
+        // A new Camera from Unity's Camera menu, and changes to a shared
+        // Camera's values, are shared (#1143).
+        public static bool CameraAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
         internal static bool PrefabSourceOrderAvailable { get; private set; }
@@ -738,6 +741,7 @@ namespace EunSung.TeamForge
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
+                (acknowledgement.cameraEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -804,6 +808,7 @@ namespace EunSung.TeamForge
                 acknowledgement.rectTransformCreateEnabled;
             LightCreateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.lightCreateEnabled;
             LightEditAvailable = LightCreateAvailable && acknowledgement.lightEditEnabled;
+            CameraAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.cameraEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
@@ -1106,6 +1111,7 @@ namespace EunSung.TeamForge
             RectTransformCreateAvailable = false;
             LightCreateAvailable = false;
             LightEditAvailable = false;
+            CameraAvailable = false;
             PrefabInstanceCreateAvailable = false;
             PrefabSourceOrderAvailable = false;
             PrefabChildScaleAvailable = false;

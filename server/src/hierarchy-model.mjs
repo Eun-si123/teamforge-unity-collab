@@ -1,4 +1,5 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { carriesCamera, cameraFieldOf, validateOptionalCamera } from "./camera-settings.mjs";
 import { carriesLight, lightFieldOf, validateOptionalLight } from "./light-settings.mjs";
 import {
   carriesPrefabPlacement,
@@ -26,6 +27,7 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "set_active_state",
   "set_object_settings",
   "set_light",
+  "set_camera",
 ]);
 
 // A GameObject's own active checkbox (activeSelf). Records carry it only when
@@ -153,6 +155,8 @@ function cloneRecord(record) {
     ...rectLayoutFieldOf(record),
     ...lightFieldOf(record),
     ...(record.lightChanged === true && carriesLight(record) ? {lightChanged: true} : {}),
+    ...cameraFieldOf(record),
+    ...(record.cameraChanged === true && carriesCamera(record) ? {cameraChanged: true} : {}),
     ...prefabFieldsOf(record),
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
@@ -289,6 +293,12 @@ export function isChangedSavedLightRow(record) {
   return !isLogicalHierarchyObjectId(record?.objectId) && record?.lightChanged === true && carriesLight(record);
 }
 
+// A row whose Camera an older Editor would miss: a Camera created in this
+// Session, or a saved one whose values changed here (#1143).
+export function isSharedCameraRow(record) {
+  return carriesCamera(record) && (isLogicalHierarchyObjectId(record?.objectId) || record?.cameraChanged === true);
+}
+
 export function isLogicalHierarchyObjectId(value) {
   return typeof value === "string" && LOGICAL_OBJECT_ID.test(value);
 }
@@ -327,6 +337,7 @@ export function validateHierarchySeed(message, config) {
       validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
       validateOptionalObjectSettings(record, `${prefix}.`) ??
       validateOptionalLight(record) ??
+      validateOptionalCamera(record) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
@@ -334,6 +345,8 @@ export function validateHierarchySeed(message, config) {
     // A saved Scene Light's values, as the Scene has them (#1143).
     if (carriesLight(record) && isLogicalHierarchyObjectId(record.objectId.trim()))
       return `${prefix}.light is allowed on a saved Scene object only.`;
+    if (carriesCamera(record) && isLogicalHierarchyObjectId(record.objectId.trim()))
+      return `${prefix}.camera is allowed on a saved Scene object only.`;
     const objectId = record.objectId.trim();
     if (isLogicalHierarchyObjectId(objectId)) {
       return `${prefix}.objectId must use the saved-object identity in a clean baseline seed.`;
@@ -407,6 +420,12 @@ export function validateHierarchyOperation(message, config) {
       (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "") ||
       carriesPrefabPlacement(message)))
     return "light is allowed on a plain create_object or set_light only.";
+  const cameraError = validateOptionalCamera(message);
+  if (cameraError) return cameraError;
+  if (carriesCamera(message) && message.kind !== "set_camera" && (message.kind !== "create_object" || carriesRectLayout(message) ||
+      (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "") ||
+      carriesPrefabPlacement(message)))
+    return "camera is allowed on a plain create_object or set_camera only.";
   const prefabError = validatePrefabPlacement(message, config);
   if (prefabError) return prefabError;
   if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
@@ -460,6 +479,8 @@ export function validateHierarchyOperation(message, config) {
       return isHierarchyObjectSettings(message) ? null : "set_object_settings requires tag, layer and staticFlags.";
     case "set_light":
       return carriesLight(message) ? null : "set_light requires a light.";
+    case "set_camera":
+      return carriesCamera(message) ? null : "set_camera requires a camera.";
     default:
       return "Unsupported Hierarchy operation.";
   }
@@ -486,6 +507,7 @@ export function hierarchyOperationFingerprint(message) {
     localScale: message.localScale ? copyVector3(message.localScale) : null,
     ...rectLayoutFieldOf(message),
     ...lightFieldOf(message),
+    ...cameraFieldOf(message),
     ...prefabPlacementFingerprintOf(message),
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
@@ -497,7 +519,7 @@ export function hierarchyOperationFingerprint(message) {
 // What Editors are sent of a row: whether a saved Light changed in this
 // Session is the server's own bookkeeping (#1143).
 function wireRecord(record) {
-  const { lightChanged, ...rest } = cloneRecord(record);
+  const { lightChanged, cameraChanged, ...rest } = cloneRecord(record);
   return rest;
 }
 
@@ -708,6 +730,7 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
         validateOptionalRectLayout(row) !== null || hasInvalidStoredPrefabFields(row) ||
         validateOptionalLight(row) !== null || (row.lightChanged !== undefined && !(row.lightChanged === true && carriesLight(row))) ||
+        validateOptionalCamera(row) !== null || (row.cameraChanged !== undefined && !(row.cameraChanged === true && carriesCamera(row))) ||
         ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
         (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
@@ -773,6 +796,7 @@ function normalizedSeedObjects(message) {
       ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
       ...objectSettingsOf(source),
       ...lightFieldOf(source),
+      ...cameraFieldOf(source),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -781,13 +805,14 @@ function normalizedSeedObjects(message) {
 }
 
 // A seed carries no UI layout, and the same Scene seeded again is the same
-// Hierarchy whatever layout its UI objects were given since. Light values
+// Hierarchy whatever layout its UI objects were given since. Light and Camera values
 // are the same: an older Editor's seed of the same Scene carries none.
 function sceneFingerprint(records, sceneId) {
   return JSON.stringify(
     sceneRecords(records, sceneId)
       .map(record => {
-        const { hasRectLayout, rectLayout, hasLight, light, lightChanged, ...rest } = cloneRecord(record);
+        const { hasRectLayout, rectLayout, hasLight, light, lightChanged, hasCamera, camera, cameraChanged, ...rest } =
+          cloneRecord(record);
         return rest;
       })
       .sort((left, right) => left.objectId.localeCompare(right.objectId)),
@@ -800,7 +825,7 @@ function sceneFingerprint(records, sceneId) {
 // and each gets the same verdict as a full walk, so the first error found is
 // the same one.
 const ON_CURRENT_WALK = -1;
-const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "set_light", "reorder_sibling",
+const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "set_light", "set_camera", "reorder_sibling",
   "delete_object"]);
 
 const DEPTH_LIMIT_ERROR = "Hierarchy exceeds the configured maximum parent depth.";
@@ -1171,6 +1196,7 @@ export function prepareHierarchyOperation(
         localScale: copyVector3(message.localScale),
         ...rectLayoutFieldOf(message),
         ...lightFieldOf(message),
+        ...cameraFieldOf(message),
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
@@ -1315,6 +1341,15 @@ export function prepareHierarchyOperation(
           reason: "This object has no shared Light values.", authoritativeObject: existing };
       }
       Object.assign(existing, lightFieldOf(message), {lightChanged: true});
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
+    case "set_camera":
+      if (!carriesCamera(existing)) {
+        return { conflict: "hierarchy_camera_not_shared",
+          reason: "This object has no shared Camera values.", authoritativeObject: existing };
+      }
+      Object.assign(existing, cameraFieldOf(message), {cameraChanged: true});
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;

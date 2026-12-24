@@ -428,6 +428,8 @@ namespace EunSung.TeamForge
             // on a plain create_object.
             message.hasLight = false;
             message.light = null;
+            message.hasCamera = false;
+            message.camera = null;
             message.prefabAssetGuid = placement.AssetGuid;
             message.prefabSourceOrderHash = placement.SourceOrderHash;
             message.prefabChildScaleIds = placement.ChildScaleIds;
