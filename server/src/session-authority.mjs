@@ -1,4 +1,5 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { carriesCamera } from "./camera-settings.mjs";
 import { carriesLight } from "./light-settings.mjs";
 import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
 import {
@@ -436,10 +437,17 @@ function objectSettingsNegotiationError(connection, message) {
 }
 
 function lightNegotiationError(connection, message) {
-  return Array.isArray(message.objects) && message.objects.some(carriesLight) && connection.supportsLightEdit !== true
-    ? send(connection.connectionId, errorMessage(
+  if (!Array.isArray(message.objects)) return null;
+  if (message.objects.some(carriesLight) && connection.supportsLightEdit !== true)
+    return send(connection.connectionId, errorMessage(
       "light_edit_not_negotiated",
       "Saved Scene Light values require the negotiated Light edit capability.",
+      message.requestId ?? "",
+    ));
+  return message.objects.some(carriesCamera) && connection.supportsCamera !== true
+    ? send(connection.connectionId, errorMessage(
+      "camera_not_negotiated",
+      "Saved Scene Camera values require the negotiated Camera capability.",
       message.requestId ?? "",
     ))
     : null;
@@ -714,6 +722,7 @@ export class SessionAuthority {
       supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
       supportsLightCreate: connection.supportsLightCreate === true,
       supportsLightEdit: connection.supportsLightEdit === true,
+      supportsCamera: connection.supportsCamera === true,
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
       supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
@@ -1181,6 +1190,25 @@ export class SessionAuthority {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_light_create_peer_unsupported",
           "Another Editor in this Session cannot create Lights yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    // A created Camera, or a changed Camera value, must reach every Editor,
+    // or one keeps a plain GameObject or the old view.
+    if (message.kind === "set_camera" || (message.kind === "create_object" && carriesCamera(message))) {
+      if (connection.supportsCamera !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "camera_not_negotiated",
+          "Creating or changing a shared Camera requires the negotiated Camera capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsCamera")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_camera_peer_unsupported",
+          "Another Editor in this Session cannot apply Cameras yet. Update TeamForge there first.",
           existingHierarchyRecord, timestamp,
         )));
         return { effects };
