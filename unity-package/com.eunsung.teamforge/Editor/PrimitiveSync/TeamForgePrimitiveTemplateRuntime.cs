@@ -103,6 +103,16 @@ namespace EunSung.TeamForge
             IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
             (TeamForgeConnectionService.RendererMaterialsAvailable && TeamForgeRendererMaterials.TryCapture(renderer.gameObject, out _));
 
+        // Transform, mesh, renderer and Collider. A Rigidbody or Audio Source
+        // someone added follows the object as its first change.
+        private static bool HasFourTemplateParts(GameObject target)
+        {
+            var parts = 0;
+            foreach (var component in target.GetComponents<Component>())
+                if (!TeamForgeHierarchySyncService.IsAddableComponent(component)) parts++;
+            return parts == 4;
+        }
+
         internal static bool TryCreate(string template, out GameObject target, out string error)
         {
             target = null;
@@ -157,7 +167,7 @@ namespace EunSung.TeamForge
             shape = default;
             if (target == null || !IsSupportedEditor(out _) || !target.activeSelf ||
                 !MatchesObjectSettings(target, null) || target.transform.childCount != 0 ||
-                target.GetComponents<Component>().Length != 4 ||
+                !HasFourTemplateParts(target) ||
                 !TeamForgeStockSurface.TryIdentify(target, out var template)) return false;
             shape = TeamForgeStockSurface.Shape(template);
             return true;
@@ -195,11 +205,10 @@ namespace EunSung.TeamForge
             if (forNewShare && target.transform.GetType() != typeof(Transform)) return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
             // Component iteration order is not the semantic identity contract.
-            var parts = target.GetComponents<Component>();
             var filters = target.GetComponents<MeshFilter>();
             var renderers = target.GetComponents<MeshRenderer>();
             var colliders = target.GetComponents<Collider>();
-            if (parts.Length != 4 || filters.Length != 1 || renderers.Length != 1 ||
+            if (!HasFourTemplateParts(target) || filters.Length != 1 || renderers.Length != 1 ||
                 colliders.Length != 1 || filters[0] == null || renderers[0] == null ||
                 colliders[0] == null || target.GetComponents<Transform>().Length != 1)
                 return false;

@@ -1,4 +1,4 @@
-import { componentValueField } from "./component-value-field.mjs";
+import { componentValueField, finiteIn } from "./component-value-field.mjs";
 
 // A Light a teammate creates from Unity's Light menu (#1143). The values the
 // Light shows in the Inspector travel with the new object, so every Editor
@@ -11,10 +11,6 @@ const FIELDS = Object.freeze(["type", "color", "intensity", "range", "spotAngle"
 // Unity's own Inspector limits, with generous room for a typed-in value.
 const MAXIMUM_INTENSITY = 1_000_000;
 const MAXIMUM_RANGE = 1_000_000;
-
-function finiteIn(value, minimum, maximum) {
-  return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum;
-}
 
 /** The first reason this light is not one, or null. */
 export function validateLight(value, name = "light") {

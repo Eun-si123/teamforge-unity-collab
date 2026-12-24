@@ -27,6 +27,8 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class LightFields { public bool hasLight = true; public TeamForgeLightDto light; }
         [Serializable] private sealed class CameraFields { public bool hasCamera = true; public TeamForgeCameraDto camera; }
         [Serializable] private sealed class MaterialsFields { public bool hasMaterials = true; public string[] materials; }
+        [Serializable] private sealed class RigidbodyFields { public bool hasRigidbody = true; public TeamForgeRigidbodyDto rigidbody; }
+        [Serializable] private sealed class AudioSourceFields { public bool hasAudioSource = true; public TeamForgeAudioSourceDto audioSource; }
         [Serializable] private sealed class PrefabFields { public string prefabAssetGuid; public TeamForgePrefabPartDto[] prefabParts; }
         [Serializable] private sealed class PrefabSourceField { public string prefabSourceOrderHash; }
         [Serializable] private sealed class PrefabChildScaleField { public string[] prefabChildScaleIds; }
@@ -80,7 +82,8 @@ namespace EunSung.TeamForge
             if (message.hasRectLayout && message.rectLayout != null)
                 json = Append(json, new RectLayoutFields { rectLayout = message.rectLayout });
             json = AppendComponentValues(json, message.hasLight ? message.light : null, message.hasCamera ? message.camera : null,
-                message.hasMaterials ? message.materials : null);
+                message.hasMaterials ? message.materials : null, message.hasRigidbody ? message.rigidbody : null,
+                message.hasAudioSource ? message.audioSource : null);
             if (!string.IsNullOrEmpty(message.prefabAssetGuid))
                 json = Append(json, new PrefabFields
                 { prefabAssetGuid = message.prefabAssetGuid, prefabParts = message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>() });
@@ -120,7 +123,10 @@ namespace EunSung.TeamForge
                 if (index > 0) text.Append(',');
                 text.Append(AppendComponentValues(tracked ? TrackedRow(row) : LegacyRow(row),
                     row.hasLight ? row.light : null, row.hasCamera ? row.camera : null,
-                    row.hasMaterials ? row.materials : null));
+                    row.hasMaterials ? row.materials : null,
+                    // An object without the Component is the usual case and stays unsaid.
+                    row.hasRigidbody && row.rigidbody.present ? row.rigidbody : null,
+                    row.hasAudioSource && row.audioSource.present ? row.audioSource : null));
             }
             json = text.Append("]}").ToString();
             return true;
@@ -151,11 +157,14 @@ namespace EunSung.TeamForge
 
         // JsonUtility writes an absent nested object as an empty one, so these
         // are added only to an object that has them.
-        private static string AppendComponentValues(string json, TeamForgeLightDto light, TeamForgeCameraDto camera, string[] materials)
+        private static string AppendComponentValues(string json, TeamForgeLightDto light, TeamForgeCameraDto camera, string[] materials,
+            TeamForgeRigidbodyDto rigidbody, TeamForgeAudioSourceDto audioSource)
         {
             if (light != null) json = Append(json, new LightFields { light = light });
             if (camera != null) json = Append(json, new CameraFields { camera = camera });
             if (materials != null) json = Append(json, new MaterialsFields { materials = materials });
+            if (rigidbody != null) json = Append(json, new RigidbodyFields { rigidbody = rigidbody });
+            if (audioSource != null) json = Append(json, new AudioSourceFields { audioSource = audioSource });
             return json;
         }
     }

@@ -26,12 +26,15 @@ namespace EunSung.TeamForge
 
         internal TeamForgeCameraSettings Clone() => (TeamForgeCameraSettings)MemberwiseClone();
 
-        bool ITeamForgeComponentValues.CanApply => true;
         Component ITeamForgeComponentValues.FindOn(GameObject target) => target.TryGetComponent<Camera>(out var found) ? found : null;
-        ITeamForgeComponentValues ITeamForgeComponentValues.Read(Component component) =>
-            TryCapture((Camera)component, out var current) ? current : null;
         bool ITeamForgeComponentValues.SameAs(ITeamForgeComponentValues other) => SameAs(other as TeamForgeCameraSettings);
-        void ITeamForgeComponentValues.ApplyTo(Component component) => Apply((Camera)component);
+        string ITeamForgeComponentValues.FirstMissing() => null;
+        void ITeamForgeComponentValues.ApplyTo(GameObject target) => Apply(target.GetComponent<Camera>());
+        void ITeamForgeComponentValues.WriteTo(HierarchyOperationMessage message)
+        {
+            message.hasCamera = true;
+            message.camera = ToDto();
+        }
 
         // The same Inspector values, allowing for float text round trips.
         internal bool SameAs(TeamForgeCameraSettings other) =>

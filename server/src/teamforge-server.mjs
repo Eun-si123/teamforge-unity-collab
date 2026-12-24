@@ -36,7 +36,8 @@ import {
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
   from "./realtime-batch.mjs";
-import { isChangedMaterialsRow, isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isSharedCameraRow, isStockSurface,
+import { ANY_ROW_VALUES, anyRowCapabilitiesOf, unsupportedChangedValue } from "./component-values.mjs";
+import { isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isSharedCameraRow, isStockSurface,
   requiresHierarchyObjectSettings } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
@@ -1356,11 +1357,11 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
-    if (wants.supportsHierarchySync && !wants.supportsRendererMaterials &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(isChangedMaterialsRow)) {
-      // An older Editor would keep showing the Materials changed here.
-      closeWithProtocolError(socket, "renderer_materials_upgrade_required",
-        "This Session changed Materials on objects. Update TeamForge to join Hierarchy Sync.", message.requestId);
+    const unsupportedValue = wants.supportsHierarchySync
+      ? unsupportedChangedValue(session?.hierarchyObjects.values() ?? [], wants) : undefined;
+    if (unsupportedValue) {
+      closeWithProtocolError(socket, `${unsupportedValue.anyRow.code}_upgrade_required`,
+        `This Session changed ${unsupportedValue.anyRow.words} on objects. Update TeamForge to join Hierarchy Sync.`, message.requestId);
       return;
     }
 
@@ -1423,8 +1424,8 @@ export function createTeamForgeServer(options = {}) {
     state.supportsLightEdit = state.supportsLightCreate && wants.supportsLightEdit;
     // A created Camera is a new GameObject with a Camera component.
     state.supportsCamera = wants.supportsHierarchySync && wants.supportsCamera;
-    // Which Material assets a Renderer uses is part of the Hierarchy row.
-    state.supportsRendererMaterials = wants.supportsHierarchySync && wants.supportsRendererMaterials;
+    // Materials and added Components are part of the Hierarchy row.
+    Object.assign(state, anyRowCapabilitiesOf(wants, wants.supportsHierarchySync));
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
@@ -1527,7 +1528,8 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
       ...(state.supportsLightEdit ? { lightEditEnabled: true } : {}),
       ...(state.supportsCamera ? { cameraEnabled: true } : {}),
-      ...(state.supportsRendererMaterials ? { rendererMaterialsEnabled: true } : {}),
+      ...Object.fromEntries(ANY_ROW_VALUES.filter(({ anyRow }) => state[anyRow.capability])
+        .map(({ anyRow }) => [anyRow.ack, true])),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
       ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
       ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
@@ -1667,7 +1669,7 @@ export function createTeamForgeServer(options = {}) {
       supportsLightCreate: false,
       supportsLightEdit: false,
       supportsCamera: false,
-      supportsRendererMaterials: false,
+      ...anyRowCapabilitiesOf({}),
       supportsPrefabInstanceCreate: false,
       supportsPrefabSourceOrder: false,
       supportsPrefabChildScale: false,

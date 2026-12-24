@@ -1,4 +1,4 @@
-import { componentValueField } from "./component-value-field.mjs";
+import { componentValueField, finiteIn } from "./component-value-field.mjs";
 
 // A Camera made from Unity's Camera menu, or one saved in the Scene (#1143).
 // The values the Camera shows in the Inspector travel with the row, so every
@@ -12,10 +12,6 @@ const CHANNELS = Object.freeze(["r", "g", "b", "a"]);
 // Unity's own Inspector limits, with generous room for a typed-in value.
 const MAXIMUM_DISTANCE = 10_000_000;
 const MAXIMUM_DEPTH = 1_000_000;
-
-function finiteIn(value, minimum, maximum) {
-  return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum;
-}
 
 /** The first reason this camera is not one, or null. */
 export function validateCamera(value, name = "camera") {

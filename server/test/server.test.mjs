@@ -1727,6 +1727,56 @@ test("a Renderer's Materials are shared only between Editors that negotiated the
   }
 });
 
+test("a Rigidbody can be added, changed and removed on any shared object (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "rigidbody-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const open = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    return { socket, inbox };
+  };
+  const body = { present: true, mass: 2, linearDamping: 0, angularDamping: 0.05, useGravity: true, isKinematic: false,
+    interpolation: "none", collisionDetection: "discrete", constraints: 0 };
+  const crate = hierarchyRecord({ name: "Crate" });
+  const set = (requestId, baseRevision, rigidbody) => hierarchyOperation("set_rigidbody", {
+    requestId, operationId: requestId, baseRevision, objectId: crate.objectId, hasRigidbody: true, rigidbody,
+  });
+  try {
+    const a = await open("editor-a", { supportsRigidbody: true });
+    const ack = await nextOfType(a.inbox, "hello_ack");
+    assert.equal(ack.rigidbodyEnabled, true);
+    assert.equal(Object.hasOwn(ack, "audioSourceEnabled"), false, "each Component is negotiated by itself");
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "crate-seed", objects: [crate] })));
+    let revision = (await nextOfType(a.inbox, "hierarchy_seed_accepted")).serverRevision;
+    const apply = async (requestId, value) => {
+      a.socket.send(JSON.stringify(set(requestId, revision, value)));
+      const applied = await nextOfType(a.inbox, "hierarchy_applied");
+      revision = applied.serverRevision;
+      return applied.changedObjects[0].rigidbody;
+    };
+    assert.deepEqual(await apply("add", body), body);
+    assert.deepEqual(await apply("heavier", { ...body, mass: 10 }), { ...body, mass: 10 });
+    assert.deepEqual(await apply("remove", { ...body, present: false }), { present: false });
+
+    // The saved Scene of a late Editor can still hold the removed one.
+    const b = await open("editor-b", { supportsRigidbody: true });
+    assert.deepEqual((await nextOfType(b.inbox, "hierarchy_snapshot")).objects[0].rigidbody, { present: false });
+    const old = await open("editor-old", {});
+    assert.equal((await nextOfType(old.inbox, "error")).code, "rigidbody_upgrade_required");
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";

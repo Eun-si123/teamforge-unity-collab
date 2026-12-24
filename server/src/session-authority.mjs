@@ -1,7 +1,7 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
 import { CAMERA } from "./camera-settings.mjs";
 import { LIGHT } from "./light-settings.mjs";
-import { MATERIALS } from "./renderer-materials.mjs";
 import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
 import {
   PROTOCOL_VERSION,
@@ -446,8 +446,8 @@ const SEEDED_COMPONENT_VALUES = Object.freeze([
     detail: "Saved Scene Light values require the negotiated Light edit capability." },
   { value: CAMERA, capability: "supportsCamera", code: "camera_not_negotiated",
     detail: "Saved Scene Camera values require the negotiated Camera capability." },
-  { value: MATERIALS, capability: "supportsRendererMaterials", code: "renderer_materials_not_negotiated",
-    detail: "Saved Renderer Materials require the negotiated Renderer Materials capability." },
+  ...ANY_ROW_VALUES.map(value => ({ value, capability: value.anyRow.capability, code: `${value.anyRow.code}_not_negotiated`,
+    detail: `Saved ${value.anyRow.words} require the negotiated ${value.label} capability.` })),
 ]);
 const COMPONENT_VALUE_OPERATIONS = Object.freeze([
   { applies: message => message.kind === LIGHT.kind, capability: "supportsLightEdit",
@@ -463,11 +463,11 @@ const COMPONENT_VALUE_OPERATIONS = Object.freeze([
     code: "camera_not_negotiated", detail: "Creating or changing a shared Camera requires the negotiated Camera capability.",
     peerCode: "hierarchy_camera_peer_unsupported",
     peerDetail: "Another Editor in this Session cannot apply Cameras yet. Update TeamForge there first." },
-  { applies: message => message.kind === MATERIALS.kind, capability: "supportsRendererMaterials",
-    code: "renderer_materials_not_negotiated",
-    detail: "Changing a shared object's Materials requires the negotiated Renderer Materials capability.",
-    peerCode: "hierarchy_renderer_materials_peer_unsupported",
-    peerDetail: "Another Editor in this Session cannot apply Material changes yet. Update TeamForge there first." },
+  ...ANY_ROW_VALUES.map(value => ({ applies: message => message.kind === value.kind, capability: value.anyRow.capability,
+    code: `${value.anyRow.code}_not_negotiated`,
+    detail: `Changing ${value.anyRow.words} on a shared object requires the negotiated ${value.label} capability.`,
+    peerCode: `hierarchy_${value.anyRow.code}_peer_unsupported`,
+    peerDetail: `Another Editor in this Session cannot apply changed ${value.anyRow.words} yet. Update TeamForge there first.` })),
 ]);
 
 function seededComponentValueError(connection, message) {
@@ -747,7 +747,7 @@ export class SessionAuthority {
       supportsLightCreate: connection.supportsLightCreate === true,
       supportsLightEdit: connection.supportsLightEdit === true,
       supportsCamera: connection.supportsCamera === true,
-      supportsRendererMaterials: connection.supportsRendererMaterials === true,
+      ...anyRowCapabilitiesOf(connection),
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
       supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,

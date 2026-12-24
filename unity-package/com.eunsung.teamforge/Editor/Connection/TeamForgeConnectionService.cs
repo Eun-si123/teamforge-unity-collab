@@ -186,6 +186,9 @@ namespace EunSung.TeamForge
         public static bool CameraAvailable { get; private set; }
         // Which Material assets a shared object's Renderer uses is shared (#1143).
         public static bool RendererMaterialsAvailable { get; private set; }
+        // A Rigidbody or Audio Source someone adds to a shared object is shared (#1143).
+        public static bool RigidbodyAvailable { get; private set; }
+        public static bool AudioSourceAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
         internal static bool PrefabSourceOrderAvailable { get; private set; }
@@ -744,7 +747,8 @@ namespace EunSung.TeamForge
                 (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
                 (acknowledgement.cameraEnabled && !acknowledgement.hierarchySyncEnabled) ||
-                (acknowledgement.rendererMaterialsEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                ((acknowledgement.rendererMaterialsEnabled || acknowledgement.rigidbodyEnabled ||
+                  acknowledgement.audioSourceEnabled) && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -813,6 +817,8 @@ namespace EunSung.TeamForge
             LightEditAvailable = LightCreateAvailable && acknowledgement.lightEditEnabled;
             CameraAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.cameraEnabled;
             RendererMaterialsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rendererMaterialsEnabled;
+            RigidbodyAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rigidbodyEnabled;
+            AudioSourceAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.audioSourceEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
@@ -1117,6 +1123,8 @@ namespace EunSung.TeamForge
             LightEditAvailable = false;
             CameraAvailable = false;
             RendererMaterialsAvailable = false;
+            RigidbodyAvailable = false;
+            AudioSourceAvailable = false;
             PrefabInstanceCreateAvailable = false;
             PrefabSourceOrderAvailable = false;
             PrefabChildScaleAvailable = false;
@@ -1603,12 +1611,11 @@ namespace EunSung.TeamForge
             else if (message is HierarchySeedMessage seed)
             {
                 if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
-                // A Scene that only its Materials push over the limit is shared
+                // A Scene that only these values push over the limit is shared
                 // without them, as the Coordinator does too (#1143).
-                if (json.Length > HierarchyMessageLimit("hierarchy_seed") &&
-                    Array.Exists(seed.objects, row => row.hasMaterials))
+                if (json.Length > HierarchyMessageLimit("hierarchy_seed"))
                 {
-                    foreach (var row in seed.objects) row.hasMaterials = false;
+                    foreach (var row in seed.objects) row.hasMaterials = row.hasRigidbody = row.hasAudioSource = false;
                     if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
                 }
             }

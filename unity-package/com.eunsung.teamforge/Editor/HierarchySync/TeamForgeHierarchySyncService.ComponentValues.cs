@@ -6,20 +6,34 @@ using UnityEngine;
 
 namespace EunSung.TeamForge
 {
-    // The Inspector values a Hierarchy row carries for a Light, a Camera or a
-    // Renderer's Materials (#1143): captured in the scan and the seed, sent
-    // with a new object and as set_light, set_camera or set_materials, built on
-    // a teammate's new object, and applied from a teammate's change.
+    // The Inspector values a Hierarchy row carries for a Light, a Camera, a
+    // Renderer's Materials, a Rigidbody or an Audio Source (#1143): captured in
+    // the scan and the seed, sent with a new Light or Camera and as set_light,
+    // set_materials and so on, and applied from a teammate's change.
     public static partial class TeamForgeHierarchySyncService
     {
+        // A new kind of Component is one more of these.
         private sealed class ComponentValueType
         {
             internal string Kind;
             internal Func<bool> EditAvailable;
             internal Func<TeamForgeHierarchyState, ITeamForgeComponentValues> OnRow;
+            // What an object shows now; null when this build cannot describe
+            // it, which is never an edit.
+            internal Func<GameObject, ITeamForgeComponentValues> Read;
+            // True when an object whose row has no values can still gain them.
+            internal bool AnyRow;
+            // That the object has no such Component. Set only for one a
+            // teammate can add and remove.
+            internal ITeamForgeComponentValues Absent;
         }
 
-        private const string MaterialsKind = "set_materials";
+        private static readonly ComponentValueType MaterialsType = new ComponentValueType
+        {
+            Kind = "set_materials", OnRow = row => row.Materials, AnyRow = true,
+            Read = target => TeamForgeRendererMaterials.TryCapture(target, out var values) ? values : null,
+            EditAvailable = () => TeamForgeConnectionService.RendererMaterialsAvailable,
+        };
 
         // A fixed table, apart from the service's own fields, which hold its
         // state and are cleared between tests.
@@ -29,11 +43,18 @@ namespace EunSung.TeamForge
             internal static readonly ComponentValueType[] All =
             {
                 new ComponentValueType { Kind = "set_light", OnRow = row => row.Light,
+                    Read = target => TeamForgeLightSettings.TryCapture(target, out var values) ? values : null,
                     EditAvailable = () => TeamForgeConnectionService.LightEditAvailable },
                 new ComponentValueType { Kind = "set_camera", OnRow = row => row.Camera,
+                    Read = target => TeamForgeCameraSettings.TryCapture(target, out var values) ? values : null,
                     EditAvailable = () => TeamForgeConnectionService.CameraAvailable },
-                new ComponentValueType { Kind = MaterialsKind, OnRow = row => row.Materials,
-                    EditAvailable = () => TeamForgeConnectionService.RendererMaterialsAvailable },
+                MaterialsType,
+                new ComponentValueType { Kind = "set_rigidbody", OnRow = row => row.Rigidbody, AnyRow = true,
+                    Read = TeamForgeRigidbodyValues.Read, Absent = TeamForgeRigidbodyValues.Absent,
+                    EditAvailable = () => TeamForgeConnectionService.RigidbodyAvailable },
+                new ComponentValueType { Kind = "set_audio_source", OnRow = row => row.AudioSource, AnyRow = true,
+                    Read = TeamForgeAudioSourceValues.Read, Absent = TeamForgeAudioSourceValues.Absent,
+                    EditAvailable = () => TeamForgeConnectionService.AudioSourceAvailable },
             };
         }
 
@@ -42,13 +63,12 @@ namespace EunSung.TeamForge
 
         private static bool AnyComponentValueEditAvailable => Array.Exists(ComponentValueTypes.All, type => type.EditAvailable());
 
-        // What this Editor's object shows while nobody here has changed it.
-        private static ITeamForgeComponentValues ExpectedValues(ComponentValueType type, TeamForgeHierarchyState state, GameObject target) =>
-            type.Kind == MaterialsKind ? ExpectedMaterials(state, target) : type.OnRow(state);
+        private static bool AnyComponentCanBeAdded =>
+            Array.Exists(ComponentValueTypes.All, type => type.Absent != null && type.EditAvailable());
 
         // A Light made in this Session needs Light creation; a Light saved in
-        // the Scene shares its values with Light editing. Cameras need one
-        // capability for both.
+        // the Scene shares its values with Light editing. Other Components
+        // need one capability for both.
         private static void CaptureComponentValues(TeamForgeHierarchyState state, GameObject gameObject)
         {
             if ((TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)
@@ -59,48 +79,49 @@ namespace EunSung.TeamForge
                 TeamForgeCameraSettings.TryCapture(gameObject, out var camera)) state.Camera = camera;
             if (TeamForgeConnectionService.RendererMaterialsAvailable &&
                 TeamForgeRendererMaterials.TryCapture(gameObject, out var materials)) state.Materials = materials;
+            if (TeamForgeConnectionService.RigidbodyAvailable) state.Rigidbody = TeamForgeRigidbodyValues.Read(gameObject);
+            if (TeamForgeConnectionService.AudioSourceAvailable) state.AudioSource = TeamForgeAudioSourceValues.Read(gameObject);
         }
 
-        // A Light from Unity's Light menu, or a Camera with its Audio Listener,
-        // that every Editor can build with the same values.
+        // A Component that every Editor can build with the same values: a Light
+        // from Unity's Light menu, a Camera with its Audio Listener, a
+        // Rigidbody or an Audio Source.
         private static bool IsSharedComponentValuePart(Component component) =>
             (TeamForgeConnectionService.LightCreateAvailable && TeamForgeLightSettings.IsLightPart(component)) ||
-            (TeamForgeConnectionService.CameraAvailable && TeamForgeCameraSettings.IsCameraPart(component));
+            (TeamForgeConnectionService.CameraAvailable && TeamForgeCameraSettings.IsCameraPart(component)) ||
+            IsAddableComponent(component);
 
-        private static void AddComponentValues(string kind, TeamForgeHierarchyState current, HierarchyOperationMessage message)
+        // One a teammate can add to any shared object. The object is shared
+        // first, and the Component follows as its first change.
+        internal static bool IsAddableComponent(Component component)
         {
-            if (current.Light != null && ((kind == "create_object" && TeamForgeConnectionService.LightCreateAvailable) ||
-                                          (kind == "set_light" && TeamForgeConnectionService.LightEditAvailable)))
-            {
-                message.hasLight = true;
-                message.light = current.Light.ToDto();
-            }
-            if (current.Camera != null && (kind == "create_object" || kind == "set_camera") &&
-                TeamForgeConnectionService.CameraAvailable)
-            {
-                message.hasCamera = true;
-                message.camera = current.Camera.ToDto();
-            }
-            if (current.Materials != null && kind == MaterialsKind && TeamForgeConnectionService.RendererMaterialsAvailable)
-            {
-                message.hasMaterials = true;
-                message.materials = current.Materials.ToSlots();
-            }
+            if (component == null) return false;
+            foreach (var type in ComponentValueTypes.All)
+                if (type.Absent != null && type.EditAvailable() && type.Absent.FindOn(component.gameObject) == component)
+                    return type.Read(component.gameObject) != null;
+            return false;
         }
 
-        private static bool Shows(Component component, ITeamForgeComponentValues values) =>
-            values.Read(component) is { } current && values.SameAs(current);
+        // A plain new Light or Camera travels with its values.
+        private static void AddComponentValues(string kind, TeamForgeHierarchyState current, HierarchyOperationMessage message)
+        {
+            if (kind == "create_object")
+            {
+                if (TeamForgeConnectionService.LightCreateAvailable) (current.Light as ITeamForgeComponentValues)?.WriteTo(message);
+                if (TeamForgeConnectionService.CameraAvailable) (current.Camera as ITeamForgeComponentValues)?.WriteTo(message);
+            }
+            else if (ComponentValueTypeOf(kind) is { } type && type.EditAvailable()) type.OnRow(current)?.WriteTo(message);
+        }
 
-        // The edit that would bring this object's Light, Camera or Materials
-        // to the shared values, or null when it shows them.
+        // The edit that would bring this object to the shared values, or null
+        // when it shows them.
         private static string ComponentValueEditKind(TeamForgeHierarchyState state, GameObject target)
         {
             foreach (var type in ComponentValueTypes.All)
             {
-                if (!type.EditAvailable() || (type.Kind == MaterialsKind && MaterialDragActive)) continue;
+                if (!type.EditAvailable() || (type == MaterialsType && MaterialDragActive)) continue;
                 var expected = ExpectedValues(type, state, target);
-                var component = expected?.FindOn(target);
-                if (component != null && expected.Read(component) is { } current && !expected.SameAs(current)) return type.Kind;
+                if (expected != null && type.Read(target) is { } current && !expected.SameAs(current)) return type.Kind;
             }
             return null;
         }
@@ -117,7 +138,7 @@ namespace EunSung.TeamForge
                 foreach (var type in ComponentValueTypes.All)
                 {
                     var values = type.EditAvailable() ? type.OnRow(currentState) : null;
-                    if (values == null || (type.Kind == MaterialsKind && MaterialDragActive) ||
+                    if (values == null || (type == MaterialsType && MaterialDragActive) ||
                         !tryGetInspectorState(currentState, out var previousState) ||
                         !currentObjects.TryGetValue(Key(currentState.SceneId, currentState.ObjectId), out var target)) continue;
                     var expected = ExpectedValues(type, previousState, target);
@@ -157,33 +178,49 @@ namespace EunSung.TeamForge
                 Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var known) ? known : null;
             foreach (var type in ComponentValueTypes.All)
             {
-                var values = type.EditAvailable() ? type.OnRow(state) : null;
-                var component = values?.FindOn(target);
-                if (component == null || Shows(component, values)) continue;
+                if (!type.EditAvailable()) continue;
+                var values = type.OnRow(state);
+                if (values == null)
+                {
+                    if (exists && prior == null) RememberUnreportedValues(type, state, target);
+                    continue;
+                }
+                if (type.Absent == null && values.FindOn(target) == null) continue;
+                var current = type.Read(target);
+                if (current != null && values.SameAs(current)) continue;
                 var shown = prior == null ? null : ExpectedValues(type, prior, target);
-                if (shown != null && !Shows(component, shown)) continue;
-                if (values.CanApply) ApplyComponentValues(component, values);
-                else WaitForMaterials(state, target);
+                if (shown != null && (current == null || !shown.SameAs(current))) continue;
+                if (values.FirstMissing() is { } missing) WaitForAsset(type, state, current, missing);
+                else ApplyComponentValues(target, values);
             }
         }
 
         // Puts back what the object showed before a local change the Server refused.
         private static bool TryRestoreComponentValues(string kind, TeamForgeHierarchyState state, GameObject target)
         {
-            var expected = ExpectedValues(ComponentValueTypeOf(kind), state, target);
-            var component = expected?.FindOn(target);
-            if (component == null || !expected.CanApply) return false;
-            ApplyComponentValues(component, expected);
+            var type = ComponentValueTypeOf(kind);
+            var expected = ExpectedValues(type, state, target);
+            if (expected == null || expected.FirstMissing() != null) return false;
+            // Never delete a Component someone just added: it stays, only here.
+            if (expected == type.Absent)
+            {
+                KeepValues(type, state, type.Read(target));
+                return true;
+            }
+            if (type.Absent == null && expected.FindOn(target) == null) return false;
+            ApplyComponentValues(target, expected);
             return true;
         }
 
-        private static void ApplyComponentValues(Component component, ITeamForgeComponentValues values)
+        private static void ApplyComponentValues(GameObject target, ITeamForgeComponentValues values)
         {
-            Undo.ClearUndo(component);
-            values.ApplyTo(component);
-            if (PrefabUtility.IsPartOfPrefabInstance(component))
+            var component = values.FindOn(target);
+            if (component != null) Undo.ClearUndo(component);
+            values.ApplyTo(target);
+            component = values.FindOn(target);
+            if (component != null && PrefabUtility.IsPartOfPrefabInstance(component))
                 PrefabUtility.RecordPrefabInstancePropertyModifications(component);
-            EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
+            EditorSceneManager.MarkSceneDirty(target.scene);
         }
     }
 }

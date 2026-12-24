@@ -89,6 +89,9 @@ namespace EunSung.TeamForge
         public bool supportsCamera = true;
         // Share which Material assets a Renderer uses (#1143).
         public bool supportsRendererMaterials = true;
+        // Add, change and remove these Components on a shared object (#1143).
+        public bool supportsRigidbody = true;
+        public bool supportsAudioSource = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         public bool supportsPrefabSourceOrder = true;
@@ -154,6 +157,8 @@ namespace EunSung.TeamForge
         public bool lightEditEnabled;
         public bool cameraEnabled;
         public bool rendererMaterialsEnabled;
+        public bool rigidbodyEnabled;
+        public bool audioSourceEnabled;
         public bool prefabInstanceCreateEnabled;
         public bool prefabSourceOrderEnabled;
         public bool prefabChildScaleEnabled;
@@ -351,6 +356,47 @@ namespace EunSung.TeamForge
         public float spotAngle;
         public string shadows;
         public string mode;
+    }
+
+    // An added Component; see server/src/attached-components.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeRigidbodyDto
+    {
+        public bool present;
+        public float mass;
+        public float linearDamping;
+        public float angularDamping;
+        public bool useGravity;
+        public bool isKinematic;
+        public string interpolation;
+        public string collisionDetection;
+        public int constraints;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeAudioSourceDto
+    {
+        public bool present;
+        public bool enabled;
+        public string clip;
+        public string output;
+        public bool mute;
+        public bool bypassEffects;
+        public bool bypassListenerEffects;
+        public bool bypassReverbZones;
+        public bool playOnAwake;
+        public bool loop;
+        public int priority;
+        public float volume;
+        public float pitch;
+        public float panStereo;
+        public float spatialBlend;
+        public float reverbZoneMix;
+        public float dopplerLevel;
+        public float spread;
+        public string rolloff;
+        public float minDistance;
+        public float maxDistance;
     }
 
     // A Camera's Inspector values; see server/src/camera-settings.mjs (#1143).
@@ -572,6 +618,11 @@ namespace EunSung.TeamForge
         // string for each slot (#1143).
         public bool hasMaterials;
         public string[] materials;
+        // Components added to the object; present is false for a removed one.
+        public bool hasRigidbody;
+        public TeamForgeRigidbodyDto rigidbody;
+        public bool hasAudioSource;
+        public TeamForgeAudioSourceDto audioSource;
         // The asset GUID of a Prefab instance placed in this Session, or empty.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;
@@ -677,6 +728,11 @@ namespace EunSung.TeamForge
         // A Renderer's Material assets; sent only with set_materials (#1143).
         public bool hasMaterials;
         public string[] materials;
+        // Sent only with set_rigidbody and set_audio_source (#1143).
+        public bool hasRigidbody;
+        public TeamForgeRigidbodyDto rigidbody;
+        public bool hasAudioSource;
+        public TeamForgeAudioSourceDto audioSource;
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;

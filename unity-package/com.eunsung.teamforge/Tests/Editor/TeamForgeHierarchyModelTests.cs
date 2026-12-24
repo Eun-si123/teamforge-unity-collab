@@ -389,6 +389,10 @@ namespace EunSung.TeamForge.Tests
                 var valued = State("scene-a", "GlobalObjectId_V1-2-a-1-0", "Valued", string.Empty, 0);
                 Assert.That(TeamForgeLightSettings.TryCapture(target, out valued.Light), Is.True);
                 Assert.That(TeamForgeCameraSettings.TryCapture(target, out valued.Camera), Is.True);
+                target.AddComponent<Rigidbody>().mass = 3f;
+                valued.Rigidbody = TeamForgeRigidbodyValues.Read(target);
+                valued.AudioSource = TeamForgeAudioSourceValues.Read(target);
+                Assert.That(valued.AudioSource.Present, Is.False);
                 var slots = new[] { new string('a', 32) + ":2100000", string.Empty };
                 Assert.That(TeamForgeRendererMaterials.TryFromSlots(slots, out valued.Materials), Is.True);
                 var plain = State("scene-a", "GlobalObjectId_V1-2-a-2-0", "Plain", string.Empty, 1);
@@ -411,6 +415,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(received.objects[0].camera.fieldOfView, Is.EqualTo(47f).Within(1e-4f));
                     Assert.That(received.objects[0].hasMaterials, Is.True);
                     Assert.That(received.objects[0].materials, Is.EqualTo(slots));
+                    Assert.That(received.objects[0].hasRigidbody, Is.True);
+                    Assert.That(received.objects[0].rigidbody.mass, Is.EqualTo(3f));
+                    Assert.That(received.objects[0].rigidbody.collisionDetection, Is.EqualTo("discrete"));
+                    Assert.That(json, Does.Not.Contain("audioSource"), "an object without one is the usual case and stays unsaid");
                     Assert.That(received.objects[1].hasLight, Is.False);
                     Assert.That(received.objects[1].hasCamera, Is.False);
                     var plainRow = json.Substring(json.IndexOf("\"Plain\"", StringComparison.Ordinal));

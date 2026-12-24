@@ -26,12 +26,15 @@ namespace EunSung.TeamForge
 
         internal TeamForgeLightSettings Clone() => (TeamForgeLightSettings)MemberwiseClone();
 
-        bool ITeamForgeComponentValues.CanApply => true;
         Component ITeamForgeComponentValues.FindOn(GameObject target) => target.TryGetComponent<Light>(out var found) ? found : null;
-        ITeamForgeComponentValues ITeamForgeComponentValues.Read(Component component) =>
-            TryCapture((Light)component, out var current) ? current : null;
         bool ITeamForgeComponentValues.SameAs(ITeamForgeComponentValues other) => SameAs(other as TeamForgeLightSettings);
-        void ITeamForgeComponentValues.ApplyTo(Component component) => Apply((Light)component);
+        string ITeamForgeComponentValues.FirstMissing() => null;
+        void ITeamForgeComponentValues.ApplyTo(GameObject target) => Apply(target.GetComponent<Light>());
+        void ITeamForgeComponentValues.WriteTo(HierarchyOperationMessage message)
+        {
+            message.hasLight = true;
+            message.light = ToDto();
+        }
 
         // The same Inspector values, allowing for float text round trips.
         internal bool SameAs(TeamForgeLightSettings other) =>

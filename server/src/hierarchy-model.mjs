@@ -1,6 +1,7 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import { CAMERA } from "./camera-settings.mjs";
 import {
+  ANY_ROW_VALUES,
   COMPONENT_VALUE_KINDS,
   COMPONENT_VALUES,
   componentValueFieldsOf,
@@ -11,7 +12,6 @@ import {
   withoutComponentValueFields,
 } from "./component-values.mjs";
 import { LIGHT } from "./light-settings.mjs";
-import { MATERIALS } from "./renderer-materials.mjs";
 import {
   carriesPrefabPlacement,
   hasInvalidStoredPrefabFields,
@@ -307,12 +307,6 @@ export function isSharedCameraRow(record) {
   return CAMERA.carries(record) && (isLogicalHierarchyObjectId(record?.objectId) || record?.cameraChanged === true);
 }
 
-// An object whose Materials changed in this Session: an older Editor would
-// keep showing the ones it had (#1143).
-export function isChangedMaterialsRow(record) {
-  return record?.materialsChanged === true && MATERIALS.carries(record);
-}
-
 export function isLogicalHierarchyObjectId(value) {
   return typeof value === "string" && LOGICAL_OBJECT_ID.test(value);
 }
@@ -424,13 +418,13 @@ export function validateHierarchyOperation(message, config) {
     return "rectLayout is allowed on a create_object or reparent_object only.";
   const valuesError = validateComponentValues(message);
   if (valuesError) return valuesError;
-  // A plain new Light or Camera travels with its values. Materials follow a
-  // created object in their own operation.
+  // A plain new Light or Camera travels with its values. Any other value
+  // follows the created object in its own operation.
   const plainCreate = message.kind === "create_object" && !carriesRectLayout(message) && !carriesPrefabPlacement(message) &&
     (message.primitiveTemplate === undefined || message.primitiveTemplate === null || message.primitiveTemplate === "");
   for (const value of COMPONENT_VALUES) {
-    if (!value.carries(message) || message.kind === value.kind || (plainCreate && value !== MATERIALS)) continue;
-    return value === MATERIALS ? `${value.field} is allowed on ${value.kind} only.`
+    if (!value.carries(message) || message.kind === value.kind || (plainCreate && !value.anyRow)) continue;
+    return value.anyRow ? `${value.field} is allowed on ${value.kind} only.`
       : `${value.field} is allowed on a plain create_object or ${value.kind} only.`;
   }
   const prefabError = validatePrefabPlacement(message, config);
@@ -1001,13 +995,15 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
   };
   // Entry order does not change the length, so measure without sorting.
   let shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
-  // A Scene that only its Materials push over the budget is shared without
-  // them, as it was before rows could carry any. Each is shared once changed.
+  // A Scene that only such values push over the budget is shared without them,
+  // as it was before rows could carry any. Each is shared once changed.
   if (shadowBytes > hierarchySnapshotBudget(config, session) &&
-      Array.from(incoming.values()).some(MATERIALS.carries)) {
+      Array.from(incoming.values()).some(record => ANY_ROW_VALUES.some(value => value.carries(record)))) {
     for (const record of incoming.values()) {
-      delete record.hasMaterials;
-      delete record.materials;
+      for (const value of ANY_ROW_VALUES) {
+        delete record[value.has];
+        delete record[value.field];
+      }
     }
     shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
   }
@@ -1343,23 +1339,6 @@ export function prepareHierarchyOperation(
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;
-    case LIGHT.kind:
-    case CAMERA.kind:
-    case MATERIALS.kind: {
-      const value = componentValueOfKind(message.kind);
-      // Only a row that carries a Light or Camera can change it: one this
-      // Session created, or a saved one a capable Editor seeded (#1143). Any
-      // object can have a Renderer: a shared primitive or placed Prefab gets
-      // its first Materials from its template or asset, not from its row.
-      if (value !== MATERIALS && !value.carries(existing)) {
-        return { conflict: `hierarchy_${value.field}_not_shared`,
-          reason: `This object has no shared ${value.label} values.`, authoritativeObject: existing };
-      }
-      Object.assign(existing, value.fieldOf(message), {[value.changed]: true});
-      existing.hierarchyRevision = operationRevision;
-      changedKeys.add(key);
-      break;
-    }
     case "reorder_sibling": {
       if (existing.prefabPart === true) return prefabStructureConflict(existing);
       if (Object.hasOwn(message, "expectedHierarchyRevision") &&
@@ -1377,8 +1356,22 @@ export function prepareHierarchyOperation(
       changedKeys.add(key);
       break;
     }
-    default:
-      return { conflict: "unsupported_operation", reason: "Unsupported Hierarchy operation." };
+    default: {
+      const value = componentValueOfKind(message.kind);
+      if (!value) return { conflict: "unsupported_operation", reason: "Unsupported Hierarchy operation." };
+      // Only a row that carries a Light or Camera can change it: one this
+      // Session created, or a saved one a capable Editor seeded (#1143). Other
+      // values can be new to a row: a shared primitive gets its first Material
+      // from its template, and any object can gain a Component.
+      if (!value.anyRow && !value.carries(existing)) {
+        return { conflict: `hierarchy_${value.field}_not_shared`,
+          reason: `This object has no shared ${value.label} values.`, authoritativeObject: existing };
+      }
+      Object.assign(existing, value.fieldOf(message), {[value.changed]: true});
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
+    }
   }
 
   // A refusal from here on comes after the edit changed its copy of the
