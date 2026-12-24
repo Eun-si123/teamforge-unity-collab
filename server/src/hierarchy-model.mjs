@@ -1,4 +1,5 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { carriesLight, lightFieldOf, validateOptionalLight } from "./light-settings.mjs";
 import {
   carriesPrefabPlacement,
   hasInvalidStoredPrefabFields,
@@ -142,6 +143,7 @@ function cloneRecord(record) {
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
     ...rectLayoutFieldOf(record),
+    ...lightFieldOf(record),
     ...prefabFieldsOf(record),
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
@@ -266,6 +268,12 @@ export function isSessionCreatedUiRow(record) {
   return isLogicalHierarchyObjectId(record?.objectId) && carriesRectLayout(record);
 }
 
+// A Light created in this Session: an older Editor would build it as an
+// empty GameObject (#1143).
+export function isSessionCreatedLightRow(record) {
+  return isLogicalHierarchyObjectId(record?.objectId) && carriesLight(record);
+}
+
 export function isLogicalHierarchyObjectId(value) {
   return typeof value === "string" && LOGICAL_OBJECT_ID.test(value);
 }
@@ -374,6 +382,12 @@ export function validateHierarchyOperation(message, config) {
   if (layoutError) return layoutError;
   if (carriesRectLayout(message) && !["create_object", "reparent_object"].includes(message.kind))
     return "rectLayout is allowed on a create_object or reparent_object only.";
+  const lightError = validateOptionalLight(message);
+  if (lightError) return lightError;
+  if (carriesLight(message) && (message.kind !== "create_object" || carriesRectLayout(message) ||
+      (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "") ||
+      carriesPrefabPlacement(message)))
+    return "light is allowed on a plain create_object only.";
   const prefabError = validatePrefabPlacement(message, config);
   if (prefabError) return prefabError;
   if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
@@ -450,6 +464,7 @@ export function hierarchyOperationFingerprint(message) {
     localRotation: message.localRotation ? copyQuaternion(message.localRotation) : null,
     localScale: message.localScale ? copyVector3(message.localScale) : null,
     ...rectLayoutFieldOf(message),
+    ...lightFieldOf(message),
     ...prefabPlacementFingerprintOf(message),
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
@@ -664,6 +679,7 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
         (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
         validateOptionalRectLayout(row) !== null || hasInvalidStoredPrefabFields(row) ||
+        validateOptionalLight(row) !== null || (carriesLight(row) && !isLogicalHierarchyObjectId(row.objectId)) ||
         ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
         (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
@@ -1112,6 +1128,7 @@ export function prepareHierarchyOperation(
         localRotation: normalizedQuaternion(message.localRotation),
         localScale: copyVector3(message.localScale),
         ...rectLayoutFieldOf(message),
+        ...lightFieldOf(message),
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),

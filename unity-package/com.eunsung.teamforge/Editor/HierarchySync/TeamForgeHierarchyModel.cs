@@ -25,6 +25,8 @@ namespace EunSung.TeamForge
         // and every object the asset defines inside it is a part (#1143).
         public string PrefabAssetGuid = string.Empty;
         public bool PrefabPart;
+        // A Light created in this Session, or null (#1143).
+        internal TeamForgeLightSettings Light;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -45,6 +47,7 @@ namespace EunSung.TeamForge
                 Transform = Transform?.Clone(),
                 PrefabAssetGuid = PrefabAssetGuid,
                 PrefabPart = PrefabPart,
+                Light = Light?.Clone(),
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -70,6 +73,8 @@ namespace EunSung.TeamForge
                 localScale = transform.ScaleDto(),
                 hasRectLayout = transform.HasRectLayout,
                 rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
+                hasLight = Light != null,
+                light = Light?.ToDto(),
                 prefabAssetGuid = PrefabAssetGuid,
                 prefabPart = PrefabPart,
                 createdRevision = CreatedRevision,
@@ -101,6 +106,16 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            TeamForgeLightSettings light = null;
+            if (record.hasLight &&
+                (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId) || record.hasRectLayout ||
+                 !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                 record.prefabPart || !TeamForgeLightSettings.TryFromDto(record.light, out light)))
+            {
+                error = "Hierarchy Light metadata is invalid.";
+                return false;
+            }
+
             var synthetic = new TransformAppliedMessage
             {
                 localPosition = record.localPosition,
@@ -129,6 +144,7 @@ namespace EunSung.TeamForge
                 Transform = transform,
                 PrefabAssetGuid = record.prefabAssetGuid ?? string.Empty,
                 PrefabPart = record.prefabPart,
+                Light = light,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };

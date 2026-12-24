@@ -177,6 +177,8 @@ namespace EunSung.TeamForge
         public static bool RectTransformLayoutAvailable { get; private set; }
         // A new UI object with only a RectTransform is shared on creation (#1143).
         public static bool RectTransformCreateAvailable { get; private set; }
+        // A new Light from Unity's Light menu is shared with its values (#1143).
+        public static bool LightCreateAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
@@ -726,6 +728,7 @@ namespace EunSung.TeamForge
                 (acknowledgement.rectTransformLayoutEnabled && !acknowledgement.transformSyncEnabled) ||
                 (acknowledgement.rectTransformCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
+                (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -790,6 +793,7 @@ namespace EunSung.TeamForge
             RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
             RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.rectTransformCreateEnabled;
+            LightCreateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.lightCreateEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
@@ -1087,6 +1091,7 @@ namespace EunSung.TeamForge
             RealtimeBatchAvailable = false;
             RectTransformLayoutAvailable = false;
             RectTransformCreateAvailable = false;
+            LightCreateAvailable = false;
             PrefabInstanceCreateAvailable = false;
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;

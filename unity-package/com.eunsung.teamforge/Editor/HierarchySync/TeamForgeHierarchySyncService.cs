@@ -1218,8 +1218,8 @@ namespace EunSung.TeamForge
                         }
                         const string message =
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
-                            "plain Transform (and an empty RectTransform with compatible Editors), not UI, Mesh, Renderer, " +
-                            "Collider or other Components. " +
+                            "plain Transform (and, with compatible Editors, an empty RectTransform or a Directional, Point or " +
+                            "Spot Light), not UI, Mesh, Renderer, Collider or other Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
                             "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
                             "can share through Unity’s 3D Object menu with compatible Editors.";
@@ -1449,6 +1449,9 @@ namespace EunSung.TeamForge
                     // with a RectTransform and places it by its layout (#1143).
                     // Without that capability peers would build a plain GameObject.
                     if (type == typeof(RectTransform) && TeamForgeConnectionService.RectTransformCreateAvailable) continue;
+                    // A Light from Unity's Light menu: every Editor builds it
+                    // with the same Inspector values (#1143).
+                    if (TeamForgeConnectionService.LightCreateAvailable && TeamForgeLightSettings.IsLightPart(component)) continue;
                     return false;
                 }
             }
@@ -1539,6 +1542,11 @@ namespace EunSung.TeamForge
                 // A UI object's localPosition depends on this Editor's Game view.
                 message.hasRectLayout = transform.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable;
                 if (message.hasRectLayout) message.rectLayout = transform.RectLayoutDto();
+            }
+            if (kind == "create_object" && current.Light != null && TeamForgeConnectionService.LightCreateAvailable)
+            {
+                message.hasLight = true;
+                message.light = current.Light.ToDto();
             }
             return message;
         }
@@ -1890,6 +1898,9 @@ namespace EunSung.TeamForge
                         ? TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
+                // Only an object made in this Session can be shared as a Light.
+                if (TeamForgeConnectionService.LightCreateAvailable && TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) &&
+                    TeamForgeLightSettings.TryCapture(gameObject, out var light)) state.Light = light;
                 states.Add(state);
                 var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
@@ -3002,11 +3013,14 @@ namespace EunSung.TeamForge
                 }
                 else if (string.IsNullOrEmpty(state.PrimitiveTemplate))
                 {
-                    // A UI container a teammate created carries its layout.
+                    // A UI container a teammate created carries its layout,
+                    // and a Light its Inspector values.
                     target = state.Transform?.HasRectLayout == true
                         ? new GameObject(state.Name, typeof(RectTransform))
+                        : state.Light != null ? new GameObject(state.Name, typeof(Light))
                         : new GameObject(state.Name);
-                    if (_wasConnected && !_hierarchyOnlyCreationNoticeIssued)
+                    if (state.Light != null) state.Light.Apply(target.GetComponent<Light>());
+                    else if (_wasConnected && !_hierarchyOnlyCreationNoticeIssued)
                     {
                         _hierarchyOnlyCreationNoticeIssued = true;
                         TeamForgeDiagnostics.Warning(HierarchyOnlyCreationNotice);
