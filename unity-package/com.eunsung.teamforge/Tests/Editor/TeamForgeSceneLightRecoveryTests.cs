@@ -9,7 +9,7 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeSceneLightRecoveryTests
     {
-        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip, CameraAndSiblingLight, PerspectiveFieldOfView, PerspectiveFovAndNear }
+        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip, CameraAndSiblingLight, PerspectiveFieldOfView, PerspectiveFovAndNear, PerspectiveFovAndFar }
 
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerIntensityWithoutChangingItsTwin()
@@ -64,6 +64,12 @@ namespace EunSung.TeamForge.Tests
         public void SignedDraftReopensPerspectiveFieldOfViewAndNearClipWithoutChangingItsTwin()
         {
             CheckOrdinaryRecovery(RecoveryEdit.PerspectiveFovAndNear);
+        }
+
+        [Test]
+        public void SignedDraftReopensPerspectiveFieldOfViewAndFarClipWithoutChangingItsTwin()
+        {
+            CheckOrdinaryRecovery(RecoveryEdit.PerspectiveFovAndFar);
         }
 
         [Test]
@@ -125,7 +131,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(AssetDatabase.AssetPathToGUID(scenePath), Is.EqualTo(guid));
                     CollectionAssert.AreEqual(meta, File.ReadAllBytes(scenePath + ".meta"));
                 }
-                void Verify(float fov, bool enabled, float nearClip = 0.3f)
+                void Verify(float fov, bool enabled, float nearClip = 0.3f, float farClip = 300f)
                 {
                     var actual = Resolve(targetId, targetOwnerId);
                     var other = Resolve(twinId, twinOwnerId);
@@ -134,13 +140,13 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(actual.fieldOfView, Is.EqualTo(fov));
                     Assert.That(actual.enabled, Is.EqualTo(enabled));
                     Assert.That(actual.nearClipPlane, Is.EqualTo(nearClip));
-                    Assert.That(actual.farClipPlane, Is.EqualTo(300f));
+                    Assert.That(actual.farClipPlane, Is.EqualTo(farClip));
                     Assert.That(other.nearClipPlane, Is.EqualTo(0.3f));
                     Assert.That(other.farClipPlane, Is.EqualTo(300f));
                     Assert.That(other.fieldOfView, Is.EqualTo(35f));
                     Assert.That(other.enabled, Is.True);
                 }
-                void Author(string donor, string property, float fov, bool enabled, float nearClip = 0.3f)
+                void Author(string donor, string property, float fov, bool enabled, float nearClip = 0.3f, float farClip = 300f)
                 {
                     Reopen("Base.unity");
                     Verify(60f, true);
@@ -150,6 +156,7 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(value, Is.Not.Null, property);
                         if (property == "m_Enabled") value.boolValue = enabled;
                         else if (property == "near clip plane") value.floatValue = nearClip;
+                        else if (property == "far clip plane") value.floatValue = farClip;
                         else if (property == "field of view") value.floatValue = fov;
                         else Assert.Fail("Unexpected donor field: " + property);
                         Assert.That(obj.ApplyModifiedProperties(), Is.True);
@@ -157,13 +164,15 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                     File.Copy(scenePath, Path.Combine(dir, donor));
                     Reopen(donor);
-                    Verify(fov, enabled, nearClip);
+                    Verify(fov, enabled, nearClip, farClip);
                 }
                 Author("Guest.unity", "field of view", 72f, true);
                 Author("Host.unity", "m_Enabled", 60f, false);
                 Author("DivergentHost.unity", "field of view", 48f, true);
                 Author("NearClip.unity", "near clip plane", 60f, true, 1.25f);
                 Author("DivergentNearClip.unity", "near clip plane", 60f, true, 2.5f);
+                Author("FarClip.unity", "far clip plane", 60f, true, farClip: 128.5f);
+                Author("DivergentFarClip.unity", "far clip plane", 60f, true, farClip: 250f);
 
                 string[] CameraLines(string donor)
                 {
@@ -204,7 +213,7 @@ namespace EunSung.TeamForge.Tests
                 var physicalMode = ProjectionLine("Physical.unity");
                 TestContext.WriteLine("Native projection contrast: " + implicitMode.Trim() + " -> " + physicalMode.Trim());
                 Assert.That(implicitMode, Is.Not.EqualTo(physicalMode));
-                foreach (var donor in new[] { "Guest.unity", "Host.unity", "DivergentHost.unity", "NearClip.unity", "DivergentNearClip.unity" })
+                foreach (var donor in new[] { "Guest.unity", "Host.unity", "DivergentHost.unity", "NearClip.unity", "DivergentNearClip.unity", "FarClip.unity", "DivergentFarClip.unity" })
                     Assert.That(ProjectionLine(donor), Is.EqualTo(implicitMode), donor);
                 var baseline = CameraLines("Base.unity");
                 foreach (var line in baseline)
@@ -231,6 +240,8 @@ namespace EunSung.TeamForge.Tests
                 OnlyChanged("DivergentHost.unity", "field of view", "48");
                 OnlyChanged("NearClip.unity", "near clip plane", "1.25");
                 OnlyChanged("DivergentNearClip.unity", "near clip plane", "2.5");
+                OnlyChanged("FarClip.unity", "far clip plane", "128.5");
+                OnlyChanged("DivergentFarClip.unity", "far clip plane", "250");
                 // This is native donor evidence only, not a recovery or live synchronization claim.
             }
             finally
@@ -249,7 +260,9 @@ namespace EunSung.TeamForge.Tests
             bool editOrthoCamera = edit == RecoveryEdit.OrthographicSize || editNearClip || editFarClip;
             bool siblingLight = edit == RecoveryEdit.CameraAndSiblingLight;
             bool fovAndNear = edit == RecoveryEdit.PerspectiveFovAndNear;
-            bool editFov = edit == RecoveryEdit.PerspectiveFieldOfView || fovAndNear;
+            bool fovAndFar = edit == RecoveryEdit.PerspectiveFovAndFar;
+            bool fovAndClip = fovAndNear || fovAndFar;
+            bool editFov = edit == RecoveryEdit.PerspectiveFieldOfView || fovAndClip;
             bool editCamera = editOrthoCamera || siblingLight || editFov;
             bool editRange = edit == RecoveryEdit.Range;
             bool withCamera = edit != RecoveryEdit.Intensity;
@@ -294,11 +307,12 @@ namespace EunSung.TeamForge.Tests
                     camera.usePhysicalProperties = twinCamera.usePhysicalProperties = false;
                     camera.orthographic = twinCamera.orthographic = false;
                     twinCamera.fieldOfView = 35f;
-                    if (fovAndNear)
+                    if (fovAndClip)
                     {
                         camera.nearClipPlane = 0.3f;
                         twinCamera.nearClipPlane = 0.65f;
-                        camera.farClipPlane = twinCamera.farClipPlane = 1000f;
+                        camera.farClipPlane = 1000f;
+                        twinCamera.farClipPlane = fovAndFar ? 750f : 1000f;
                     }
                 }
                 if (camera != null && !editOrthoCamera) camera.fieldOfView = 63.25f;
@@ -339,8 +353,8 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(target, Is.Not.Null);
                     using (var obj = new SerializedObject(target))
                     {
-                        if (fovAndNear)
-                            obj.FindProperty(guest ? "field of view" : "near clip plane").floatValue = guest ? 72f : 1.25f;
+                        if (fovAndClip)
+                            obj.FindProperty(guest ? "field of view" : fovAndNear ? "near clip plane" : "far clip plane").floatValue = guest ? 72f : fovAndNear ? 1.25f : 128.5f;
                         else if (guest) obj.FindProperty("m_Enabled").boolValue = false;
                         else if (editFov) obj.FindProperty("field of view").floatValue = 72f;
                         else if (editNearClip) obj.FindProperty("near clip plane").floatValue = 1.25f;
@@ -377,19 +391,19 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(reopened.gameObject, Is.EqualTo(Find(id).gameObject));
                         Assert.That(other.gameObject.name, Is.EqualTo(reopened.gameObject.name));
                         Assert.That(reopened.orthographic, Is.False);
-                        Assert.That(reopened.enabled, Is.EqualTo(fovAndNear));
+                        Assert.That(reopened.enabled, Is.EqualTo(fovAndClip));
                         Assert.That(other.enabled, Is.True);
                         if (editFov)
                         {
                             Assert.That(reopened.usePhysicalProperties, Is.False);
                             Assert.That(other.usePhysicalProperties, Is.False);
                             Assert.That(other.fieldOfView, Is.EqualTo(35f));
-                            if (fovAndNear)
+                            if (fovAndClip)
                             {
-                                Assert.That(reopened.nearClipPlane, Is.EqualTo(1.25f));
+                                Assert.That(reopened.nearClipPlane, Is.EqualTo(fovAndNear ? 1.25f : 0.3f));
                                 Assert.That(other.nearClipPlane, Is.EqualTo(0.65f));
-                                Assert.That(reopened.farClipPlane, Is.EqualTo(1000f));
-                                Assert.That(other.farClipPlane, Is.EqualTo(1000f));
+                                Assert.That(reopened.farClipPlane, Is.EqualTo(fovAndFar ? 128.5f : 1000f));
+                                Assert.That(other.farClipPlane, Is.EqualTo(fovAndFar ? 750f : 1000f));
                             }
                         }
                     }

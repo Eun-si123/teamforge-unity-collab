@@ -2324,7 +2324,7 @@ test("Editor-authored native Inspector signed draft", {skip:!nativeColliderFixtu
   await writeFile(path.join(dir,"Candidate.unity"),bytes,{flag:"wx"});
 });
 
-for (const [key,a,b,c] of [["field of view","60","72","48"],["near clip plane","0.3","1.25","2.5"]])
+for (const [key,a,b,c] of [["field of view","60","72","48"],["near clip plane","0.3","1.25","2.5"],["far clip plane","1000","128.5","250"]])
   test(`signed perspective conflict preserves both ${key} edits without switching the Active pointer`,async t=>{
   const scene=value=>orthoCameraScene().replaceAll("orthographic: 1","orthographic: 0")
     .replaceAll("  field of view: 60","  m_projectionMatrixMode: 1\n  field of view: 60")

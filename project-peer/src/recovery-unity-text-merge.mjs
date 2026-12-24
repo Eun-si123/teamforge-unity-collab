@@ -234,7 +234,7 @@ function cameraEditMaps(base,local,host) {
   }
   if (!sides.every(a=>a.length===1)) return null;
   const pair=sides.flat().sort().join(",");
-  if (pair==="field of view,m_Enabled" || pair==="field of view,near clip plane") {
+  if (pair==="field of view,m_Enabled" || pair==="field of view,near clip plane" || pair==="far clip plane,field of view") {
     // Native ordinary nonphysical perspective only: never compose a lens-mode conversion.
     return maps.every(v=>{
       const raw=cameraProperty.exec(v.get("field of view")??"")?.[2];

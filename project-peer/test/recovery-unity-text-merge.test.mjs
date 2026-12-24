@@ -693,5 +693,29 @@ test("same ordinary perspective Camera keeps the exact FoV and near donors in ei
     ["  - component: {fileID: 22}\n",""],["  near clip plane:","  near clip plane: 0.2\n  near clip plane:"]])
     assert.notEqual(merge(...[base,fov,near].map(x=>x.replace(from,to))).state,"merged",from);
   for (const h of [near.replace("m_Enabled: 1","m_Enabled: 0"), near.replace("m_projectionMatrixMode: 1","m_projectionMatrixMode: 2"),
-    base.replace("far clip plane: 1000","far clip plane: 250")]) assert.notEqual(merge(base,fov,h).state,"merged");
+    near.replace("far clip plane: 1000","far clip plane: 250")]) assert.notEqual(merge(base,fov,h).state,"merged");
+});
+
+test("same ordinary perspective Camera keeps exact FoV and far donors without composing a clip interval",()=>{
+  const base=orthoCameraScene().replaceAll("orthographic: 1","orthographic: 0")
+    .replaceAll("  field of view: 60","  m_projectionMatrixMode: 1\n  field of view: 60");
+  const fov=base.replace("field of view: 60","field of view: 72");
+  const far=base.replace("far clip plane: 1000","far clip plane: 128.5");
+  for(const [local,host] of [[fov,far],[far,fov]])
+    assert.equal(merge(base,local,host).bytes?.toString(),fov.replace("far clip plane: 1000","far clip plane: 128.5"));
+  for(const v of ["0","0.2","0.3","0.30000000001","-1","1e80","NaN"])
+    assert.notEqual(merge(base,fov,far.replace("plane: 128.5","plane: "+v)).state,"merged",v);
+  for(const v of ["0","180","179.9999999","NaN"])
+    assert.notEqual(merge(base,far,fov.replace("view: 72","view: "+v)).state,"merged",v);
+  for(const [from,to] of [["m_projectionMatrixMode: 1","m_projectionMatrixMode: 2"],
+    ["  m_projectionMatrixMode: 1\n",""],["orthographic: 0","orthographic: 1"],
+    ["  - component: {fileID: 22}\n",""],["  far clip plane:","  far clip plane: 200\n  far clip plane:"]])
+    assert.notEqual(merge(...[base,fov,far].map(x=>x.replace(from,to))).state,"merged",from);
+  for(const h of [far.replace("m_Enabled: 1","m_Enabled: 0"),base.replace("far clip plane: 1000","far clip plane: 250")])
+    assert.notEqual(merge(base,far,h).state,"merged","competing or additional edit");
+  // Two valid individual intervals are not sufficient evidence that their
+  // combination is intended. Leave near+far changes for manual recovery.
+  const near=base.replace("near clip plane: 0.3","near clip plane: 250");
+  for(const [local,host] of [[near,far],[far,near]])
+    assert.notEqual(merge(base,local,host).state,"merged");
 });
