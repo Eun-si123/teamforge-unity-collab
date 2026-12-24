@@ -1440,7 +1440,7 @@ if(mode==="--bundle") {
       const {projectId:ignoredProjectId,descriptorSchemaVersion:ignoredSchemaVersion,...oldWire}=initial.descriptor;
       const announce=await request("project_peer_announce",{...oldWire,userId:staleId,
         completeBaseline:false,availableChunkCount:0,totalChunkCount:1,endpoint:"http://127.0.0.1:5091/teamforge-transfer/v1",
-        transferToken:"0123456789abcdef0123456789abcdef",ownerProofSignature:""});
+        transferToken:randomUUID().replaceAll("-", ""),ownerProofSignature:""});
       assert.ok(["project_peer_joined","project_peer_updated","project_sync_required"].includes(announce.type),JSON.stringify(announce));
       const sync=announce.type==="project_sync_required"?announce:await matchingFrame(frame=>frame.type==="project_sync_required");
       assert.equal(sync.reason,"baseline_outdated");

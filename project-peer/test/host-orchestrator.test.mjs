@@ -4372,7 +4372,7 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
             const {projectId:oldProjectId,descriptorSchemaVersion:oldSchemaVersion,...retiredWire}=retired.descriptor;
             const announceResult=await stalePeer.request("project_peer_announce",{...retiredWire,userId:"stale-a-editor",
               completeBaseline:false,availableChunkCount:0,totalChunkCount:1,endpoint:"http://127.0.0.1:5091/teamforge-transfer/v1",
-              transferToken:"0123456789abcdef0123456789abcdef",ownerProofSignature:""});
+              transferToken:randomUUID().replaceAll("-", ""),ownerProofSignature:""});
             assert.ok(["project_peer_joined","project_peer_updated","project_sync_required"].includes(announceResult.type),JSON.stringify(announceResult));
             const sync=announceResult.type==="project_sync_required"?announceResult:await stalePeer.snapshot("project_sync_required");
             assert.equal(sync.reason,"baseline_outdated");
