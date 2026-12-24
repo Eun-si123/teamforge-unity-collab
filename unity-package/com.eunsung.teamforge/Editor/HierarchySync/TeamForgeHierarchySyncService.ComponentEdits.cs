@@ -284,9 +284,6 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static readonly string CameraTypeName = TeamForgeComponentProperties.TypeNameOf(typeof(Camera));
-        private static readonly string AudioListenerTypeName = TeamForgeComponentProperties.TypeNameOf(typeof(AudioListener));
-
         private static bool IsInFlight(string key)
         {
             foreach (var sent in ComponentEdits.InFlight.Values)
@@ -306,7 +303,8 @@ namespace EunSung.TeamForge
             var types = added || Array.Exists(components, component => ComponentEdits.Tracker.IsChanged(component) &&
                 !ComponentEdits.Structure.Contains(key, component)) ? ComponentEdits.Structure.ChangedTypes(key, target) : new HashSet<string>();
             // The row's Camera also says that the object has an Audio Listener.
-            if (state.Camera?.AudioListener == true && types.Contains(CameraTypeName)) types.Add(AudioListenerTypeName);
+            if (state.Camera?.AudioListener == true && types.Contains(TeamForgeComponentProperties.TypeNameOf(typeof(Camera))))
+                types.Add(TeamForgeComponentProperties.TypeNameOf(typeof(AudioListener)));
             var edits = new List<TeamForgeComponentEditTracker.Edit>();
             var tooLarge = new HashSet<string>(StringComparer.Ordinal);
             foreach (var component in components)
