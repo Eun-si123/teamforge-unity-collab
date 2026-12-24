@@ -303,6 +303,8 @@ namespace EunSung.TeamForge.Tests
             private readonly bool _playOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
             private readonly EnterPlayModeOptions _playOptions = EditorSettings.enterPlayModeOptions;
             private readonly SlowLink _link;
+            // One left by a test that failed while it waited.
+            internal static SavedSceneSession Open { get; private set; }
 
             internal ProtocolTeammate Teammate { get; } = new ProtocolTeammate(TeammateId);
 
@@ -322,6 +324,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(EditorSceneManager.SaveScene(scene, _path), Is.True);
                 EditorSceneManager.OpenScene(_path, OpenSceneMode.Single);
                 if (delayMilliseconds != 0) _link = new SlowLink(delayMilliseconds);
+                Open = this;
             }
 
             internal IEnumerator JoinTeammate() => Teammate.Join(_sessionId);
@@ -384,6 +387,7 @@ namespace EunSung.TeamForge.Tests
 
             public void Dispose()
             {
+                Open = null;
                 Teammate.Dispose();
                 EditorSettings.enterPlayModeOptionsEnabled = _playOptionsEnabled;
                 EditorSettings.enterPlayModeOptions = _playOptions;
@@ -426,6 +430,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTearDown]
         public IEnumerator WaitUntilDisconnected()
         {
+            SavedSceneSession.Open?.Dispose();
             var deadline = EditorApplication.timeSinceStartup + 10.0;
             while (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected &&
                    EditorApplication.timeSinceStartup < deadline) yield return null;

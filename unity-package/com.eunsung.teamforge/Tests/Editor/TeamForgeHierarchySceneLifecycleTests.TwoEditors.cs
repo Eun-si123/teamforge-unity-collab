@@ -142,6 +142,28 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A tool changed one value of an object nobody selected, so which one is
+        // not known. What a teammate changed in it is not among them.
+        [Test]
+        public void AChangeToAnUnselectedObjectLeavesOutWhatATeammateChanged()
+        {
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                probe.speed = 5f;
+                EditTracker.NoteChanged(probe);
+                ReceiveComponentEdits(scenario, Value("title", TeamForgeComponentEdits.Text, "theirs"));
+                Settle(scenario);
+
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var values = scenario.SentOperations[0].componentEdits[0].values;
+                Assert.That(Array.Exists(values, value => value.path == "speed" && value.value == "5"), Is.True);
+                Assert.That(Array.Exists(values, value => value.path == "title"), Is.False);
+            }
+        }
+
         private static void ScanLocalChanges(SceneLifecycleScenario scenario)
         {
             Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");

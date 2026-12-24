@@ -100,7 +100,9 @@ namespace EunSung.TeamForge
         // Null when nothing is left to send. `local` names a value that cannot
         // be, and `tooLarge` says the Component has more than fits. `whole` takes
         // every value but a new Component's own, for one nobody else has.
-        internal Edit Take(Component component, out string local, out bool tooLarge, bool whole = false)
+        // `shared` is what others changed in it.
+        internal Edit Take(Component component, out string local, out bool tooLarge, bool whole = false,
+            TeamForgeComponentEditDto shared = null)
         {
             local = null;
             tooLarge = false;
@@ -114,8 +116,12 @@ namespace EunSung.TeamForge
             Dictionary<string, TeamForgePropertyValue> baseline = null;
             var known = !whole && _baselines.TryGetValue(component, out baseline);
             // Changed before anyone looked at it, by a tool or a drop in the
-            // Scene view: what a Prefab instance overrides, else every value.
+            // Scene view: what a Prefab instance overrides, else every value but
+            // those a teammate changed, which are not shown here yet.
             if (!known) baseline = new Dictionary<string, TeamForgePropertyValue>();
+            if (!known && !whole && shared != null)
+                foreach (var value in shared.values)
+                    if (current.TryGetValue(value.path, out var shown)) baseline[value.path] = shown;
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
             var edit = new Edit { Component = component, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
             var values = new List<TeamForgeComponentValueDto>();

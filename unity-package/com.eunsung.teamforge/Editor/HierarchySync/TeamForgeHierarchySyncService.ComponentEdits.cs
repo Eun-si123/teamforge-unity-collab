@@ -35,6 +35,9 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<string> ToApply = new HashSet<string>(StringComparer.Ordinal);
             internal static readonly HashSet<string> Waiting = new HashSet<string>(StringComparer.Ordinal);
             internal static readonly Queue<GameObject> ToObserve = new Queue<GameObject>();
+            // Shared objects whose Components nobody looked at yet, so that one
+            // a tool removes from an object that is not selected is known.
+            internal static readonly Queue<string> ToRecord = new Queue<string>();
             internal static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
             internal static double NextSend;
             // The Session these edits belong to, also while the connection is gone.
@@ -50,6 +53,7 @@ namespace EunSung.TeamForge
                 ToApply.Clear();
                 Waiting.Clear();
                 ToObserve.Clear();
+                ToRecord.Clear();
                 Notices.Clear();
                 NextSend = 0;
                 Session = string.Empty;
@@ -228,6 +232,20 @@ namespace EunSung.TeamForge
                 }
             if (!ObserveQueuedComponents(end)) return;
             SendComponentEdits(now);
+            while (ComponentEdits.ToRecord.Count != 0 && EditorApplication.timeSinceStartup < end)
+            {
+                var key = ComponentEdits.ToRecord.Dequeue();
+                if (LocalObjectByKey.TryGetValue(key, out var target) && target != null &&
+                    !ComponentEdits.StructureChanged.Contains(target) && !ComponentEdits.Structure.IsRecorded(key, target))
+                    ComponentEdits.Structure.Record(key, target);
+            }
+        }
+
+        private static void RecordAllComponents()
+        {
+            ComponentEdits.ToRecord.Clear();
+            if (!TracksComponentEdits) return;
+            foreach (var key in LocalObjectByKey.Keys) ComponentEdits.ToRecord.Enqueue(key);
         }
 
         // False when there was no time for all of them.
@@ -320,7 +338,9 @@ namespace EunSung.TeamForge
                     NoticeComponentEdit("count:" + type, true, $"Your change to {label} is not shared: this object has another number of them for the others.");
                     continue;
                 }
-                var edit = ComponentEdits.Tracker.Take(component, out var local, out var large, whole);
+                TeamForgeComponentProperties.Place(component, out var index, out _);
+                var edit = ComponentEdits.Tracker.Take(component, out var local, out var large, whole,
+                    Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), shared => shared.type == type && shared.index == index));
                 if (large)
                 {
                     if (whole) tooLarge.Add(type);
@@ -336,6 +356,8 @@ namespace EunSung.TeamForge
             foreach (var type in types)
                 if (!edits.Exists(edit => edit.Values.type == type))
                     edits.Add(new TeamForgeComponentEditTracker.Edit { Values = TeamForgeComponentEdits.RemovalOf(type) });
+            // What a teammate changed before anyone here looked can be shown now.
+            if (ComponentEdits.Waiting.Remove(key)) ComponentEdits.ToApply.Add(key);
             if (edits.Count == 0) return false;
             var message = CreateOperation(TeamForgeComponentEdits.OperationKind, state, state);
             message.hasComponentEdits = true;
