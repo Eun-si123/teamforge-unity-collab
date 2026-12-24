@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -47,6 +48,10 @@ namespace EunSung.TeamForge
 
         static TeamForgeHierarchySyncService()
         {
+            // OnConnectionChanged reads the new state there, so it has to be
+            // told first. Otherwise this goes on as if connected, and gives new
+            // objects another identity that the next snapshot does not know.
+            RuntimeHelpers.RunClassConstructor(typeof(TeamForgeAuthorityView).TypeHandle);
             TeamForgeConnectionService.Changed += OnConnectionChanged;
             TeamForgeConnectionService.HierarchyMessageReceived += OnHierarchyMessageReceived;
             TeamForgeConnectionService.ProtocolErrorReceived += OnProtocolErrorReceived;
