@@ -635,6 +635,10 @@ internal static class Program
             Require(!progress.IsIndeterminate && progress.Value == 25, "Byte progress should display its bounded percentage.");
             Require(status.Text.Contains("2 of 3 chunks verified.", StringComparison.Ordinal),
                 "Show verified chunk counts without replacing the byte percentage.");
+            PresentEvent(window, "progress", """{"state":"Downloading","completedBytes":1048589,"totalBytes":2097178,"resumedBytes":1048576,"transferredBytes":13}""");
+            Require(!progress.IsIndeterminate && progress.Value == 50 &&
+                status.Text.Contains("1 MiB reused locally, 13 B newly received.", StringComparison.Ordinal),
+                "A large reused chunk and a tiny new chunk should not look like half a project download.");
             PresentEvent(window, "progress", """{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
             Require(progress.IsIndeterminate &&
                 status.Text.Contains("Receiving project data… 3 of 3 chunks verified.", StringComparison.Ordinal),
