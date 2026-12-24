@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -47,6 +48,10 @@ namespace EunSung.TeamForge
 
         static TeamForgeHierarchySyncService()
         {
+            // OnConnectionChanged reads the new state there, so it has to be
+            // told first. Otherwise this goes on as if connected, and gives new
+            // objects another identity that the next snapshot does not know.
+            RuntimeHelpers.RunClassConstructor(typeof(TeamForgeAuthorityView).TypeHandle);
             TeamForgeConnectionService.Changed += OnConnectionChanged;
             TeamForgeConnectionService.HierarchyMessageReceived += OnHierarchyMessageReceived;
             TeamForgeConnectionService.ProtocolErrorReceived += OnProtocolErrorReceived;
@@ -176,8 +181,8 @@ namespace EunSung.TeamForge
 
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
-            ComponentEdits.Clear();
             _wasConnected = connected;
+            CarryComponentEdits(connected);
             _retrySeedScanInEditMode = false;
             ResetPrimitiveOperations();
             RetriedSeedSceneIds.Clear();
@@ -339,6 +344,7 @@ namespace EunSung.TeamForge
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
+            if (!_wasConnected) ObserveQueuedComponents(EditorApplication.timeSinceStartup + TickBudgetSeconds);
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
             {
                 return;
@@ -1271,7 +1277,7 @@ namespace EunSung.TeamForge
                         SendOperation(PrefabPlacementOperation(state, placement));
                         return;
                     }
-                    if (!CanShareAsHierarchyOnly(target))
+                    if (IsSharedAsPrimitive(target, state) || !CanShareAsHierarchyOnly(target))
                     {
                         // A plain earlier insert keeps its true index. A native
                         // M3 receipt still requires complete sibling membership.
@@ -1292,8 +1298,7 @@ namespace EunSung.TeamForge
                         }
                         var message = TeamForgeConnectionService.ComponentEditsAvailable
                             ? "The new GameObject was NOT shared: it or an object under it has something TeamForge cannot share yet, " +
-                              "such as a Collider, an Area Light or a missing script. It stays as it is in your Scene. Default Cube, Sphere, " +
-                              "Capsule, Cylinder and Built-in Plane or Quad from Unity’s 3D Object menu can be shared."
+                              "such as a missing script. It stays as it is in your Scene."
                             : "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform (and, with compatible Editors, an empty RectTransform, a Directional, Point or " +
                             "Spot Light, a Camera, a Rigidbody or an Audio Source), not UI, Mesh, Renderer, Collider or other Components. " +
@@ -1510,6 +1515,15 @@ namespace EunSung.TeamForge
                 SendOperation(CreateOperation("delete_object", pendingDelete, null));
             }
         }
+
+        // An exact Cube or other primitive gets a Collider identity of its own
+        // where the Scene has Collider collaboration.
+        private static bool IsSharedAsPrimitive(GameObject root, TeamForgeHierarchyState state) =>
+            TeamForgeConnectionService.PrimitiveTemplateSyncAvailable && root.TryGetComponent<Collider>(out _) &&
+            !string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) && TeamForgeColliderSyncService.SceneId == state.SceneId &&
+            TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(root, out _,
+                TeamForgeConnectionService.HierarchyActiveStateAvailable ? state.ActiveState : string.Empty,
+                TeamForgeConnectionService.HierarchyObjectSettingsAvailable ? state : null);
 
         private static bool CanShareAsHierarchyOnly(GameObject root)
         {
@@ -2246,7 +2260,7 @@ namespace EunSung.TeamForge
                     if (string.IsNullOrEmpty(objectId))
                     {
                         error =
-                            $"Scene '{scene.name}' contains unsaved local object '{target.name}' that is not in the " +
+                            $"Scene '{scene.name}' contains unsaved local object '{target.name}' ({ShortId(logicalId)}) that is not in the " +
                             "authoritative Hierarchy snapshot. Save/revert and reconnect; TeamForge will not overwrite it silently.";
                         return false;
                     }
@@ -3206,6 +3220,7 @@ namespace EunSung.TeamForge
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
             ApplySharedComponentValues(state, target, exists);
+            if (exists) FindUnsentComponents(state, target);
             ReadSharedComponentEdits(state);
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))

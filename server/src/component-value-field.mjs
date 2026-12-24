@@ -15,14 +15,17 @@
  * An operation replaces the values unless `combine` says how a row's values
  * and newer ones make the next; text says why a row cannot hold them. Such an
  * edit names only what it changes, so it applies on top of any newer row.
+ *
+ * `component` is the Unity type a Light or Camera row describes: once someone
+ * removes that Component, the row says so and no longer has these values.
  */
-export function componentValueField({ field, label, validate, copy, combine = null, anyRow = null }) {
+export function componentValueField({ field, label, validate, copy, combine = null, anyRow = null, component = null }) {
   const title = field[0].toUpperCase() + field.slice(1);
   const has = `has${title}`;
   const changed = `${field}Changed`;
   const carries = source => source?.[has] !== false && Object.hasOwn(source ?? {}, field);
   return Object.freeze({
-    field, label, has, changed, carries, combine, anyRow: anyRow && Object.freeze(anyRow),
+    field, label, has, changed, carries, combine, component, anyRow: anyRow && Object.freeze(anyRow),
     kind: `set_${field.replace(/[A-Z]/gu, letter => `_${letter.toLowerCase()}`)}`,
     /** The first reason a message's optional fields are wrong, or null. */
     validateOptional(message) {

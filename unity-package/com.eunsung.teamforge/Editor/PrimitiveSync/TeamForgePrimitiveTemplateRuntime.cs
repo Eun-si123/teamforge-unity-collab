@@ -109,7 +109,8 @@ namespace EunSung.TeamForge
         {
             var parts = 0;
             foreach (var component in target.GetComponents<Component>())
-                if (component is MeshFilter || component is MeshRenderer || !TeamForgeHierarchySyncService.IsAddableComponent(component)) parts++;
+                if (component is MeshFilter || component is MeshRenderer || component is Collider ||
+                    !TeamForgeHierarchySyncService.IsAddableComponent(component)) parts++;
             return parts == 4;
         }
 

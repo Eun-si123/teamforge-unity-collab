@@ -22,6 +22,7 @@ namespace EunSung.TeamForge
         public bool Equals(TeamForgePropertyValue other) => Kind == other.Kind && Text == other.Text;
         public override bool Equals(object other) => other is TeamForgePropertyValue value && Equals(value);
         public override int GetHashCode() => Text?.GetHashCode() ?? 0;
+        public override string ToString() => $"{Kind} {Text}";
     }
 
     // Reads and writes the Inspector values of any Component through Unity's
@@ -45,9 +46,10 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class GradientValue { public Gradient value; }
 
         // "Namespace.Type, Assembly": the same for everyone with the same Project.
-        internal static string TypeNameOf(Component component)
+        internal static string TypeNameOf(Component component) => TypeNameOf(component.GetType());
+
+        internal static string TypeNameOf(Type type)
         {
-            var type = component.GetType();
             if (!TypeNames.TryGetValue(type, out var name))
                 TypeNames[type] = name = type.FullName + ", " + type.Assembly.GetName().Name;
             return name;
@@ -55,13 +57,13 @@ namespace EunSung.TeamForge
 
         // False for a Component whose values already travel another way.
         internal static bool IsShareable(Component component) =>
-            component != null && IsShareableType(component.GetType()) && (component.hideFlags & HideFlags.DontSaveInEditor) == 0;
+            component != null && (component.hideFlags & HideFlags.DontSaveInEditor) == 0 && IsShareableOn(component.gameObject, component.GetType());
 
-        internal static bool IsShareableType(Type type) => typeof(Component).IsAssignableFrom(type) && !type.IsAbstract &&
-            !Array.Exists(SharedAnotherWay, other => other.IsAssignableFrom(type));
+        internal static bool IsShareableOn(GameObject target, Type type) => typeof(Component).IsAssignableFrom(type) && !type.IsAbstract &&
+            !Array.Exists(SharedAnotherWay, other => other.IsAssignableFrom(type)) && !TeamForgeHierarchySyncService.IsSharedApart(target, type);
 
         private static readonly Type[] SharedAnotherWay =
-            { typeof(Transform), typeof(Collider), typeof(Light), typeof(Camera), typeof(Rigidbody), typeof(AudioSource) };
+            { typeof(Transform), typeof(Rigidbody), typeof(AudioSource) };
 
         // Which of several Components of one type this is.
         internal static void Place(Component component, out int index, out int count)

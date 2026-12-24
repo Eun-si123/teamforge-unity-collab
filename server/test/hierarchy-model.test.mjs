@@ -623,6 +623,33 @@ test("changed Component values survive a restart, and a damaged checkpoint is re
   assert.throws(() => restoreHierarchyCheckpoint(damaged, state.revision, wideConfig), /invalid object record/);
 });
 
+const LIGHT_VALUES = Object.freeze({ type: "spot", color: { r: 1, g: 1, b: 1 }, intensity: 1, range: 12,
+  spotAngle: 45, shadows: "hard", mode: "realtime" });
+const CAMERA_VALUES = Object.freeze({ projection: "perspective", fieldOfView: 60, orthographicSize: 5, nearClipPlane: 0.3,
+  farClipPlane: 1000, clearFlags: "solidColor", backgroundColor: { r: 0.2, g: 0.3, b: 0.5, a: 1 }, depth: 0, audioListener: true });
+
+test("a removed Light or Camera takes its own values off the row (#1143)", () => {
+  const state = session();
+  commitPrepared(state, prepareHierarchySeed(state, seed("scene-ops", 0, [
+    { ...saved("lamp"), hasLight: true, light: LIGHT_VALUES, hasCamera: true, camera: CAMERA_VALUES }]), wideConfig));
+  state.hierarchySceneIds.add("scene-ops");
+  const send = (kind, fields) => prepareHierarchyOperation(state, operation(kind, {
+    objectId: "lamp", baseRevision: state.revision, operationId: `${kind}-${state.revision}`, ...fields }), { userId: "editor-a" }, wideConfig, false);
+  const row = () => [...state.hierarchyObjects.values()][0];
+  commitPrepared(state, send("set_light", { hasLight: true, light: { ...LIGHT_VALUES, intensity: 2 } }));
+  assert.equal(row().light.intensity, 2);
+  const removal = [{ type: "UnityEngine.Light, UnityEngine.CoreModule", index: 0, count: 0, whole: true, values: [] }];
+  commitPrepared(state, send("set_component_edits", { hasComponentEdits: true, componentEdits: removal }));
+  assert.deepEqual([row().light, row().hasLight, row().lightChanged], [undefined, undefined, undefined]);
+  assert.deepEqual(row().camera, CAMERA_VALUES);
+  assert.deepEqual(row().componentEdits, removal);
+  // Someone who had not seen that yet cannot bring half of it back.
+  assert.equal(send("set_light", { hasLight: true, light: LIGHT_VALUES }).conflict, "hierarchy_light_not_shared");
+  const checkpoint = JSON.parse(JSON.stringify(durableHierarchySnapshot(state)));
+  assert.deepEqual(JSON.parse(JSON.stringify(durableHierarchySnapshot({
+    ...restoreHierarchyCheckpoint(checkpoint, state.revision, wideConfig), revision: state.revision }))), checkpoint);
+});
+
 test("a restart cannot change which subtree tombstone survives the next eviction (#1143)", () => {
   const limits = { ...wideConfig, maxHierarchyTombstones: 3 };
   const live = session();

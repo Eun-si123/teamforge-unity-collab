@@ -37,4 +37,4 @@ function copyLight(value) {
     shadows: value.shadows, mode: value.mode };
 }
 
-export const LIGHT = componentValueField({ field: "light", label: "Light", validate: validateLight, copy: copyLight });
+export const LIGHT = componentValueField({ field: "light", label: "Light", validate: validateLight, copy: copyLight, component: "UnityEngine.Light" });

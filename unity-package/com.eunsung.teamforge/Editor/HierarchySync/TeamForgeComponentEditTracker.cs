@@ -99,7 +99,7 @@ namespace EunSung.TeamForge
         // The unsent values of a changed Component, which then count as shared.
         // Null when nothing is left to send. `local` names a value that cannot
         // be, and `tooLarge` says the Component has more than fits. `whole` takes
-        // every value, for a Component nobody else has.
+        // every value but a new Component's own, for one nobody else has.
         internal Edit Take(Component component, out string local, out bool tooLarge, bool whole = false)
         {
             local = null;
@@ -119,8 +119,10 @@ namespace EunSung.TeamForge
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
             var edit = new Edit { Component = component, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
             var values = new List<TeamForgeComponentValueDto>();
+            var defaults = whole ? TeamForgeComponentDefaults.Of(component.GetType()) : null;
             foreach (var pair in candidates)
             {
+                if (defaults != null && defaults.TryGetValue(pair.Key, out var usual) && usual.Equals(pair.Value)) continue;
                 var wasKnown = baseline.TryGetValue(pair.Key, out var before);
                 if (wasKnown && before.Equals(pair.Value)) continue;
                 if (pair.Value.IsLocal)
@@ -163,7 +165,7 @@ namespace EunSung.TeamForge
             _baselines.TryGetValue(component, out var baseline);
             var write = new List<TeamForgeComponentValueDto>();
             Dictionary<string, TeamForgePropertyValue> current = null;
-            foreach (var value in shared.values)
+            foreach (var value in TeamForgeComponentDefaults.Complete(component.GetType(), shared))
             {
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
                 if (baseline != null && baseline.TryGetValue(value.path, out var known) && known.Equals(wanted)) continue;

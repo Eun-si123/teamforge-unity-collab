@@ -42,4 +42,4 @@ function copyCamera(value) {
     audioListener: value.audioListener };
 }
 
-export const CAMERA = componentValueField({ field: "camera", label: "Camera", validate: validateCamera, copy: copyCamera });
+export const CAMERA = componentValueField({ field: "camera", label: "Camera", validate: validateCamera, copy: copyCamera, component: "UnityEngine.Camera" });

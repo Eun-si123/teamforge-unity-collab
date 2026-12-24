@@ -18,7 +18,7 @@ namespace EunSung.TeamForge
         internal bool IsRecorded(string key, GameObject target) => _shared.TryGetValue(key, out var record) && record.Target == target;
 
         internal void Record(string key, GameObject target, Predicate<Component> isShared = null) =>
-            _shared[key] = (target, Array.FindAll(ShareableOn(target), isShared ?? (_ => true)));
+            _shared[key] = (target, Array.FindAll(KnownOn(target), isShared ?? (_ => true)));
 
         internal bool Contains(string key, Component component) =>
             _shared.TryGetValue(key, out var record) && Array.IndexOf(record.Components, component) >= 0;
@@ -27,13 +27,17 @@ namespace EunSung.TeamForge
         // One that was never recorded counts as having shared none.
         internal HashSet<string> ChangedTypes(string key, GameObject target)
         {
-            var before = ByType(IsRecorded(key, target) ? _shared[key].Components : Array.Empty<Component>());
-            var now = ByType(ShareableOn(target));
+            // One still here that is shared another way now was not removed.
+            var before = ByType(IsRecorded(key, target) ? Array.FindAll(_shared[key].Components,
+                component => component == null || IsKnown(component)) : Array.Empty<Component>());
+            var now = ByType(KnownOn(target));
             var changed = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in before)
-                if (!now.TryGetValue(pair.Key, out var current) || !SameComponents(pair.Value, current)) changed.Add(pair.Key);
-            foreach (var type in now.Keys)
-                if (!before.ContainsKey(type)) changed.Add(type);
+                // A Light or Camera put in the place of another is a change of values.
+                if (!now.TryGetValue(pair.Key, out var current) ||
+                    (!SameComponents(pair.Value, current) && TeamForgeComponentProperties.IsShareable(current[0]))) changed.Add(pair.Key);
+            foreach (var pair in now)
+                if (!before.ContainsKey(pair.Key) && TeamForgeComponentProperties.IsShareable(pair.Value[0])) changed.Add(pair.Key);
             return changed;
         }
 
@@ -43,7 +47,7 @@ namespace EunSung.TeamForge
         {
             var before = IsRecorded(key, target) ? _shared[key].Components : Array.Empty<Component>();
             var next = new List<Component>(Array.FindAll(before, component => !types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
-            next.AddRange(Array.FindAll(ShareableOn(target), component => types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
+            next.AddRange(Array.FindAll(KnownOn(target), component => types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
             _shared[key] = (target, next.ToArray());
             return before;
         }
@@ -52,6 +56,12 @@ namespace EunSung.TeamForge
 
         private static Component[] ShareableOn(GameObject target) =>
             Array.FindAll(target.GetComponents<Component>(), TeamForgeComponentProperties.IsShareable);
+
+        // Also a Light or Camera whose values are in the row's own field: that
+        // it was removed is shared this way.
+        private static Component[] KnownOn(GameObject target) => Array.FindAll(target.GetComponents<Component>(), IsKnown);
+
+        private static bool IsKnown(Component component) => component is Light || component is Camera || TeamForgeComponentProperties.IsShareable(component);
 
         private static Dictionary<string, List<Component>> ByType(Component[] components)
         {
@@ -108,7 +118,7 @@ namespace EunSung.TeamForge
                 if (CountOf(target, pair.Key) < pair.Value)
                 {
                     var type = Type.GetType(pair.Key, throwOnError: false);
-                    if (type == null || !TeamForgeComponentProperties.IsShareableType(type))
+                    if (type == null || !TeamForgeComponentProperties.IsShareableOn(target, type))
                     {
                         failed[pair.Key] = "is not in your Project yet";
                         continue;

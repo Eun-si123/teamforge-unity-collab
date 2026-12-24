@@ -440,7 +440,7 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 foreach (var component in target.GetComponents<Component>())
-                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(component is MeshRenderer), component.GetType().Name);
+                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(!(component is Transform) && !(component is Rigidbody)), component.GetType().Name);
                 var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null, materials: false);
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
                 Assert.That(TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null).Keys,
@@ -546,13 +546,172 @@ namespace EunSung.TeamForge.Tests
             {
                 var unknown = Whole(typeof(TeamForgeComponentEditProbe), 0, 1);
                 unknown.type = "Game.NotHere, Assembly-CSharp";
-                var light = Whole(typeof(Light), 0, 1);
-                ReceiveComponentEdits(scenario, new[] { unknown, light, Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
+                var physics = Whole(typeof(Rigidbody), 0, 1);
+                ReceiveComponentEdits(scenario, new[] { unknown, physics, Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
                 Assert.That(scenario.FirstRoot.GetComponent<TeamForgeComponentEditOther>(), Is.Not.Null);
-                Assert.That(scenario.FirstRoot.GetComponent<Light>(), Is.Null, "shared another way");
+                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Null, "shared another way");
                 var notices = (HashSet<string>)Field(EditState, "Notices").GetValue(null);
                 Assert.That(notices, Has.Some.Contain("Game.NotHere"));
             }
+        }
+
+        [Test]
+        public void ALightTravelsWithTheOtherComponentsUnlessItsRowHasOneAlready()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                var light = scenario.FirstRoot.AddComponent<Light>();
+                light.type = LightType.Rectangle;
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                var sent = scenario.SentOperations.Single().componentEdits.Single();
+                Assert.That(sent.type, Does.StartWith("UnityEngine.Light, "));
+                Assert.That(sent.values.Select(value => value.path + "=" + value.value), Has.Member("m_Type=" + (int)LightType.Rectangle));
+
+                light.type = LightType.Point;
+                Assert.That(TeamForgeLightSettings.TryCapture(scenario.FirstRoot, out var values), Is.True);
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.Light = values;
+                scenario.Registry.Upsert(row);
+                Assert.That(TeamForgeComponentProperties.IsShareable(light), Is.False);
+            }
+        }
+
+        // The row of each says so in a field of its own.
+        private static void ShareLightAndCamera(SceneLifecycleScenario scenario)
+        {
+            scenario.FirstRoot.AddComponent<Light>();
+            scenario.FirstRoot.AddComponent<Camera>();
+            scenario.FirstRoot.AddComponent<AudioListener>();
+            Assert.That(TeamForgeLightSettings.TryCapture(scenario.FirstRoot, out var light), Is.True);
+            Assert.That(TeamForgeCameraSettings.TryCapture(scenario.FirstRoot, out var camera), Is.True);
+            Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+            row.Light = light;
+            row.Camera = camera;
+            scenario.Registry.Upsert(row);
+            RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+        }
+
+        [Test]
+        public void ARemovedLightOrCameraIsSentAndAReplacedOneIsNot()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                ShareLightAndCamera(scenario);
+                Object.DestroyImmediate(scenario.FirstRoot.GetComponent<Light>());
+                scenario.FirstRoot.AddComponent<Light>();
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                Assert.That(scenario.SentOperations, Is.Empty, "the row's own values follow the new one");
+
+                Object.DestroyImmediate(scenario.FirstRoot.GetComponent<Light>());
+                Object.DestroyImmediate(scenario.FirstRoot.GetComponent<Camera>());
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                // The listener that came with the Camera is one of its own now.
+                Assert.That(scenario.SentOperations.Single().componentEdits.Select(edit => (edit.type.Split(',')[0], edit.count, edit.whole)),
+                    Is.EquivalentTo(new[] { ("UnityEngine.Light", 0, true), ("UnityEngine.Camera", 0, true), ("UnityEngine.AudioListener", 1, true) }));
+            }
+        }
+
+        [Test]
+        public void ALightATeammateRemovedIsRemovedHereAndNotSentBack()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                ShareLightAndCamera(scenario);
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.Light = null;
+                row.ComponentEdits = new[] { Whole(typeof(Light), 0, 0) };
+                scenario.ReceiveTeammateChange("set_component_edits", scenario.FirstRootId, row);
+                Settle(scenario);
+                Assert.That(scenario.FirstRoot.GetComponent<Light>() == null, Is.True);
+                Assert.That(scenario.FirstRoot.GetComponent<Camera>() != null, Is.True);
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        // Decided by the row, so that two Editors never disagree on it.
+        [Test]
+        public void OnlyCollidersWithoutASharedIdentityTravelWithTheOtherComponents()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var box = scenario.FirstRoot.AddComponent<BoxCollider>();
+                var mesh = scenario.FirstRoot.AddComponent<MeshCollider>();
+                using (new NegotiatedCapability("ComponentPropertySyncAvailable"))
+                {
+                    Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "saved in the Scene");
+                    Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.True);
+                }
+                Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.True, "no Collider collaboration here");
+
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.PrimitiveTemplate = TeamForgePrimitiveTemplateRuntime.Cube;
+                scenario.Registry.Upsert(row);
+                Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "the template built it");
+                Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.False);
+            }
+        }
+
+        // More values than a row holds, but few differ from a new one's.
+        [Test]
+        public void AParticleSystemIsSentAsWhatDiffersFromANewOne()
+        {
+            var source = new GameObject("Source", typeof(ParticleSystem));
+            var copy = new GameObject("Copy", typeof(ParticleSystem));
+            try
+            {
+                var system = source.GetComponent<ParticleSystem>();
+                var main = system.main;
+                main.startLifetime = new ParticleSystem.MinMaxCurve(2f, AnimationCurve.EaseInOut(0f, 0f, 1f, 1f));
+                main.startColor = Color.green;
+                main.maxParticles = 77;
+                var emission = system.emission;
+                // The shorter constructor leaves an interval that Unity corrects when it loads one.
+                emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 5, 5, 2, 0.5f), new ParticleSystem.Burst(1f, 9, 9, 1, 0.25f) });
+                // Not the new one's: a teammate can have changed this before.
+                var other = copy.GetComponent<ParticleSystem>().main;
+                other.loop = false;
+
+                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+                tracker.NoteChanged(system);
+                var edit = tracker.Take(system, out _, out var tooLarge, whole: true).Values;
+                Assert.That(tooLarge, Is.False);
+                Assert.That(JsonUtility.ToJson(edit).Length, Is.LessThan(16000));
+                Assert.That(TeamForgeComponentEdits.AreValid(new[] { edit }), Is.True);
+                Assert.That(tracker.Apply(copy.GetComponent<ParticleSystem>(), edit, _ => { }), Is.Null);
+                var expected = TeamForgeComponentProperties.Read(system, _ => null);
+                var actual = TeamForgeComponentProperties.Read(copy.GetComponent<ParticleSystem>(), _ => null);
+                foreach (var pair in expected) Assert.That(actual[pair.Key], Is.EqualTo(pair.Value), pair.Key);
+                Assert.That(actual.Count, Is.EqualTo(expected.Count));
+                Assert.That(copy.GetComponent<ParticleSystem>().emission.burstCount, Is.EqualTo(2));
+            }
+            finally
+            {
+                Object.DestroyImmediate(source);
+                Object.DestroyImmediate(copy);
+            }
+        }
+
+        [Test]
+        public void AShorterListLeavesOutTheRestOfTheUsualOne()
+        {
+            var type = typeof(LineRenderer);
+            var usual = TeamForgeComponentDefaults.Of(type);
+            Assert.That(usual["m_Positions.Array.size"].Text, Is.EqualTo("2"));
+            var edit = Whole(type, 0, 1, Value("m_Positions.Array.size", "integer", "1"));
+            var paths = TeamForgeComponentDefaults.Complete(type, edit).Select(value => value.path).ToArray();
+            Assert.That(paths, Has.Member("m_Positions.Array.data[0].x"));
+            Assert.That(paths, Has.No.Member("m_Positions.Array.data[1].x"));
+            Assert.That(TeamForgeComponentDefaults.Of(typeof(TeamForgeComponentEditProbe)), Is.Null);
         }
     }
 }
