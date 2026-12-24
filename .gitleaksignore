@@ -9,3 +9,6 @@ dd5cadd5d6954c544a1514c7a41b1f585a6371b7:server/test/project-coordinator.test.mj
 15cd529c629a8df8695e2ed2519541f27f475777:server/test/project-coordinator.test.mjs:generic-api-key:241
 # Historical offline-rebind loopback fixture using a synthetic transfer token
 4e9b87ad5149c744cc1f3646a193bffd6699f083:project-peer/test/guest-transition-inspection.test.mjs:generic-api-key:2035
+# Synthetic transfer-token fixture on the stacked M5 test branches (Dec 22-23; reviewed Dec 24)
+53e006b7c49f98efdd8088adb3a978595394ccb8:project-peer/test/host-orchestrator.test.mjs:generic-api-key:3957
+8883dba2ff43af4ce4e7f927c30e2af5d6d0e1ce:launcher/tests/windows-private-storage-node-cross.mjs:generic-api-key:1153
