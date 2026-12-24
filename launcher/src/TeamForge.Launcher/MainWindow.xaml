@@ -63,6 +63,8 @@
                 </StackPanel>
                 <ProgressBar x:Name="ReceiveProgress" Height="12" Margin="0,14,0,0" Minimum="0" Maximum="100" />
                 <TextBlock x:Name="StatusText" Margin="0,8,0,0" Text="Checking the bundled TeamForge runtime…" TextWrapping="Wrap" />
+                <TextBlock x:Name="ExistingProjectSummaryText" Margin="0,8,0,0" TextWrapping="Wrap"
+                           Visibility="Collapsed" />
                 <Button x:Name="OpenExistingProjectButton" Content="Open existing verified project (without joining)"
                         Margin="0,8,0,0" HorizontalAlignment="Left" Click="OpenExistingProjectRecovery_Click"
                         Visibility="Collapsed" IsEnabled="False" />

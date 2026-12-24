@@ -16,6 +16,8 @@ internal static partial class UnityLaunchTests
     {
         if (args is not ["-projectPath", var project] || project != Environment.GetEnvironmentVariable(ExpectedProject))
             return 2;
+        if (Environment.GetEnvironmentVariable(ExpectedOfflineFiles) is { } offline)
+            return CheckOfflineFiles(project, offline);
         if (Environment.GetEnvironmentVariable(ExpectedFile) is not { Length: > 0 } path ||
             Environment.GetEnvironmentVariable("TEAMFORGE_GUEST_HANDOFF_PATH") != path)
             return 3;
@@ -42,23 +44,28 @@ internal static partial class UnityLaunchTests
             info.Environment[ExpectedFile] = refreshed.HandoffPath;
             info.Environment[ExpectedDigest] = refreshed.HandoffSha256;
             if (approved is not null) info.Environment[ExpectedSignedFiles] = approved;
-            var child = Process.Start(info) ?? throw new InvalidOperationException("Guest test child did not start.");
-            try
-            {
-                if (!child.WaitForExit(8000))
-                {
-                    child.Kill(entireProcessTree: true);
-                    throw new TimeoutException("Guest test child did not report its result.");
-                }
-                Require(child.ExitCode == (approved is null ? 0 : SignedFilesVerified), $"Guest test child rejected the launch ({child.ExitCode}).");
-                return child; // Disposed by the normal WPF open handler.
-            }
-            catch
-            {
-                child.Dispose();
-                throw;
-            }
+            return StartGuestTestChild(info, approved is null ? 0 : SignedFilesVerified);
         });
+    }
+
+    private static Process StartGuestTestChild(ProcessStartInfo info, int expectedExitCode)
+    {
+        var child = Process.Start(info) ?? throw new InvalidOperationException("Guest test child did not start.");
+        try
+        {
+            if (!child.WaitForExit(8000))
+            {
+                child.Kill(entireProcessTree: true);
+                throw new TimeoutException("Guest test child did not report its result.");
+            }
+            Require(child.ExitCode == expectedExitCode, $"Guest test child rejected the launch ({child.ExitCode}).");
+            return child; // Disposed by the normal WPF open handler.
+        }
+        catch
+        {
+            child.Dispose();
+            throw;
+        }
     }
 
     public static void ManualGuestLaunch(Action pump)

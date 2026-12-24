@@ -82,7 +82,8 @@ async function run(root) {
         const saved = path.join(result.activePath, scenePath);
         const edit = scene("A local unsent rename");
         await writeFile(saved, edit);
-        earlier = { activePath: result.activePath, saved, editHash: sha(edit), manifestHash, projectUuid, ownerKeyId, result };
+        earlier = { activePath: result.activePath, saved, editHash: sha(edit), metaHash: fileHash(scenePath + ".meta"),
+          descriptorHash, manifestHash, projectUuid, ownerKeyId, result };
         console.log("Guest received signed revision 1 and saved a local Scene change.");
         continue;
       }

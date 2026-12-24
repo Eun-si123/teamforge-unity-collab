@@ -1223,7 +1223,11 @@ public partial class MainWindow : Window
 
     private void UpdateExistingRecoveryAction()
     {
-        var available = _offerExistingRecovery && _existingVerifiedProject is not null;
+        var project = _offerExistingRecovery ? _existingVerifiedProject : null;
+        var available = project is not null;
+        ExistingProjectSummaryText.Text = project is null ? string.Empty
+            : $"Offline copy · Revision {project.BaselineRevision} · Unity {project.UnityVersion}{Environment.NewLine}{project.ActivePath}";
+        ExistingProjectSummaryText.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.IsEnabled = available && !_closing && !_receiving && _unityOperation is null;
         ChooseUnityRecoveryButton.IsEnabled = CanMutateRecovery && (_readyProject is not null || _existingVerifiedProject is not null);

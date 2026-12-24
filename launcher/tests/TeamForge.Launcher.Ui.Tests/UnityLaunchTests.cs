@@ -71,7 +71,9 @@ internal static partial class UnityLaunchTests
             "Do not show a generic launch failure when the current version changed.");
         if (!canReopenOffline)
         {
-            Require(offlineButton.Visibility != Visibility.Visible && Get(f.Window, "_existingVerifiedProject") is null,
+            var summary = (TextBlock)f.Window.FindName("ExistingProjectSummaryText");
+            Require(summary.Visibility == Visibility.Collapsed && summary.Text.Length == 0 &&
+                offlineButton.Visibility != Visibility.Visible && Get(f.Window, "_existingVerifiedProject") is null,
                 "Do not offer an offline launch when the previous folder can no longer be verified.");
             return;
         }

@@ -3,6 +3,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
 using System.Windows.Controls;
 using TeamForge.Launcher.Core;
 
@@ -12,6 +13,8 @@ internal static partial class UnityLaunchTests
     // A separate exit value prevents a missing signed-input check from passing
     // as the simpler argument-only launch test.
     private const int SignedFilesVerified = 10;
+    private const int OfflineFilesVerified = 12;
+    private const string ExpectedOfflineFiles = "TEAMFORGE_UI_EXPECTED_OFFLINE_FILES";
 
     public static void SignedGuestLaunch(Action pump)
     {
@@ -58,19 +61,85 @@ internal static partial class UnityLaunchTests
             ((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: guest_online_project_superseded",
             "The received A must fail the real current-pointer guard before refreshing or starting.");
         var offlineButton = (Button)f.Window.FindName("OpenExistingProjectButton");
-        Require(Get(f.Window, "_existingVerifiedProject") is VerifiedExistingProject previous &&
+        var summary = (TextBlock)f.Window.FindName("ExistingProjectSummaryText");
+        Require(summary.Visibility == Visibility.Visible && summary.Text.Contains("Revision 1") &&
+            summary.Text.Contains(Version) && summary.Text.EndsWith(earlier.GetProperty("activePath").GetString()!) &&
+            Get(f.Window, "_existingVerifiedProject") is VerifiedExistingProject previous &&
             previous.BaselineRevision == 1 && previous.ActivePath == earlier.GetProperty("activePath").GetString() &&
-            offlineButton.Visibility == System.Windows.Visibility.Visible && offlineButton.IsEnabled &&
+            offlineButton.Visibility == Visibility.Visible && offlineButton.IsEnabled &&
             File.ReadAllBytes(currentPointer).SequenceEqual(currentBytes) &&
             Hash(File.ReadAllBytes(saved)) == earlier.GetProperty("editHash").GetString(),
             "The earlier real A copy must remain available for explicit offline recovery.");
+
+        var pendingBytes = File.ReadAllBytes(source);
+        InstallOfflineChild(f, earlier);
+        offlineButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitUntil(() => Get(f.Window, "_unityOperation") is null, pump, "Offline open did not finish.");
+        Require(probes == 2 && f.Starts == 1 && f.ExistingValidated && f.Refreshed is null &&
+            f.Status.Text.Contains("does not join") && summary.Visibility == Visibility.Collapsed &&
+            summary.Text.Length == 0 && offlineButton.Visibility == Visibility.Collapsed &&
+            File.ReadAllBytes(staleHandoff).SequenceEqual(staleBytes) &&
+            File.ReadAllBytes(source).SequenceEqual(pendingBytes) &&
+            File.ReadAllBytes(currentPointer).SequenceEqual(currentBytes),
+            "Explicit offline A must leave both handoffs and the current B pointer untouched.");
+
         InstallLaunchChild(f, active, approved.GetRawText(), useCurrentPreparation: true);
         f.Wait(f.CompleteReceive(projects, result));
-        Require(probes == 2 && f.Starts == 1 && f.Status.Text.StartsWith($"Unity {Version} started") &&
+        Require(probes == 3 && f.Starts == 2 && f.Status.Text.StartsWith($"Unity {Version} started") &&
             f.Refreshed?.BaselineRevision == 2 && !File.Exists(source),
             "The reviewed receive must refresh and launch B exactly once.");
-        Require(Hash(File.ReadAllBytes(saved)) == earlier.GetProperty("editHash").GetString(),
-            "The earlier Guest Scene edit changed during the launch.");
+        Require(Hash(File.ReadAllBytes(saved)) == earlier.GetProperty("editHash").GetString() &&
+            File.ReadAllBytes(staleHandoff).SequenceEqual(staleBytes) &&
+            File.ReadAllBytes(currentPointer).SequenceEqual(currentBytes),
+            "Opening B must preserve the earlier local edit, A handoff and current pointer.");
+        Console.WriteLine("WPF_SIGNED_GUEST: stale A blocked, offline A child read local edit without join, signed B child verified Scene and handoff.");
+    }
+
+    private static void InstallOfflineChild(Fixture f, JsonElement earlier)
+    {
+        PreparedUnityLaunchPath? prepared = null;
+        f.PrepareExisting = async (project, _) => prepared = await f.Prepare(project);
+        f.Install(info =>
+        {
+            Require(info.FileName == Environment.ProcessPath && !f.TokenSeen &&
+                prepared?.CanonicalActivePath == earlier.GetProperty("activePath").GetString(),
+                "Only the offline test child for A may start.");
+            info.Environment[ExpectedProject] = prepared!.UnityVisiblePath;
+            // Pass only public identity and content hashes, never the receive result.
+            info.Environment[ExpectedOfflineFiles] = JsonSerializer.Serialize(
+                new[] { "projectUuid", "descriptorHash", "manifestHash", "editHash", "metaHash" }
+                    .ToDictionary(key => key, key => earlier.GetProperty(key).GetString()));
+            return StartGuestTestChild(info, OfflineFilesVerified);
+        });
+    }
+
+    private static int CheckOfflineFiles(string project, string expected)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("TEAMFORGE_GUEST_HANDOFF_PATH") is not null ||
+                Environment.GetEnvironmentVariable("TEAMFORGE_GUEST_HANDOFF_SHA256") is not null ||
+                Environment.GetEnvironmentVariable(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable) is not null) return 13;
+            using var proof = JsonDocument.Parse(expected);
+            return MatchesProject(project, proof.RootElement, 1, "editHash") ? OfflineFilesVerified : 14;
+        }
+        catch (Exception) { return 11; } // Keep private paths out of child output.
+    }
+
+    // Read the actual -projectPath, including a Windows execution alias.
+    // Both launches use the same signed identity checks. Only A has a local Scene edit.
+    private static bool MatchesProject(string project, JsonElement proof, int revision, string sceneHash)
+    {
+        using var descriptor = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(project, "ProjectSettings", "TeamForgeProject.json")));
+        var identity = descriptor.RootElement;
+        string Pin(string key) => proof.GetProperty(key).GetString()!;
+        foreach (var key in new[] { "projectUuid", "descriptorHash", "manifestHash" })
+            if (identity.GetProperty(key).GetString() != Pin(key)) return false;
+        var scene = Path.Combine(project, "Assets", "Main.unity");
+        return identity.GetProperty("baselineRevision").GetInt64() == revision &&
+            identity.GetProperty("unityVersion").GetString() == Version &&
+            Hash(File.ReadAllBytes(scene)) == Pin(sceneHash) &&
+            Hash(File.ReadAllBytes(scene + ".meta")) == Pin("metaHash");
     }
 
     private static JsonDocument ReceiveSignedProjects(string root)
@@ -93,8 +162,6 @@ internal static partial class UnityLaunchTests
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    // Read the actual folder passed through -projectPath, including any Windows
-    // execution alias. The expected hashes come from the publisher, before launch.
     private static int CheckSignedFiles(string project, string handoffPath, string digest, string expected)
     {
         try
@@ -103,21 +170,16 @@ internal static partial class UnityLaunchTests
             if (Hash(bytes) != digest) return 5;
             using var proof = JsonDocument.Parse(expected);
             using var handoff = JsonDocument.Parse(bytes);
-            using var descriptor = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(project, "ProjectSettings", "TeamForgeProject.json")));
+            if (!MatchesProject(project, proof.RootElement, 2, "sceneHash")) return 6;
             string Pin(string field) => proof.RootElement.GetProperty(field).GetString()!;
             var data = handoff.RootElement;
-            var identity = descriptor.RootElement;
             foreach (var key in new[] { "projectUuid", "descriptorHash", "manifestHash" })
-                if (data.GetProperty(key).GetString() != Pin(key) || identity.GetProperty(key).GetString() != Pin(key)) return 6;
-            if (data.GetProperty("baselineRevision").GetInt64() != 2 || identity.GetProperty("baselineRevision").GetInt64() != 2 ||
+                if (data.GetProperty(key).GetString() != Pin(key)) return 6;
+            if (data.GetProperty("baselineRevision").GetInt64() != 2 ||
                 data.GetProperty("activeProjectPath").GetString() != Pin("activePath") ||
                 data.GetProperty("ownerKeyId").GetString() != Pin("ownerKeyId") ||
-                data.GetProperty("publisherKeyId").GetString() != Pin("publisherKeyId") ||
-                identity.GetProperty("unityVersion").GetString() != Version) return 7;
+                data.GetProperty("publisherKeyId").GetString() != Pin("publisherKeyId")) return 7;
             if (Hash(Encoding.UTF8.GetBytes(data.GetProperty("sessionJoinCode").GetString()!)) != Pin("joinHash")) return 8;
-            var scene = Path.Combine(project, "Assets", "Main.unity");
-            if (Hash(File.ReadAllBytes(scene)) != Pin("sceneHash") || Hash(File.ReadAllBytes(scene + ".meta")) != Pin("metaHash"))
-                return 9;
             return SignedFilesVerified;
         }
         catch (Exception) { return 11; } // Never log private handoff contents or paths.
