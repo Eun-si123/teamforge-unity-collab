@@ -1314,6 +1314,66 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A Light saved in the Scene is captured with its values for the seed,
+        // takes a teammate's change, and sends its own as set_light (#1143).
+        [Test]
+        public void SavedSceneLightValuesAreSeededAndTravelBothWays()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var connection = typeof(TeamForgeConnectionService);
+                var fields = new[]
+                {
+                    Field(connection, "<LightCreateAvailable>k__BackingField"),
+                    Field(connection, "<LightEditAvailable>k__BackingField"),
+                };
+                var saved = Array.ConvertAll(fields, field => field.GetValue(null));
+                try
+                {
+                    var light = scenario.FirstRoot.AddComponent<Light>();
+                    light.type = LightType.Point;
+                    light.intensity = 1f;
+                    var capture = typeof(TeamForgeHierarchySyncService).GetMethod(
+                        "TryCaptureScene", BindingFlags.Static | BindingFlags.NonPublic);
+                    Assert.That(capture, Is.Not.Null);
+                    var arguments = new object[] { scenario.FirstRoot.scene, true, null, null, null };
+                    Assert.That((bool)capture.Invoke(null, arguments), Is.True, arguments[4] as string);
+                    var captured = ((List<TeamForgeHierarchyState>)arguments[2]).Find(state => state.ObjectId == scenario.FirstRootId);
+                    Assert.That(captured.Light, Is.Null, "without Light editing a saved Light is not reported");
+
+                    foreach (var field in fields) field.SetValue(null, true);
+                    arguments = new object[] { scenario.FirstRoot.scene, true, null, null, null };
+                    Assert.That((bool)capture.Invoke(null, arguments), Is.True, arguments[4] as string);
+                    captured = ((List<TeamForgeHierarchyState>)arguments[2]).Find(state => state.ObjectId == scenario.FirstRootId);
+                    Assert.That(captured.Light, Is.Not.Null);
+                    Assert.That(captured.Light.Intensity, Is.EqualTo(1f));
+                    Assert.That(captured.ToRecord().hasLight, Is.True);
+
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                    var teammate = state.Clone();
+                    teammate.Light = captured.Light.Clone();
+                    teammate.Light.Intensity = 2.5f;
+                    scenario.ReceiveTeammateChange("set_light", scenario.FirstRootId, teammate);
+                    scenario.Update();
+                    Assert.That(light.intensity, Is.EqualTo(2.5f), "a teammate's change reaches the saved Light");
+                    Assert.That(scenario.SentOperations, Is.Empty);
+
+                    light.intensity = 4f;
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("set_light"));
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.FirstRootId));
+                    Assert.That(sent.light.intensity, Is.EqualTo(4f));
+                }
+                finally
+                {
+                    for (var index = 0; index < fields.Length; index++) fields[index].SetValue(null, saved[index]);
+                }
+            }
+        }
+
         [Test]
         public void TeammatesUiContainerIsBuiltWithARectTransformAtItsLayout()
         {

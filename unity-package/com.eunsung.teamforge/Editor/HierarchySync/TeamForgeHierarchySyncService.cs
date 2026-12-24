@@ -1741,15 +1741,25 @@ namespace EunSung.TeamForge
         // A teammate's Light values replace this Editor's only where it has no
         // unsent change of its own: the Light still shows the last shared
         // values. An unsent change stays, and the next scan shares it (#1143).
+        // A Scene reopened clean shows its saved file, which can be older than
+        // the shared values, so it takes them (#1143).
         private static void ApplySharedLightValues(TeamForgeHierarchyState state, GameObject target, bool exists)
         {
             if (!TeamForgeConnectionService.LightEditAvailable || state.Light == null ||
                 !target.TryGetComponent<Light>(out var light) || state.Light.Matches(light)) return;
-            if (exists && Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) &&
+            if (!_reconcilingCleanReopenedScene && exists &&
+                Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) &&
                 prior.Light != null && !prior.Light.Matches(light)) return;
+            ApplyLight(state.Light, light);
+        }
+
+        private static void ApplyLight(TeamForgeLightSettings values, Light light)
+        {
             Undo.ClearUndo(light);
-            state.Light.Apply(light);
-            EditorSceneManager.MarkSceneDirty(target.scene);
+            values.Apply(light);
+            if (PrefabUtility.IsPartOfPrefabInstance(light))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(light);
+            EditorSceneManager.MarkSceneDirty(light.gameObject.scene);
         }
 
         private static bool TryRestoreRejectedTarget(string sceneId, string objectId, string kind, out string error)
@@ -1778,9 +1788,7 @@ namespace EunSung.TeamForge
             if (kind == "set_light")
             {
                 if (state.Light == null || !target.TryGetComponent<Light>(out var light)) return false;
-                Undo.ClearUndo(light);
-                state.Light.Apply(light);
-                EditorSceneManager.MarkSceneDirty(target.scene);
+                ApplyLight(state.Light, light);
                 error = string.Empty;
                 return true;
             }
@@ -1947,8 +1955,11 @@ namespace EunSung.TeamForge
                         ? TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
-                // Only an object made in this Session can be shared as a Light.
-                if (TeamForgeConnectionService.LightCreateAvailable && TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) &&
+                // A Light made in this Session needs Light creation; a Light saved
+                // in the Scene shares its values with Light editing (#1143).
+                if ((TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId)
+                        ? TeamForgeConnectionService.LightCreateAvailable
+                        : TeamForgeConnectionService.LightEditAvailable) &&
                     TeamForgeLightSettings.TryCapture(gameObject, out var light)) state.Light = light;
                 states.Add(state);
                 var key = Key(sceneId, objectId);
