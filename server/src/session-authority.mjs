@@ -693,6 +693,7 @@ export class SessionAuthority {
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
       supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
       supportsLightCreate: connection.supportsLightCreate === true,
+      supportsLightEdit: connection.supportsLightEdit === true,
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
@@ -1119,6 +1120,24 @@ export class SessionAuthority {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_rect_transform_create_peer_unsupported",
           "Another Editor in this Session cannot create UI objects yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    // A changed Light value must reach every Editor, or one keeps the old one.
+    if (message.kind === "set_light") {
+      if (connection.supportsLightEdit !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "light_edit_not_negotiated",
+          "Changing a shared Light requires the negotiated Light edit capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsLightEdit")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_light_edit_peer_unsupported",
+          "Another Editor in this Session cannot apply Light changes yet. Update TeamForge there first.",
           existingHierarchyRecord, timestamp,
         )));
         return { effects };
