@@ -177,14 +177,24 @@ namespace EunSung.TeamForge
         public static bool RectTransformLayoutAvailable { get; private set; }
         // A new UI object with only a RectTransform is shared on creation (#1143).
         public static bool RectTransformCreateAvailable { get; private set; }
+        // A new Light from Unity's Light menu is shared with its values (#1143).
+        public static bool LightCreateAvailable { get; private set; }
+        // Changes to such a Light's values are shared too (#1143).
+        public static bool LightEditAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
+        internal static bool PrefabSourceOrderAvailable { get; private set; }
+        internal static bool PrefabChildScaleAvailable { get; private set; }
+        internal static bool PrefabChildActiveAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
         public static bool RealtimeBatchAvailable { get; private set; }
         // The server's lock limit for this connection; 0 when not advertised.
         internal static int MaxLocksPerConnection { get; private set; }
+        // 0 from an older server: pace by the Editor's own conservative budget.
+        internal static int RealtimeBatchItemsPerRateUnit { get; private set; }
+        internal static int ServerRateLimitPerSecond { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -721,8 +731,13 @@ namespace EunSung.TeamForge
                 (acknowledgement.hierarchyActiveStateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.hierarchyObjectSettingsEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.rectTransformLayoutEnabled && !acknowledgement.transformSyncEnabled) ||
+                (acknowledgement.prefabSourceOrderEnabled && !acknowledgement.prefabInstanceCreateEnabled) ||
+                (acknowledgement.prefabChildScaleEnabled && !acknowledgement.prefabSourceOrderEnabled) ||
+                (acknowledgement.prefabChildActiveEnabled && (!acknowledgement.prefabChildScaleEnabled || !acknowledgement.hierarchyActiveStateEnabled)) ||
                 (acknowledgement.rectTransformCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
+                (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -754,7 +769,10 @@ namespace EunSung.TeamForge
                 (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0) ||
                 (acknowledgement.realtimeBatchEnabled && !acknowledgement.transformSyncEnabled) ||
                 !TeamForgeRealtimeBatch.IsValidAdvertisement(acknowledgement.realtimeBatchEnabled,
-                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection))
+                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection) ||
+                !TeamForgeRealtimeBatch.IsValidPacing(acknowledgement.realtimeBatchEnabled,
+                    acknowledgement.realtimeBatchItemsPerRateUnit, acknowledgement.rateLimitPerSecond,
+                    acknowledgement.maxRealtimeBatchItems))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -784,10 +802,17 @@ namespace EunSung.TeamForge
             RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
             RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.rectTransformCreateEnabled;
+            LightCreateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.lightCreateEnabled;
+            LightEditAvailable = LightCreateAvailable && acknowledgement.lightEditEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
+            PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
+            PrefabChildScaleAvailable = PrefabSourceOrderAvailable && acknowledgement.prefabChildScaleEnabled;
+            PrefabChildActiveAvailable = PrefabChildScaleAvailable && HierarchyActiveStateAvailable && acknowledgement.prefabChildActiveEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
+            RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
+            ServerRateLimitPerSecond = RealtimeBatchAvailable ? acknowledgement.rateLimitPerSecond : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
@@ -1079,8 +1104,15 @@ namespace EunSung.TeamForge
             RealtimeBatchAvailable = false;
             RectTransformLayoutAvailable = false;
             RectTransformCreateAvailable = false;
+            LightCreateAvailable = false;
+            LightEditAvailable = false;
             PrefabInstanceCreateAvailable = false;
+            PrefabSourceOrderAvailable = false;
+            PrefabChildScaleAvailable = false;
+            PrefabChildActiveAvailable = false;
             MaxLocksPerConnection = 0;
+            RealtimeBatchItemsPerRateUnit = 0;
+            ServerRateLimitPerSecond = 0;
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;

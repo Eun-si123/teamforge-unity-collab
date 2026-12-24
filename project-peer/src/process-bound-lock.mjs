@@ -104,9 +104,9 @@ async function holdsOwnerRecord(lockPath) {
     Number.isSafeInteger(value.pid) && Number.isSafeInteger(value.acquiredAtUnixMs);
 }
 
-export async function withProcessBoundLock(lockPath, work, { busyCode, busyMessage }) {
+export async function withProcessBoundLock(lockPath, work, { busyCode, busyMessage, requireCrashReleasedMutex = false }) {
   if (typeof work !== "function") throw new TypeError("Process-bound lock work callback is required.");
-  await mkdir(path.dirname(lockPath), { recursive: true });
+  if (!requireCrashReleasedMutex) await mkdir(path.dirname(lockPath), { recursive: true });
   const name = await osMutexName(lockPath);
   let mutex = null;
   if (name) {
@@ -118,6 +118,7 @@ export async function withProcessBoundLock(lockPath, work, { busyCode, busyMessa
       mutex = null;
     }
   }
+  if (requireCrashReleasedMutex && !mutex) fail(busyCode, busyMessage);
   try {
     if (!(await createLockFile(lockPath, Boolean(mutex)))) {
       // Only an owner that also held this mutex writes a record, and we hold

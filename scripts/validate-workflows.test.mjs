@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow, assertReviewedUnityRetryWorkflow } from "./validate-workflows.mjs";
+import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow, assertReviewedUnityRetryWorkflow, assertVerifiedNodeCaseSelection } from "./validate-workflows.mjs";
 
 const reviewedGitleaksWorkflow = await readFile(
   new URL("../.github/workflows/gitleaks.yml", import.meta.url), "utf8");
@@ -129,7 +129,7 @@ function assertUnityWorkflowMatrix(source) {
     assert.equal(scalar(10, "cliVersion", primary), "v0.1.69");
     assert.equal(scalar(10, "node-version"), `'${releaseContract.node.version}'`);
     assert.equal(scalar(10, "customParameters", primary), flow.parameter +
-      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
+      (flow.id === "editmode" ? " -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E -teamforgePrefabPlacementE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}" : ""));
     assert.equal(scalar(10, "projectPath", primary), "unity-project");
     assert.equal(scalar(10, "UNITY_EMAIL", primary), "${{ secrets.UNITY_EMAIL }}");
     assert.equal(scalar(10, "UNITY_PASSWORD", primary), "${{ secrets.UNITY_PASSWORD }}");
@@ -238,7 +238,8 @@ function assertSequentialCloneProbe(source) {
   };
   const ordered = ["Initialize owned clone Editor probe", "Test clone evidence boundaries before any Editor", "Run Unity EditMode tests",
     "Verify CI peer observed full Unity lock handoff", "Verify owned clone export", "Stop E2E processes", "Open clone in a separate sequential Editor",
-    "Verify separate clone Editor evidence", "Upload clone Editor evidence", "Remove this run's owned clone"];
+    "Verify separate clone Editor evidence", "Return to the source Editor after B",
+    "Verify source recovery evidence", "Upload clone Editor evidence", "Remove this run's owned clone"];
   const positions = ordered.map(name => authority.indexOf(`      - name: ${name}\n`));
   assert(positions.every((position, index) => position >= 0 && (!index || position > positions[index - 1])),
     "Export, E2E shutdown, probe, evidence upload and owned cleanup must remain sequential");
@@ -259,6 +260,7 @@ function assertSequentialCloneProbe(source) {
   assert.match(open, /          checkName: TeamForge Unity Clone Editor Probe\n/u);
   assert.match(open, /          UNITY_EMAIL: \$\{\{ secrets\.UNITY_EMAIL \}\}\n/u);
   assert.match(open, /          UNITY_PASSWORD: \$\{\{ secrets\.UNITY_PASSWORD \}\}\n/u);
+  assert(open.includes("          ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh\n"));
   const parameters = open.match(/^          customParameters: (.+)$/mu)?.[1];
   assert.equal(parameters, "-testFilter EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.CloneEditorResolvesItsOwnEmbeddedPackage " +
     "-teamforgeCiCloneProbe -teamforgeCiCloneRun ${{ steps.clone-init.outputs.token }}",
@@ -266,7 +268,7 @@ function assertSequentialCloneProbe(source) {
   assert(!open.includes("continue-on-error:"), "Probe failure must remain visible");
   assert.match(step("Run Unity EditMode tests"), /artifactsPath: \$\{\{ steps\.clone-init\.outputs\.sourceResultsPath \|\| 'unity-test-results' \}\}/u);
   assert.match(step("Test clone evidence boundaries before any Editor"), /python3 -m unittest discover -s scripts -p test_unity_clone_probe\.py/u);
-  for (const path of ["scripts/unity-clone-probe.py", "scripts/test_unity_clone_probe.py", "scripts/validate-workflows.test.mjs", "scripts/prepare-unity-runner.sh"])
+  for (const path of ["scripts/unity-sequential-handoff.sh", "scripts/unity-clone-probe.py", "scripts/test_unity_clone_probe.py", "scripts/validate-workflows.test.mjs", "scripts/prepare-unity-runner.sh"])
     assert.equal(normalized.split(`      - '${path}'`).length - 1, 2, "Helper-only changes must trigger push and PR Unity checks");
   assert.match(step("Verify owned clone export"), /unity-clone-probe\.py verify-export/u);
   assert.match(step("Verify separate clone Editor evidence"), /unity-clone-probe\.py verify-probe/u);
@@ -275,8 +277,19 @@ function assertSequentialCloneProbe(source) {
   assert.match(step("Remove this run's owned clone"), /unity-clone-probe\.py cleanup/u);
   assert.match(step("Remove this run's owned clone"), /sudo -- python3 scripts\/unity-clone-probe\.py cleanup/u,
     "Root-owned container output requires bounded privileged cleanup of the validated run only");
-  assert.equal((authority.match(/uses: game-ci\/unity-test-runner@/gu) ?? []).length, 2,
-    "Exactly one sequential clone Editor is added");
+  const reopen = step("Return to the source Editor after B");
+  const verify = step("Verify source recovery evidence");
+  assert(reopen.includes(`        if: ${checked}\n`) && verify.includes(`        if: ${checked}\n`));
+  assert(!reopen.includes("continue-on-error:") && !verify.includes("continue-on-error:"));
+  assert.equal(reopen, open.replace("Open clone in a separate sequential Editor", "Return to the source Editor after B")
+    .replace("clone-tests", "return-tests").replace("${{ steps.clone-export.outputs.clonePath }}", "unity-project")
+    .replace("probeResultsPath", "returnResultsPath").replace("Clone Editor Probe", "Source Recovery")
+    .replace("CloneEditorResolvesItsOwnEmbeddedPackage -teamforgeCiCloneProbe", "ReopenSourceAndReviewSavedRename -teamforgeCiReturnToSource"));
+  assert(verify.includes("unity-clone-probe.py verify-return") &&
+    verify.includes("--return-results '${{ steps.clone-init.outputs.returnResultsPath }}'"));
+  assert(step("Upload clone Editor evidence").includes("${{ steps.clone-init.outputs.returnResultsPath }}"));
+  assert.equal((authority.match(/uses: game-ci\/unity-test-runner@/gu) ?? []).length, 3,
+    "Only the source, verified clone and original source return may launch Editors");
   const rest = normalized.split("  lock-contention-e2e:\n")[1];
   assert(!rest.includes("unity-clone-probe.py") && !rest.includes("-teamforgeCiCloneProbe"),
     "Clone validation must not expand Lock or other jobs");
@@ -300,6 +313,9 @@ for (const newline of ["\n", "\r\n"]) {
     ["unverified export", "if: success() && matrix.editor == '6000.3.21f1' && steps.clone-export.outputs.ready == 'true'", "if: matrix.editor == '6000.3.21f1'"],
     ["all-version export", "if: matrix.editor == '6000.3.21f1'", "if: success()"],
     ["wrong probe filter", "-testFilter EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.CloneEditorResolvesItsOwnEmbeddedPackage", "-testFilter TeamForgeRealServerE2ETests"],
+    ["missing real Editor handoff", "ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh", "ENGINE_LAUNCH_WRAPPER: true"],
+    ["return with wrong filter", "ReopenSourceAndReviewSavedRename", "CloneEditorResolvesItsOwnEmbeddedPackage"],
+    ["stale return XML", "artifactsPath: ${{ steps.clone-init.outputs.returnResultsPath }}", "artifactsPath: stale"],
     ["recursive export", "-teamforgeCiCloneProbe -teamforgeCiCloneRun", "-teamforgeCiCloneProbe -teamforgeCiExportClone -teamforgeCiCloneRun"],
     ["unsupported coverage negation", "coverageEnabled: true", "coverageEnabled: false"],
     ["stale artifact location", "artifactsPath: ${{ steps.clone-init.outputs.probeResultsPath }}", "artifactsPath: unity-test-results"],
@@ -357,6 +373,7 @@ test("production Collider Editor E2E requires its fixture, explicit opt-in and a
     .split("\n      - name:", 1)[0];
   assert.match(evidence, /python3 scripts\/verify-component-e2e-results\.py/u);
   assert.match(evidence, /if \[ '\$\{\{ matrix\.editor \}\}' = '6000\.3\.21f1' \]; then\s+args\+=\(--require-automatic-reconnect\)/u);
+  assert.match(evidence, /6000\.3\.28f1' \]; then\s+args\+=\(--require-prefab-placement\)/u);
   assert.match(evidence, /--source-sha "\$GITHUB_SHA" "\$\{args\[@\]\}"/u);
   assert.doesNotMatch(evidence, /\n\s+(?:if|continue-on-error):/u);
   assert.match(authority, /test-results\/component-e2e\/peer\.pid/u);
@@ -395,4 +412,22 @@ test("privileged Unity retry binds the reviewed default-branch workflow and cont
   assert.doesNotThrow(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace(/\n/gu, "\r\n"), retryController));
   assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow.replace("github.sha", "github.event.workflow_run.head_sha"), retryController), /security review/u);
   assert.throws(() => assertReviewedUnityRetryWorkflow(retryWorkflow, retryController.replace('run.get("run_attempt") == 1', 'True')), /security review/u);
+});
+
+
+test("CI named Node checks reject raw filtering that can pass without executing a case", async () => {
+  const workflowPath = ".github/workflows/ci.yml";
+  const source = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.doesNotThrow(() => assertVerifiedNodeCaseSelection(source, workflowPath));
+  for (const command of [
+    'run: node --test --test-name-pattern="missing case" example.test.mjs',
+    'run: node --test --test-name-pattern "missing case" example.test.mjs',
+    'run: |\n          node --test \\\n            --test-name-pattern="missing case" example.test.mjs',
+  ]) {
+    assert.throws(() => assertVerifiedNodeCaseSelection(command, workflowPath),
+      /must use test-lab-verified-node-tests\.mjs --exact/u);
+  }
+  assert.doesNotThrow(() => assertVerifiedNodeCaseSelection(
+    '# never use --test-name-pattern for a required case\nrun: node scripts/test-lab-verified-node-tests.mjs --exact "real case" example.test.mjs',
+    workflowPath));
 });

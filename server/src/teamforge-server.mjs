@@ -1,6 +1,7 @@
 import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { performance } from "node:perf_hooks";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
@@ -33,8 +34,10 @@ import {
   inboundMessageBudget,
 } from "./policy-profile.mjs";
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
-import { REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight } from "./realtime-batch.mjs";
-import { hasSessionObjectSettingsChange, isSessionCreatedUiRow, isStockSurface } from "./hierarchy-model.mjs";
+import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
+  from "./realtime-batch.mjs";
+import { isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface,
+  requiresHierarchyObjectSettings } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -271,6 +274,8 @@ export function createTeamForgeServer(options = {}) {
   // Explicitly application-only opt-in; no environment variable or
   // package default can silently expose the experimental read-only path.
   const enableComponentRecoveryPreview = options.enableComponentRecoveryPreview === true;
+  // Owner-local development control only. No CLI, network or environment exposure.
+  const enablePrivateOfflinePause = options.enablePrivateOfflinePause === true;
   // Releasing a retained Collider ledger is destructive authority state, so it
   // is also application-only and off unless the operator opts in explicitly.
   const enableComponentLedgerRetirement = options.enableComponentLedgerRetirement === true;
@@ -284,6 +289,13 @@ export function createTeamForgeServer(options = {}) {
     throw new Error("Primitive template synchronization requires Component property/structure synchronization and its managed root.");
   if (enableComponentLedgerRetirement && !enableComponentPropertySync)
     throw new Error("Collider ledger retirement requires explicit Collider property synchronization and its managed root.");
+  const ownedProjectId = typeof options.ownedProjectId === "string" ? options.ownedProjectId.trim() : "";
+  delete config.ownedProjectId;
+  delete config.ownedLegacyStore;
+  delete config.resumeOwnedStore;
+  delete config.generationDescriptorHash;
+  delete config.privateSuccessorCut;
+  const privateSuccessorBlocked=options.privateSuccessorCut===true;
   const componentProjectManagedRoot = config.componentProjectManagedRoot;
   const durableSessionDatabasePath = config.durableSessionDatabasePath;
   if (durableSessionDatabasePath && (typeof componentProjectManagedRoot !== "string" || !componentProjectManagedRoot.trim()))
@@ -296,6 +308,7 @@ export function createTeamForgeServer(options = {}) {
   delete config.logger;
   delete config.lifecycleInstanceId;
   delete config.enableComponentRecoveryPreview;
+  delete config.enablePrivateOfflinePause;
   delete config.enableComponentLedgerRetirement;
 
   assertEditorReceivableBudgets(config);
@@ -337,6 +350,79 @@ export function createTeamForgeServer(options = {}) {
   let stopPromise = null;
   let durable = null;
   let durableFaulted = false;
+  const pendingProjectRequests = new Map();
+  const privatePauses = new Map();
+
+  function pausedProject(projectId) {
+    const pause = privatePauses.get(projectId);
+    if (pause && performance.now() >= pause.deadline) {
+      privatePauses.delete(projectId);
+      return null;
+    }
+    return pause ?? null;
+  }
+
+  function preparePrivateOfflinePause({projectId, descriptorHash, ttlMilliseconds = 30_000, pauseToken = undefined} = {}) {
+    const refuse = code => { throw Object.assign(new Error(code), {code}); };
+    if (!enablePrivateOfflinePause || !transportReady || !durable?.ready || durableFaulted || stopping)
+      refuse("private_pause_unavailable");
+    if (validateText(projectId, "Project ID", 128) || projectId !== projectId.trim() ||
+        typeof descriptorHash !== "string" || !/^[a-f0-9]{64}$/u.test(descriptorHash) ||
+        !Number.isSafeInteger(ttlMilliseconds) || ttlMilliseconds < 1 || ttlMilliseconds > 300_000 ||
+        (pauseToken !== undefined && (typeof pauseToken !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(pauseToken))))
+      refuse("invalid_private_pause");
+    for (const key of privatePauses.keys()) pausedProject(key);
+    if (pausedProject(projectId)) refuse("private_pause_exists");
+    // Synchronous fence and observation: there is no await between the admission
+    // gate, membership check and SQLite read. Never force-disconnect a member.
+    const pause = { token:pauseToken ?? randomUUID(), descriptorHash, deadline:performance.now() + ttlMilliseconds };
+    privatePauses.set(projectId,pause);
+    try {
+      if ([...clientsByConnectionId.values()].some(({state}) => state.projectId === projectId) ||
+          [...sessions].some(([key,s]) => JSON.parse(key)[0] === projectId && (s.members.size || s.locks.size)) ||
+          [...projectSessions].some(([key,s]) => JSON.parse(key)[0] === projectId && s.members.size) ||
+          pendingProjectRequests.has(projectId) || durableGroup?.connection.projectId === projectId)
+        refuse("private_pause_project_busy");
+      const checkpoints = durable.captureOfflineProject(projectId,descriptorHash);
+      if (pausedProject(projectId) !== pause) refuse("private_pause_expired");
+      pause.checkpoints=structuredClone(checkpoints);
+      return {projectId, descriptorHash, token:pause.token, checkpoints,
+        commitPermitted:false, editorResumePermitted:false};
+    } catch (error) {
+      if (privatePauses.get(projectId) === pause) privatePauses.delete(projectId);
+      throw error;
+    }
+  }
+
+  // Only the exact currently fenced, owned A can be closed this way. The
+  // check, recapture and global stop admission gate occur synchronously.
+  // Never turn a stale/missing cut into a normal shutdown.
+  function stopPrivateOfflinePause({projectId,descriptorHash,token,checkpoints}={}) {
+    const refuse=code=>{throw Object.assign(new Error(code),{code});};
+    if(!enablePrivateOfflinePause || !ownedProjectId || ownedProjectId!==projectId ||
+       descriptorHash!==options.generationDescriptorHash || !transportReady ||
+       !durable?.ready || durableFaulted || stopping) refuse("private_pause_unavailable");
+    const pause=pausedProject(projectId);
+    if(!pause || pause.token!==token || pause.descriptorHash!==descriptorHash)
+      refuse("private_pause_stop_unconfirmed");
+    if(!isDeepStrictEqual(pause.checkpoints,checkpoints)) refuse("private_pause_checkpoint_mismatch");
+    if([...clientsByConnectionId.values()].some(({state})=>state.projectId===projectId) ||
+       [...sessions].some(([key,s])=>JSON.parse(key)[0]===projectId && (s.members.size || s.locks.size)) ||
+       [...projectSessions].some(([key,s])=>JSON.parse(key)[0]===projectId && s.members.size) ||
+       pendingProjectRequests.has(projectId) || durableGroup?.connection.projectId===projectId)
+      refuse("private_pause_project_busy");
+    const current=durable.captureOfflineProject(projectId,descriptorHash);
+    if(!isDeepStrictEqual(current,pause.checkpoints)) refuse("private_pause_checkpoint_mismatch");
+    if(pausedProject(projectId)!==pause) refuse("private_pause_expired");
+    return stop();
+  }
+
+  function cancelPrivateOfflinePause({projectId, token} = {}) {
+    const pause = pausedProject(projectId);
+    if (!pause || pause.token !== token) return false;
+    privatePauses.delete(projectId);
+    return true;
+  }
 
   function faultDurableStorage(error) {
     if (durableFaulted) return;
@@ -393,7 +479,15 @@ export function createTeamForgeServer(options = {}) {
       logger.error(`Ordered durable request failed (${typeof error?.code === "string" ? error.code : "unexpected"}).`);
     });
     connection.durableOrderTail = tail;
-    tail.finally(() => { if (connection.durableOrderTail === tail) connection.durableOrderTail = null; });
+    const projectId = connection.projectId;
+    const pending = pendingProjectRequests.get(projectId) ?? new Set();
+    pendingProjectRequests.set(projectId,pending);
+    pending.add(tail);
+    tail.finally(() => {
+      if (connection.durableOrderTail === tail) connection.durableOrderTail = null;
+      pending.delete(tail);
+      if (!pending.size) pendingProjectRequests.delete(projectId);
+    });
   }
 
   function isLiveRealtimeConnection(socket, connection) {
@@ -458,6 +552,10 @@ export function createTeamForgeServer(options = {}) {
   }
 
   function admitRealtimeRequest(socket, state, message) {
+    if (pausedProject(state.projectId)) {
+      safeSend(socket,errorMessage("private_project_paused","The Host is reviewing a saved Project. Reconnect when the pause ends.",message.requestId ?? ""));
+      return false;
+    }
     if (durable && DURABLE_EPOCH_COMMANDS.has(message.type) &&
         (!state.supportsDurableSessionRecovery || typeof message.authorityEpoch !== "string" ||
           message.authorityEpoch !== authority.activeSession(state)?.session.durableEpoch)) {
@@ -1109,6 +1207,19 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    const requestedProject = message.projectId.trim();
+    if (pausedProject(requestedProject)) {
+      closeWithProtocolError(socket,"private_project_paused",
+        "The Host is reviewing a saved Project. Reconnect when the pause ends.",message.requestId);
+      return;
+    }
+    if ((ownedProjectId && requestedProject !== ownedProjectId) ||
+        durable?.isParkedProject(requestedProject)) {
+      closeWithProtocolError(socket, "project_not_hosted",
+        "This Host serves a different Project. Check the invitation and reconnect.", message.requestId);
+      return;
+    }
+
     const session = wants.supportsHierarchySync
       ? authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim())) : null;
     const hasSurfaces = () => Array.from(session?.hierarchyObjects.values() ?? [])
@@ -1135,7 +1246,7 @@ export function createTeamForgeServer(options = {}) {
       }
     }
     if (wants.supportsHierarchySync && !wants.supportsHierarchyObjectSettings &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
+        Array.from(session?.hierarchyObjects.values() ?? []).some(requiresHierarchyObjectSettings)) {
       // Same boundary for Tag, Layer or Static values shared in this Session.
       closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
         "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
@@ -1152,6 +1263,23 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync && !wants.supportsLightCreate &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionCreatedLightRow)) {
+      // An older Editor would build an empty GameObject for a Light created
+      // in this Session.
+      closeWithProtocolError(socket, "light_create_upgrade_required",
+        "This Session shared new Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
+    if (wants.supportsHierarchySync && !(wants.supportsLightCreate && wants.supportsLightEdit) &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isChangedSavedLightRow)) {
+      // An older Editor would keep the saved values of a Light changed here.
+      closeWithProtocolError(socket, "light_edit_upgrade_required",
+        "This Session changed saved Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     if (wants.supportsHierarchySync &&
         !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate) &&
         Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionPrefabRow)) {
@@ -1159,6 +1287,21 @@ export function createTeamForgeServer(options = {}) {
       // Session or bind its parts.
       closeWithProtocolError(socket, "prefab_instance_create_upgrade_required",
         "This Session shared placed Prefab instances. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
+    if (wants.supportsHierarchySync && session?.prefabChildScaleUsed === true &&
+        !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate &&
+          wants.supportsPrefabSourceOrder && wants.supportsPrefabChildScale)) {
+      closeWithProtocolError(socket, "prefab_child_scale_upgrade_required",
+        "This Session shared Prefab child scale overrides. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
+    if (wants.supportsHierarchySync && session?.prefabChildActiveUsed === true &&
+        !(wants.supportsPrefabChildActive && wants.supportsPrefabChildScale && wants.supportsHierarchyActiveState)) {
+      closeWithProtocolError(socket, "prefab_child_active_upgrade_required",
+        "This Session shared a Prefab child checkbox override. Update TeamForge to join Hierarchy Sync.", message.requestId);
       return;
     }
 
@@ -1190,9 +1333,16 @@ export function createTeamForgeServer(options = {}) {
     // its layout, so creating one needs both the layout and Hierarchy Sync.
     state.supportsRectTransformCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsRectTransformCreate;
+    // A created Light is a new GameObject with a Light component.
+    state.supportsLightCreate = wants.supportsHierarchySync && wants.supportsLightCreate;
+    // Changing one needs an Editor that can build it in the first place.
+    state.supportsLightEdit = state.supportsLightCreate && wants.supportsLightEdit;
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
+    state.supportsPrefabSourceOrder = state.supportsPrefabInstanceCreate && wants.supportsPrefabSourceOrder;
+    state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
+    state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1286,14 +1436,23 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
       ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
+      ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
+      ...(state.supportsLightEdit ? { lightEditEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
+      ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
+      ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
+      ...(state.supportsPrefabChildActive ? { prefabChildActiveEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
       // its lock, Transform and release messages of one tick may share a frame.
+      // The rate figures let the Editor pace a large drag to this server's
+      // own message budget instead of a guess that fits every server.
       ...(state.supportsRealtimeBatch ? { realtimeBatchEnabled: true,
         maxRealtimeBatchItems: realtimeBatchItemLimit(config),
-        maxLocksPerConnection: config.maxLocksPerConnection } : {}),
+        maxLocksPerConnection: config.maxLocksPerConnection,
+        realtimeBatchItemsPerRateUnit: REALTIME_BATCH_ITEMS_PER_RATE_UNIT,
+        rateLimitPerSecond: config.rateLimitPerSecond } : {}),
       projectTransferEnabled: state.supportsProjectTransfer,
       userId: state.userId,
       userColor: state.userColor,
@@ -1335,6 +1494,7 @@ export function createTeamForgeServer(options = {}) {
       if (durableFaulted) { writeJson(response,503,{error:"durable_storage_unavailable"}); return; }
       writeJson(response, 200, {
         status: "ok",
+        ...(privateSuccessorBlocked?{privateSuccessorBlocked:true}:{}),
         service: "unity-teamforge-server",
         serverVersion: SERVER_VERSION,
         protocolVersion: PROTOCOL_VERSION,
@@ -1374,7 +1534,7 @@ export function createTeamForgeServer(options = {}) {
   });
 
   httpServer.on("upgrade", (request, socket, head) => {
-    if (!transportReady || stopping) {
+    if (privateSuccessorBlocked || !transportReady || stopping) {
       rejectUpgrade(socket, 503, "Service Unavailable");
       return;
     }
@@ -1414,7 +1574,12 @@ export function createTeamForgeServer(options = {}) {
       supportsHierarchyObjectSettings: false,
       supportsRectTransformLayout: false,
       supportsRectTransformCreate: false,
+      supportsLightCreate: false,
+      supportsLightEdit: false,
       supportsPrefabInstanceCreate: false,
+      supportsPrefabSourceOrder: false,
+      supportsPrefabChildScale: false,
+      supportsPrefabChildActive: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,
@@ -1634,7 +1799,9 @@ export function createTeamForgeServer(options = {}) {
     if (durableSessionDatabasePath) {
       try {
         durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
-          authority,coordinator,components:componentCollaboration});
+          authority,coordinator,components:componentCollaboration,ownedLegacyStore:options.ownedLegacyStore === true,
+          existingOnly:options.resumeOwnedStore === true, generationDescriptorHash:options.generationDescriptorHash,
+          requireEmptyGeneration:privateSuccessorBlocked});
         const activate = await durable.prepareRestore();
         await bindTransport();
         if (stopping) throw stoppingError();
@@ -1698,6 +1865,7 @@ export function createTeamForgeServer(options = {}) {
   function stop() {
     if (stopPromise) return stopPromise;
     stopping = true;
+    privatePauses.clear();
     stopPromise = stopListening();
     return stopPromise;
   }
@@ -1745,6 +1913,9 @@ export function createTeamForgeServer(options = {}) {
     webSocketServer,
     start,
     stop,
+    preparePrivateOfflinePause,
+    cancelPrivateOfflinePause,
+    stopPrivateOfflinePause,
     get connectionCount() {
       return clients.size;
     },

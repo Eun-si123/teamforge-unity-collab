@@ -199,8 +199,13 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   maxHierarchyAssembledBytes: 4 * 1_048_576,
   maxHierarchyDepth: 256,
   maxHierarchyNameLength: 128,
-  maxLocksPerConnection: 64,
-  maxLocksPerSession: 256,
+  // One Editor's multi-object selection: a lock per selected object. A
+  // whole cycle of 128 (lock, move, then a final pose and a release each)
+  // costs 33 of the 60 rate units in one second; above it the Editor refuses
+  // to share the move at all (#1143). The Session budget leaves room for
+  // four such selections at once.
+  maxLocksPerConnection: 128,
+  maxLocksPerSession: 512,
   maxSnapshotBytes: 921_600,
   maxBufferedBytes: 1_048_576,
   helloTimeoutMilliseconds: 10_000,

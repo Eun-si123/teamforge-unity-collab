@@ -237,11 +237,12 @@ namespace EunSung.TeamForge
                         _scanScheduled = true;
                         return;
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
-                        // The active checkbox, Tag, Layer and Static flags raise no
-                        // Hierarchy event. Property edits are frequent, so Update
-                        // first compares only those values.
+                        // The active checkbox, Tag, Layer and Static flags and a
+                        // shared Light's values raise no Hierarchy event. Property
+                        // edits are frequent, so Update first compares only those values.
                         if (TeamForgeConnectionService.HierarchyActiveStateAvailable ||
-                            TeamForgeConnectionService.HierarchyObjectSettingsAvailable)
+                            TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                            TeamForgeConnectionService.LightEditAvailable)
                             _activeStateCheckScheduled = true;
                         break;
                 }
@@ -345,6 +346,7 @@ namespace EunSung.TeamForge
         private static bool LocalObjectFlagsDiffer()
         {
             var activeAvailable = TeamForgeConnectionService.HierarchyActiveStateAvailable;
+            var lightAvailable = TeamForgeConnectionService.LightEditAvailable;
             var definedTags = TeamForgeConnectionService.HierarchyObjectSettingsAvailable
                 ? TeamForgeHierarchyState.DefinedTags() : null;
             foreach (var pair in LocalObjectByKey)
@@ -354,6 +356,8 @@ namespace EunSung.TeamForge
                     pair.Value.activeSelf != activeSelf)
                     return true;
                 if (definedTags != null && state.ObjectSettingsDiffer(pair.Value, definedTags)) return true;
+                if (lightAvailable && state.Light != null && pair.Value.TryGetComponent<Light>(out var light) &&
+                    !state.Light.Matches(light)) return true;
             }
             return false;
         }
@@ -444,6 +448,18 @@ namespace EunSung.TeamForge
             if (!ValidateParentGraph(states, out var graphError))
             {
                 RejectSnapshot(graphError);
+                return;
+            }
+
+            // Initial and later snapshots can carry unrelated authoritative
+            // tombstones. Check loaded Prefab identity before either path
+            // destroys anything. Retain the existing materialization check
+            // afterward because native delete callbacks can change live state.
+            if (snapshot.tombstones.Length != 0 &&
+                states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabChildScale || state.PrefabChildActive) &&
+                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _)), out var prefabError))
+            {
+                RejectSnapshot(prefabError);
                 return;
             }
 
@@ -597,6 +613,24 @@ namespace EunSung.TeamForge
                 changed.Add(state);
             }
 
+            if (message.kind == "create_object" && changed.Exists(row => row.PrefabChildScale || row.PrefabChildActive) &&
+                message.serverRevision <= _appliedHierarchyRevision)
+            {
+                // An ordinary duplicate create can carry historical full rows
+                // without a replay flag. Do not restore old child scales (or
+                // their shared baseline) over a later edit. Unknown identity
+                // is not a safe duplicate; preserve the local Scene for review.
+                if (!ownPending && changed.TrueForAll(row =>
+                    Authoritative.IsTombstoned(row.SceneId, row.ObjectId) ||
+                    (Authoritative.TryGet(row.SceneId, row.ObjectId, out var current) &&
+                     current.CreatedRevision == row.CreatedRevision && current.HierarchyRevision >= row.HierarchyRevision &&
+                     current.PrefabPart == row.PrefabPart && current.PrefabChildScale == row.PrefabChildScale && current.PrefabChildActive == row.PrefabChildActive &&
+                     current.PrefabAssetGuid == row.PrefabAssetGuid && current.PrefabSourceOrderHash == row.PrefabSourceOrderHash)))
+                    return;
+                PauseHierarchyRecovery("A historical Prefab child override receipt cannot be reconciled with the current Hierarchy.");
+                return;
+            }
+
             if (!ValidateNativePrimitiveBeforeApply(message, changed, out var nativeError))
             {
                 PauseHierarchyRecovery(nativeError);
@@ -629,6 +663,19 @@ namespace EunSung.TeamForge
                 return;
             }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
+            // A committed remote Prefab create that this Editor cannot apply
+            // leaves its Hierarchy behind authority. Pause before any sibling
+            // restoration or native creation, instead of simply reporting a
+            // warning and allowing later local edits against the missing row.
+            var remotePrefabCreate = !ownPending && !deferWrite && message.kind == "create_object" &&
+                changed.Exists(row => !string.IsNullOrEmpty(row.PrefabAssetGuid) || row.PrefabChildScale || row.PrefabChildActive);
+            if (remotePrefabCreate && !TryValidatePrefabRows(changed, out var prefabError))
+            {
+                _conflictCount += 1;
+                PauseHierarchyRecovery(prefabError);
+                TeamForgeDiagnostics.Warning(prefabError);
+                return;
+            }
             var applySibling = !deferWrite && ShouldApplySiblingReceipt(message, ownPending);
             if (applySibling && !ApplySiblingReceipt(message, changed, ownPending, out var siblingError))
             {
@@ -659,7 +706,7 @@ namespace EunSung.TeamForge
                     if (!ApplyRemoteAppliedMessage(message, nativeChanges, out var applyError))
                     {
                         _conflictCount += 1;
-                        if (message.componentTopologyChanged || restoredSiblingGroup) PauseHierarchyRecovery(applyError);
+                        if (message.componentTopologyChanged || restoredSiblingGroup || remotePrefabCreate) PauseHierarchyRecovery(applyError);
                         else if (!_recoveryBlocked) SetStatus($"Hierarchy apply blocked: {applyError}");
                         TeamForgeDiagnostics.Warning(applyError);
                         RaiseChanged();
@@ -1045,7 +1092,7 @@ namespace EunSung.TeamForge
                 if (prefabSlots != null)
                 {
                     const string message = "The new Prefab instance and its new local parents were NOT shared. " +
-                        "Only an instance of a Prefab in Assets with no overrides, placed outside other Prefab instances, " +
+                        "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, " +
                         "is shared with compatible Editors. Dependent placements stay local. " +
                         "Publish a saved Project baseline to include the Prefab.";
                     SetStatus(message);
@@ -1218,8 +1265,8 @@ namespace EunSung.TeamForge
                         }
                         const string message =
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
-                            "plain Transform (and an empty RectTransform with compatible Editors), not UI, Mesh, Renderer, " +
-                            "Collider or other Components. " +
+                            "plain Transform (and, with compatible Editors, an empty RectTransform or a Directional, Point or " +
+                            "Spot Light), not UI, Mesh, Renderer, Collider or other Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
                             "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
                             "can share through Unity’s 3D Object menu with compatible Editors.";
@@ -1359,6 +1406,24 @@ namespace EunSung.TeamForge
                     return;
                 }
 
+                // A value changed on a Light this Session created (#1143).
+                foreach (var currentState in current)
+                {
+                    if (!TeamForgeConnectionService.LightEditAvailable || currentState.Light == null ||
+                        !TryGetInspectorState(currentState, out var previousState) || previousState.Light == null ||
+                        currentState.Light.SameAs(previousState.Light))
+                    {
+                        continue;
+                    }
+                    if (!ValidateEditableTarget(currentObjects, currentState, false, out var lightEditError))
+                    {
+                        RevertUnsafeLocalChange(lightEditError, currentState.SceneId, currentState.ObjectId);
+                        return;
+                    }
+                    SendOperation(CreateOperation("set_light", currentState, previousState));
+                    return;
+                }
+
                 // A retained local copy can become unsupported even between the
                 // first Hierarchy ACK and Collider adoption. Never send an index
                 // shift caused solely by such local slots as a shared reorder.
@@ -1449,6 +1514,9 @@ namespace EunSung.TeamForge
                     // with a RectTransform and places it by its layout (#1143).
                     // Without that capability peers would build a plain GameObject.
                     if (type == typeof(RectTransform) && TeamForgeConnectionService.RectTransformCreateAvailable) continue;
+                    // A Light from Unity's Light menu: every Editor builds it
+                    // with the same Inspector values (#1143).
+                    if (TeamForgeConnectionService.LightCreateAvailable && TeamForgeLightSettings.IsLightPart(component)) continue;
                     return false;
                 }
             }
@@ -1539,6 +1607,12 @@ namespace EunSung.TeamForge
                 // A UI object's localPosition depends on this Editor's Game view.
                 message.hasRectLayout = transform.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable;
                 if (message.hasRectLayout) message.rectLayout = transform.RectLayoutDto();
+            }
+            if (current.Light != null && ((kind == "create_object" && TeamForgeConnectionService.LightCreateAvailable) ||
+                                          (kind == "set_light" && TeamForgeConnectionService.LightEditAvailable)))
+            {
+                message.hasLight = true;
+                message.light = current.Light.ToDto();
             }
             return message;
         }
@@ -1659,7 +1733,9 @@ namespace EunSung.TeamForge
                         : target.name != state.Name ? "rename_object"
                         : TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
                           target.activeSelf != authoritativeActive ? "set_active_state"
-                        : state.ObjectSettingsDiffer(target) ? "set_object_settings" : "reorder_sibling";
+                        : state.ObjectSettingsDiffer(target) ? "set_object_settings"
+                        : state.Light != null && target.TryGetComponent<Light>(out var rejectedLight) &&
+                          !state.Light.Matches(rejectedLight) ? "set_light" : "reorder_sibling";
                     if (!TryRestoreRejectedTarget(sceneId, objectId, kind, out var error))
                     {
                         PauseHierarchyRecovery(reason + " " + error);
@@ -1705,11 +1781,35 @@ namespace EunSung.TeamForge
                 ? parent.transform : null;
         }
 
+        // A teammate's Light values replace this Editor's only where it has no
+        // unsent change of its own: the Light still shows the last shared
+        // values. An unsent change stays, and the next scan shares it (#1143).
+        // A Scene reopened clean shows its saved file, which can be older than
+        // the shared values, so it takes them (#1143).
+        private static void ApplySharedLightValues(TeamForgeHierarchyState state, GameObject target, bool exists)
+        {
+            if (!TeamForgeConnectionService.LightEditAvailable || state.Light == null ||
+                !target.TryGetComponent<Light>(out var light) || state.Light.Matches(light)) return;
+            if (!_reconcilingCleanReopenedScene && exists &&
+                Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) &&
+                prior.Light != null && !prior.Light.Matches(light)) return;
+            ApplyLight(state.Light, light);
+        }
+
+        private static void ApplyLight(TeamForgeLightSettings values, Light light)
+        {
+            Undo.ClearUndo(light);
+            values.Apply(light);
+            if (PrefabUtility.IsPartOfPrefabInstance(light))
+                PrefabUtility.RecordPrefabInstancePropertyModifications(light);
+            EditorSceneManager.MarkSceneDirty(light.gameObject.scene);
+        }
+
         private static bool TryRestoreRejectedTarget(string sceneId, string objectId, string kind, out string error)
         {
             error = "Exact live target recovery is unavailable; no arbitrary Undo or object reconstruction was attempted.";
             if (kind != "rename_object" && kind != "reparent_object" && kind != "reorder_sibling" &&
-                kind != "set_active_state" && kind != "set_object_settings") return false;
+                kind != "set_active_state" && kind != "set_object_settings" && kind != "set_light") return false;
             if (!Authoritative.TryGet(sceneId, objectId, out var state) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) || target == null ||
                 !TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId ||
@@ -1724,6 +1824,14 @@ namespace EunSung.TeamForge
                 if (PrefabUtility.IsPartOfPrefabInstance(target))
                     PrefabUtility.RecordPrefabInstancePropertyModifications(target);
                 EditorSceneManager.MarkSceneDirty(target.scene);
+                error = string.Empty;
+                return true;
+            }
+
+            if (kind == "set_light")
+            {
+                if (state.Light == null || !target.TryGetComponent<Light>(out var light)) return false;
+                ApplyLight(state.Light, light);
                 error = string.Empty;
                 return true;
             }
@@ -1890,6 +1998,12 @@ namespace EunSung.TeamForge
                         ? TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
+                // A Light made in this Session needs Light creation; a Light saved
+                // in the Scene shares its values with Light editing (#1143).
+                if ((TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId)
+                        ? TeamForgeConnectionService.LightCreateAvailable
+                        : TeamForgeConnectionService.LightEditAvailable) &&
+                    TeamForgeLightSettings.TryCapture(gameObject, out var light)) state.Light = light;
                 states.Add(state);
                 var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
@@ -2455,7 +2569,8 @@ namespace EunSung.TeamForge
                             _receivedSnapshot && !EditorApplication.isPlayingOrWillChangePlaymode &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
                         if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
-                                liveObjectEdit, isolatedBefore, freshInspectorEdit, siblingShift, groupMove))
+                                liveObjectEdit, isolatedBefore, freshInspectorEdit, siblingShift, groupMove,
+                                message.kind == "create_object"))
                         {
                             return false;
                         }
@@ -2952,7 +3067,8 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyState isolatedBefore = null,
             bool freshInspectorEdit = false,
             int siblingShift = 0,
-            bool groupMove = false)
+            bool groupMove = false,
+            bool primePrefabChildScale = false)
         {
             target = null;
             error = string.Empty;
@@ -3002,11 +3118,14 @@ namespace EunSung.TeamForge
                 }
                 else if (string.IsNullOrEmpty(state.PrimitiveTemplate))
                 {
-                    // A UI container a teammate created carries its layout.
+                    // A UI container a teammate created carries its layout,
+                    // and a Light its Inspector values.
                     target = state.Transform?.HasRectLayout == true
                         ? new GameObject(state.Name, typeof(RectTransform))
+                        : state.Light != null ? new GameObject(state.Name, typeof(Light))
                         : new GameObject(state.Name);
-                    if (_wasConnected && !_hierarchyOnlyCreationNoticeIssued)
+                    if (state.Light != null) state.Light.Apply(target.GetComponent<Light>());
+                    else if (_wasConnected && !_hierarchyOnlyCreationNoticeIssued)
                     {
                         _hierarchyOnlyCreationNoticeIssued = true;
                         TeamForgeDiagnostics.Warning(HierarchyOnlyCreationNotice);
@@ -3038,10 +3157,13 @@ namespace EunSung.TeamForge
 
             var transformState = state.Transform ?? new TeamForgeTransformState();
             var capturedTransform = TeamForgeTransformState.Capture(target.transform);
+            // The create record traditionally applies pose only to the root.
+            // A witnessed child has an independently authorized scale only on
+            // first materialization; do not overwrite other native axes.
+            var initialChildScale = primePrefabChildScale && !exists && state.PrefabChildScale && !applyTransform;
             var transformChanged =
-                applyTransform &&
-                capturedTransform != null &&
-                !capturedTransform.ApproximatelyEquals(transformState);
+                (applyTransform && capturedTransform != null && !capturedTransform.ApproximatelyEquals(transformState)) ||
+                (initialChildScale && !target.transform.localScale.Equals(transformState.LocalScale));
             var nameChanged = target.name != state.Name;
             var parentChanged = target.transform.parent != parentTransform;
             var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
@@ -3105,6 +3227,7 @@ namespace EunSung.TeamForge
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
+            ApplySharedLightValues(state, target, exists);
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
             {
@@ -3171,6 +3294,10 @@ namespace EunSung.TeamForge
             if (applyTransform)
             {
                 transformState.WritePose(target.transform);
+            }
+            else if (initialChildScale)
+            {
+                target.transform.localScale = transformState.LocalScale;
             }
             // SetParent can change the index even when the old index matched.
             if (parentChanged ? target.transform.GetSiblingIndex() != state.SiblingIndex : siblingChanged)

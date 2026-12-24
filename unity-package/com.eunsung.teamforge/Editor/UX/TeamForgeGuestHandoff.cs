@@ -63,7 +63,7 @@ namespace EunSung.TeamForge
             TeamForgeConnectionService.Changed += ClearCredentialWhenConnectionStops;
         }
 
-        private static void ReadLauncherHandoff()
+        internal static void ReadLauncherHandoff()
         {
             var handoffPath = Environment.GetEnvironmentVariable(PathEnvironmentVariable) ?? string.Empty;
             var expectedHash = Environment.GetEnvironmentVariable(HashEnvironmentVariable) ?? string.Empty;

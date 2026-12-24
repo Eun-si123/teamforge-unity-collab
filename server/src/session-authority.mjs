@@ -1,5 +1,6 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
-import { carriesPrefabPlacement } from "./prefab-placement.mjs";
+import { carriesLight } from "./light-settings.mjs";
+import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
 import {
   PROTOCOL_VERSION,
   errorMessage,
@@ -74,7 +75,10 @@ const durableTransformRows = new WeakMap();
 
 export function captureRealtimeCheckpoint(session) {
   return {
-    version: 1,
+    // A v1 Coordinator silently ignores new row fields. Once a marked child
+    // has been committed, retain v2 (scale) or v3 (activeSelf) after deletion so historical receipts
+    // cannot be replayed by a downgraded Coordinator. Legacy sessions stay v1.
+    version: session.prefabChildActiveUsed === true ? 3 : session.prefabChildScaleUsed === true ? 2 : 1,
     revision: session.revision,
     hierarchy: durableHierarchySnapshot(session),
     transforms: Array.from(session.transforms.values(), row => frozenProjection(durableTransformRows, row, {...row,
@@ -88,13 +92,20 @@ export function captureRealtimeCheckpoint(session) {
 }
 
 export function restoreRealtimeCheckpoint(checkpoint, config) {
-  if (!checkpoint || checkpoint.version !== 1 || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
+  if (!checkpoint || (![1, 2, 3].includes(checkpoint.version)) || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
       !Array.isArray(checkpoint.transforms) || checkpoint.transforms.length > config.maxRetainedTransforms)
     throw new Error("The stored realtime Session does not match the supported checkpoint format or limits.");
 
   const revision = checkpoint.revision;
   const hierarchy = restoreHierarchyCheckpoint(checkpoint.hierarchy, revision, config);
-  const session = {...createSessionState(), ...hierarchy, revision};
+  if (checkpoint.version === 1 && [...hierarchy.hierarchyObjects.values()].some(row => row.prefabChildScale === true))
+    throw new Error("The stored realtime Session does not match the supported checkpoint format.");
+  if (checkpoint.version < 3 && [...hierarchy.hierarchyObjects.values()].some(row => row.prefabChildActive === true))
+    throw new Error("The stored realtime Session does not match the supported checkpoint format.");
+  // v3 requires the scale capability too; retain both fences even after deletion.
+  const session = {...createSessionState(), ...hierarchy, revision,
+    ...(checkpoint.version >= 2 ? {prefabChildScaleUsed:true} : {}),
+    ...(checkpoint.version === 3 ? {prefabChildActiveUsed:true} : {})};
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -424,6 +435,16 @@ function objectSettingsNegotiationError(connection, message) {
     : null;
 }
 
+function lightNegotiationError(connection, message) {
+  return Array.isArray(message.objects) && message.objects.some(carriesLight) && connection.supportsLightEdit !== true
+    ? send(connection.connectionId, errorMessage(
+      "light_edit_not_negotiated",
+      "Saved Scene Light values require the negotiated Light edit capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
 function rectLayoutNegotiationError(connection, message) {
   return carriesRectLayout(message) && connection.supportsRectTransformLayout !== true
     ? send(connection.connectionId, errorMessage(
@@ -691,7 +712,11 @@ export class SessionAuthority {
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
       supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
+      supportsLightCreate: connection.supportsLightCreate === true,
+      supportsLightEdit: connection.supportsLightEdit === true,
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
+      supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
+      supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -863,7 +888,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? lightNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
@@ -1074,7 +1099,8 @@ export class SessionAuthority {
     }
     // An Editor without the capability would keep showing the old active
     // checkbox, so refuse a change it cannot apply instead of diverging.
-    if ((message.kind === "set_active_state" || message.activeState === "inactive") &&
+    if ((message.kind === "set_active_state" || message.activeState === "inactive" ||
+         (carriesPrefabPlacement(message) && prefabParts(message).some(part => part.activeState === "inactive"))) &&
         hasLegacyHierarchyPeer(session, connection)) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,
@@ -1091,7 +1117,8 @@ export class SessionAuthority {
     // what it cannot apply instead of diverging. Saved Scene seeds and new
     // objects on the defaults are values that Editor already has.
     if ((message.kind === "set_object_settings" ||
-         (message.kind === "create_object" && hasNonDefaultObjectSettings(message))) &&
+         (message.kind === "create_object" && (hasNonDefaultObjectSettings(message) ||
+          (carriesPrefabPlacement(message) && prefabParts(message).some(hasNonDefaultObjectSettings))))) &&
         hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,
@@ -1122,6 +1149,43 @@ export class SessionAuthority {
         return { effects };
       }
     }
+    // A changed Light value must reach every Editor, or one keeps the old one.
+    if (message.kind === "set_light") {
+      if (connection.supportsLightEdit !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "light_edit_not_negotiated",
+          "Changing a shared Light requires the negotiated Light edit capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsLightEdit")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_light_edit_peer_unsupported",
+          "Another Editor in this Session cannot apply Light changes yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    // A created Light needs its Light on every Editor. One without the
+    // capability would build an empty GameObject and diverge.
+    if (message.kind === "create_object" && carriesLight(message)) {
+      if (connection.supportsLightCreate !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "light_create_not_negotiated",
+          "Creating a Light requires the negotiated Light create capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsLightCreate")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_light_create_peer_unsupported",
+          "Another Editor in this Session cannot create Lights yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
     // Every Editor must instantiate the asset and bind its parts, or it would
     // build a plain GameObject and diverge.
     if (carriesPrefabPlacement(message)) {
@@ -1132,6 +1196,14 @@ export class SessionAuthority {
           message.requestId,
         ))] };
       }
+      if (message.prefabParts?.length &&
+          (connection.supportsPrefabSourceOrder === true) !== (message.prefabSourceOrderHash !== undefined)) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "prefab_source_order_mismatch",
+          "A Prefab with children must include its source order exactly when negotiated.",
+          message.requestId,
+        ))] };
+      }
       if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabInstanceCreate")) {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_prefab_instance_peer_unsupported",
@@ -1139,6 +1211,28 @@ export class SessionAuthority {
           existingHierarchyRecord, timestamp,
         )));
         return { effects };
+      }
+    }
+    if (message.prefabChildScaleIds !== undefined) {
+      if (connection.supportsPrefabChildScale !== true) return {effects:[send(connection.connectionId, errorMessage(
+        "prefab_child_scale_not_negotiated", "Prefab child scales require negotiated support.", message.requestId))]};
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabChildScale")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(session,message,
+          "hierarchy_prefab_child_scale_peer_unsupported",
+          "Another Editor cannot apply a placed Prefab child scale. Update TeamForge there first.",
+          existingHierarchyRecord,timestamp)));
+        return {effects};
+      }
+    }
+    if (message.prefabChildActiveIds !== undefined) {
+      if (connection.supportsPrefabChildActive !== true || connection.supportsPrefabChildScale !== true ||
+          connection.supportsHierarchyActiveState !== true) return {effects:[send(connection.connectionId, errorMessage(
+        "prefab_child_active_not_negotiated", "Prefab child activation requires negotiated support.", message.requestId))]};
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabChildActive")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(session,message,
+          "hierarchy_prefab_child_active_peer_unsupported", "Another Editor cannot apply a placed Prefab child checkbox. Update TeamForge there first.",
+          existingHierarchyRecord,timestamp)));
+        return {effects};
       }
     }
     const prepared = prepareHierarchyOperation(
@@ -1238,6 +1332,11 @@ export class SessionAuthority {
     const publicationEffects = [];
     const publishHierarchy = () => {
       session.hierarchyObjects = prepared.nextObjects;
+      if (message.prefabChildScaleIds !== undefined) session.prefabChildScaleUsed = true;
+      if (message.prefabChildActiveIds !== undefined) {
+        session.prefabChildActiveUsed = true;
+        session.prefabChildScaleUsed = true;
+      }
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
       for (const deletedObjectId of prepared.deletedObjectIds) {
