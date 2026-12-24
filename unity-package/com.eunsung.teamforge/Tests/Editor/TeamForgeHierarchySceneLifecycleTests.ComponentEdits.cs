@@ -271,6 +271,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Sent(scenario.SentOperations[0]), Is.EquivalentTo(new[] { "speed=2", "title=mine" }));
 
                 ReceiveComponentEdits(scenario, Value("speed", "number", "3"));
+                Assert.That(probe.speed, Is.EqualTo(2f), "the answer to it can still change this");
+                InvokeHierarchy("HandleHierarchyConflict", new HierarchyConflictMessage { requestId = scenario.SentOperations[0].requestId, reason = "answered" });
+                Settle(scenario);
                 Assert.That(probe.speed, Is.EqualTo(3f), "a sent change is not");
             }
         }
