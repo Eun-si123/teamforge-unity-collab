@@ -148,12 +148,15 @@ namespace EunSung.TeamForge
             ObserveSelectedComponents();
         }
 
-        // Box, Sphere and Capsule Colliders saved in a Scene, and the one a shared
-        // primitive is built with, belong to Collider collaboration, which gives
-        // each its own identity. Every Editor can tell that from the row alone.
-        internal static bool HasCataloguedColliders(GameObject target, Type type)
+        // True for a Light or Camera whose values are in the row's own field, and
+        // for Colliders of Collider collaboration, which gives each its own
+        // identity: Box, Sphere and Capsule Colliders saved in a Scene and those
+        // of a shared primitive. Every Editor can tell this from the row alone.
+        internal static bool IsSharedApart(GameObject target, Type type)
         {
-            if (!TryFindSharedRow(target, out var row)) return false;
+            var isCollider = typeof(Collider).IsAssignableFrom(type);
+            if ((!isCollider && type != typeof(Light) && type != typeof(Camera)) || !TryFindSharedRow(target, out var row)) return false;
+            if (!isCollider) return type == typeof(Light) ? row.Light != null : row.Camera != null;
             if (!string.IsNullOrEmpty(row.PrimitiveTemplate)) return true;
             return TeamForgeConnectionService.ComponentPropertySyncAvailable && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) &&
                 (type == typeof(BoxCollider) || type == typeof(SphereCollider) || type == typeof(CapsuleCollider));

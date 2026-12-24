@@ -438,7 +438,7 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 foreach (var component in target.GetComponents<Component>())
-                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(component is MeshRenderer || component is BoxCollider), component.GetType().Name);
+                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(!(component is Transform) && !(component is Rigidbody)), component.GetType().Name);
                 var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null, materials: false);
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
                 Assert.That(TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null).Keys,
@@ -544,12 +544,36 @@ namespace EunSung.TeamForge.Tests
             {
                 var unknown = Whole(typeof(TeamForgeComponentEditProbe), 0, 1);
                 unknown.type = "Game.NotHere, Assembly-CSharp";
-                var light = Whole(typeof(Light), 0, 1);
-                ReceiveComponentEdits(scenario, new[] { unknown, light, Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
+                var physics = Whole(typeof(Rigidbody), 0, 1);
+                ReceiveComponentEdits(scenario, new[] { unknown, physics, Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
                 Assert.That(scenario.FirstRoot.GetComponent<TeamForgeComponentEditOther>(), Is.Not.Null);
-                Assert.That(scenario.FirstRoot.GetComponent<Light>(), Is.Null, "shared another way");
+                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Null, "shared another way");
                 var notices = (HashSet<string>)Field(EditState, "Notices").GetValue(null);
                 Assert.That(notices, Has.Some.Contain("Game.NotHere"));
+            }
+        }
+
+        [Test]
+        public void ALightTravelsWithTheOtherComponentsUnlessItsRowHasOneAlready()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                var light = scenario.FirstRoot.AddComponent<Light>();
+                light.type = LightType.Rectangle;
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                var sent = scenario.SentOperations.Single().componentEdits.Single();
+                Assert.That(sent.type, Does.StartWith("UnityEngine.Light, "));
+                Assert.That(sent.values.Select(value => value.path + "=" + value.value), Has.Member("m_Type=" + (int)LightType.Rectangle));
+
+                light.type = LightType.Point;
+                Assert.That(TeamForgeLightSettings.TryCapture(scenario.FirstRoot, out var values), Is.True);
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.Light = values;
+                scenario.Registry.Upsert(row);
+                Assert.That(TeamForgeComponentProperties.IsShareable(light), Is.False);
             }
         }
 

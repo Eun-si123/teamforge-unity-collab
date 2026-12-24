@@ -1292,7 +1292,7 @@ namespace EunSung.TeamForge
                         }
                         var message = TeamForgeConnectionService.ComponentEditsAvailable
                             ? "The new GameObject was NOT shared: it or an object under it has something TeamForge cannot share yet, " +
-                              "such as an Area Light or a missing script. It stays as it is in your Scene."
+                              "such as a missing script. It stays as it is in your Scene."
                             : "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform (and, with compatible Editors, an empty RectTransform, a Directional, Point or " +
                             "Spot Light, a Camera, a Rigidbody or an Audio Source), not UI, Mesh, Renderer, Collider or other Components. " +
