@@ -1,3 +1,4 @@
+import { exactAssetMoves } from "./asset-moves.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
@@ -55,33 +56,9 @@ function reviewAssetChanges(beforeManifest, afterManifest, review) {
     if (old?.kind === "projectSettings" || next?.kind === "projectSettings") counts.settingsFiles++;
   }
 
-  function uniqueMetadata(files) {
-    const result = new Map();
-    for (const file of files.values()) {
-      if (!file.path.endsWith(".meta")) continue;
-      // A duplicated .meta fingerprint is ambiguous even if only one of
-      // those paths is added or deleted.
-      result.set(file.fileHash, result.has(file.fileHash) ? null : file.path);
-    }
-    return result;
-  }
-  const oldMeta = uniqueMetadata(before);
-  const newMeta = uniqueMetadata(after);
-  const added = new Set(review.added);
-  const deleted = new Set(review.deleted);
   const moves = [];
   let moveCount = 0;
-  const equal = (a, b) => a && b && a.fileHash === b.fileHash &&
-    a.kind === b.kind && a.script === b.script && a.executable === b.executable;
-  for (const from of review.deleted) {
-    if (!from.startsWith("Assets/") || from.endsWith(".meta") || !deleted.has(from + ".meta")) continue;
-    const meta = before.get(from + ".meta");
-    if (!meta || meta.size === 0 || oldMeta.get(meta.fileHash) !== meta.path) continue;
-    const toMeta = newMeta.get(meta.fileHash);
-    if (!toMeta || !added.has(toMeta)) continue;
-    const to = toMeta.slice(0, -5);
-    if (!to.startsWith("Assets/") || to.endsWith(".meta") || !added.has(to) ||
-        !equal(before.get(from), after.get(to)) || !equal(meta, after.get(toMeta))) continue;
+  for (const { from, to } of exactAssetMoves(before, after)) {
     moveCount++;
     if (moves.length < 8 && [from, to].every(path =>
       checkpointDisplayPath(path) && Buffer.byteLength(path, "utf8") <= 256)) {

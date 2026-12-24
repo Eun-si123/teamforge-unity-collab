@@ -403,6 +403,32 @@ static Task TestProjectUpdateReviewAsync()
     };
     Equal(new GuestSavedWorkReview(4, 1, 2),
         ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork);
+    True(review.AssetMoves is null);
+    var moved = new Dictionary<string, object?>(withSavedWork)
+    {
+        ["addedCount"] = 4, ["removedCount"] = 4,
+        ["changes"] = new[] {
+            new { kind = "added", path = $"Assets/{secret}.mat" },
+            new { kind = "removed", path = "Assets/Old.mat" },
+        },
+        ["assetMoves"] = new { count = 1, localDifferences = 1, pairs = new[] { new { from = 1, to = 0 } } },
+    };
+    var move = ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(moved), secret);
+    Equal(new GuestAssetMoveReview(1, 1, 1), move.AssetMoves);
+    Equal(new ProjectUpdateDisplayChange("Move 1 from", "Assets/Old.mat"), move.Changes[0]);
+    Equal(new ProjectUpdateDisplayChange("Move 1 to", "Assets/[redacted].mat"), move.Changes[1]);
+    foreach (var invalid in new object[]
+    {
+        new { count = 3, localDifferences = 0, pairs = Array.Empty<object>() },
+        new { count = 1, localDifferences = 2, pairs = Array.Empty<object>() },
+        new { count = 1, localDifferences = 0, pairs = new[] { new { from = 0, to = 1 } } },
+        new { count = 1, localDifferences = 0, pairs = new[] { new { from = 1, to = 2 } } },
+        new { count = 2, localDifferences = 0, pairs = new[] { new { from = 1, to = 0 }, new { from = 1, to = 0 } } },
+    })
+    {
+        moved["assetMoves"] = invalid;
+        Throws<InvalidDataException>(() => ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(moved)));
+    }
     withSavedWork["savedWork"] = new { state = "unavailable" };
     True(ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork is null);
     foreach (var invalidSavedWork in new object[]

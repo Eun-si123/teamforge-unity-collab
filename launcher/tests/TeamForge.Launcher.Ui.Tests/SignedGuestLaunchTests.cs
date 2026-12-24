@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using TeamForge.Launcher;
 using TeamForge.Launcher.Core;
 
 internal static partial class UnityLaunchTests
@@ -21,6 +22,15 @@ internal static partial class UnityLaunchTests
         using var f = new Fixture(pump, useTestChild: true);
         var root = Path.Combine(f.OwnedRoot, "signed");
         using var receipt = ReceiveSignedProjects(root);
+        var preview = ProjectUpdateReviewPresentation.FromBridgeEvent(receipt.RootElement.GetProperty("review"));
+        var dialog = new ProjectUpdateReviewDialog(preview);
+        var moves = (TextBlock)dialog.FindName("AssetMovesText");
+        Require(moves.Visibility == Visibility.Visible && moves.Text.Contains("Local edits affect 1") &&
+            preview.Changes.Contains(new ProjectUpdateDisplayChange("Move 1 from", "Assets/Courtyard.unity")) &&
+            preview.Changes.Contains(new ProjectUpdateDisplayChange("Move 1 to", "Assets/광장.unity")),
+            "The signed update dialog must link the moved Scene and warn about retained local edits.");
+        dialog.Close();
+        Console.WriteLine("WPF_GUEST_MOVE: signed Scene rename and retained local edit shown in the update dialog.");
         var earlier = receipt.RootElement.GetProperty("earlier");
         var saved = earlier.GetProperty("saved").GetString()!;
         var result = receipt.RootElement.GetProperty("result");
