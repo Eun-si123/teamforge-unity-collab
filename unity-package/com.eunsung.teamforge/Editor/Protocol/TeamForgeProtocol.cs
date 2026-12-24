@@ -82,6 +82,8 @@ namespace EunSung.TeamForge
         public bool supportsRectTransformCreate = true;
         // Build a Light a teammate created with its Inspector values (#1143).
         public bool supportsLightCreate = true;
+        // Apply a teammate's change to such a Light's values (#1143).
+        public bool supportsLightEdit = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
@@ -141,6 +143,7 @@ namespace EunSung.TeamForge
         public bool rectTransformLayoutEnabled;
         public bool rectTransformCreateEnabled;
         public bool lightCreateEnabled;
+        public bool lightEditEnabled;
         public bool prefabInstanceCreateEnabled;
         public string authorityEpoch;
         public string durableSessionId;
