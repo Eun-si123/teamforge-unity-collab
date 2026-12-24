@@ -63,6 +63,7 @@ namespace EunSung.TeamForge
             InitializeRenameRecovery();
             InitializePrimitiveDeleteRecovery();
             InitializeComponentValues();
+            InitializeComponentEdits();
         }
 
         public static event Action Changed;
@@ -175,6 +176,7 @@ namespace EunSung.TeamForge
 
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
+            ComponentEdits.Clear();
             _wasConnected = connected;
             _retrySeedScanInEditMode = false;
             ResetPrimitiveOperations();
@@ -350,6 +352,7 @@ namespace EunSung.TeamForge
             }
             if (!_scanScheduled)
             {
+                TickComponentEdits();
                 return;
             }
 
@@ -530,6 +533,7 @@ namespace EunSung.TeamForge
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);
             ConfirmPrimitiveDeletes();
+            ObserveSelectedComponents();
             SetStatus(
                 $"Hierarchy snapshot ready at revision {snapshot.serverRevision} " +
                 $"({states.Count} object(s), {snapshot.tombstones.Length} tombstone(s)).");
@@ -582,6 +586,12 @@ namespace EunSung.TeamForge
                 message.deletedObjectIds == null)
             {
                 TeamForgeDiagnostics.Warning("Rejected invalid Hierarchy applied message.");
+                return;
+            }
+
+            if (message.kind == TeamForgeComponentEdits.OperationKind)
+            {
+                HandleComponentEditsApplied(message);
                 return;
             }
 
@@ -746,8 +756,11 @@ namespace EunSung.TeamForge
                     {
                         TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                     }
+                    if (ownPending && message.kind == "create_object") ShareComponentsOfCreated(state, target);
                 }
             }
+            // A shared value can refer to an object that is here only now.
+            if (message.kind == "create_object") RetryWaitingComponentEdits();
             foreach (var deletedObjectId in message.deletedObjectIds)
             {
                 Authoritative.Remove(message.sceneId, deletedObjectId, true);
@@ -803,6 +816,7 @@ namespace EunSung.TeamForge
                 return;
             }
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
+            if (RefuseComponentEdits(message.requestId, message.reason, message.detail)) return;
             _conflictCount += 1;
 
             if (_pendingOperation != null &&
@@ -847,6 +861,7 @@ namespace EunSung.TeamForge
             {
                 return;
             }
+            if (RefuseComponentEdits(message.requestId, message.code, message.message)) return;
             if (PendingByRequestId.TryGetValue(message.requestId, out var pending))
             {
                 PendingByRequestId.Remove(message.requestId);
@@ -1275,8 +1290,11 @@ namespace EunSung.TeamForge
                             ReportNativePrimitiveShareFailure(state, target, primitiveError);
                             continue;
                         }
-                        const string message =
-                            "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
+                        var message = TeamForgeConnectionService.ComponentEditsAvailable
+                            ? "The new GameObject was NOT shared: it or an object under it has something TeamForge cannot share yet, " +
+                              "such as a Collider, an Area Light or a missing script. It stays as it is in your Scene. Default Cube, Sphere, " +
+                              "Capsule, Cylinder and Built-in Plane or Quad from Unity’s 3D Object menu can be shared."
+                            : "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform (and, with compatible Editors, an empty RectTransform, a Directional, Point or " +
                             "Spot Light, a Camera, a Rigidbody or an Audio Source), not UI, Mesh, Renderer, Collider or other Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
@@ -1986,6 +2004,7 @@ namespace EunSung.TeamForge
         {
             if (state != PlayModeStateChange.EnteredEditMode) return;
             RestorePlayEdits();
+            ObserveSelectedComponents();
             if (!_retrySeedScanInEditMode) return;
             _retrySeedScanInEditMode = false;
             TrySeedMissingCleanScenes();
@@ -3083,7 +3102,8 @@ namespace EunSung.TeamForge
                     target = state.Transform?.HasRectLayout == true
                         ? new GameObject(state.Name, typeof(RectTransform))
                         : new GameObject(state.Name);
-                    if (!BuildComponentValues(state, target) && _wasConnected && !_hierarchyOnlyCreationNoticeIssued)
+                    if (!BuildComponentValues(state, target) && _wasConnected && !_hierarchyOnlyCreationNoticeIssued &&
+                        !TeamForgeConnectionService.ComponentEditsAvailable)
                     {
                         _hierarchyOnlyCreationNoticeIssued = true;
                         TeamForgeDiagnostics.Warning(HierarchyOnlyCreationNotice);
@@ -3186,6 +3206,7 @@ namespace EunSung.TeamForge
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
             ApplySharedComponentValues(state, target, exists);
+            ReadSharedComponentEdits(state);
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
             {

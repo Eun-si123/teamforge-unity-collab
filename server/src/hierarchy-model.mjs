@@ -1103,6 +1103,8 @@ export const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object",
 function hasSeenWhatItEdits(session, message, key) {
   const seen = message.baseRevision;
   if (seen === session.revision) return true;
+  // Each value it carries stands for itself, and the last writer has it.
+  if (componentValueOfKind(message.kind)?.combine) return seen < session.revision;
   const target = session.hierarchyObjects.get(key);
   if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
@@ -1398,7 +1400,16 @@ export function prepareHierarchyOperation(
         return { conflict: `hierarchy_${value.field}_not_shared`,
           reason: `This object has no shared ${value.label} values.`, authoritativeObject: existing };
       }
-      Object.assign(existing, value.fieldOf(message), {[value.changed]: true});
+      const values = value.fieldOf(message);
+      if (value.combine) {
+        const combined = value.combine(existing[value.field], message[value.field]);
+        if (typeof combined === "string") return { conflict: `hierarchy_${combined}`,
+          reason: combined.endsWith("_limit") ? `This object has too many changed ${value.anyRow.words} to share.`
+            : `The ${value.anyRow.words} were sent for an object that has changed since.`,
+          authoritativeObject: session.hierarchyObjects.get(key) };
+        values[value.field] = combined;
+      }
+      Object.assign(existing, values, {[value.changed]: true});
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;

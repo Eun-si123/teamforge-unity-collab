@@ -96,6 +96,7 @@ namespace EunSung.TeamForge
         internal static bool IsAddableComponent(Component component)
         {
             if (component == null) return false;
+            if (TeamForgeConnectionService.ComponentEditsAvailable && TeamForgeComponentProperties.IsShareable(component)) return true;
             foreach (var type in ComponentValueTypes.All)
                 if (type.Absent != null && type.EditAvailable() && type.Absent.FindOn(component.gameObject) == component)
                     return type.Read(component.gameObject) != null;

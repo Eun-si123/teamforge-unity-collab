@@ -29,6 +29,7 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class MaterialsFields { public bool hasMaterials = true; public string[] materials; }
         [Serializable] private sealed class RigidbodyFields { public bool hasRigidbody = true; public TeamForgeRigidbodyDto rigidbody; }
         [Serializable] private sealed class AudioSourceFields { public bool hasAudioSource = true; public TeamForgeAudioSourceDto audioSource; }
+        [Serializable] private sealed class ComponentEditsFields { public bool hasComponentEdits = true; public TeamForgeComponentEditDto[] componentEdits; }
         [Serializable] private sealed class PrefabFields { public string prefabAssetGuid; public TeamForgePrefabPartDto[] prefabParts; }
         [Serializable] private sealed class PrefabSourceField { public string prefabSourceOrderHash; }
         [Serializable] private sealed class PrefabChildScaleField { public string[] prefabChildScaleIds; }
@@ -84,6 +85,8 @@ namespace EunSung.TeamForge
             json = AppendComponentValues(json, message.hasLight ? message.light : null, message.hasCamera ? message.camera : null,
                 message.hasMaterials ? message.materials : null, message.hasRigidbody ? message.rigidbody : null,
                 message.hasAudioSource ? message.audioSource : null);
+            if (message.hasComponentEdits && message.componentEdits != null)
+                json = Append(json, new ComponentEditsFields { componentEdits = message.componentEdits });
             if (!string.IsNullOrEmpty(message.prefabAssetGuid))
                 json = Append(json, new PrefabFields
                 { prefabAssetGuid = message.prefabAssetGuid, prefabParts = message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>() });

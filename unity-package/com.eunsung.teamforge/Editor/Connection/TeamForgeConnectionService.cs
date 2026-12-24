@@ -189,6 +189,8 @@ namespace EunSung.TeamForge
         // A Rigidbody or Audio Source someone adds to a shared object is shared (#1143).
         public static bool RigidbodyAvailable { get; private set; }
         public static bool AudioSourceAvailable { get; private set; }
+        // Changed Inspector values of any other Component are shared (#1143).
+        public static bool ComponentEditsAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
         internal static bool PrefabSourceOrderAvailable { get; private set; }
@@ -748,7 +750,8 @@ namespace EunSung.TeamForge
                 (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
                 (acknowledgement.cameraEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 ((acknowledgement.rendererMaterialsEnabled || acknowledgement.rigidbodyEnabled ||
-                  acknowledgement.audioSourceEnabled) && !acknowledgement.hierarchySyncEnabled) ||
+                  acknowledgement.audioSourceEnabled || acknowledgement.anyComponentEnabled) &&
+                 !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -819,6 +822,7 @@ namespace EunSung.TeamForge
             RendererMaterialsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rendererMaterialsEnabled;
             RigidbodyAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rigidbodyEnabled;
             AudioSourceAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.audioSourceEnabled;
+            ComponentEditsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.anyComponentEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
@@ -1125,6 +1129,7 @@ namespace EunSung.TeamForge
             RendererMaterialsAvailable = false;
             RigidbodyAvailable = false;
             AudioSourceAvailable = false;
+            ComponentEditsAvailable = false;
             PrefabInstanceCreateAvailable = false;
             PrefabSourceOrderAvailable = false;
             PrefabChildScaleAvailable = false;

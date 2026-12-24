@@ -15,7 +15,7 @@ using Object = UnityEngine.Object;
 
 namespace EunSung.TeamForge.Tests
 {
-    public sealed class TeamForgeHierarchySceneLifecycleTests
+    public sealed partial class TeamForgeHierarchySceneLifecycleTests
     {
         [Test]
         public void CapturedSavedHierarchyKeepsParentIdsAndInactiveChildren()

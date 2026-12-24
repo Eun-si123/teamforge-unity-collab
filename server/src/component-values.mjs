@@ -1,11 +1,12 @@
 import { AUDIO_SOURCE, RIGIDBODY } from "./attached-components.mjs";
 import { CAMERA } from "./camera-settings.mjs";
+import { COMPONENT_EDITS } from "./component-edits.mjs";
 import { LIGHT } from "./light-settings.mjs";
 import { MATERIALS } from "./renderer-materials.mjs";
 
 // Every kind of Component value a Hierarchy row can carry (#1143). A new kind
 // is added here, with its capability in hello-negotiation.mjs.
-export const COMPONENT_VALUES = Object.freeze([LIGHT, CAMERA, MATERIALS, RIGIDBODY, AUDIO_SOURCE]);
+export const COMPONENT_VALUES = Object.freeze([LIGHT, CAMERA, MATERIALS, RIGIDBODY, AUDIO_SOURCE, COMPONENT_EDITS]);
 /** The values any object can gain in the Session. */
 export const ANY_ROW_VALUES = Object.freeze(COMPONENT_VALUES.filter(value => value.anyRow));
 export const COMPONENT_VALUE_KINDS = Object.freeze(COMPONENT_VALUES.map(value => value.kind));

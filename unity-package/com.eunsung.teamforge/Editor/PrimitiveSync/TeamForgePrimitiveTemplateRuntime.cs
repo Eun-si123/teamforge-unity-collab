@@ -103,13 +103,13 @@ namespace EunSung.TeamForge
             IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
             (TeamForgeConnectionService.RendererMaterialsAvailable && TeamForgeRendererMaterials.TryCapture(renderer.gameObject, out _));
 
-        // Transform, mesh, renderer and Collider. A Rigidbody or Audio Source
+        // Transform, mesh, renderer and Collider. Any other Component
         // someone added follows the object as its first change.
         private static bool HasFourTemplateParts(GameObject target)
         {
             var parts = 0;
             foreach (var component in target.GetComponents<Component>())
-                if (!TeamForgeHierarchySyncService.IsAddableComponent(component)) parts++;
+                if (component is MeshFilter || component is MeshRenderer || !TeamForgeHierarchySyncService.IsAddableComponent(component)) parts++;
             return parts == 4;
         }
 

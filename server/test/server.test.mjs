@@ -1833,6 +1833,59 @@ test("edits made while a teammate drags another object are kept, and only a real
   }
 });
 
+test("changed values of any Component merge by property and reach a late Editor (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "component-edits-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const open = async (userId, overrides = { supportsAnyComponent: true }) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    return { socket, inbox, userId };
+  };
+  const player = hierarchyRecord({ name: "Player" });
+  const speed = value => ({ path: "speed", kind: "number", value });
+  const title = value => ({ path: "title", kind: "text", value });
+  const edits = (...values) => [{ type: "Game.Player, Assembly-CSharp", index: 0, count: 1, values }];
+  const send = async (editor, requestId, baseRevision, componentEdits) => {
+    editor.socket.send(JSON.stringify(hierarchyOperation("set_component_edits", { userId: editor.userId, requestId,
+      operationId: requestId, baseRevision, objectId: player.objectId, hasComponentEdits: true, componentEdits })));
+    for (;;) {
+      const reply = await editor.inbox.next();
+      if (reply.requestId === requestId) return reply;
+    }
+  };
+  try {
+    const a = await open("editor-a");
+    assert.equal((await nextOfType(a.inbox, "hello_ack")).anyComponentEnabled, true);
+    const b = await open("editor-b");
+    await nextOfType(b.inbox, "transform_snapshot");
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "player-seed", objects: [player] })));
+    const seen = (await nextOfType(a.inbox, "hierarchy_seed_accepted")).serverRevision;
+    assert.deepEqual((await send(a, "speed", seen, edits(speed("2")))).changedObjects[0].componentEdits, edits(speed("2")));
+    // Sent at the same time as the other: neither has seen the other's value.
+    const both = await send(b, "title", seen, edits(title("Boss")));
+    assert.deepEqual(both.changedObjects[0].componentEdits, edits(speed("2"), title("Boss")));
+    assert.equal(Object.hasOwn(both.changedObjects[0], "componentEditsChanged"), false);
+    assert.equal((await send(a, "wrong", seen, edits({ path: "speed", kind: "number", value: "fast" }))).code, "invalid_hierarchy_operation");
+    assert.equal((await send(a, "ahead", seen + 9, edits(speed("3")))).reason, "stale_revision");
+
+    const late = await open("editor-late");
+    assert.deepEqual((await nextOfType(late.inbox, "hierarchy_snapshot")).objects[0].componentEdits, edits(speed("2"), title("Boss")));
+    const old = await open("editor-old", {});
+    assert.equal((await nextOfType(old.inbox, "error")).code, "component_edits_upgrade_required");
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";

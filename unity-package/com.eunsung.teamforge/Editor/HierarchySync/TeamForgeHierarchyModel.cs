@@ -41,6 +41,9 @@ namespace EunSung.TeamForge
         // when nobody has said (#1143).
         internal TeamForgeRigidbodyValues Rigidbody;
         internal TeamForgeAudioSourceValues AudioSource;
+        // Values of any other Component that changed in this Session, or null.
+        // Read only: rows share it (#1143).
+        internal TeamForgeComponentEditDto[] ComponentEdits;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -69,6 +72,7 @@ namespace EunSung.TeamForge
                 Materials = Materials,
                 Rigidbody = Rigidbody,
                 AudioSource = AudioSource,
+                ComponentEdits = ComponentEdits,
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -104,6 +108,8 @@ namespace EunSung.TeamForge
                 rigidbody = Rigidbody?.ToDto(),
                 hasAudioSource = AudioSource != null,
                 audioSource = AudioSource?.ToDto(),
+                hasComponentEdits = ComponentEdits != null,
+                componentEdits = ComponentEdits,
                 prefabAssetGuid = PrefabAssetGuid,
                 prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
@@ -173,7 +179,8 @@ namespace EunSung.TeamForge
             TeamForgeRigidbodyValues rigidbody = null;
             TeamForgeAudioSourceValues audioSource = null;
             if ((record.hasRigidbody && !TeamForgeRigidbodyValues.TryFromDto(record.rigidbody, out rigidbody)) ||
-                (record.hasAudioSource && !TeamForgeAudioSourceValues.TryFromDto(record.audioSource, out audioSource)))
+                (record.hasAudioSource && !TeamForgeAudioSourceValues.TryFromDto(record.audioSource, out audioSource)) ||
+                (record.hasComponentEdits && !TeamForgeComponentEdits.AreValid(record.componentEdits)))
             {
                 error = "Hierarchy Component metadata is invalid.";
                 return false;
@@ -215,6 +222,7 @@ namespace EunSung.TeamForge
                 Materials = materials,
                 Rigidbody = rigidbody,
                 AudioSource = audioSource,
+                ComponentEdits = record.hasComponentEdits ? record.componentEdits : null,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };
