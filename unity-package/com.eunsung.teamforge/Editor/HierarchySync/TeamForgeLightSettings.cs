@@ -6,7 +6,7 @@ namespace EunSung.TeamForge
     // The Inspector values of a Light a teammate creates from Unity's Light
     // menu (#1143). They travel with the new object so every Editor builds the
     // same light. Mirrors server/src/light-settings.mjs.
-    internal sealed class TeamForgeLightSettings
+    internal sealed class TeamForgeLightSettings : ITeamForgeComponentValues
     {
         internal const string Directional = "directional";
         internal const string Point = "point";
@@ -26,16 +26,22 @@ namespace EunSung.TeamForge
 
         internal TeamForgeLightSettings Clone() => (TeamForgeLightSettings)MemberwiseClone();
 
+        Component ITeamForgeComponentValues.FindOn(GameObject target) => target.TryGetComponent<Light>(out var found) ? found : null;
+        bool ITeamForgeComponentValues.SameAs(ITeamForgeComponentValues other) => SameAs(other as TeamForgeLightSettings);
+        string ITeamForgeComponentValues.FirstMissing() => null;
+        void ITeamForgeComponentValues.ApplyTo(GameObject target) => Apply(target.GetComponent<Light>());
+        void ITeamForgeComponentValues.WriteTo(HierarchyOperationMessage message)
+        {
+            message.hasLight = true;
+            message.light = ToDto();
+        }
+
         // The same Inspector values, allowing for float text round trips.
         internal bool SameAs(TeamForgeLightSettings other) =>
             other != null && Type == other.Type && Shadows == other.Shadows && Mode == other.Mode &&
             Near(LightColor.r, other.LightColor.r) && Near(LightColor.g, other.LightColor.g) &&
             Near(LightColor.b, other.LightColor.b) && Near(Intensity, other.Intensity) &&
             Near(Range, other.Range) && Near(SpotAngle, other.SpotAngle);
-
-        // False for a Light whose values this build cannot describe: an
-        // unknown value is never taken as unchanged.
-        internal bool Matches(Light light) => TryCapture(light, out var current) && SameAs(current);
 
         private static bool Near(float a, float b) => Math.Abs(a - b) <= 1e-5f * Math.Max(1f, Math.Max(Math.Abs(a), Math.Abs(b)));
 

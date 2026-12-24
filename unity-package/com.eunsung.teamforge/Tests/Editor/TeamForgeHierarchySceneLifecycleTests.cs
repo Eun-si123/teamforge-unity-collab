@@ -1450,6 +1450,368 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A Material dragged onto an object is an edit of which asset each
+        // Renderer slot uses: seeded, applied and sent both ways (#1143).
+        [Test]
+        public void AssignedMaterialsAreSeededAndTravelBothWays()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (var materials = new SharedMaterialAssets())
+            {
+                var red = materials.Create("Red");
+                var blue = materials.Create("Blue");
+                var renderer = scenario.FirstRoot.AddComponent<MeshRenderer>();
+                renderer.sharedMaterials = new[] { red, null };
+                var captured = CaptureFirstRoot(scenario);
+                Assert.That(captured.Materials, Is.Not.Null);
+                Assert.That(captured.ToRecord().materials, Is.EqualTo(new[] { SharedMaterialAssets.Slot(red), string.Empty }));
+
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                var teammate = state.Clone();
+                teammate.Materials = SharedMaterialAssets.Slots(SharedMaterialAssets.Slot(blue));
+                scenario.ReceiveTeammateChange("set_materials", scenario.FirstRootId, teammate);
+                scenario.Update();
+                Assert.That(renderer.sharedMaterials, Is.EqualTo(new[] { blue }));
+                Assert.That(scenario.SentOperations, Is.Empty);
+
+                var local = new Material(red);
+                try
+                {
+                    renderer.sharedMaterial = local;
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Is.Empty, "a Material that is no asset exists only here");
+                }
+                finally { UnityEngine.Object.DestroyImmediate(local); }
+
+                // The pointer is still over the Scene view with a Material.
+                var drag = Field(typeof(TeamForgeHierarchySyncService), "_materialDragUntil");
+                drag.SetValue(null, EditorApplication.timeSinceStartup + 60);
+                renderer.sharedMaterials = new[] { red, blue };
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Is.Empty, "a drag preview is not an edit");
+                Invoke(typeof(TeamForgeHierarchySyncService), "EndMaterialDrag");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "the drop is");
+                var sent = scenario.SentOperations[0];
+                Assert.That(sent.kind, Is.EqualTo("set_materials"));
+                Assert.That(sent.objectId, Is.EqualTo(scenario.FirstRootId));
+                Assert.That(sent.materials, Is.EqualTo(new[] { SharedMaterialAssets.Slot(red), SharedMaterialAssets.Slot(blue) }));
+            }
+        }
+
+        // A teammate can use a Material whose asset has not reached this
+        // Project. The object keeps its look, does not send it back over the
+        // teammate's choice, and changes once the asset is there.
+        [Test]
+        public void SharedMaterialWithoutItsAssetWaitsForTheAsset()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (var materials = new SharedMaterialAssets())
+            {
+                var own = materials.Create("Own");
+                var slot = SharedMaterialAssets.Slot(materials.Create("Later"));
+                materials.Withdraw("Later");
+                var renderer = scenario.FirstRoot.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = own;
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                var teammate = state.Clone();
+                teammate.Materials = SharedMaterialAssets.Slots(slot);
+                scenario.ReceiveTeammateChange("set_materials", scenario.FirstRootId, teammate);
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(renderer.sharedMaterial, Is.EqualTo(own));
+                Assert.That(scenario.SentOperations, Is.Empty, "keeping the old look is not an edit");
+
+                materials.Restore("Later");
+                Field(typeof(TeamForgeHierarchySyncService), "_projectAssetsChanged").SetValue(null, true);
+                scenario.Update();
+                Assert.That(renderer.sharedMaterial, Is.Not.Null);
+                Assert.That(SharedMaterialAssets.Slot(renderer.sharedMaterial), Is.EqualTo(slot));
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        // A colored Cube is shared as Unity's Cube; its Material then follows
+        // because it differs from the default every Editor builds.
+        [Test]
+        public void ColoredPrimitiveIsShareableAndDiffersFromItsTemplate()
+        {
+            if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null) Assert.Ignore("Built-in Render Pipeline test Project only.");
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var plane = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            try
+            {
+                using (var materials = new SharedMaterialAssets())
+                {
+                    var standard = TeamForgeRendererMaterials.PipelineDefault();
+                    Assert.That(TeamForgeRendererMaterials.TryCapture(cube, out var untouched), Is.True);
+                    Assert.That(untouched.ToSlots(), Is.EqualTo(standard.ToSlots()));
+                    var defaultMaterial = cube.GetComponent<MeshRenderer>().sharedMaterial;
+
+                    cube.GetComponent<MeshRenderer>().sharedMaterial = plane.GetComponent<MeshRenderer>().sharedMaterial = materials.Create("Red");
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(cube, out var template), Is.True);
+                    Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(plane, out _), Is.True);
+                    Assert.That(TeamForgeRendererMaterials.TryCapture(cube, out var colored), Is.True);
+                    Assert.That(colored.SameAs(standard), Is.False);
+
+                    // Undo of a color goes back to the built-in Material.
+                    ITeamForgeComponentValues values = standard;
+                    Assert.That(values.FirstMissing(), Is.Null);
+                    values.ApplyTo(cube);
+                    Assert.That(cube.GetComponent<MeshRenderer>().sharedMaterial, Is.EqualTo(defaultMaterial));
+
+                    materials.SetAvailable(false);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(plane, out _), Is.False,
+                        "without Material sharing teammates would see the default color");
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(cube);
+                UnityEngine.Object.DestroyImmediate(plane);
+            }
+        }
+
+        // Add Component > Rigidbody on a shared object, then a change to it (#1143).
+        [Test]
+        public void AddedRigidbodyIsSentAndATeammatesIsBuiltChangedAndRemoved()
+        {
+            var fixedAxes = RigidbodyConstraints.FreezePositionY | RigidbodyConstraints.FreezeRotationX;
+            using (var scenario = new SceneLifecycleScenario())
+            using (new NegotiatedCapability("RigidbodyAvailable"))
+            {
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                TeamForgeHierarchyState From(TeamForgeRigidbodyDto values)
+                {
+                    var row = state.Clone();
+                    Assert.That(TeamForgeRigidbodyValues.TryFromDto(values, out row.Rigidbody), Is.True);
+                    return row;
+                }
+                var dto = new TeamForgeRigidbodyDto
+                {
+                    present = true, mass = 4f, angularDamping = 0.05f, useGravity = true, interpolation = "interpolate",
+                    collisionDetection = "continuous", constraints = (int)fixedAxes,
+                };
+                scenario.ReceiveTeammateChange("set_rigidbody", scenario.FirstRootId, From(dto));
+                scenario.Update();
+                var body = scenario.FirstRoot.GetComponent<Rigidbody>();
+                Assert.That(body, Is.Not.Null);
+                Assert.That(body.mass, Is.EqualTo(4f));
+                Assert.That(body.interpolation, Is.EqualTo(RigidbodyInterpolation.Interpolate));
+                Assert.That(body.collisionDetectionMode, Is.EqualTo(CollisionDetectionMode.Continuous));
+                Assert.That(body.constraints, Is.EqualTo(fixedAxes));
+                Assert.That(scenario.SentOperations, Is.Empty);
+
+                scenario.ReceiveTeammateChange("set_rigidbody", scenario.FirstRootId, From(new TeamForgeRigidbodyDto()));
+                scenario.Update();
+                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Null, "a teammate's removal reaches this Scene");
+                Assert.That(scenario.SentOperations, Is.Empty);
+
+                scenario.FirstRoot.AddComponent<Rigidbody>().mass = 3f;
+                Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                var sent = scenario.SentOperations[0];
+                Assert.That(sent.kind, Is.EqualTo("set_rigidbody"));
+                Assert.That(sent.objectId, Is.EqualTo(scenario.FirstRootId));
+                Assert.That(sent.rigidbody.present, Is.True);
+                Assert.That(sent.rigidbody.mass, Is.EqualTo(3f));
+            }
+        }
+
+        // An older Editor's row does not say an object has a Rigidbody. That
+        // is not a removal, and the one here is not an edit until it changes.
+        [Test]
+        public void RigidbodyTheSharedRowDoesNotMentionStaysUntilSomeoneChangesIt()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new NegotiatedCapability("RigidbodyAvailable"))
+            {
+                var body = scenario.FirstRoot.AddComponent<Rigidbody>();
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                // A first snapshot: nothing is known about the object yet.
+                var rows = (IDictionary)Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(scenario.Registry);
+                rows.Clear();
+                InvokeHierarchy("ApplySharedComponentValues", state, scenario.FirstRoot, true);
+                scenario.Registry.Upsert(state);
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out _), Is.False);
+                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.EqualTo(body));
+                Assert.That(InvokeHierarchy("ComponentValueEditKind", state, scenario.FirstRoot), Is.Null);
+                body.mass = 7f;
+                Assert.That(InvokeHierarchy("ComponentValueEditKind", state, scenario.FirstRoot), Is.EqualTo("set_rigidbody"));
+            }
+        }
+
+        // While an older Editor is connected the Server refuses the addition.
+        // Undoing it would delete what the user just set up.
+        [Test]
+        public void RefusedRigidbodyStaysInThisSceneAndIsNotSentAgain()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new NegotiatedCapability("RigidbodyAvailable"))
+            {
+                var body = scenario.FirstRoot.AddComponent<Rigidbody>();
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                Assert.That(InvokeHierarchy("ComponentValueEditKind", state, scenario.FirstRoot), Is.EqualTo("set_rigidbody"));
+                Assert.That(InvokeHierarchy("TryRestoreComponentValues", "set_rigidbody", state, scenario.FirstRoot), Is.True);
+                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.EqualTo(body));
+                Assert.That(InvokeHierarchy("ComponentValueEditKind", state, scenario.FirstRoot), Is.Null);
+
+                Object.DestroyImmediate(body);
+                Assert.That(InvokeHierarchy("ComponentValueEditKind", state, scenario.FirstRoot), Is.EqualTo("set_rigidbody"));
+            }
+        }
+
+        // GameObject > Audio > Audio Source is shared as an object whose
+        // Audio Source follows; a primitive with a Rigidbody works the same.
+        [Test]
+        public void ObjectsWithAddableComponentsAreShareable()
+        {
+            var speaker = new GameObject("Speaker", typeof(AudioSource));
+            var crate = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            crate.AddComponent<Rigidbody>();
+            try
+            {
+                Assert.That(InvokeHierarchy("CanShareAsHierarchyOnly", speaker), Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(crate, out _), Is.False);
+                using (new NegotiatedCapability("RigidbodyAvailable"))
+                using (new NegotiatedCapability("AudioSourceAvailable"))
+                {
+                    Assert.That(InvokeHierarchy("CanShareAsHierarchyOnly", speaker), Is.True);
+                    Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(crate, out var template), Is.True);
+                    Assert.That(template, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
+
+                    var source = speaker.GetComponent<AudioSource>();
+                    source.volume = 0.25f;
+                    source.loop = true;
+                    source.spatialBlend = 1f;
+                    source.rolloffMode = AudioRolloffMode.Linear;
+                    source.maxDistance = 40f;
+                    var values = TeamForgeAudioSourceValues.Read(speaker);
+                    Assert.That(values, Is.Not.Null);
+                    var received = JsonUtility.FromJson<TeamForgeAudioSourceDto>(JsonUtility.ToJson(values.ToDto()));
+                    Assert.That(TeamForgeAudioSourceValues.TryFromDto(received, out var shared), Is.True);
+                    var copy = new GameObject("Copy");
+                    try
+                    {
+                        shared.ApplyTo(copy);
+                        Assert.That(values.SameAs(TeamForgeAudioSourceValues.Read(copy)), Is.True);
+                        shared.ApplyTo(copy);
+                        Assert.That(copy.GetComponents<AudioSource>(), Has.Length.EqualTo(1));
+                    }
+                    finally { Object.DestroyImmediate(copy); }
+
+                    var second = speaker.AddComponent<AudioSource>();
+                    Assert.That(TeamForgeAudioSourceValues.Read(speaker), Is.Null, "a row holds one Audio Source, not a choice between two");
+                    Object.DestroyImmediate(second);
+                    source.rolloffMode = AudioRolloffMode.Custom;
+                    Assert.That(TeamForgeAudioSourceValues.Read(speaker), Is.Null, "a custom curve cannot be described");
+                    Assert.That(InvokeHierarchy("CanShareAsHierarchyOnly", speaker), Is.False);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(speaker);
+                Object.DestroyImmediate(crate);
+            }
+        }
+
+        private static object InvokeHierarchy(string name, params object[] arguments)
+        {
+            var method = typeof(TeamForgeHierarchySyncService).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.That(method, Is.Not.Null, name);
+            return method.Invoke(null, arguments);
+        }
+
+        // One capability of the connection, as if both sides had negotiated it.
+        private sealed class NegotiatedCapability : IDisposable
+        {
+            private readonly FieldInfo _field;
+            private readonly object _before;
+
+            internal NegotiatedCapability(string property)
+            {
+                _field = Field(typeof(TeamForgeConnectionService), "<" + property + ">k__BackingField");
+                _before = _field.GetValue(null);
+                _field.SetValue(null, true);
+            }
+
+            public void Dispose() => _field.SetValue(null, _before);
+        }
+
+        private static TeamForgeHierarchyState CaptureFirstRoot(SceneLifecycleScenario scenario)
+        {
+            var capture = typeof(TeamForgeHierarchySyncService).GetMethod("TryCaptureScene", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.That(capture, Is.Not.Null);
+            var arguments = new object[] { scenario.FirstRoot.scene, true, null, null, null };
+            Assert.That((bool)capture.Invoke(null, arguments), Is.True, arguments[4] as string);
+            return ((List<TeamForgeHierarchyState>)arguments[2]).Find(state => state.ObjectId == scenario.FirstRootId);
+        }
+
+        // Disposable Material assets, with Material sharing negotiated.
+        private sealed class SharedMaterialAssets : IDisposable
+        {
+            private readonly string _folder = "Assets/__TeamForgeMaterialTests" + Guid.NewGuid().ToString("N");
+            private readonly FieldInfo _available = Field(typeof(TeamForgeConnectionService), "<RendererMaterialsAvailable>k__BackingField");
+            private readonly object _wasAvailable;
+            private readonly Dictionary<string, (byte[] Asset, byte[] Meta)> _withdrawn = new Dictionary<string, (byte[], byte[])>();
+
+            internal SharedMaterialAssets()
+            {
+                _wasAvailable = _available.GetValue(null);
+                AssetDatabase.CreateFolder("Assets", _folder.Substring("Assets/".Length));
+                SetAvailable(true);
+            }
+
+            internal void SetAvailable(bool available) => _available.SetValue(null, available);
+
+            private string PathOf(string name) => _folder + "/" + name + ".mat";
+
+            internal Material Create(string name)
+            {
+                var material = new Material(Shader.Find("Standard"));
+                AssetDatabase.CreateAsset(material, PathOf(name));
+                AssetDatabase.SaveAssetIfDirty(material);
+                return material;
+            }
+
+            internal static string Slot(Material material)
+            {
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material, out string guid, out long fileId), Is.True);
+                return guid + ":" + fileId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            internal static TeamForgeRendererMaterials Slots(params string[] slots)
+            {
+                Assert.That(TeamForgeRendererMaterials.TryFromSlots(slots, out var materials), Is.True);
+                return materials;
+            }
+
+            internal void Withdraw(string name)
+            {
+                _withdrawn[name] = (File.ReadAllBytes(PathOf(name)), File.ReadAllBytes(PathOf(name) + ".meta"));
+                Assert.That(AssetDatabase.DeleteAsset(PathOf(name)), Is.True);
+            }
+
+            internal void Restore(string name)
+            {
+                File.WriteAllBytes(PathOf(name) + ".meta", _withdrawn[name].Meta);
+                File.WriteAllBytes(PathOf(name), _withdrawn[name].Asset);
+                AssetDatabase.ImportAsset(PathOf(name), ImportAssetOptions.ForceSynchronousImport);
+            }
+
+            public void Dispose()
+            {
+                _available.SetValue(null, _wasAvailable);
+                AssetDatabase.DeleteAsset(_folder);
+            }
+        }
+
         [Test]
         public void TeammatesUiContainerIsBuiltWithARectTransformAtItsLayout()
         {
@@ -5972,7 +6334,7 @@ namespace EunSung.TeamForge.Tests
                     Registry = (TeamForgeHierarchyRegistry)Field(hierarchy, "Authoritative").GetValue(null);
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(Registry));
                     SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_tombstones").GetValue(Registry));
-                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
+                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "KeptValuesByKey", "ReportedMissingAssets", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
                         SaveAndClear(Field(hierarchy, name).GetValue(null));
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");

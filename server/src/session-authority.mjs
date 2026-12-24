@@ -1,6 +1,7 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
-import { carriesCamera } from "./camera-settings.mjs";
-import { carriesLight } from "./light-settings.mjs";
+import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
+import { CAMERA } from "./camera-settings.mjs";
+import { LIGHT } from "./light-settings.mjs";
 import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
 import {
   PROTOCOL_VERSION,
@@ -436,21 +437,44 @@ function objectSettingsNegotiationError(connection, message) {
     : null;
 }
 
-function lightNegotiationError(connection, message) {
+// What a connection must have negotiated to seed a saved object's Component
+// values, or to send an operation that carries them (#1143). A refusal names
+// the capability, and a teammate's Editor without it blocks the operation:
+// it would build an empty GameObject or keep the old values.
+const SEEDED_COMPONENT_VALUES = Object.freeze([
+  { value: LIGHT, capability: "supportsLightEdit", code: "light_edit_not_negotiated",
+    detail: "Saved Scene Light values require the negotiated Light edit capability." },
+  { value: CAMERA, capability: "supportsCamera", code: "camera_not_negotiated",
+    detail: "Saved Scene Camera values require the negotiated Camera capability." },
+  ...ANY_ROW_VALUES.map(value => ({ value, capability: value.anyRow.capability, code: `${value.anyRow.code}_not_negotiated`,
+    detail: `Saved ${value.anyRow.words} require the negotiated ${value.label} capability.` })),
+]);
+const COMPONENT_VALUE_OPERATIONS = Object.freeze([
+  { applies: message => message.kind === LIGHT.kind, capability: "supportsLightEdit",
+    code: "light_edit_not_negotiated", detail: "Changing a shared Light requires the negotiated Light edit capability.",
+    peerCode: "hierarchy_light_edit_peer_unsupported",
+    peerDetail: "Another Editor in this Session cannot apply Light changes yet. Update TeamForge there first." },
+  { applies: message => message.kind === "create_object" && LIGHT.carries(message), capability: "supportsLightCreate",
+    code: "light_create_not_negotiated", detail: "Creating a Light requires the negotiated Light create capability.",
+    peerCode: "hierarchy_light_create_peer_unsupported",
+    peerDetail: "Another Editor in this Session cannot create Lights yet. Update TeamForge there first." },
+  { applies: message => message.kind === CAMERA.kind || (message.kind === "create_object" && CAMERA.carries(message)),
+    capability: "supportsCamera",
+    code: "camera_not_negotiated", detail: "Creating or changing a shared Camera requires the negotiated Camera capability.",
+    peerCode: "hierarchy_camera_peer_unsupported",
+    peerDetail: "Another Editor in this Session cannot apply Cameras yet. Update TeamForge there first." },
+  ...ANY_ROW_VALUES.map(value => ({ applies: message => message.kind === value.kind, capability: value.anyRow.capability,
+    code: `${value.anyRow.code}_not_negotiated`,
+    detail: `Changing ${value.anyRow.words} on a shared object requires the negotiated ${value.label} capability.`,
+    peerCode: `hierarchy_${value.anyRow.code}_peer_unsupported`,
+    peerDetail: `Another Editor in this Session cannot apply changed ${value.anyRow.words} yet. Update TeamForge there first.` })),
+]);
+
+function seededComponentValueError(connection, message) {
   if (!Array.isArray(message.objects)) return null;
-  if (message.objects.some(carriesLight) && connection.supportsLightEdit !== true)
-    return send(connection.connectionId, errorMessage(
-      "light_edit_not_negotiated",
-      "Saved Scene Light values require the negotiated Light edit capability.",
-      message.requestId ?? "",
-    ));
-  return message.objects.some(carriesCamera) && connection.supportsCamera !== true
-    ? send(connection.connectionId, errorMessage(
-      "camera_not_negotiated",
-      "Saved Scene Camera values require the negotiated Camera capability.",
-      message.requestId ?? "",
-    ))
-    : null;
+  const missing = SEEDED_COMPONENT_VALUES.find(rule =>
+    connection[rule.capability] !== true && message.objects.some(rule.value.carries));
+  return missing ? send(connection.connectionId, errorMessage(missing.code, missing.detail, message.requestId ?? "")) : null;
 }
 
 function rectLayoutNegotiationError(connection, message) {
@@ -723,6 +747,7 @@ export class SessionAuthority {
       supportsLightCreate: connection.supportsLightCreate === true,
       supportsLightEdit: connection.supportsLightEdit === true,
       supportsCamera: connection.supportsCamera === true,
+      ...anyRowCapabilitiesOf(connection),
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
       supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
@@ -897,7 +922,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message) ?? lightNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? seededComponentValueError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
@@ -1158,59 +1183,13 @@ export class SessionAuthority {
         return { effects };
       }
     }
-    // A changed Light value must reach every Editor, or one keeps the old one.
-    if (message.kind === "set_light") {
-      if (connection.supportsLightEdit !== true) {
-        return { effects: [send(connection.connectionId, errorMessage(
-          "light_edit_not_negotiated",
-          "Changing a shared Light requires the negotiated Light edit capability.",
-          message.requestId,
-        ))] };
-      }
-      if (hasLegacyHierarchyPeer(session, connection, "supportsLightEdit")) {
+    for (const rule of COMPONENT_VALUE_OPERATIONS) {
+      if (!rule.applies(message)) continue;
+      if (connection[rule.capability] !== true)
+        return { effects: [send(connection.connectionId, errorMessage(rule.code, rule.detail, message.requestId))] };
+      if (hasLegacyHierarchyPeer(session, connection, rule.capability)) {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session, message, "hierarchy_light_edit_peer_unsupported",
-          "Another Editor in this Session cannot apply Light changes yet. Update TeamForge there first.",
-          existingHierarchyRecord, timestamp,
-        )));
-        return { effects };
-      }
-    }
-    // A created Light needs its Light on every Editor. One without the
-    // capability would build an empty GameObject and diverge.
-    if (message.kind === "create_object" && carriesLight(message)) {
-      if (connection.supportsLightCreate !== true) {
-        return { effects: [send(connection.connectionId, errorMessage(
-          "light_create_not_negotiated",
-          "Creating a Light requires the negotiated Light create capability.",
-          message.requestId,
-        ))] };
-      }
-      if (hasLegacyHierarchyPeer(session, connection, "supportsLightCreate")) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session, message, "hierarchy_light_create_peer_unsupported",
-          "Another Editor in this Session cannot create Lights yet. Update TeamForge there first.",
-          existingHierarchyRecord, timestamp,
-        )));
-        return { effects };
-      }
-    }
-    // A created Camera, or a changed Camera value, must reach every Editor,
-    // or one keeps a plain GameObject or the old view.
-    if (message.kind === "set_camera" || (message.kind === "create_object" && carriesCamera(message))) {
-      if (connection.supportsCamera !== true) {
-        return { effects: [send(connection.connectionId, errorMessage(
-          "camera_not_negotiated",
-          "Creating or changing a shared Camera requires the negotiated Camera capability.",
-          message.requestId,
-        ))] };
-      }
-      if (hasLegacyHierarchyPeer(session, connection, "supportsCamera")) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session, message, "hierarchy_camera_peer_unsupported",
-          "Another Editor in this Session cannot apply Cameras yet. Update TeamForge there first.",
-          existingHierarchyRecord, timestamp,
-        )));
+          session, message, rule.peerCode, rule.peerDetail, existingHierarchyRecord, timestamp)));
         return { effects };
       }
     }

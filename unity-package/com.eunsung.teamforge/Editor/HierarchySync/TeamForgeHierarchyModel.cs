@@ -34,6 +34,13 @@ namespace EunSung.TeamForge
         // A Camera created in this Session, or a saved Scene Camera whose
         // values are shared, or null (#1143).
         internal TeamForgeCameraSettings Camera;
+        // The Material assets a saved object's Renderer had when the Scene was
+        // first shared, or that someone assigned since, or null (#1143).
+        internal TeamForgeRendererMaterials Materials;
+        // The Rigidbody and Audio Source, or that the object has none; null
+        // when nobody has said (#1143).
+        internal TeamForgeRigidbodyValues Rigidbody;
+        internal TeamForgeAudioSourceValues AudioSource;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -59,6 +66,9 @@ namespace EunSung.TeamForge
                 PrefabChildActive = PrefabChildActive,
                 Light = Light?.Clone(),
                 Camera = Camera?.Clone(),
+                Materials = Materials,
+                Rigidbody = Rigidbody,
+                AudioSource = AudioSource,
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -88,6 +98,12 @@ namespace EunSung.TeamForge
                 light = Light?.ToDto(),
                 hasCamera = Camera != null,
                 camera = Camera?.ToDto(),
+                hasMaterials = Materials != null,
+                materials = Materials?.ToSlots(),
+                hasRigidbody = Rigidbody != null,
+                rigidbody = Rigidbody?.ToDto(),
+                hasAudioSource = AudioSource != null,
+                audioSource = AudioSource?.ToDto(),
                 prefabAssetGuid = PrefabAssetGuid,
                 prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
@@ -147,6 +163,22 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            TeamForgeRendererMaterials materials = null;
+            if (record.hasMaterials && !TeamForgeRendererMaterials.TryFromSlots(record.materials, out materials))
+            {
+                error = "Hierarchy Material metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeRigidbodyValues rigidbody = null;
+            TeamForgeAudioSourceValues audioSource = null;
+            if ((record.hasRigidbody && !TeamForgeRigidbodyValues.TryFromDto(record.rigidbody, out rigidbody)) ||
+                (record.hasAudioSource && !TeamForgeAudioSourceValues.TryFromDto(record.audioSource, out audioSource)))
+            {
+                error = "Hierarchy Component metadata is invalid.";
+                return false;
+            }
+
             var synthetic = new TransformAppliedMessage
             {
                 localPosition = record.localPosition,
@@ -180,6 +212,9 @@ namespace EunSung.TeamForge
                 PrefabChildActive = record.prefabChildActive,
                 Light = light,
                 Camera = camera,
+                Materials = materials,
+                Rigidbody = rigidbody,
+                AudioSource = audioSource,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };

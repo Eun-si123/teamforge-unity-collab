@@ -1,3 +1,4 @@
+import { ANY_ROW_VALUES } from "./component-values.mjs";
 import { MAX_INBOUND_MESSAGE_BYTES } from "./policy-profile.mjs";
 import { validateHtmlColor, validateText } from "./protocol.mjs";
 
@@ -25,6 +26,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsLightCreate",
   "supportsLightEdit",
   "supportsCamera",
+  ...ANY_ROW_VALUES.map(value => value.anyRow.capability),
   "supportsPrefabInstanceCreate",
   "supportsPrefabSourceOrder",
   "supportsPrefabChildScale",

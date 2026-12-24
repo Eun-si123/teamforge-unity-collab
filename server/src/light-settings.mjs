@@ -1,7 +1,8 @@
+import { componentValueField, finiteIn } from "./component-value-field.mjs";
+
 // A Light a teammate creates from Unity's Light menu (#1143). The values the
 // Light shows in the Inspector travel with the new object, so every Editor
-// builds the same light. Like a UI layout, a row says hasLight: true when it
-// carries one, because Unity's JsonUtility cannot leave a nested object out.
+// builds the same light.
 
 export const LIGHT_TYPES = Object.freeze(["directional", "point", "spot"]);
 export const LIGHT_SHADOWS = Object.freeze(["none", "hard", "soft"]);
@@ -10,10 +11,6 @@ const FIELDS = Object.freeze(["type", "color", "intensity", "range", "spotAngle"
 // Unity's own Inspector limits, with generous room for a typed-in value.
 const MAXIMUM_INTENSITY = 1_000_000;
 const MAXIMUM_RANGE = 1_000_000;
-
-function finiteIn(value, minimum, maximum) {
-  return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum;
-}
 
 /** The first reason this light is not one, or null. */
 export function validateLight(value, name = "light") {
@@ -34,24 +31,10 @@ export function validateLight(value, name = "light") {
   return null;
 }
 
-export function carriesLight(message) {
-  return message?.hasLight !== false && Object.hasOwn(message ?? {}, "light");
-}
-
-/** The first reason a message's optional Light fields are wrong, or null. */
-export function validateOptionalLight(message) {
-  if (Object.hasOwn(message, "hasLight") && typeof message.hasLight !== "boolean") return "hasLight must be a boolean.";
-  if (message.hasLight === true && !Object.hasOwn(message, "light")) return "hasLight requires a light.";
-  return carriesLight(message) ? validateLight(message.light) : null;
-}
-
 function copyLight(value) {
   return { type: value.type, color: { r: value.color.r, g: value.color.g, b: value.color.b },
     intensity: value.intensity, range: value.range, spotAngle: value.spotAngle,
     shadows: value.shadows, mode: value.mode };
 }
 
-/** The Light fields of a row that carries one, spread-ready. */
-export function lightFieldOf(source) {
-  return source && carriesLight(source) ? { hasLight: true, light: copyLight(source.light) } : {};
-}
+export const LIGHT = componentValueField({ field: "light", label: "Light", validate: validateLight, copy: copyLight });

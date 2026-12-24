@@ -62,6 +62,7 @@ namespace EunSung.TeamForge
             EditorApplication.update += Update;
             InitializeRenameRecovery();
             InitializePrimitiveDeleteRecovery();
+            InitializeComponentValues();
         }
 
         public static event Action Changed;
@@ -193,6 +194,7 @@ namespace EunSung.TeamForge
                     LocalObjectByKey.Clear();
                     UnsafePrefabKeys.Clear();
                     AuthoritativeSceneIds.Clear();
+                    ForgetExpectedValues();
                 }
                 _pendingOperation = null;
                 _receivedSnapshot = false;
@@ -236,14 +238,24 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.ChangeChildrenOrder:
                         _scanScheduled = true;
                         return;
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                        // Someone added or removed a Component.
+                        if (AnyComponentCanBeAdded) _activeStateCheckScheduled = true;
+                        break;
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         // The active checkbox, Tag, Layer and Static flags and a
-                        // shared Light's or Camera's values raise no Hierarchy event.
-                        // Property edits are frequent, so Update first compares only those values.
+                        // shared Light's, Camera's or Renderer's values raise no Hierarchy event.
+                        // Property edits are frequent, so Update first compares only those values,
+                        // and a move, the most frequent of all, changes none of them.
+                        stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
+#if UNITY_6000_6_OR_NEWER
+                        if (Resources.EntityIdToObject(change.entityId) is Transform) break;
+#else
+                        if (EditorUtility.InstanceIDToObject(change.instanceId) is Transform) break;
+#endif
                         if (TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                             TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
-                            TeamForgeConnectionService.LightEditAvailable ||
-                            TeamForgeConnectionService.CameraAvailable)
+                            AnyComponentValueEditAvailable)
                             _activeStateCheckScheduled = true;
                         break;
                 }
@@ -330,6 +342,7 @@ namespace EunSung.TeamForge
                 return;
             }
             if (PlayEdits.Count != 0 || !ReconcileReopenedScenes()) return;
+            TickExpectedValues();
             if (_activeStateCheckScheduled)
             {
                 _activeStateCheckScheduled = false;
@@ -1265,7 +1278,7 @@ namespace EunSung.TeamForge
                         const string message =
                             "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform (and, with compatible Editors, an empty RectTransform, a Directional, Point or " +
-                            "Spot Light or a Camera), not UI, Mesh, Renderer, Collider or other Components. " +
+                            "Spot Light, a Camera, a Rigidbody or an Audio Source), not UI, Mesh, Renderer, Collider or other Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
                             "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
                             "can share through Unity’s 3D Object menu with compatible Editors.";
@@ -1497,8 +1510,8 @@ namespace EunSung.TeamForge
                     // with a RectTransform and places it by its layout (#1143).
                     // Without that capability peers would build a plain GameObject.
                     if (type == typeof(RectTransform) && TeamForgeConnectionService.RectTransformCreateAvailable) continue;
-                    // A Light from Unity's Light menu: every Editor builds it
-                    // with the same Inspector values (#1143).
+                    // A Light, Camera, Rigidbody or Audio Source: every Editor
+                    // builds it with the same Inspector values (#1143).
                     if (IsSharedComponentValuePart(component)) continue;
                     return false;
                 }
@@ -1762,8 +1775,7 @@ namespace EunSung.TeamForge
         {
             error = "Exact live target recovery is unavailable; no arbitrary Undo or object reconstruction was attempted.";
             if (kind != "rename_object" && kind != "reparent_object" && kind != "reorder_sibling" &&
-                kind != "set_active_state" && kind != "set_object_settings" && kind != "set_light" &&
-                kind != "set_camera") return false;
+                kind != "set_active_state" && kind != "set_object_settings" && ComponentValueTypeOf(kind) == null) return false;
             if (!Authoritative.TryGet(sceneId, objectId, out var state) ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) || target == null ||
                 !TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId ||
@@ -1782,7 +1794,7 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            if (kind == "set_light" || kind == "set_camera")
+            if (ComponentValueTypeOf(kind) != null)
             {
                 if (!TryRestoreComponentValues(kind, state, target)) return false;
                 error = string.Empty;
