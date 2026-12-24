@@ -167,8 +167,13 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Array.ConvertAll(GameObject.Find("Crate").GetComponents<TeamForgeComponentEditProbe>(), probe => probe.title),
                     Is.EqualTo(new[] { string.Empty, "added" }));
 
-                // Building it was no edit of this Editor's, so it stays the same object.
+                // Building it was no edit of this Editor's, so it stays the same
+                // object, also when the connection goes at once.
                 var enemyId = SharedRow(enemy).ObjectId;
+                yield return live.Leave();
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(enemy, out var knownId) ? knownId : null, Is.EqualTo(enemyId));
+                yield return live.Connect("ci-builder-b");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the snapshot after leaving at once");
                 for (var frame = 0; frame < 30; frame++) yield return null;
                 Assert.That(SharedRow(enemy)?.ObjectId, Is.EqualTo(enemyId));
 

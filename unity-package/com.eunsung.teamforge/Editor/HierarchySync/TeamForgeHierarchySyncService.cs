@@ -2255,7 +2255,7 @@ namespace EunSung.TeamForge
                     if (string.IsNullOrEmpty(objectId))
                     {
                         error =
-                            $"Scene '{scene.name}' contains unsaved local object '{target.name}' that is not in the " +
+                            $"Scene '{scene.name}' contains unsaved local object '{target.name}' ({ShortId(logicalId)}) that is not in the " +
                             "authoritative Hierarchy snapshot. Save/revert and reconnect; TeamForge will not overwrite it silently.";
                         return false;
                     }
