@@ -410,7 +410,7 @@ namespace EunSung.TeamForge
                     // An edit made before this Editor knew the values goes out first.
                     else if (ComponentEdits.Tracker.IsChanged(component) && !ComponentEdits.Tracker.IsKnown(component))
                         ComponentEdits.Waiting.Add(key);
-                    else missing = WriteSharedComponentEdits(component, shared);
+                    else missing = WriteSharedComponentEdits(component, state.Materials != null && component is Renderer ? WithoutMaterials(shared) : shared);
                 }
                 if (missing == null) continue;
                 ComponentEdits.Waiting.Add(key);
@@ -424,6 +424,13 @@ namespace EunSung.TeamForge
                 }
             }
         }
+
+        // Those in the row's own field are newer.
+        private static TeamForgeComponentEditDto WithoutMaterials(TeamForgeComponentEditDto shared) => new TeamForgeComponentEditDto
+        {
+            type = shared.type, index = shared.index, count = shared.count, whole = shared.whole,
+            values = Array.FindAll(shared.values, value => !value.path.StartsWith("m_Materials", StringComparison.Ordinal)),
+        };
 
         // Adds and removes what teammates did. Returns what could not be, by
         // type, and the types of which this Editor has an unsent change itself.

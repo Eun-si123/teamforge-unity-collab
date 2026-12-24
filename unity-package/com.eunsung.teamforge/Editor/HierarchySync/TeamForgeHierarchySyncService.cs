@@ -1290,8 +1290,11 @@ namespace EunSung.TeamForge
                             ReportNativePrimitiveShareFailure(state, target, primitiveError);
                             continue;
                         }
-                        const string message =
-                            "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
+                        var message = TeamForgeConnectionService.ComponentEditsAvailable
+                            ? "The new GameObject was NOT shared: it or an object under it has something TeamForge cannot share yet, " +
+                              "such as a Collider, an Area Light or a missing script. It stays as it is in your Scene. Default Cube, Sphere, " +
+                              "Capsule, Cylinder and Built-in Plane or Quad from Unity’s 3D Object menu can be shared."
+                            : "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform (and, with compatible Editors, an empty RectTransform, a Directional, Point or " +
                             "Spot Light, a Camera, a Rigidbody or an Audio Source), not UI, Mesh, Renderer, Collider or other Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +

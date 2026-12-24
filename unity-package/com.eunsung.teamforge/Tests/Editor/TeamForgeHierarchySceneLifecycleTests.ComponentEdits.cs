@@ -16,14 +16,18 @@ namespace EunSung.TeamForge.Tests
         private static readonly string ProbeType =
             typeof(TeamForgeComponentEditProbe).FullName + ", " + typeof(TeamForgeComponentEditProbe).Assembly.GetName().Name;
 
-        private static TeamForgeComponentEditTracker EditTracker
-        {
-            get
-            {
-                var state = typeof(TeamForgeHierarchySyncService).GetNestedType("ComponentEdits", System.Reflection.BindingFlags.NonPublic);
-                return (TeamForgeComponentEditTracker)Field(state, "Tracker").GetValue(null);
-            }
-        }
+        private static Type EditState =>
+            typeof(TeamForgeHierarchySyncService).GetNestedType("ComponentEdits", System.Reflection.BindingFlags.NonPublic);
+
+        private static TeamForgeComponentEditTracker EditTracker => (TeamForgeComponentEditTracker)Field(EditState, "Tracker").GetValue(null);
+
+        // As Unity's event for an added or removed Component does.
+        private static void NoteStructure(GameObject target) =>
+            ((HashSet<GameObject>)Field(EditState, "StructureChanged").GetValue(null)).Add(target);
+
+        private static void RecordStructure(GameObject target, SceneLifecycleScenario scenario, string objectId) =>
+            ((TeamForgeComponentStructure)Field(EditState, "Structure").GetValue(null)).Record(
+                (string)InvokeHierarchy("Key", scenario.FirstSceneId, objectId), target);
 
         // Component edits as if negotiated, with nothing left from another test.
         private sealed class ComponentEditScope : IDisposable
@@ -32,16 +36,13 @@ namespace EunSung.TeamForge.Tests
 
             internal ComponentEditScope() => Clear();
 
-            private static void Clear() => typeof(TeamForgeHierarchySyncService)
-                .GetNestedType("ComponentEdits", System.Reflection.BindingFlags.NonPublic)
-                .GetMethod("Clear", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, null);
+            private static void Clear() => EditState.GetMethod("Clear", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, null);
 
             // The time between two edits has passed.
             internal static void Wait()
             {
-                var state = typeof(TeamForgeHierarchySyncService).GetNestedType("ComponentEdits", System.Reflection.BindingFlags.NonPublic);
-                Field(state, "NextSend").SetValue(null, 0d);
-                ((Dictionary<string, double>)Field(state, "NotBefore").GetValue(null)).Clear();
+                Field(EditState, "NextSend").SetValue(null, 0d);
+                ((Dictionary<string, double>)Field(EditState, "NotBefore").GetValue(null)).Clear();
             }
 
             public void Dispose()
@@ -57,10 +58,13 @@ namespace EunSung.TeamForge.Tests
         private static TeamForgeComponentEditDto[] ProbeEdit(params TeamForgeComponentValueDto[] values) => new[]
             { new TeamForgeComponentEditDto { type = ProbeType, index = 0, count = 1, values = values } };
 
-        private static void ReceiveComponentEdits(SceneLifecycleScenario scenario, params TeamForgeComponentValueDto[] values)
+        private static void ReceiveComponentEdits(SceneLifecycleScenario scenario, params TeamForgeComponentValueDto[] values) =>
+            ReceiveComponentEdits(scenario, ProbeEdit(values));
+
+        private static void ReceiveComponentEdits(SceneLifecycleScenario scenario, TeamForgeComponentEditDto[] edits)
         {
             Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
-            row.ComponentEdits = ProbeEdit(values);
+            row.ComponentEdits = edits;
             scenario.ReceiveTeammateChange("set_component_edits", scenario.FirstRootId, row);
             scenario.Update();
         }
@@ -393,7 +397,7 @@ namespace EunSung.TeamForge.Tests
             {
                 var asset = PrefabUtility.SaveAsPrefabAsset(template, path + "/Probe.prefab");
                 instance = (GameObject)PrefabUtility.InstantiatePrefab(asset);
-                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null);
+                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
                 var probe = instance.GetComponent<TeamForgeComponentEditProbe>();
                 using (var serialized = new SerializedObject(probe))
                 {
@@ -426,11 +430,118 @@ namespace EunSung.TeamForge.Tests
             {
                 foreach (var component in target.GetComponents<Component>())
                     Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(component is MeshRenderer), component.GetType().Name);
-                var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null);
+                var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null, materials: false);
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
+                Assert.That(TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null).Keys,
+                    Has.Member("m_Materials.Array.data[0]"), "a row without Materials of its own leaves them here");
                 Assert.That(values.Keys, Has.Member("m_Enabled").And.Member("m_CastShadows"));
             }
             finally { Object.DestroyImmediate(target); }
+        }
+
+        private static TeamForgeComponentEditDto Whole(Type type, int index, int count, params TeamForgeComponentValueDto[] values) =>
+            new TeamForgeComponentEditDto { type = type.FullName + ", " + type.Assembly.GetName().Name, index = index, count = count, whole = true, values = values };
+
+        [Test]
+        public void AnAddedOrRemovedComponentIsSentWithAllOfItsType()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var first = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                first.speed = 2f;
+                RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>().title = "second";
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                var sent = scenario.SentOperations.Single();
+                Assert.That(sent.componentEdits.Select(edit => (edit.type, edit.index, edit.count, edit.whole)),
+                    Is.EqualTo(new[] { (ProbeType, 0, 2, true), (ProbeType, 1, 2, true) }));
+                Assert.That(sent.componentEdits[0].values.Select(value => value.path + "=" + value.value), Has.Member("speed=2"));
+                Assert.That(sent.componentEdits[1].values.Select(value => value.path + "=" + value.value), Has.Member("title=second"));
+                Assert.That(TeamForgeComponentEdits.AreValid(sent.componentEdits), Is.True);
+
+                InvokeHierarchy("HandleHierarchyConflict", new HierarchyConflictMessage
+                    { requestId = sent.requestId, reason = "locked_by_other_user" });
+                ComponentEditScope.Wait();
+                InvokeHierarchy("TickComponentEdits");
+                Assert.That(scenario.SentOperations[1].componentEdits, Has.Length.EqualTo(2), "sent again once the object is free");
+
+                InvokeHierarchy("HandleHierarchyConflict", new HierarchyConflictMessage { requestId = scenario.SentOperations[1].requestId, reason = "answered" });
+                RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                foreach (var probe in scenario.FirstRoot.GetComponents<TeamForgeComponentEditProbe>()) Object.DestroyImmediate(probe);
+                NoteStructure(scenario.FirstRoot);
+                ComponentEditScope.Wait();
+                InvokeHierarchy("TickComponentEdits");
+                var removal = scenario.SentOperations[2].componentEdits.Single();
+                Assert.That((removal.type, removal.count, removal.whole, removal.values.Length), Is.EqualTo((ProbeType, 0, true, 0)));
+                Assert.That(TeamForgeComponentEdits.AreValid(new[] { removal }), Is.True);
+            }
+        }
+
+        [Test]
+        public void TeammatesAddedAndRemovedComponentsAreBuiltHereAndNotSentBack()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                ReceiveComponentEdits(scenario, new[]
+                {
+                    Whole(typeof(TeamForgeComponentEditProbe), 0, 2, Value("speed", "number", "3"),
+                        Value("anchor", "reference", "component:" + scenario.FirstChildId + "|0|UnityEngine.Transform, UnityEngine.CoreModule")),
+                    Whole(typeof(TeamForgeComponentEditProbe), 1, 2, Value("title", "text", "B")),
+                    Whole(typeof(TeamForgeComponentEditDependent), 0, 1),
+                });
+                var probes = scenario.FirstRoot.GetComponents<TeamForgeComponentEditProbe>();
+                Assert.That(probes, Has.Length.EqualTo(2));
+                Assert.That(probes[0].speed, Is.EqualTo(3f));
+                Assert.That(probes[0].anchor, Is.EqualTo(scenario.FirstRoot.transform.GetChild(0)));
+                Assert.That(probes[1].title, Is.EqualTo("B"));
+                Assert.That(scenario.FirstRoot.scene.isDirty, Is.True);
+
+                // Both go together, though one requires the other.
+                ReceiveComponentEdits(scenario, new[] { Whole(typeof(TeamForgeComponentEditProbe), 0, 0), Whole(typeof(TeamForgeComponentEditDependent), 0, 0) });
+                Assert.That(scenario.FirstRoot.GetComponents<MonoBehaviour>(), Is.Empty);
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void AnUnsentAddedComponentWinsOverATeammatesOfTheSameType()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>().title = "mine";
+                NoteStructure(scenario.FirstRoot);
+                ReceiveComponentEdits(scenario, new[] { Whole(typeof(TeamForgeComponentEditProbe), 0, 1, Value("title", "text", "theirs")),
+                    Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
+                Assert.That(scenario.FirstRoot.GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("mine"));
+                Assert.That(scenario.FirstRoot.GetComponent<TeamForgeComponentEditOther>(), Is.Not.Null);
+                var sent = scenario.SentOperations.Single().componentEdits.Single();
+                Assert.That(sent.type, Is.EqualTo(ProbeType));
+                Assert.That(sent.values.Select(value => value.path + "=" + value.value), Has.Member("title=mine"));
+            }
+        }
+
+        [Test]
+        public void AScriptThisProjectDoesNotHaveIsNamedAndNothingElseIsHeldBack()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var unknown = Whole(typeof(TeamForgeComponentEditProbe), 0, 1);
+                unknown.type = "Game.NotHere, Assembly-CSharp";
+                var light = Whole(typeof(Light), 0, 1);
+                ReceiveComponentEdits(scenario, new[] { unknown, light, Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
+                Assert.That(scenario.FirstRoot.GetComponent<TeamForgeComponentEditOther>(), Is.Not.Null);
+                Assert.That(scenario.FirstRoot.GetComponent<Light>(), Is.Null, "shared another way");
+                var notices = (HashSet<string>)Field(EditState, "Notices").GetValue(null);
+                Assert.That(notices, Has.Some.Contain("Game.NotHere"));
+            }
         }
     }
 }
