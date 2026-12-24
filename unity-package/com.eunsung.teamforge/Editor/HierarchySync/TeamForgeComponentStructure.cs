@@ -1,0 +1,138 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace EunSung.TeamForge
+{
+    // Which Components each object had when that was last shared, so that one
+    // added or removed since is an edit (#1143).
+    internal sealed class TeamForgeComponentStructure
+    {
+        private readonly Dictionary<string, (GameObject Target, Component[] Components)> _shared =
+            new Dictionary<string, (GameObject, Component[])>(StringComparer.Ordinal);
+
+        internal void Clear() => _shared.Clear();
+
+        // False too when the object was built again, as in a reopened Scene.
+        internal bool IsRecorded(string key, GameObject target) => _shared.TryGetValue(key, out var record) && record.Target == target;
+
+        internal void Record(string key, GameObject target, Predicate<Component> isShared = null) =>
+            _shared[key] = (target, Array.FindAll(ShareableOn(target), isShared ?? (_ => true)));
+
+        internal bool Contains(string key, Component component) =>
+            _shared.TryGetValue(key, out var record) && Array.IndexOf(record.Components, component) >= 0;
+
+        // The types of which this object no longer has the same Components.
+        // One that was never recorded counts as having shared none.
+        internal HashSet<string> ChangedTypes(string key, GameObject target)
+        {
+            var before = ByType(IsRecorded(key, target) ? _shared[key].Components : Array.Empty<Component>());
+            var now = ByType(ShareableOn(target));
+            var changed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var pair in before)
+                if (!now.TryGetValue(pair.Key, out var current) || !SameComponents(pair.Value, current)) changed.Add(pair.Key);
+            foreach (var type in now.Keys)
+                if (!before.ContainsKey(type)) changed.Add(type);
+            return changed;
+        }
+
+        // These types are shared as they are now. Returns the earlier record,
+        // for Restore.
+        internal Component[] Accept(string key, GameObject target, ICollection<string> types)
+        {
+            var before = IsRecorded(key, target) ? _shared[key].Components : Array.Empty<Component>();
+            var next = new List<Component>(Array.FindAll(before, component => !types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
+            next.AddRange(Array.FindAll(ShareableOn(target), component => types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
+            _shared[key] = (target, next.ToArray());
+            return before;
+        }
+
+        internal void Restore(string key, GameObject target, Component[] before) => _shared[key] = (target, before);
+
+        private static Component[] ShareableOn(GameObject target) =>
+            Array.FindAll(target.GetComponents<Component>(), TeamForgeComponentProperties.IsShareable);
+
+        private static Dictionary<string, List<Component>> ByType(Component[] components)
+        {
+            var byType = new Dictionary<string, List<Component>>(StringComparer.Ordinal);
+            foreach (var component in components)
+            {
+                var type = TeamForgeComponentProperties.TypeNameOf(component);
+                if (!byType.TryGetValue(type, out var all)) byType[type] = all = new List<Component>();
+                all.Add(component);
+            }
+            return byType;
+        }
+
+        // A destroyed Component equals only null, and its record is not null.
+        private static bool SameComponents(List<Component> left, List<Component> right)
+        {
+            if (left.Count != right.Count) return false;
+            for (var index = 0; index < left.Count; index++)
+                if (left[index] != right[index]) return false;
+            return true;
+        }
+
+        internal static bool Matches(GameObject target, Dictionary<string, int> counts)
+        {
+            var now = ByType(ShareableOn(target));
+            foreach (var pair in counts)
+                if ((now.TryGetValue(pair.Key, out var components) ? components.Count : 0) != pair.Value) return false;
+            return true;
+        }
+
+        // Gives the object as many Components of each type as the shared edits
+        // say. Which of several alike goes does not matter: the values of all
+        // that stay come with it. Returns by type what could not be done.
+        internal static Dictionary<string, string> Build(GameObject target, Dictionary<string, int> counts)
+        {
+            var failed = new Dictionary<string, string>(StringComparer.Ordinal);
+            // One that others on the object require can only go after them.
+            for (var progress = true; progress;)
+            {
+                progress = false;
+                var now = ByType(ShareableOn(target));
+                foreach (var pair in counts)
+                {
+                    if (!now.TryGetValue(pair.Key, out var components) || components.Count <= pair.Value) continue;
+                    var last = components[components.Count - 1];
+                    if (IsRequired(last)) continue;
+                    Object.DestroyImmediate(last);
+                    // A Prefab instance or a Component of Unity's can refuse.
+                    progress |= last == null;
+                }
+            }
+            foreach (var pair in counts)
+            {
+                if (CountOf(target, pair.Key) < pair.Value)
+                {
+                    var type = Type.GetType(pair.Key, throwOnError: false);
+                    if (type == null || !TeamForgeComponentProperties.IsShareableType(type))
+                    {
+                        failed[pair.Key] = "is not in your Project yet";
+                        continue;
+                    }
+                    // Adding one can add others it requires.
+                    while (CountOf(target, pair.Key) < pair.Value && target.AddComponent(type) != null) { }
+                }
+                var count = CountOf(target, pair.Key);
+                if (count != pair.Value) failed[pair.Key] = count < pair.Value ? "cannot be added to it here" : "cannot be removed from it here";
+            }
+            return failed;
+        }
+
+        private static int CountOf(GameObject target, string type) =>
+            Array.FindAll(ShareableOn(target), component => TeamForgeComponentProperties.TypeNameOf(component) == type).Length;
+
+        private static bool IsRequired(Component component)
+        {
+            var others = Array.FindAll(component.GetComponents<Component>(), other => other != null && other != component);
+            foreach (var other in others)
+                foreach (RequireComponent rule in other.GetType().GetCustomAttributes(typeof(RequireComponent), true))
+                    foreach (var required in new[] { rule.m_Type0, rule.m_Type1, rule.m_Type2 })
+                        if (required != null && required.IsInstanceOfType(component) && !Array.Exists(others, required.IsInstanceOfType)) return true;
+            return false;
+        }
+    }
+}

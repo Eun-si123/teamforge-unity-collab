@@ -1402,10 +1402,12 @@ export function prepareHierarchyOperation(
       }
       const values = value.fieldOf(message);
       if (value.combine) {
-        values[value.field] = value.combine(existing[value.field], message[value.field]);
-        if (!values[value.field]) return { conflict: `hierarchy_${value.anyRow.code}_limit`,
-          reason: `This object has too many changed ${value.anyRow.words} to share.`,
+        const combined = value.combine(existing[value.field], message[value.field]);
+        if (typeof combined === "string") return { conflict: `hierarchy_${combined}`,
+          reason: combined.endsWith("_limit") ? `This object has too many changed ${value.anyRow.words} to share.`
+            : `The ${value.anyRow.words} were sent for an object that has changed since.`,
           authoritativeObject: session.hierarchyObjects.get(key) };
+        values[value.field] = combined;
       }
       Object.assign(existing, values, {[value.changed]: true});
       existing.hierarchyRevision = operationRevision;

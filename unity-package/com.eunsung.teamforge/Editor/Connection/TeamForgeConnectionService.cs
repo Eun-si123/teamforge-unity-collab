@@ -750,7 +750,7 @@ namespace EunSung.TeamForge
                 (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
                 (acknowledgement.cameraEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 ((acknowledgement.rendererMaterialsEnabled || acknowledgement.rigidbodyEnabled ||
-                  acknowledgement.audioSourceEnabled || acknowledgement.componentEditsEnabled) &&
+                  acknowledgement.audioSourceEnabled || acknowledgement.anyComponentEnabled) &&
                  !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
@@ -822,7 +822,7 @@ namespace EunSung.TeamForge
             RendererMaterialsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rendererMaterialsEnabled;
             RigidbodyAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rigidbodyEnabled;
             AudioSourceAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.audioSourceEnabled;
-            ComponentEditsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.componentEditsEnabled;
+            ComponentEditsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.anyComponentEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;

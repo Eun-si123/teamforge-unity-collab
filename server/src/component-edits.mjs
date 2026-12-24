@@ -7,11 +7,16 @@ import { ASSET_REFERENCE, componentValueField } from "./component-value-field.mj
 // that every Editor already has. A script itself is never here, only its type
 // name; an Editor without that type keeps the object as it is.
 //
-//   [{ type, index, count, values: [{ path, kind, value }] }]
+//   [{ type, index, count, whole, values: [{ path, kind, value }] }]
 //
 // `count` is how many of that type the object has, so a receiver whose object
 // differs does not write to another one. Values are text: Unity's JsonUtility
 // has no type that holds a number, a name or a reference alike.
+//
+// Once someone adds or removes a Component, the row says what the object has
+// of that type: one `whole` entry with all its values for each, or a single
+// `whole` entry of count 0 when none is left. Every Editor can then build the
+// same from any earlier state.
 
 export const MAXIMUM_ROW_EDIT_BYTES = 65_536;
 const MAXIMUM_COMPONENTS = 64;
@@ -55,17 +60,22 @@ export function validateComponentEdits(edits, name = "componentEdits") {
   if (!Array.isArray(edits) || edits.length === 0 || edits.length > MAXIMUM_COMPONENTS)
     return `${name} must be an array of 1 to ${MAXIMUM_COMPONENTS} Components.`;
   const components = new Set();
+  const byType = new Map();
   for (const [index, edit] of edits.entries()) {
     const label = `${name}[${index}]`;
-    if (!onlyHas(edit, ["type", "index", "count", "values"])) return `${label} must hold a type, an index, a count and values.`;
+    if (!onlyHas(edit, ["type", "index", "count", "whole", "values"])) return `${label} must hold a type, an index, a count and values.`;
     if (typeof edit.type !== "string" || !TYPE_NAME.test(edit.type)) return `${label}.type is not a Component type name.`;
+    if (edit.whole !== undefined && typeof edit.whole !== "boolean") return `${label}.whole must be a boolean.`;
+    if (!Array.isArray(edit.values)) return `${label}.values must be an array.`;
+    byType.set(edit.type, [...(byType.get(edit.type) ?? []), edit]);
+    if (isRemoval(edit)) continue;
     if (!Number.isInteger(edit.count) || edit.count < 1 || edit.count > MAXIMUM_COMPONENTS ||
         !Number.isInteger(edit.index) || edit.index < 0 || edit.index >= edit.count)
       return `${label}.index must be below its count of at most ${MAXIMUM_COMPONENTS}.`;
     const key = componentKey(edit);
     if (components.has(key)) return `${label} names a Component twice.`;
     components.add(key);
-    if (!Array.isArray(edit.values) || edit.values.length === 0) return `${label}.values must not be empty.`;
+    if (edit.values.length === 0 && !edit.whole) return `${label}.values must not be empty.`;
     const paths = new Set();
     for (const [position, value] of edit.values.entries()) {
       const error = valueError(value, `${label}.values[${position}]`);
@@ -74,9 +84,13 @@ export function validateComponentEdits(edits, name = "componentEdits") {
       paths.add(value.path);
     }
   }
+  for (const [type, all] of byType)
+    if (all.some(edit => edit.whole) && !all.every(edit => edit.whole && edit.count === all[0].count && all.length === Math.max(edit.count, 1)))
+      return `${name} must hold every ${type} of the object, whole.`;
   return editBytes(edits) <= MAXIMUM_ROW_EDIT_BYTES ? null : `${name} must be at most ${MAXIMUM_ROW_EDIT_BYTES} bytes.`;
 }
 
+const isRemoval = edit => edit.whole === true && edit.count === 0 && edit.index === 0 && edit.values.length === 0;
 const componentKey = edit => `${edit.index}|${edit.type}`;
 const editBytes = edits => Buffer.byteLength(JSON.stringify(edits));
 
@@ -86,7 +100,7 @@ const canonicalEdits = new WeakSet();
 function canonical(edits) {
   if (canonicalEdits.has(edits)) return edits;
   const frozen = Object.freeze(edits.map(edit => Object.isFrozen(edit) ? edit : Object.freeze({
-    type: edit.type, index: edit.index, count: edit.count,
+    type: edit.type, index: edit.index, count: edit.count, ...(edit.whole ? { whole: true } : {}),
     values: Object.freeze(edit.values.map(value => Object.isFrozen(value) ? value
       : Object.freeze({ path: value.path, kind: value.kind, value: value.value }))),
   })));
@@ -111,21 +125,29 @@ function mergedValues(current, next) {
   return [...values.values()];
 }
 
-/** A row's edits after a newer one, property by property, or null when they are too large for a row. */
+/**
+ * A row's edits after a newer one: property by property, or type by type where
+ * the newer one says what the object has. A string is why it cannot be.
+ */
 export function mergeComponentEdits(current, next) {
-  const merged = new Map((current ?? []).map(edit => [componentKey(edit), edit]));
-  for (const edit of canonical(next)) {
+  const newer = canonical(next);
+  const replaced = new Set(newer.filter(edit => edit.whole).map(edit => edit.type));
+  const merged = new Map((current ?? []).filter(edit => !replaced.has(edit.type)).map(edit => [componentKey(edit), edit]));
+  const known = new Map((current ?? []).filter(edit => edit.whole).map(edit => [edit.type, edit.count]));
+  for (const edit of newer) {
+    // Sent before its Editor knew that the object has another number of them.
+    if (!edit.whole && known.has(edit.type) && known.get(edit.type) !== edit.count) return "component_structure_changed";
     const prior = merged.get(componentKey(edit));
     merged.set(componentKey(edit), prior ? Object.freeze({
-      type: edit.type, index: edit.index, count: edit.count, values: Object.freeze(mergedValues(prior.values, edit.values)),
+      ...prior, count: edit.count, values: Object.freeze(mergedValues(prior.values, edit.values)),
     }) : edit);
   }
   const edits = [...merged.values()];
-  return edits.length <= MAXIMUM_COMPONENTS && editBytes(edits) <= MAXIMUM_ROW_EDIT_BYTES ? canonical(edits) : null;
+  return edits.length <= MAXIMUM_COMPONENTS && editBytes(edits) <= MAXIMUM_ROW_EDIT_BYTES ? canonical(edits) : "component_edits_limit";
 }
 
 export const COMPONENT_EDITS = componentValueField({
   field: "componentEdits", label: "Component value", validate: validateComponentEdits, copy: canonical,
   combine: mergeComponentEdits,
-  anyRow: { capability: "supportsComponentEdits", ack: "componentEditsEnabled", code: "component_edits", words: "Component values" },
+  anyRow: { capability: "supportsAnyComponent", ack: "anyComponentEnabled", code: "component_edits", words: "Component values" },
 });

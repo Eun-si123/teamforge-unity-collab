@@ -1843,7 +1843,7 @@ test("changed values of any Component merge by property and reach a late Editor 
       if (message.type === type) return message;
     }
   };
-  const open = async (userId, overrides = { supportsComponentEdits: true }) => {
+  const open = async (userId, overrides = { supportsAnyComponent: true }) => {
     const socket = await openWebSocket(url);
     const inbox = createJsonInbox(socket);
     editors.push(socket);
@@ -1864,7 +1864,7 @@ test("changed values of any Component merge by property and reach a late Editor 
   };
   try {
     const a = await open("editor-a");
-    assert.equal((await nextOfType(a.inbox, "hello_ack")).componentEditsEnabled, true);
+    assert.equal((await nextOfType(a.inbox, "hello_ack")).anyComponentEnabled, true);
     const b = await open("editor-b");
     await nextOfType(b.inbox, "transform_snapshot");
     a.socket.send(JSON.stringify(hierarchySeed({ requestId: "player-seed", objects: [player] })));

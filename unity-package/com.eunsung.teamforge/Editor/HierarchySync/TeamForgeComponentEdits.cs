@@ -35,9 +35,10 @@ namespace EunSung.TeamForge
             var components = new HashSet<string>(StringComparer.Ordinal);
             foreach (var edit in edits)
             {
-                if (edit?.type == null || !TypeName.IsMatch(edit.type) || edit.count < 1 || edit.count > MaximumComponents ||
-                    edit.index < 0 || edit.index >= edit.count || edit.values == null || edit.values.Length == 0 ||
-                    !components.Add(edit.index + "|" + edit.type)) return false;
+                if (edit?.type == null || !TypeName.IsMatch(edit.type) || edit.values == null || !components.Add(edit.index + "|" + edit.type)) return false;
+                if (IsRemoval(edit)) continue;
+                if (edit.count < 1 || edit.count > MaximumComponents || edit.index < 0 || edit.index >= edit.count ||
+                    (edit.values.Length == 0 && !edit.whole)) return false;
                 var paths = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var value in edit.values)
                     if (string.IsNullOrEmpty(value?.path) || value.path.Length > MaximumPathLength || value.value == null ||
@@ -45,6 +46,13 @@ namespace EunSung.TeamForge
             }
             return true;
         }
+
+        // The object has none of this type any more.
+        internal static bool IsRemoval(TeamForgeComponentEditDto edit) =>
+            edit.whole && edit.count == 0 && edit.index == 0 && edit.values.Length == 0;
+
+        internal static TeamForgeComponentEditDto RemovalOf(string type) =>
+            new TeamForgeComponentEditDto { type = type, whole = true, values = Array.Empty<TeamForgeComponentValueDto>() };
 
         private static bool IsKind(string kind) => kind == Boolean || kind == Integer || kind == Number || kind == Text ||
             kind == Reference || kind == Curve || kind == Gradient;

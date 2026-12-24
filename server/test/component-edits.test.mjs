@@ -59,7 +59,26 @@ test("a row refuses more than it can hold instead of dropping values", () => {
   const long = name => value(name, "x".repeat(16_000), "text");
   assert.equal(validateComponentEdits([edit(long("a"), long("b"), long("c"), long("d"))]), null);
   const row = mergeComponentEdits(undefined, [edit(long("a"), long("b"), long("c"), long("d"))]);
-  assert.equal(mergeComponentEdits(row, [edit(long("e"))]), null);
+  assert.equal(mergeComponentEdits(row, [edit(long("e"))]), "component_edits_limit");
   assert.ok(Buffer.byteLength(JSON.stringify(row)) <= MAXIMUM_ROW_EDIT_BYTES);
-  assert.notEqual(mergeComponentEdits(row, [edit(value("a", "", "text"), long("e"))]), null, "a value that shrinks makes room");
+  assert.equal(typeof mergeComponentEdits(row, [edit(value("a", "", "text"), long("e"))]), "object", "a value that shrinks makes room");
+});
+
+test("an added or removed Component replaces what the row says of its type (#1143)", () => {
+  const whole = (index, count, ...values) => ({ type: PLAYER, index, count, whole: true, values });
+  const other = { ...edit(value("volume", "1")), type: "Game.Horn, Assembly-CSharp" };
+  const one = mergeComponentEdits(undefined, [edit(value("speed", "1")), other]);
+  const two = mergeComponentEdits(one, [whole(0, 2, value("speed", "1")), whole(1, 2, value("speed", "5"))]);
+  assert.deepEqual(two, [other, whole(0, 2, value("speed", "1")), whole(1, 2, value("speed", "5"))]);
+  const changed = mergeComponentEdits(two, [{ ...edit(value("title", "B", "text")), index: 1, count: 2 }]);
+  assert.deepEqual(changed[2], whole(1, 2, value("speed", "5"), value("title", "B", "text")));
+  assert.equal(validateComponentEdits(structuredClone(changed)), null);
+  assert.equal(mergeComponentEdits(two, [edit(value("speed", "7"))]), "component_structure_changed", "sent before the second was known");
+  const none = mergeComponentEdits(changed, [whole(0, 0)]);
+  assert.deepEqual(none, [other, whole(0, 0)]);
+  assert.equal(mergeComponentEdits(none, [edit(value("speed", "7"))]), "component_structure_changed");
+  assert.deepEqual(mergeComponentEdits(none, [whole(0, 1)]), [other, whole(0, 1)], "one without values to share");
+  for (const wrong of [[whole(0, 2)], [whole(0, 1), { ...edit(value("a", "1")), index: 1, count: 2 }], [{ ...whole(0, 0), whole: false }],
+    [whole(0, 0, value("a", "1"))], [{ ...whole(0, 1), whole: 1 }], [{ ...whole(0, 1), values: null }]])
+    assert.notEqual(validateComponentEdits(wrong), null, JSON.stringify(wrong));
 });

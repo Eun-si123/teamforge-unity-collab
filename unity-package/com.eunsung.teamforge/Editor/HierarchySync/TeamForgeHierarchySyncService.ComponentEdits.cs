@@ -23,10 +23,13 @@ namespace EunSung.TeamForge
         private static class ComponentEdits
         {
             internal static readonly TeamForgeComponentEditTracker Tracker =
-                new TeamForgeComponentEditTracker(SharedIdOf, SharedObject);
+                new TeamForgeComponentEditTracker(SharedIdOf, SharedObject, SharesMaterialsApart);
+            internal static readonly TeamForgeComponentStructure Structure = new TeamForgeComponentStructure();
+            // Objects someone here may have added a Component to or removed one from.
+            internal static readonly HashSet<GameObject> StructureChanged = new HashSet<GameObject>();
             // By request; one at a time for each object.
-            internal static readonly Dictionary<string, (string Key, List<TeamForgeComponentEditTracker.Edit> Edits)> InFlight =
-                new Dictionary<string, (string, List<TeamForgeComponentEditTracker.Edit>)>(StringComparer.Ordinal);
+            internal static readonly Dictionary<string, SentComponentEdits> InFlight =
+                new Dictionary<string, SentComponentEdits>(StringComparer.Ordinal);
             internal static readonly Dictionary<string, double> NotBefore = new Dictionary<string, double>(StringComparer.Ordinal);
             // Rows whose values this Scene may not show yet, and those that
             // need something it does not have.
@@ -39,6 +42,8 @@ namespace EunSung.TeamForge
             internal static void Clear()
             {
                 Tracker.Clear();
+                Structure.Clear();
+                StructureChanged.Clear();
                 InFlight.Clear();
                 NotBefore.Clear();
                 ToApply.Clear();
@@ -47,6 +52,15 @@ namespace EunSung.TeamForge
                 Notices.Clear();
                 NextSend = 0;
             }
+        }
+
+        private sealed class SentComponentEdits
+        {
+            internal string Key;
+            internal GameObject Target;
+            internal List<TeamForgeComponentEditTracker.Edit> Edits;
+            // What the object had, when Components were added or removed.
+            internal Component[] Before;
         }
 
         private static bool TracksComponentEdits => _wasConnected && TeamForgeConnectionService.ComponentEditsAvailable &&
@@ -69,18 +83,46 @@ namespace EunSung.TeamForge
                 {
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-#if UNITY_6000_6_OR_NEWER
-                        if (Resources.EntityIdToObject(change.entityId) is Component component) ComponentEdits.Tracker.NoteChanged(component);
-#else
-                        if (EditorUtility.InstanceIDToObject(change.instanceId) is Component component) ComponentEdits.Tracker.NoteChanged(component);
-#endif
+                        if (ObjectOf(change) is Component component) ComponentEdits.Tracker.NoteChanged(component);
                         break;
-                    case ObjectChangeKind.CreateGameObjectHierarchy:
                     case ObjectChangeKind.ChangeGameObjectStructure:
+                        stream.GetChangeGameObjectStructureEvent(index, out var structure);
+                        if (ObjectOf(structure) is GameObject target) ComponentEdits.StructureChanged.Add(target);
                         // What a waiting value needs may be here now.
                         RetryWaitingComponentEdits();
                         break;
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                        // Overrides reverted together, for example.
+                        stream.GetChangeGameObjectStructureHierarchyEvent(index, out var tree);
+                        if (ObjectOf(tree) is GameObject root) NoteKnownComponents(root);
+                        RetryWaitingComponentEdits();
+                        break;
+                    case ObjectChangeKind.CreateGameObjectHierarchy:
+                        RetryWaitingComponentEdits();
+                        break;
                 }
+            }
+        }
+
+#if UNITY_6000_6_OR_NEWER
+        private static UnityEngine.Object ObjectOf(ChangeGameObjectOrComponentPropertiesEventArgs change) => Resources.EntityIdToObject(change.entityId);
+        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureEventArgs change) => Resources.EntityIdToObject(change.entityId);
+        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureHierarchyEventArgs change) => Resources.EntityIdToObject(change.entityId);
+#else
+        private static UnityEngine.Object ObjectOf(ChangeGameObjectOrComponentPropertiesEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
+        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
+        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureHierarchyEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
+#endif
+
+        private static void NoteKnownComponents(GameObject root)
+        {
+            foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (TryFindSharedRow(transform.gameObject, out var state) &&
+                    ComponentEdits.Structure.IsRecorded(Key(state.SceneId, state.ObjectId), transform.gameObject))
+                    ComponentEdits.StructureChanged.Add(transform.gameObject);
+                foreach (var component in transform.GetComponents<Component>())
+                    if (component != null && ComponentEdits.Tracker.IsKnown(component)) ComponentEdits.Tracker.NoteChanged(component);
             }
         }
 
@@ -96,8 +138,19 @@ namespace EunSung.TeamForge
             if (!TracksComponentEdits || instance == null) return;
             foreach (var component in instance.GetComponentsInChildren<Component>(true))
                 if (component != null) ComponentEdits.Tracker.Forget(component);
+            // Every Editor's copy of the asset has what this one gained or lost.
+            if (PrefabUtility.GetRemovedComponents(instance).Count == 0)
+                foreach (var transform in instance.GetComponentsInChildren<Transform>(true))
+                    if (TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
+                        ComponentEdits.Structure.IsRecorded(key, transform.gameObject))
+                        ComponentEdits.Structure.Record(key, transform.gameObject, component =>
+                            ComponentEdits.Structure.Contains(key, component) || !PrefabUtility.IsAddedComponentOverride(component));
             ObserveSelectedComponents();
         }
+
+        // A row that has Materials of its own keeps them out of the Renderer's values.
+        private static bool SharesMaterialsApart(Component component) => component is Renderer && TeamForgeConnectionService.RendererMaterialsAvailable &&
+            TryFindSharedRow(component.gameObject, out var state) && ExpectedValues(MaterialsType, state, component.gameObject) != null;
 
         private static void RetryWaitingComponentEdits()
         {
@@ -147,8 +200,13 @@ namespace EunSung.TeamForge
             while (ComponentEdits.ToObserve.Count != 0)
             {
                 var target = ComponentEdits.ToObserve.Dequeue();
-                if (target != null && TryFindSharedRow(target, out _))
+                if (target != null && TryFindSharedRow(target, out var state))
+                {
                     foreach (var component in target.GetComponents<Component>()) ComponentEdits.Tracker.Observe(component);
+                    var key = Key(state.SceneId, state.ObjectId);
+                    if (!ComponentEdits.StructureChanged.Contains(target) && !ComponentEdits.Structure.IsRecorded(key, target))
+                        ComponentEdits.Structure.Record(key, target);
+                }
                 if (EditorApplication.timeSinceStartup >= end) return;
             }
             SendComponentEdits(now);
@@ -156,14 +214,23 @@ namespace EunSung.TeamForge
 
         private static void SendComponentEdits(double now)
         {
-            if (ComponentEdits.Tracker.Changed.Count == 0 || now < ComponentEdits.NextSend ||
+            if ((ComponentEdits.Tracker.Changed.Count == 0 && ComponentEdits.StructureChanged.Count == 0) || now < ComponentEdits.NextSend ||
                 ComponentEdits.InFlight.Count >= MaximumEditsInFlight) return;
             var end = EditorApplication.timeSinceStartup + TickBudgetSeconds;
+            var targets = new List<GameObject>(ComponentEdits.StructureChanged);
             foreach (var component in new List<Component>(ComponentEdits.Tracker.Changed))
+                if (component == null) ComponentEdits.Tracker.ForgetChange(component);
+                else targets.Add(component.gameObject);
+            var seen = new HashSet<GameObject>();
+            foreach (var target in targets)
             {
-                if (component == null || !TryFindSharedRow(component.gameObject, out var state))
+                if (target is null || !seen.Add(target)) continue;
+                if (target == null || !TryFindSharedRow(target, out var state))
                 {
-                    ComponentEdits.Tracker.ForgetChange(component);
+                    // A new object's Components are sent once it is shared.
+                    ComponentEdits.StructureChanged.Remove(target);
+                    if (target != null)
+                        foreach (var component in target.GetComponents<Component>()) ComponentEdits.Tracker.ForgetChange(component);
                     continue;
                 }
                 var key = Key(state.SceneId, state.ObjectId);
@@ -176,7 +243,7 @@ namespace EunSung.TeamForge
                         $"Your change to '{state.Name}' is shared when {held.ownerDisplayName} is done with it.");
                     continue;
                 }
-                if (SendComponentEditsOf(component.gameObject, state, key, now)) return;
+                if (SendComponentEditsOf(target, state, key, now)) return;
                 if (EditorApplication.timeSinceStartup >= end) return;
             }
         }
@@ -188,35 +255,86 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        // Sends every changed Component of one object together.
+        // Sends every changed Component of one object together, and all of a
+        // type of which one was added or removed.
         private static bool SendComponentEditsOf(GameObject target, TeamForgeHierarchyState state, string key, double now)
         {
+            var added = ComponentEdits.StructureChanged.Remove(target);
+            if (!added && !ComponentEdits.Structure.IsRecorded(key, target)) ComponentEdits.Structure.Record(key, target);
+            var components = Array.FindAll(target.GetComponents<Component>(), TeamForgeComponentProperties.IsShareable);
+            var types = added || Array.Exists(components, component => ComponentEdits.Tracker.IsChanged(component) &&
+                !ComponentEdits.Structure.Contains(key, component)) ? ComponentEdits.Structure.ChangedTypes(key, target) : new HashSet<string>();
             var edits = new List<TeamForgeComponentEditTracker.Edit>();
-            foreach (var component in target.GetComponents<Component>())
+            var tooLarge = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var component in components)
             {
-                if (component == null || !ComponentEdits.Tracker.IsChanged(component)) continue;
-                var edit = ComponentEdits.Tracker.Take(component, out var local, out var tooLarge);
+                var type = TeamForgeComponentProperties.TypeNameOf(component);
+                var whole = types.Contains(type);
+                if (!whole && !ComponentEdits.Tracker.IsChanged(component)) continue;
                 var label = $"{component.GetType().Name} on '{state.Name}'";
-                if (tooLarge) NoticeComponentEdit("size:" + component.GetType(), true, $"{label} has too many values to share. Your changes to it stay in this Scene.");
+                if (!whole && Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), shared => shared.whole && shared.type == type) is { } known &&
+                    Array.FindAll(components, other => TeamForgeComponentProperties.TypeNameOf(other) == type).Length != known.count)
+                {
+                    ComponentEdits.Tracker.ForgetChange(component);
+                    NoticeComponentEdit("count:" + type, true, $"Your change to {label} is not shared: this object has another number of them for the others.");
+                    continue;
+                }
+                var edit = ComponentEdits.Tracker.Take(component, out var local, out var large, whole);
+                if (large)
+                {
+                    if (whole) tooLarge.Add(type);
+                    NoticeComponentEdit("size:" + component.GetType(), true, $"{label} has too many values to share. Your changes to it stay in this Scene.");
+                }
                 if (local != null)
                     NoticeComponentEdit("local:" + component.GetType() + local, true,
                         $"'{local}' of {label} is not shared: it refers to something only your Scene has, or is a kind of value TeamForge cannot send.");
                 if (edit != null) edits.Add(edit);
             }
+            types.ExceptWith(tooLarge);
+            edits.RemoveAll(edit => tooLarge.Contains(edit.Values.type));
+            foreach (var type in types)
+                if (!edits.Exists(edit => edit.Values.type == type))
+                    edits.Add(new TeamForgeComponentEditTracker.Edit { Values = TeamForgeComponentEdits.RemovalOf(type) });
             if (edits.Count == 0) return false;
             var message = CreateOperation(TeamForgeComponentEdits.OperationKind, state, state);
             message.hasComponentEdits = true;
             message.componentEdits = edits.ConvertAll(edit => edit.Values).ToArray();
+            var sent = new SentComponentEdits { Key = key, Target = target, Edits = edits };
+            if (types.Count != 0) sent.Before = ComponentEdits.Structure.Accept(key, target, types);
             if (!TeamForgeConnectionService.SendHierarchy(message, "Component edit"))
             {
-                foreach (var edit in edits) ComponentEdits.Tracker.PutBack(edit);
+                PutBackComponentEdits(sent);
                 ComponentEdits.NotBefore[key] = now + RetrySeconds;
                 return true;
             }
-            ComponentEdits.InFlight[message.requestId] = (key, edits);
+            ComponentEdits.InFlight[message.requestId] = sent;
             ComponentEdits.NotBefore[key] = now + SameObjectIntervalSeconds;
             ComponentEdits.NextSend = now + EditIntervalSeconds;
             return true;
+        }
+
+        private static void PutBackComponentEdits(SentComponentEdits sent)
+        {
+            foreach (var edit in sent.Edits)
+                if (!edit.Values.whole) ComponentEdits.Tracker.PutBack(edit);
+            if (sent.Before == null) return;
+            ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
+            ComponentEdits.StructureChanged.Add(sent.Target);
+        }
+
+        // This Editor created the object and teammates now have it, but only
+        // with what its kind of creation builds. The rest follows.
+        private static void ShareComponentsOfCreated(TeamForgeHierarchyState state, GameObject target)
+        {
+            if (!TracksComponentEdits) return;
+            var key = Key(state.SceneId, state.ObjectId);
+            var isPrefab = state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid);
+            ComponentEdits.Structure.Record(key, target, component =>
+                isPrefab ? !PrefabUtility.IsAddedComponentOverride(component)
+                : !string.IsNullOrEmpty(state.PrimitiveTemplate) ? component is MeshFilter || component is MeshRenderer
+                : component is AudioListener && state.Camera?.AudioListener == true);
+            if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
+            ComponentEdits.Tracker.RetryLocalValues();
         }
 
         // The Coordinator confirmed someone's Component values, ours included.
@@ -252,12 +370,14 @@ namespace EunSung.TeamForge
             if (requestId == null || !ComponentEdits.InFlight.TryGetValue(requestId, out var sent)) return false;
             ComponentEdits.InFlight.Remove(requestId);
             if (!Authoritative.TryPeekByKey(sent.Key, out var state)) return true;
-            if (reason == "locked_by_other_user" || reason == "stale_revision" || reason == "component_sync_required")
+            if (reason == "locked_by_other_user" || reason == "stale_revision" || reason == "component_sync_required" ||
+                reason == "hierarchy_component_structure_changed")
             {
-                foreach (var edit in sent.Edits) ComponentEdits.Tracker.PutBack(edit);
+                PutBackComponentEdits(sent);
                 ComponentEdits.NotBefore[sent.Key] = EditorApplication.timeSinceStartup + RetrySeconds;
                 return true;
             }
+            if (sent.Before != null) ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
             NoticeComponentEdit("refused:" + reason, true,
                 $"Your change to '{state.Name}' stays in this Scene and is not shared: {(string.IsNullOrEmpty(detail) ? reason : detail)}");
             return true;
@@ -265,22 +385,33 @@ namespace EunSung.TeamForge
 
         private static void ApplySharedComponentEdits(string key)
         {
+            // An answer is on its way that can change these again.
+            if (IsInFlight(key))
+            {
+                ComponentEdits.ToApply.Add(key);
+                return;
+            }
             // A closed Scene reads its rows again when it is opened.
             if (!Authoritative.TryPeekByKey(key, out var state) || state.ComponentEdits == null ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null) return;
+            var failed = BuildSharedComponents(key, state, target, out var unsent);
             foreach (var shared in state.ComponentEdits)
             {
-                var component = TeamForgeComponentProperties.Find(target, shared.type, shared.index, shared.count);
-                Dictionary<string, string> missing;
-                if (component == null || !TeamForgeComponentProperties.IsShareable(component))
-                    missing = new Dictionary<string, string> { [string.Empty] = "is missing here or there is another number of them" };
-                // An edit made before this Editor knew the values goes out first.
-                else if (ComponentEdits.Tracker.IsChanged(component) && !ComponentEdits.Tracker.IsKnown(component))
+                // This Editor added or removed one meanwhile, which is sent next.
+                if (unsent.Contains(shared.type)) continue;
+                Dictionary<string, string> missing = null;
+                if (failed.TryGetValue(shared.type, out var reason))
+                    missing = new Dictionary<string, string> { [string.Empty] = reason };
+                else if (!TeamForgeComponentEdits.IsRemoval(shared))
                 {
-                    ComponentEdits.Waiting.Add(key);
-                    continue;
+                    var component = TeamForgeComponentProperties.Find(target, shared.type, shared.index, shared.count);
+                    if (component == null || !TeamForgeComponentProperties.IsShareable(component))
+                        missing = new Dictionary<string, string> { [string.Empty] = "is missing here or there is another number of them" };
+                    // An edit made before this Editor knew the values goes out first.
+                    else if (ComponentEdits.Tracker.IsChanged(component) && !ComponentEdits.Tracker.IsKnown(component))
+                        ComponentEdits.Waiting.Add(key);
+                    else missing = WriteSharedComponentEdits(component, shared);
                 }
-                else missing = WriteSharedComponentEdits(component, shared);
                 if (missing == null) continue;
                 ComponentEdits.Waiting.Add(key);
                 foreach (var pair in missing)
@@ -294,21 +425,54 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static Dictionary<string, string> WriteSharedComponentEdits(Component component, TeamForgeComponentEditDto shared)
+        // Adds and removes what teammates did. Returns what could not be, by
+        // type, and the types of which this Editor has an unsent change itself.
+        private static Dictionary<string, string> BuildSharedComponents(
+            string key, TeamForgeHierarchyState state, GameObject target, out HashSet<string> unsent)
+        {
+            var changedHere = ComponentEdits.StructureChanged.Contains(target);
+            if (!changedHere && !ComponentEdits.Structure.IsRecorded(key, target)) ComponentEdits.Structure.Record(key, target);
+            var pending = unsent = changedHere ? ComponentEdits.Structure.ChangedTypes(key, target) : new HashSet<string>();
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var shared in state.ComponentEdits)
+                if (shared.whole && !pending.Contains(shared.type)) counts[shared.type] = shared.count;
+            if (counts.Count == 0 || TeamForgeComponentStructure.Matches(target, counts)) return new Dictionary<string, string>();
+            return ApplyRemotely(() =>
+            {
+                var failed = TeamForgeComponentStructure.Build(target, counts);
+                // One added for another that requires it is not an edit either.
+                var known = ComponentEdits.Structure.ChangedTypes(key, target);
+                known.ExceptWith(pending);
+                ComponentEdits.Structure.Accept(key, target, known);
+                // A new Renderer starts without the Materials the row has.
+                if (state.Materials is ITeamForgeComponentValues materials && materials.FindOn(target) != null)
+                {
+                    if (materials.FirstMissing() is { } missing) WaitForAsset(MaterialsType, state, MaterialsType.Read(target), missing);
+                    else ApplyComponentValues(target, materials);
+                }
+                Undo.ClearUndo(target);
+                EditorSceneManager.MarkSceneDirty(target.scene);
+                return failed;
+            });
+        }
+
+        private static T ApplyRemotely<T>(Func<T> apply)
         {
             var before = _suppressLocalChanges;
             _suppressLocalChanges = true;
             try
             {
-                using (TeamForgeRemoteApplyScope.Enter())
-                    return ComponentEdits.Tracker.Apply(component, shared, written =>
-                    {
-                        Undo.ClearUndo(written);
-                        EditorSceneManager.MarkSceneDirty(written.gameObject.scene);
-                    });
+                using (TeamForgeRemoteApplyScope.Enter()) return apply();
             }
             finally { _suppressLocalChanges = before; }
         }
+
+        private static Dictionary<string, string> WriteSharedComponentEdits(Component component, TeamForgeComponentEditDto shared) =>
+            ApplyRemotely(() => ComponentEdits.Tracker.Apply(component, shared, written =>
+            {
+                Undo.ClearUndo(written);
+                EditorSceneManager.MarkSceneDirty(written.gameObject.scene);
+            }));
 
         private static void NoticeComponentEdit(string key, bool warning, string message)
         {

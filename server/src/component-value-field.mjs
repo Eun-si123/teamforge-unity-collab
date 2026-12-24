@@ -13,7 +13,7 @@
  * words for a message.
  *
  * An operation replaces the values unless `combine` says how a row's values
- * and newer ones make the next; null means a row cannot hold them. Such an
+ * and newer ones make the next; text says why a row cannot hold them. Such an
  * edit names only what it changes, so it applies on top of any newer row.
  */
 export function componentValueField({ field, label, validate, copy, combine = null, anyRow = null }) {

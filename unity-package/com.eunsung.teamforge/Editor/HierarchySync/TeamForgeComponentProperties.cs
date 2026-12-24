@@ -55,9 +55,13 @@ namespace EunSung.TeamForge
 
         // False for a Component whose values already travel another way.
         internal static bool IsShareable(Component component) =>
-            component != null && !(component is Transform) && !(component is Collider) && !(component is Light) &&
-            !(component is Camera) && !(component is Rigidbody) && !(component is AudioSource) &&
-            (component.hideFlags & HideFlags.DontSaveInEditor) == 0;
+            component != null && IsShareableType(component.GetType()) && (component.hideFlags & HideFlags.DontSaveInEditor) == 0;
+
+        internal static bool IsShareableType(Type type) => typeof(Component).IsAssignableFrom(type) && !type.IsAbstract &&
+            !Array.Exists(SharedAnotherWay, other => other.IsAssignableFrom(type));
+
+        private static readonly Type[] SharedAnotherWay =
+            { typeof(Transform), typeof(Collider), typeof(Light), typeof(Camera), typeof(Rigidbody), typeof(AudioSource) };
 
         // Which of several Components of one type this is.
         internal static void Place(Component component, out int index, out int count)
@@ -84,9 +88,10 @@ namespace EunSung.TeamForge
 
         // Every value the Component has now, by property path. Null when it has
         // more than a shared Component can. With `onlyOverrides`, just what
-        // differs from the Prefab asset.
+        // differs from the Prefab asset; without `materials`, a Renderer's are
+        // left to the row's own field.
         internal static Dictionary<string, TeamForgePropertyValue> Read(
-            Component component, Func<GameObject, string> sharedIdOf, bool onlyOverrides = false)
+            Component component, Func<GameObject, string> sharedIdOf, bool onlyOverrides = false, bool materials = true)
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
             using (var serialized = new SerializedObject(component))
@@ -101,7 +106,8 @@ namespace EunSung.TeamForge
                 while (all ? property.Next(enter) : property.NextVisible(enter))
                 {
                     enter = false;
-                    if (property.depth == 0 && (IsExcluded(component, property.propertyPath) ||
+                    if (property.depth == 0 && (IsInternal(property.propertyPath) ||
+                        (!materials && property.propertyPath == "m_Materials" && component is Renderer) ||
                         (managedReferences && property.propertyPath == "references"))) continue;
                     if (property.isArray && property.propertyType != SerializedPropertyType.String && property.arraySize > MaximumArraySize)
                         values[property.propertyPath] = new TeamForgePropertyValue(TeamForgePropertyValue.Local, property.arraySize + " elements");
@@ -116,11 +122,10 @@ namespace EunSung.TeamForge
             return values;
         }
 
-        private static bool IsExcluded(Component component, string path)
+        private static bool IsInternal(string path)
         {
             var end = path.IndexOf('.');
-            var root = end < 0 ? path : path.Substring(0, end);
-            return InternalRoots.Contains(root) || (root == "m_Materials" && component is Renderer);
+            return InternalRoots.Contains(end < 0 ? path : path.Substring(0, end));
         }
 
         private static bool HasParts(SerializedProperty property)
@@ -254,7 +259,7 @@ namespace EunSung.TeamForge
             Func<string, GameObject> objectOf, out string reason)
         {
             reason = "is not a value this Component has here";
-            if (IsExcluded(component, value.path)) return false;
+            if (IsInternal(value.path)) return false;
             var property = serialized.FindProperty(value.path);
             if (property == null || KindOf(property) != value.kind) return false;
             var text = value.value;

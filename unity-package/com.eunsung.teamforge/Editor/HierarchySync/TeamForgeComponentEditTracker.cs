@@ -26,13 +26,19 @@ namespace EunSung.TeamForge
         // In the order they changed, so none waits behind a busier one.
         private readonly List<Component> _changed = new List<Component>();
         private readonly HashSet<Component> _isChanged = new HashSet<Component>();
+        // Those with a value nobody else could use when it was read, such as a
+        // reference to an object that was not shared yet.
+        private readonly HashSet<Component> _withLocalValues = new HashSet<Component>();
         private readonly Func<GameObject, string> _sharedIdOf;
         private readonly Func<string, GameObject> _objectOf;
+        private readonly Predicate<Component> _sharesMaterialsApart;
 
-        internal TeamForgeComponentEditTracker(Func<GameObject, string> sharedIdOf, Func<string, GameObject> objectOf)
+        internal TeamForgeComponentEditTracker(Func<GameObject, string> sharedIdOf, Func<string, GameObject> objectOf,
+            Predicate<Component> sharesMaterialsApart)
         {
             _sharedIdOf = sharedIdOf;
             _objectOf = objectOf;
+            _sharesMaterialsApart = sharesMaterialsApart;
         }
 
         internal IReadOnlyList<Component> Changed => _changed;
@@ -42,6 +48,7 @@ namespace EunSung.TeamForge
             _baselines.Clear();
             _changed.Clear();
             _isChanged.Clear();
+            _withLocalValues.Clear();
         }
 
         internal bool IsChanged(Component component) => _isChanged.Contains(component);
@@ -80,12 +87,20 @@ namespace EunSung.TeamForge
         }
 
         private Dictionary<string, TeamForgePropertyValue> Read(Component component, bool onlyOverrides = false) =>
-            TeamForgeComponentProperties.Read(component, _sharedIdOf, onlyOverrides);
+            TeamForgeComponentProperties.Read(component, _sharedIdOf, onlyOverrides, !_sharesMaterialsApart(component));
+
+        // Another object is shared now, and a value may refer to it.
+        internal void RetryLocalValues()
+        {
+            foreach (var component in _withLocalValues) NoteChanged(component);
+            _withLocalValues.Clear();
+        }
 
         // The unsent values of a changed Component, which then count as shared.
         // Null when nothing is left to send. `local` names a value that cannot
-        // be, and `tooLarge` says the Component has more than fits.
-        internal Edit Take(Component component, out string local, out bool tooLarge)
+        // be, and `tooLarge` says the Component has more than fits. `whole` takes
+        // every value, for a Component nobody else has.
+        internal Edit Take(Component component, out string local, out bool tooLarge, bool whole = false)
         {
             local = null;
             tooLarge = false;
@@ -96,11 +111,12 @@ namespace EunSung.TeamForge
                 tooLarge = true;
                 return null;
             }
-            var known = _baselines.TryGetValue(component, out var baseline);
+            Dictionary<string, TeamForgePropertyValue> baseline = null;
+            var known = !whole && _baselines.TryGetValue(component, out baseline);
             // Changed before anyone looked at it, by a tool or a drop in the
             // Scene view: what a Prefab instance overrides, else every value.
             if (!known) baseline = new Dictionary<string, TeamForgePropertyValue>();
-            var candidates = known || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
+            var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
             var edit = new Edit { Component = component, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
             var values = new List<TeamForgeComponentValueDto>();
             foreach (var pair in candidates)
@@ -109,17 +125,19 @@ namespace EunSung.TeamForge
                 if (wasKnown && before.Equals(pair.Value)) continue;
                 if (pair.Value.IsLocal)
                 {
-                    if (known) local ??= pair.Key;
+                    if (known || whole) local ??= pair.Key;
                     continue;
                 }
                 edit.Before[pair.Key] = wasKnown ? before : (TeamForgePropertyValue?)null;
                 values.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text });
             }
+            foreach (var value in current.Values)
+                if (value.IsLocal) { _withLocalValues.Add(component); break; }
             _baselines[component] = current;
-            if (values.Count == 0) return null;
+            if (values.Count == 0 && !whole) return null;
             TeamForgeComponentProperties.Place(component, out var index, out var count);
             edit.Values = new TeamForgeComponentEditDto
-                { type = TeamForgeComponentProperties.TypeNameOf(component), index = index, count = count, values = values.ToArray() };
+                { type = TeamForgeComponentProperties.TypeNameOf(component), index = index, count = count, whole = whole, values = values.ToArray() };
             return edit;
         }
 

@@ -92,8 +92,8 @@ namespace EunSung.TeamForge
         // Add, change and remove these Components on a shared object (#1143).
         public bool supportsRigidbody = true;
         public bool supportsAudioSource = true;
-        // Share changed Inspector values of any other Component (#1143).
-        public bool supportsComponentEdits = true;
+        // Change, add and remove any other Component (#1143).
+        public bool supportsAnyComponent = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         public bool supportsPrefabSourceOrder = true;
@@ -161,7 +161,7 @@ namespace EunSung.TeamForge
         public bool rendererMaterialsEnabled;
         public bool rigidbodyEnabled;
         public bool audioSourceEnabled;
-        public bool componentEditsEnabled;
+        public bool anyComponentEnabled;
         public bool prefabInstanceCreateEnabled;
         public bool prefabSourceOrderEnabled;
         public bool prefabChildScaleEnabled;
@@ -410,6 +410,9 @@ namespace EunSung.TeamForge
         // Which of `count` Components of this type on the object.
         public int index;
         public int count;
+        // Someone added or removed one: the row holds every Component of this
+        // type with all its values, or one entry with count 0 when none is left.
+        public bool whole;
         public TeamForgeComponentValueDto[] values;
     }
 

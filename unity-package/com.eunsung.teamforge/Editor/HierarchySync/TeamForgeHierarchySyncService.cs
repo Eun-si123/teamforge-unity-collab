@@ -756,8 +756,11 @@ namespace EunSung.TeamForge
                     {
                         TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                     }
+                    if (ownPending && message.kind == "create_object") ShareComponentsOfCreated(state, target);
                 }
             }
+            // A shared value can refer to an object that is here only now.
+            if (message.kind == "create_object") RetryWaitingComponentEdits();
             foreach (var deletedObjectId in message.deletedObjectIds)
             {
                 Authoritative.Remove(message.sceneId, deletedObjectId, true);
@@ -3096,7 +3099,8 @@ namespace EunSung.TeamForge
                     target = state.Transform?.HasRectLayout == true
                         ? new GameObject(state.Name, typeof(RectTransform))
                         : new GameObject(state.Name);
-                    if (!BuildComponentValues(state, target) && _wasConnected && !_hierarchyOnlyCreationNoticeIssued)
+                    if (!BuildComponentValues(state, target) && _wasConnected && !_hierarchyOnlyCreationNoticeIssued &&
+                        !TeamForgeConnectionService.ComponentEditsAvailable)
                     {
                         _hierarchyOnlyCreationNoticeIssued = true;
                         TeamForgeDiagnostics.Warning(HierarchyOnlyCreationNotice);
