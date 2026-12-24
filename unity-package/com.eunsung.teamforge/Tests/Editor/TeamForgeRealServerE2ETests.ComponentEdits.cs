@@ -114,7 +114,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTest]
         public IEnumerator RealServer_NewObjectsAndComponentsReachAnEditorThatJoinsLater()
         {
-            using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(TeamForgeComponentEditProbe), typeof(TeamForgeComponentEditOther))))
+            using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(TeamForgeComponentEditProbe), typeof(TeamForgeComponentEditOther), typeof(Light))))
             {
                 var crate = GameObject.Find("Crate");
                 yield return live.JoinTeammate();
@@ -126,8 +126,11 @@ namespace EunSung.TeamForge.Tests
                 var crateRow = SharedRow(crate);
                 Undo.AddComponent<TeamForgeComponentEditProbe>(crate).title = "added";
                 yield return Until(() => HasShared(crateRow.SceneId, crateRow.ObjectId, "title", "added"), "the added Component");
+                Assert.That(SharedRow(crate).Light, Is.Not.Null);
+                Undo.DestroyObjectImmediate(crate.GetComponent<Light>());
+                yield return Until(() => SharedRow(crate).Light == null, "the removed Light");
                 Undo.DestroyObjectImmediate(crate.GetComponent<TeamForgeComponentEditOther>());
-                yield return Until(() => Array.Exists(SharedRow(crate).ComponentEdits, TeamForgeComponentEdits.IsRemoval), "the removed Component");
+                yield return Until(() => Array.FindAll(SharedRow(crate).ComponentEdits, TeamForgeComponentEdits.IsRemoval).Length == 2, "the removed Component");
 
                 // A script on a new object that refers to a new child with a mesh.
                 var enemy = new GameObject("Enemy", typeof(TeamForgeComponentEditProbe), typeof(BoxCollider), typeof(Rigidbody));
@@ -160,6 +163,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(enemy.GetComponent<BoxCollider>().size, Is.EqualTo(new Vector3(1f, 2f, 3f)));
                 Assert.That(enemy.GetComponent<Rigidbody>(), Is.Not.Null);
                 Assert.That(eye.GetComponent<MeshRenderer>().sharedMaterial, Is.EqualTo(material));
+                Assert.That(GameObject.Find("Crate").GetComponent<Light>() == null, Is.True);
                 Assert.That(Array.ConvertAll(GameObject.Find("Crate").GetComponents<TeamForgeComponentEditProbe>(), probe => probe.title),
                     Is.EqualTo(new[] { string.Empty, "added" }));
 

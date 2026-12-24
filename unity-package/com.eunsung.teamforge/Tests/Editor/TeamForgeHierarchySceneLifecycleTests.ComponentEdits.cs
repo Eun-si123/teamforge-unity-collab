@@ -579,6 +579,64 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The row of each says so in a field of its own.
+        private static void ShareLightAndCamera(SceneLifecycleScenario scenario)
+        {
+            scenario.FirstRoot.AddComponent<Light>();
+            scenario.FirstRoot.AddComponent<Camera>();
+            scenario.FirstRoot.AddComponent<AudioListener>();
+            Assert.That(TeamForgeLightSettings.TryCapture(scenario.FirstRoot, out var light), Is.True);
+            Assert.That(TeamForgeCameraSettings.TryCapture(scenario.FirstRoot, out var camera), Is.True);
+            Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+            row.Light = light;
+            row.Camera = camera;
+            scenario.Registry.Upsert(row);
+            RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+        }
+
+        [Test]
+        public void ARemovedLightOrCameraIsSentAndAReplacedOneIsNot()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                ShareLightAndCamera(scenario);
+                Object.DestroyImmediate(scenario.FirstRoot.GetComponent<Light>());
+                scenario.FirstRoot.AddComponent<Light>();
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                Assert.That(scenario.SentOperations, Is.Empty, "the row's own values follow the new one");
+
+                Object.DestroyImmediate(scenario.FirstRoot.GetComponent<Light>());
+                Object.DestroyImmediate(scenario.FirstRoot.GetComponent<Camera>());
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                // The listener that came with the Camera is one of its own now.
+                Assert.That(scenario.SentOperations.Single().componentEdits.Select(edit => (edit.type.Split(',')[0], edit.count, edit.whole)),
+                    Is.EquivalentTo(new[] { ("UnityEngine.Light", 0, true), ("UnityEngine.Camera", 0, true), ("UnityEngine.AudioListener", 1, true) }));
+            }
+        }
+
+        [Test]
+        public void ALightATeammateRemovedIsRemovedHereAndNotSentBack()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                ShareLightAndCamera(scenario);
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.Light = null;
+                row.ComponentEdits = new[] { Whole(typeof(Light), 0, 0) };
+                scenario.ReceiveTeammateChange("set_component_edits", scenario.FirstRootId, row);
+                Settle(scenario);
+                Assert.That(scenario.FirstRoot.GetComponent<Light>() == null, Is.True);
+                Assert.That(scenario.FirstRoot.GetComponent<Camera>() != null, Is.True);
+                NoteStructure(scenario.FirstRoot);
+                InvokeHierarchy("TickComponentEdits");
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
         // Decided by the row, so that two Editors never disagree on it.
         [Test]
         public void OnlyCollidersWithoutASharedIdentityTravelWithTheOtherComponents()

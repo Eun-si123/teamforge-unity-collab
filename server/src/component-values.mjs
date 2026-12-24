@@ -54,6 +54,16 @@ export function withoutComponentValueFields(row, { values = false } = {}) {
   return row;
 }
 
+/** Takes a Light or Camera off a row whose Components were sent whole without it. */
+export function dropReplacedValues(row, edits) {
+  for (const value of COMPONENT_VALUES) {
+    if (!value.component || !edits.some(edit => edit.whole === true && edit.type.startsWith(`${value.component},`))) continue;
+    delete row[value.changed];
+    delete row[value.has];
+    delete row[value.field];
+  }
+}
+
 /** The any-row capabilities of a hello, or of a connection, by name. */
 export function anyRowCapabilitiesOf(source, enabled = true) {
   return Object.fromEntries(ANY_ROW_VALUES.map(({ anyRow }) => [anyRow.capability, enabled && source[anyRow.capability] === true]));

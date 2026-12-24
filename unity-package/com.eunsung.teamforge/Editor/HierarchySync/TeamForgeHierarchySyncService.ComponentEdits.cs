@@ -284,6 +284,9 @@ namespace EunSung.TeamForge
             }
         }
 
+        private static readonly string CameraTypeName = TeamForgeComponentProperties.TypeNameOf(typeof(Camera));
+        private static readonly string AudioListenerTypeName = TeamForgeComponentProperties.TypeNameOf(typeof(AudioListener));
+
         private static bool IsInFlight(string key)
         {
             foreach (var sent in ComponentEdits.InFlight.Values)
@@ -302,6 +305,8 @@ namespace EunSung.TeamForge
                 if (component != null && Array.IndexOf(components, component) < 0) ComponentEdits.Tracker.ForgetChange(component);
             var types = added || Array.Exists(components, component => ComponentEdits.Tracker.IsChanged(component) &&
                 !ComponentEdits.Structure.Contains(key, component)) ? ComponentEdits.Structure.ChangedTypes(key, target) : new HashSet<string>();
+            // The row's Camera also says that the object has an Audio Listener.
+            if (state.Camera?.AudioListener == true && types.Contains(CameraTypeName)) types.Add(AudioListenerTypeName);
             var edits = new List<TeamForgeComponentEditTracker.Edit>();
             var tooLarge = new HashSet<string>(StringComparer.Ordinal);
             foreach (var component in components)
@@ -377,6 +382,8 @@ namespace EunSung.TeamForge
         private static bool IsBuiltByCreation(TeamForgeHierarchyState state, Component component) =>
             state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid) ? !PrefabUtility.IsAddedComponentOverride(component)
             : !string.IsNullOrEmpty(state.PrimitiveTemplate) ? component is MeshFilter || component is MeshRenderer
+            : component is Light ? state.Light != null
+            : component is Camera ? state.Camera != null
             : component is AudioListener && state.Camera?.AudioListener == true;
 
         // Scripts can compile, or the connection end, between creating an object

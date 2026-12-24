@@ -26,6 +26,9 @@ namespace EunSung.TeamForge
             {
                 var playEdit = PlayEdits.TryGetValue(key, out var deferred) && deferred.Matches(shared) ? deferred : null;
                 shared.ComponentEdits = row.ComponentEdits;
+                // Someone may have removed the Component these describe.
+                shared.Light = row.Light;
+                shared.Camera = row.Camera;
                 shared.HierarchyRevision = row.HierarchyRevision;
                 Authoritative.Upsert(shared);
                 // A name or checkbox held for the end of Play Mode is still the shared one.

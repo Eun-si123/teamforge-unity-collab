@@ -45,9 +45,10 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class GradientValue { public Gradient value; }
 
         // "Namespace.Type, Assembly": the same for everyone with the same Project.
-        internal static string TypeNameOf(Component component)
+        internal static string TypeNameOf(Component component) => TypeNameOf(component.GetType());
+
+        internal static string TypeNameOf(Type type)
         {
-            var type = component.GetType();
             if (!TypeNames.TryGetValue(type, out var name))
                 TypeNames[type] = name = type.FullName + ", " + type.Assembly.GetName().Name;
             return name;

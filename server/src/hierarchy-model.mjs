@@ -2,11 +2,12 @@ import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from
 import { CAMERA } from "./camera-settings.mjs";
 import {
   ANY_ROW_VALUES,
-  COMPONENT_VALUE_KINDS,
   COMPONENT_VALUES,
+  COMPONENT_VALUE_KINDS,
   componentValueFieldsOf,
   componentValueMarksOf,
   componentValueOfKind,
+  dropReplacedValues,
   hasInvalidStoredComponentValues,
   validateComponentValues,
   withoutComponentValueFields,
@@ -1410,6 +1411,7 @@ export function prepareHierarchyOperation(
         values[value.field] = combined;
       }
       Object.assign(existing, values, {[value.changed]: true});
+      if (value.combine) dropReplacedValues(existing, message[value.field]);
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;
