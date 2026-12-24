@@ -47,6 +47,32 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void OnlyAnExactReviewedCommitCoversTheRestoredSharedName()
+        {
+            var row = NewRow();
+            row.needsReview = true;
+            // Ordinary uncertain sends also have operation IDs and need review.
+            Assert.That(row.CoversSnapshotName(row.beforeName, row.desiredName, 15), Is.False);
+            Assert.That(row.CoversSnapshotName(row.desiredName, "Other shared name", 15), Is.True);
+            row.reviewedCommitRevision = 15;
+            var first = new TeamForgeHierarchyRenameRecoveryStore(archivePath);
+            Assert.That(first.Put(row, out var error), Is.True, error);
+            var reopened = new TeamForgeHierarchyRenameRecoveryStore(archivePath);
+            Assert.That(reopened.Load(out error), Is.True, error);
+            Assert.That(reopened.TryGet(row.Key, out var saved), Is.True);
+            Assert.That(saved.CoversSnapshotName(row.beforeName, row.desiredName, 15), Is.True);
+            Assert.That(saved.CoversSnapshotName("Newer local edit", row.desiredName, 15), Is.False);
+            Assert.That(saved.CoversSnapshotName(row.beforeName, "Other shared name", 15), Is.False);
+            Assert.That(saved.CoversSnapshotName(row.beforeName, row.desiredName, 14), Is.False);
+            Assert.That(saved.CoversSnapshotName(row.beforeName, row.desiredName, 16), Is.False);
+            row.reviewedCommitRevision = row.createdRevision;
+            Assert.That(first.Put(row, out _), Is.False);
+            row.reviewedCommitRevision = 15;
+            row.operationId = "";
+            Assert.That(first.Put(row, out _), Is.False);
+        }
+
+        [Test]
         public void InvalidArchiveIsPreservedAndBlocksReplacingIt()
         {
             const string existing = "{\"payload\":\"unverified\",\"checksum\":\"invalid\"}";

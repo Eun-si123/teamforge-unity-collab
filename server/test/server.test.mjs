@@ -1265,6 +1265,92 @@ test("a placed Prefab instance asks a later older Editor to update first (#1143)
   }
 });
 
+test("a new Light is created only where every Hierarchy Editor can build it (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "light-create-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    const ack = await nextOfType(inbox, "hello_ack");
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox, ack };
+  };
+  const helloRefusal = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    editors.push(socket);
+    const inbox = createJsonInbox(socket);
+    try {
+      socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+      return await inbox.next();
+    } finally {
+      inbox.dispose();
+    }
+  };
+  // What Unity's GameObject > Light > Directional Light builds.
+  const light = { type: "directional", color: { r: 1, g: 0.9568627, b: 0.8392157 }, intensity: 1, range: 10,
+    spotAngle: 30, shadows: "soft", mode: "mixed" };
+  const capable = { supportsLightCreate: true };
+  try {
+    const a = await join("editor-a", capable);
+    assert.equal(a.ack.lightCreateEnabled, true);
+    const legacy = await join("editor-b", {});
+    assert.equal(Object.hasOwn(legacy.ack, "lightCreateEnabled"), false);
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "light-seed", objects: [hierarchyRecord({})] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+
+    const create = (requestId, baseRevision, extra = {}) => hierarchyOperation("create_object", {
+      requestId, operationId: requestId, baseRevision, name: "Directional Light", hasLight: true, light, ...extra,
+    });
+    a.socket.send(JSON.stringify(create("light-create-blocked", seeded.serverRevision)));
+    const blocked = await nextOfType(a.inbox, "hierarchy_conflict");
+    assert.equal(blocked.reason, "hierarchy_light_create_peer_unsupported",
+      "an older Editor would build an empty GameObject");
+    legacy.socket.send(JSON.stringify({ ...create("light-create-legacy", seeded.serverRevision), userId: "editor-b" }));
+    assert.equal((await nextOfType(legacy.inbox, "error")).code, "light_create_not_negotiated");
+
+    // Out-of-range values and Lights on other operations are refused outright.
+    for (const [requestId, extra] of [
+      ["light-bad-angle", { light: { ...light, spotAngle: 0 } }],
+      ["light-bad-color", { light: { ...light, color: { r: 2, g: 0, b: 0 } } }],
+      ["light-bad-type", { light: { ...light, type: "area" } }],
+      ["light-extra-field", { light: { ...light, cookie: "x" } }],
+      ["light-on-primitive", { primitiveTemplate: "cube-v1" }],
+    ]) {
+      a.socket.send(JSON.stringify(create(requestId, seeded.serverRevision, extra)));
+      const refused = await nextOfType(a.inbox, "error");
+      assert.equal(refused.requestId, requestId);
+    }
+
+    await closeWebSocket(legacy.socket);
+    await nextOfType(a.inbox, "user_left");
+    const b = await join("editor-c", capable);
+    a.socket.send(JSON.stringify(create("light-create", seeded.serverRevision)));
+    const applied = await nextOfType(a.inbox, "hierarchy_applied");
+    const row = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.name === "Directional Light");
+    assert.equal(applied.kind, "create_object");
+    assert.equal(row.hasLight, true);
+    assert.deepEqual(row.light, light);
+
+    const late = await helloRefusal("editor-d", {});
+    assert.equal(late.type, "error");
+    assert.equal(late.code, "light_create_upgrade_required");
+    assert.equal(late.requestId, "editor-d-hello");
+    const modern = await join("editor-e", capable);
+    assert.equal(modern.ack.lightCreateEnabled, true);
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";

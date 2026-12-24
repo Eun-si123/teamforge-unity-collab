@@ -9,7 +9,19 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\TeamForge.Launcher.Core\TeamForge.Launcher.Core.csproj" />
+    <ProjectReference Include="..\..\src\TeamForge.PrivateStorage\TeamForge.PrivateStorage.csproj" ReferenceOutputAssembly="false" />
     <None Include="../../../unity-package/com.eunsung.teamforge/Tests/Fixtures/teamforge-compatibility-v1.json"
           Link="teamforge-compatibility-v1.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="CopyPrivateStorageHelperForTests" AfterTargets="Build">
+    <ItemGroup>
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../src/TeamForge.PrivateStorage/bin/$(Configuration)/$(TargetFramework)/TeamForge.PrivateStorage*" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../src/TeamForge.PrivateStorage/bin/$(Configuration)/$(TargetFramework)/TeamForge.Launcher.Core.dll" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/windows-private-storage-client.mjs" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/constants.mjs" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../windows-private-storage-node-cross.mjs" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../release-contract.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PrivateStorageHelperFiles)" DestinationFolder="$(TargetDir)private-storage-helper" />
+  </Target>
 </Project>

@@ -28,6 +28,7 @@ internal static class Program
         {
             return ShutdownTests.RunChild(args);
         }
+        if (args.Length > 0 && args[0] == "-projectPath") return UnityLaunchTests.RunGuestLaunchChild(args);
         if (args.Length > 0 && args[0] == "--unity-version-fixture")
         {
             return UnityLaunchTests.RunVersionChild(args);
@@ -133,6 +134,9 @@ internal static class Program
             ("closing retires late preview validation", () => PreviewTests.CloseDuringValidation(Pump)),
             ("current preview rejection remains actionable", () => PreviewTests.CurrentFailure(Pump)),
             ("healthy Active handoff retires transient auth after one start", () => UnityLaunchTests.HealthyActive(Pump)),
+            ("superseded Active does not refresh the original handoff", () => UnityLaunchTests.ChangedActivePointer(Pump, false)),
+            ("Active superseded after refresh does not start Unity", () => UnityLaunchTests.ChangedActivePointer(Pump, true)),
+            ("superseded Active with changed Unity version is not offered offline", () => UnityLaunchTests.ChangedActivePointer(Pump, true, false)),
             ("healthy completed receive opens verified Unity once", () => UnityLaunchTests.ReceiveCompletion(Pump, false)),
             ("late receive cancellation preserves Active for manual opening", () => UnityLaunchTests.ReceiveCompletion(Pump, true)),
             ("closing final receive validation cannot publish or launch", () => UnityLaunchTests.CloseDuringReceiveCompletion(Pump)),
@@ -152,6 +156,7 @@ internal static class Program
             ("metadata refusal shows only safe recovery actions", () => UnityLaunchTests.MetadataFailureRecovery(Pump)),
             ("unreachable Host offers verified offline recovery separately from retry", () => UnityLaunchTests.OfflineHostRecovery(Pump)),
             ("Existing Active replacement fences late path work", () => UnityLaunchTests.ExistingActive(Pump, true)),
+            ("manual Editor retry sends the received project to a real Windows test child", () => UnityLaunchTests.ManualGuestLaunch(Pump)),
             ("exact Editor selection publishes in its current context", () => UnityLaunchTests.EditorSelection(Pump, false)),
             ("late Editor selection cannot change a replacement context", () => UnityLaunchTests.EditorSelection(Pump, true)),
             ("failed automatic Editor probe preserves offline Active and offers manual choice", () => UnityLaunchTests.AutomaticProbeFailureKeepsExistingActive(Pump)),
@@ -159,6 +164,9 @@ internal static class Program
             ("cancelled Editor probe terminates its owned child", () => UnityLaunchTests.CancelledProbeChild(Pump)),
             ("close waits for unused handoff cleanup before finishing", () => UnityLaunchTests.CloseDuringPathPreparation(Pump)),
         };
+        if (args is ["--signed-guest"])
+            tests = [.. tests, ("signed Guest A to B reaches the Windows launch child with exact Scene bytes",
+                () => UnityLaunchTests.SignedGuestLaunch(Pump))];
         var failures = 0;
         try
         {
@@ -627,6 +635,10 @@ internal static class Program
             Require(!progress.IsIndeterminate && progress.Value == 25, "Byte progress should display its bounded percentage.");
             Require(status.Text.Contains("2 of 3 chunks verified.", StringComparison.Ordinal),
                 "Show verified chunk counts without replacing the byte percentage.");
+            PresentEvent(window, "progress", """{"state":"Downloading","completedBytes":1048589,"totalBytes":2097178,"resumedBytes":1048576,"transferredBytes":13}""");
+            Require(!progress.IsIndeterminate && progress.Value == 50 &&
+                status.Text.Contains("1 MiB reused locally, 13 B newly received.", StringComparison.Ordinal),
+                "A large reused chunk and a tiny new chunk should not look like half a project download.");
             PresentEvent(window, "progress", """{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
             Require(progress.IsIndeterminate &&
                 status.Text.Contains("Receiving project data… 3 of 3 chunks verified.", StringComparison.Ordinal),

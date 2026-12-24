@@ -199,6 +199,7 @@ test("managed activation retains AwaitingTrust, then atomically activates with a
       descriptor: fixture.descriptor,
       manifest: fixture.manifest,
       trustApproval: async () => { throw new Error("should not prompt"); },
+      onActivationProgress: () => assert.fail("An already Active baseline must not report fresh staging."),
     });
     assert.equal(repeated.alreadyActive, true);
   } finally {
@@ -412,4 +413,30 @@ test("diagnostic and lock cleanup failures cannot reject a committed Active (#65
   assert.equal((await managed.current()).descriptorHash, candidate.descriptor.descriptorHash);
   await access(path.join(first.activePath, "Assets", "Test.txt"));
   assert.equal((await managed.activate({ ...candidate })).alreadyActive, true);
+});
+
+test("staging advisory leaves ENOSPC and the previous Active unchanged", async (t) => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root);
+  const next = withoutFile(fixture, "Assets/Test.txt", 2);
+  let full = false;
+  const managed = new ManagedProjectStore({ managedRoot: path.join(root, "managed"),
+    projectUuid: fixture.projectUuid, chunkStore: { read: async (...args) => {
+      if (full) throw Object.assign(new Error("Simulated storage exhaustion."), { code: "ENOSPC" });
+      return fixture.store.read(...args);
+    } } });
+  const first = await managed.activate({ ...fixture, trustApproval: async () => true });
+  const before = await readFile(managed.currentPath);
+  const local = path.join(first.activePath, "Assets", "ExistingWork.txt");
+  await writeFile(local, "keep this edit");
+  const reports = [];
+  full = true;
+  await assert.rejects(managed.activate({ ...next,
+    onActivationProgress: event => reports.push(event),
+    trustApproval: () => assert.fail("Activation cannot approve an incomplete staged project."),
+  }), { code: "ENOSPC" });
+  assert.equal(reports[0].stagingSpace.logicalFileBytes, next.manifest.totalBytes);
+  assert.deepEqual(await readFile(managed.currentPath), before);
+  assert.equal(await readFile(local, "utf8"), "keep this edit");
 });
