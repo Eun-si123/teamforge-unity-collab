@@ -26,7 +26,10 @@ const receipt = JSON.parse(raw);
 assert.deepEqual(await json(path.join(run, "verified-export.json")), { token, exportSha256: hash(raw) });
 assert.equal(receipt.token, token);
 assert.equal(receipt.sourceSha, owner.sourceSha);
-assert.match(receipt.clonePath, new RegExp("^test-results/clone-editor/" + token + "/clones/TF-B-[a-f0-9]{32}$", "u"));
+// Check the canonical shape with a fixed expression, then bind its literal
+// run component to the already validated owner token.
+assert.match(receipt.clonePath, /^test-results\/clone-editor\/\d{1,20}-\d{1,10}-[a-f0-9]{32}\/clones\/TF-B-[a-f0-9]{32}$/u);
+assert.equal(receipt.clonePath.split("/")[2], token);
 const clone = path.join(workspace, receipt.clonePath);
 assert.equal(project, stage === "B" ? clone : path.join(workspace, "unity-project"));
 assert.equal(await realpath(project), project);
