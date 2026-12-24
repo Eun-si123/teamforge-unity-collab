@@ -21,11 +21,14 @@ win-x64/
   Runtime/
     runtime-manifest.json
     platforms/win-x64/node.exe
+    platforms/win-x64/private-storage/...
     backend/...
   <self-contained .NET files>
 ```
 
 The release packaging flow must finalize Runtime content and generated pins/manifests before the Launcher is treated as a valid packaged artifact.
+
+The generated Windows private-storage helper has its own pinned self-contained .NET runtime under the platform directory. The Runtime manifest identifies its executable, protocol, runtime version and every payload file; source and staged verification reject missing, changed, redirected or unlisted content. This packages the owner-local storage primitive, not a Windows M5 activation gate: the helper does not approve a Baseline, replace accepted records or expose a network listener. Its app-root binding selects the fixed private checkpoint directory under Windows Local Application Data and refuses unsafe existing ownership, ACLs and redirected paths; it never repairs or takes over an existing root. The full Windows Host/Editor transition still requires its separate end-to-end evidence.
 
 A development checkout may contain placeholder/generated values that are intentionally insufficient for release-runtime startup. An arbitrary local `dotnet publish` directory is not automatically an official TeamForge candidate.
 
