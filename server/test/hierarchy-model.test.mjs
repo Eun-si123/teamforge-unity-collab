@@ -606,6 +606,23 @@ test("delete removes a full logical subtree, tombstones every ID, and prevents r
   assert.equal(recreate.conflict, "object_id_tombstoned");
 });
 
+test("changed Component values survive a restart, and a damaged checkpoint is refused (#1143)", () => {
+  const state = session();
+  commitPrepared(state, prepareHierarchySeed(state, seed("scene-ops", 0, [saved("player")]), wideConfig));
+  state.hierarchySceneIds.add("scene-ops");
+  const componentEdits = [{ type: "Game.Player, Assembly-CSharp", index: 0, count: 1, values: [
+    { path: "speed", kind: "number", value: "2.5" }, { path: "title", kind: "text", value: "대장" }] }];
+  commitPrepared(state, prepareHierarchyOperation(state, operation("set_component_edits", {
+    objectId: "player", baseRevision: state.revision, hasComponentEdits: true, componentEdits }), { userId: "editor-a" }, wideConfig, false));
+  const checkpoint = JSON.parse(JSON.stringify(durableHierarchySnapshot(state)));
+  const restored = { ...restoreHierarchyCheckpoint(checkpoint, state.revision, wideConfig), revision: state.revision };
+  assert.deepEqual([...restored.hierarchyObjects.values()][0].componentEdits, componentEdits);
+  assert.deepEqual(JSON.parse(JSON.stringify(durableHierarchySnapshot(restored))), checkpoint);
+  const damaged = structuredClone(checkpoint);
+  damaged.objects[0].componentEdits[0].values[0].kind = "code";
+  assert.throws(() => restoreHierarchyCheckpoint(damaged, state.revision, wideConfig), /invalid object record/);
+});
+
 test("a restart cannot change which subtree tombstone survives the next eviction (#1143)", () => {
   const limits = { ...wideConfig, maxHierarchyTombstones: 3 };
   const live = session();

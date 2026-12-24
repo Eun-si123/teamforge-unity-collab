@@ -11,14 +11,18 @@
  * the Session through `kind`, such as a Component someone adds. It names the
  * hello capability, the hello_ack field, the stem of the refusal codes and the
  * words for a message.
+ *
+ * An operation replaces the values unless `combine` says how a row's values
+ * and newer ones make the next; null means a row cannot hold them. Such an
+ * edit names only what it changes, so it applies on top of any newer row.
  */
-export function componentValueField({ field, label, validate, copy, anyRow = null }) {
+export function componentValueField({ field, label, validate, copy, combine = null, anyRow = null }) {
   const title = field[0].toUpperCase() + field.slice(1);
   const has = `has${title}`;
   const changed = `${field}Changed`;
   const carries = source => source?.[has] !== false && Object.hasOwn(source ?? {}, field);
   return Object.freeze({
-    field, label, has, changed, carries, anyRow: anyRow && Object.freeze(anyRow),
+    field, label, has, changed, carries, combine, anyRow: anyRow && Object.freeze(anyRow),
     kind: `set_${field.replace(/[A-Z]/gu, letter => `_${letter.toLowerCase()}`)}`,
     /** The first reason a message's optional fields are wrong, or null. */
     validateOptional(message) {
@@ -35,7 +39,7 @@ export function finiteIn(value, minimum, maximum) {
   return typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum;
 }
 
-const ASSET_REFERENCE = /^[0-9a-f]{32}:-?[1-9][0-9]{0,18}$/;
+export const ASSET_REFERENCE = /^[0-9a-f]{32}:-?[1-9][0-9]{0,18}$/;
 /** An asset as Unity stores the reference, "<asset GUID>:<local file id>", or "" for none. */
 export function isAssetReferenceOrEmpty(value) {
   return value === "" || (typeof value === "string" && ASSET_REFERENCE.test(value));

@@ -92,6 +92,8 @@ namespace EunSung.TeamForge
         // Add, change and remove these Components on a shared object (#1143).
         public bool supportsRigidbody = true;
         public bool supportsAudioSource = true;
+        // Share changed Inspector values of any other Component (#1143).
+        public bool supportsComponentEdits = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         public bool supportsPrefabSourceOrder = true;
@@ -159,6 +161,7 @@ namespace EunSung.TeamForge
         public bool rendererMaterialsEnabled;
         public bool rigidbodyEnabled;
         public bool audioSourceEnabled;
+        public bool componentEditsEnabled;
         public bool prefabInstanceCreateEnabled;
         public bool prefabSourceOrderEnabled;
         public bool prefabChildScaleEnabled;
@@ -399,6 +402,25 @@ namespace EunSung.TeamForge
         public float maxDistance;
     }
 
+    // Changed values of one Component; see server/src/component-edits.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeComponentEditDto
+    {
+        public string type;
+        // Which of `count` Components of this type on the object.
+        public int index;
+        public int count;
+        public TeamForgeComponentValueDto[] values;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeComponentValueDto
+    {
+        public string path;
+        public string kind;
+        public string value;
+    }
+
     // A Camera's Inspector values; see server/src/camera-settings.mjs (#1143).
     [Serializable]
     public sealed class TeamForgeColorAlphaDto
@@ -623,6 +645,9 @@ namespace EunSung.TeamForge
         public TeamForgeRigidbodyDto rigidbody;
         public bool hasAudioSource;
         public TeamForgeAudioSourceDto audioSource;
+        // Values of any other Component that changed in this Session (#1143).
+        public bool hasComponentEdits;
+        public TeamForgeComponentEditDto[] componentEdits;
         // The asset GUID of a Prefab instance placed in this Session, or empty.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;
@@ -733,6 +758,9 @@ namespace EunSung.TeamForge
         public TeamForgeRigidbodyDto rigidbody;
         public bool hasAudioSource;
         public TeamForgeAudioSourceDto audioSource;
+        // Sent only with set_component_edits (#1143).
+        public bool hasComponentEdits;
+        public TeamForgeComponentEditDto[] componentEdits;
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;

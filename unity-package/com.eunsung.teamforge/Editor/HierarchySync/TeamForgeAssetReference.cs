@@ -86,7 +86,7 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static bool IsMissing(SerializedProperty property)
+        internal static bool IsMissing(SerializedProperty property)
         {
             if (property.propertyType != SerializedPropertyType.ObjectReference || property.objectReferenceValue != null) return false;
 #if UNITY_6000_4_OR_NEWER

@@ -63,6 +63,7 @@ namespace EunSung.TeamForge
             InitializeRenameRecovery();
             InitializePrimitiveDeleteRecovery();
             InitializeComponentValues();
+            InitializeComponentEdits();
         }
 
         public static event Action Changed;
@@ -175,6 +176,7 @@ namespace EunSung.TeamForge
 
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
+            ComponentEdits.Clear();
             _wasConnected = connected;
             _retrySeedScanInEditMode = false;
             ResetPrimitiveOperations();
@@ -350,6 +352,7 @@ namespace EunSung.TeamForge
             }
             if (!_scanScheduled)
             {
+                TickComponentEdits();
                 return;
             }
 
@@ -530,6 +533,7 @@ namespace EunSung.TeamForge
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);
             ConfirmPrimitiveDeletes();
+            ObserveSelectedComponents();
             SetStatus(
                 $"Hierarchy snapshot ready at revision {snapshot.serverRevision} " +
                 $"({states.Count} object(s), {snapshot.tombstones.Length} tombstone(s)).");
@@ -582,6 +586,12 @@ namespace EunSung.TeamForge
                 message.deletedObjectIds == null)
             {
                 TeamForgeDiagnostics.Warning("Rejected invalid Hierarchy applied message.");
+                return;
+            }
+
+            if (message.kind == TeamForgeComponentEdits.OperationKind)
+            {
+                HandleComponentEditsApplied(message);
                 return;
             }
 
@@ -803,6 +813,7 @@ namespace EunSung.TeamForge
                 return;
             }
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
+            if (RefuseComponentEdits(message.requestId, message.reason, message.detail)) return;
             _conflictCount += 1;
 
             if (_pendingOperation != null &&
@@ -847,6 +858,7 @@ namespace EunSung.TeamForge
             {
                 return;
             }
+            if (RefuseComponentEdits(message.requestId, message.code, message.message)) return;
             if (PendingByRequestId.TryGetValue(message.requestId, out var pending))
             {
                 PendingByRequestId.Remove(message.requestId);
@@ -1986,6 +1998,7 @@ namespace EunSung.TeamForge
         {
             if (state != PlayModeStateChange.EnteredEditMode) return;
             RestorePlayEdits();
+            ObserveSelectedComponents();
             if (!_retrySeedScanInEditMode) return;
             _retrySeedScanInEditMode = false;
             TrySeedMissingCleanScenes();
@@ -3186,6 +3199,7 @@ namespace EunSung.TeamForge
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
             ApplySharedComponentValues(state, target, exists);
+            ReadSharedComponentEdits(state);
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
             {
