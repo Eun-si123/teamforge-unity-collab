@@ -16,6 +16,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyPrivateStoragePayload } from "../project-peer/src/private-storage-runtime-layout.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const arguments_ = Object.fromEntries(process.argv.slice(2).reduce((items, value, index, all) => {
@@ -202,6 +203,7 @@ async function verifyRuntimeByteIdentity(launcherManifest) {
 
   const runtimeContract = JSON.parse(unityManifestBytes.toString("utf8"));
   const platform = validateRuntimeContract(runtimeContract);
+  await verifyPrivateStoragePayload(unityRuntimeRoot, runtimeContract, releaseContract.dotnet.runtimeVersion);
   const expected = new Map();
   const caseFolded = new Set();
   for (const record of runtimeContract.files) {

@@ -1,4 +1,5 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { carriesPrefabPlacement } from "./prefab-placement.mjs";
 import {
   PROTOCOL_VERSION,
   errorMessage,
@@ -423,6 +424,16 @@ function objectSettingsNegotiationError(connection, message) {
     : null;
 }
 
+function rectLayoutNegotiationError(connection, message) {
+  return carriesRectLayout(message) && connection.supportsRectTransformLayout !== true
+    ? send(connection.connectionId, errorMessage(
+      "rect_transform_layout_not_negotiated",
+      "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
 function hasLegacyHierarchyPeer(session, connection, capability = "supportsHierarchyActiveState") {
   for (const member of session.members.values()) {
     if (member.connectionId !== connection.connectionId &&
@@ -679,6 +690,8 @@ export class SessionAuthority {
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
+      supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
+      supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -926,7 +939,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? rectLayoutNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
     const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
@@ -1089,6 +1102,44 @@ export class SessionAuthority {
         timestamp,
       )));
       return { effects };
+    }
+    // A created UI object needs a RectTransform on every Editor. One without
+    // the capability would build a plain GameObject and diverge.
+    if (message.kind === "create_object" && carriesRectLayout(message)) {
+      if (connection.supportsRectTransformCreate !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "rect_transform_create_not_negotiated",
+          "Creating a UI object requires the negotiated RectTransform create capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsRectTransformCreate")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_rect_transform_create_peer_unsupported",
+          "Another Editor in this Session cannot create UI objects yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    // Every Editor must instantiate the asset and bind its parts, or it would
+    // build a plain GameObject and diverge.
+    if (carriesPrefabPlacement(message)) {
+      if (connection.supportsPrefabInstanceCreate !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "prefab_instance_create_not_negotiated",
+          "Placing a Prefab instance requires the negotiated Prefab instance capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabInstanceCreate")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_prefab_instance_peer_unsupported",
+          "Another Editor in this Session cannot place Prefab instances yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
     }
     const prepared = prepareHierarchyOperation(
       session,
@@ -1416,13 +1467,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
-    if (carriesRectLayout(message) && connection.supportsRectTransformLayout !== true) {
-      return { effects: [send(connection.connectionId, errorMessage(
-        "rect_transform_layout_not_negotiated",
-        "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
-        message.requestId ?? "",
-      ))] };
-    }
+    const layoutError = rectLayoutNegotiationError(connection, message);
+    if (layoutError) return { effects: [layoutError] };
     const reviewedRecovery = Object.hasOwn(message,"expectedTransformRevision");
     if (reviewedRecovery && !connection.supportsDurableSessionRecovery) {
       return {effects:[send(connection.connectionId,errorMessage("transform_recovery_not_negotiated",
@@ -1546,6 +1592,7 @@ export class SessionAuthority {
           localPosition: copyVector3(hierarchyRecord.localPosition),
           localRotation: copyQuaternion(hierarchyRecord.localRotation),
           localScale: copyVector3(hierarchyRecord.localScale),
+          ...rectLayoutFieldOf(hierarchyRecord),
         }
       : null;
     session.transforms.set(objectKey, applied);
@@ -1554,6 +1601,7 @@ export class SessionAuthority {
         localPosition: copyVector3(message.localPosition),
         localRotation: normalizedQuaternion(message.localRotation),
         localScale: copyVector3(message.localScale),
+        ...rectLayoutFieldOf(message),
       });
     }
     const transformSnapshotBytes = transformSnapshotAdmissionByteLength(session);

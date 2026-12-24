@@ -10,6 +10,7 @@ import {
 } from "./constants.mjs";
 import { normalizeOrchestratorFailure } from "./orchestrator-contract.mjs";
 import { inspectPreflight, probePort } from "./unified-preflight.mjs";
+import { windowsPrivateSuccessorReviewBinding } from "./windows-private-checkpoint-slot.mjs";
 
 const CHANNEL = "teamforge-lifecycle-v1";
 const MAXIMUM_HEALTH_BYTES = 65_536;
@@ -124,6 +125,7 @@ export async function probeCoordinatorHealth({
   authToken = "",
   timeoutMilliseconds = 1_000,
   fetchImplementation = globalThis.fetch,
+  expectedPrivateSuccessorBlocked = false,
 } = {}) {
   if (!validPort(port)) fail("invalid_lifecycle_config", "Coordinator health probe requires a fixed port.");
   const expectedHealthPath = normalizePath(healthPath, "/health");
@@ -161,7 +163,8 @@ export async function probeCoordinatorHealth({
   }
   const compatible = identity.serverVersion === PRODUCT_VERSION &&
     identity.protocolVersion === REALTIME_PROTOCOL_VERSION &&
-    identity.healthPath === expectedHealthPath && identity.wsPath === expectedWsPath;
+    identity.healthPath === expectedHealthPath && identity.wsPath === expectedWsPath &&
+    (identity.privateSuccessorBlocked===true)===expectedPrivateSuccessorBlocked;
   if (!compatible) {
     return Object.freeze({ state: "incompatible", compatible: false, identity: Object.freeze(identity) });
   }
@@ -209,17 +212,26 @@ function waitForChildMessage(child, predicate, timeoutMilliseconds, timeoutCode)
   });
 }
 
-function sendAuthenticated(record, type, timeoutMilliseconds) {
+function sendAuthenticated(record, type, timeoutMilliseconds, payload = {}) {
+  const replies = {status:"status", stop:"stopped", private_pause_prepare:"private_pause_prepared",
+    private_pause_cancel:"private_pause_cancelled",private_pause_stop:"private_pause_stopped",
+    private_successor_commit:"private_successor_committed"};
+  const timeoutCode = type === "status" ? "lifecycle_status_timeout" :
+    type === "stop" ? "graceful_stop_timeout" : type==="private_successor_commit"?"private_successor_commit_timeout":"private_pause_ipc_timeout";
   const requestId = randomUUID();
   const response = waitForChildMessage(
     record.child,
     (message) => message?.channel === CHANNEL && message.instanceId === record.instanceId &&
       message.requestId === requestId &&
-      (message.type === (type === "status" ? "status" : "stopped") || message.type === "failure"),
+      // Keep the existing status/stop reply contract (older children and
+      // fixtures omit kind); the newly added private IPC has an exact kind.
+      ((type === "status" || type === "stop") || message.kind === record.kind) &&
+      (message.type === replies[type] || message.type === "failure"),
     timeoutMilliseconds,
-    type === "status" ? "lifecycle_status_timeout" : "graceful_stop_timeout",
+    timeoutCode,
   );
-  record.child.send({
+  try { record.child.send({
+    ...payload,
     channel: CHANNEL,
     type,
     instanceId: record.instanceId,
@@ -227,7 +239,7 @@ function sendAuthenticated(record, type, timeoutMilliseconds) {
     requestId,
   }, (error) => {
     if (error) record.lastSendError = error.code ?? "ipc_send_failed";
-  });
+  }); } catch (error) { record.lastSendError = error?.code ?? "ipc_send_failed"; }
   return response;
 }
 
@@ -440,11 +452,58 @@ export class TeamForgeProcessLifecycleManager {
     authToken = "",
     timeoutMilliseconds = DEFAULT_TIMEOUT_MILLISECONDS,
     environment = {},
+    requireOwnedStore = false,
+    ownedProjectId = "",
+    ownedProjectUuid = "",
+    ownedLegacyStore = false,
+    resumeOwnedStore = false,
+    expectedPublishedDescriptorHash = "",
+    generationDescriptorHash = "",
+    enablePrivateOfflinePause = false,
+    privateSuccessorCut = null,
   } = {}) {
     if (typeof host !== "string" || !host.trim() || !validPort(port, true)) {
       fail("invalid_lifecycle_config", "Coordinator host/port are invalid.");
     }
     const selectedHost = host.trim();
+    const ownedStore = requireOwnedStore ? environment.TEAMFORGE_DURABLE_SESSION_DB : null;
+    if (requireOwnedStore && (typeof ownedStore !== "string" || !path.isAbsolute(ownedStore))) {
+      fail("invalid_lifecycle_config", "An owned Coordinator requires an absolute Session generation path.");
+    }
+    if (typeof ownedProjectId !== "string" || ownedProjectId.length > 128 ||
+        (ownedProjectId && (!requireOwnedStore || !ownedProjectId.trim()))) {
+      fail("invalid_lifecycle_config", "A scoped Coordinator requires a valid owned Host project.");
+    }
+    if (typeof ownedLegacyStore !== "boolean" ||
+        (ownedLegacyStore && (!requireOwnedStore || ownedProjectId))) {
+      fail("invalid_lifecycle_config", "Legacy Session recovery must use an owned store.");
+    }
+    const selectedProjectId = ownedProjectId.trim();
+    if (typeof ownedProjectUuid !== "string" ||
+        (selectedProjectId ? !UUID_PATTERN.test(ownedProjectUuid) || ownedProjectUuid!==ownedProjectUuid.toLowerCase() : ownedProjectUuid !== "")) {
+      fail("invalid_lifecycle_config", "A scoped Coordinator requires the exact owned Project UUID.");
+    }
+    if (typeof generationDescriptorHash !== "string" ||
+        (selectedProjectId ? !/^[a-f0-9]{64}$/u.test(generationDescriptorHash) : generationDescriptorHash !== "")) {
+      fail("invalid_lifecycle_config", "A scoped Coordinator requires the exact approved Session descriptor hash.");
+    }
+    if (typeof resumeOwnedStore !== "boolean" || (resumeOwnedStore && !selectedProjectId)) {
+      fail("invalid_lifecycle_config", "Existing-only Session startup requires a scoped Host project.");
+    }
+    if(typeof expectedPublishedDescriptorHash!=="string" ||
+        (expectedPublishedDescriptorHash!==""&&(!selectedProjectId||resumeOwnedStore||!SHA256_PATTERN.test(expectedPublishedDescriptorHash))))
+      fail("invalid_lifecycle_config","New owned generation requires the exact reviewed predecessor or no prior publication.");
+    if (typeof enablePrivateOfflinePause !== "boolean" || (enablePrivateOfflinePause && !selectedProjectId))
+      fail("invalid_lifecycle_config","Private pause requires a scoped owned Coordinator.");
+    const successorText=privateSuccessorCut===null?"":JSON.stringify(privateSuccessorCut);
+    if(privateSuccessorCut!==null && (!enablePrivateOfflinePause || !resumeOwnedStore ||
+        privateSuccessorCut?.projectId!==selectedProjectId || privateSuccessorCut?.candidateDescriptorHash!==generationDescriptorHash ||
+        Buffer.byteLength(successorText)>96*1024))
+      fail("invalid_lifecycle_config","The private successor requires an exact reviewed owned cut.");
+    const ownedStoreFingerprint = ownedStore
+      ? createHash("sha256").update(JSON.stringify([ownedStore, selectedProjectId, ownedProjectUuid, ownedLegacyStore, generationDescriptorHash,enablePrivateOfflinePause,successorText])).digest("hex") : null;
+    const refuseForeignStore = () => fail("lifecycle_identity_mismatch",
+      "The Coordinator endpoint does not own this Session generation. The previous Session was not archived. Stop the other Host or select a different endpoint.");
     const selectedHealthPath = normalizePath(healthPath, "/health");
     const selectedWsPath = normalizePath(wsPath, "/ws");
     if (selectedHealthPath === selectedWsPath) {
@@ -471,6 +530,7 @@ export class TeamForgeProcessLifecycleManager {
         const health = await probeCoordinatorHealth({
           host: existing.endpoint.host,
           port: existing.endpoint.port,
+          expectedPrivateSuccessorBlocked:Boolean(successorText),
           healthPath: selectedHealthPath,
           wsPath: selectedWsPath,
           authToken,
@@ -478,6 +538,7 @@ export class TeamForgeProcessLifecycleManager {
           fetchImplementation: this.fetchImplementation,
         });
         if (health.compatible && health.identity.lifecycleInstanceId === existing.instanceId) {
+          if (existing.ownedStoreFingerprint !== ownedStoreFingerprint) refuseForeignStore();
           return publicHandle(this.managerId, existing, true);
         }
       }
@@ -509,6 +570,7 @@ export class TeamForgeProcessLifecycleManager {
         if (!health.compatible) {
           fail("port_conflict", "Port accepts connections but verified compatible TeamForge health identity is absent.");
         }
+        if (requireOwnedStore) refuseForeignStore();
         return externalHandle(this.managerId, "coordinator", Object.freeze({
           host: selectedHost,
           port,
@@ -535,6 +597,14 @@ export class TeamForgeProcessLifecycleManager {
       TEAMFORGE_AUTH_TOKEN: String(authToken),
       TEAMFORGE_LIFECYCLE_INSTANCE_ID: instanceId,
       TEAMFORGE_LIFECYCLE_TOKEN: token,
+      TEAMFORGE_LIFECYCLE_OWNED_PROJECT_ID: selectedProjectId,
+      TEAMFORGE_LIFECYCLE_OWNED_PROJECT_UUID: ownedProjectUuid,
+      TEAMFORGE_LIFECYCLE_GENERATION_DESCRIPTOR_HASH: generationDescriptorHash,
+      TEAMFORGE_LIFECYCLE_RESUME_OWNED_STORE: resumeOwnedStore ? "1" : "0",
+      TEAMFORGE_LIFECYCLE_EXPECTED_PUBLISHED_DESCRIPTOR_HASH: expectedPublishedDescriptorHash,
+      TEAMFORGE_LIFECYCLE_OWNED_LEGACY: ownedLegacyStore ? "1" : "0",
+      TEAMFORGE_LIFECYCLE_PRIVATE_OFFLINE_PAUSE: enablePrivateOfflinePause ? "1" : "0",
+      TEAMFORGE_LIFECYCLE_PRIVATE_SUCCESSOR_CUT: successorText,
     };
     const child = this.#spawn(childPath, [], env, runtime.runtimeStrategy.nodeExecutable);
     const record = {
@@ -543,6 +613,9 @@ export class TeamForgeProcessLifecycleManager {
       instanceId,
       token,
       authFingerprint,
+      ownedStoreFingerprint,
+      privatePauseIdentity:enablePrivateOfflinePause && !successorText ? {projectId:selectedProjectId,descriptorHash:generationDescriptorHash} : null,
+      privateSuccessorIdentity:successorText?{projectId:selectedProjectId,descriptorHash:generationDescriptorHash,previousDescriptorHash:privateSuccessorCut.previousDescriptorHash,reviewBinding:privateSuccessorCut.reviewBinding}:null,
       child,
       owned: true,
       endpoint: null,
@@ -558,12 +631,18 @@ export class TeamForgeProcessLifecycleManager {
     try {
       const ready = await waitForChildMessage(
         child,
-        (message) => message?.channel === CHANNEL && message.type === "ready" &&
+        (message) => message?.channel === CHANNEL &&
+          (message.type === "ready" || (message.type === "failure" && ["durable_store_busy","durable_generation_fence_unverified"].includes(message.code))) &&
           message.kind === "coordinator" && message.instanceId === instanceId,
         timeoutMilliseconds,
         "coordinator_start_timeout",
       );
       if (record.startupCancelled) fail("operation_cancelled", "Coordinator startup was stopped before readiness.");
+      if (ready.type === "failure") {
+        if(ready.code==="durable_generation_fence_unverified")
+          fail("owner_metadata_mismatch","The owned Session selection changed or could not be verified before opening. Review the approved Baseline again.");
+        fail("durable_store_busy", "The Session store is busy. If a previous Host is still using it, stop that Host normally, then retry. Changing ports does not release the store.");
+      }
       const endpoint = Object.freeze({
         host: ready.endpoint.host,
         port: ready.endpoint.port,
@@ -574,6 +653,7 @@ export class TeamForgeProcessLifecycleManager {
       const health = await probeCoordinatorHealth({
         host: endpoint.host,
         port: endpoint.port,
+        expectedPrivateSuccessorBlocked:Boolean(successorText),
         healthPath: endpoint.healthPath,
         wsPath: endpoint.wsPath,
         authToken,
@@ -991,6 +1071,87 @@ export class TeamForgeProcessLifecycleManager {
     if (record.kind === "seed" && this.seedKeys.get(record.key) === record.handleId) {
       this.seedKeys.delete(record.key);
     }
+  }
+
+  async #privatePauseRequest(handle, type, input, timeoutMilliseconds) {
+    const record = handle?.managerId === this.managerId && handle.owned && handle.kind === "coordinator"
+      ? this.records.get(handle.handleId) : null;
+    const identity = record?.privatePauseIdentity;
+    if (!identity || record.kind !== "coordinator" || record.instanceId !== handle.instanceId ||
+        record.startupPending || record.child.exitCode !== null || record.child.signalCode !== null ||
+        !record.child.connected || input.projectId !== identity.projectId ||
+        input.descriptorHash !== identity.descriptorHash)
+      fail("private_pause_unavailable","Private pause requires this manager's exact live owned Coordinator.");
+    const result = await sendAuthenticated(record,type,timeoutMilliseconds,input);
+    if (result.type === "failure") fail(result.code,"Owned Coordinator refused the private pause request.");
+    return result;
+  }
+
+  async prepareCoordinatorOfflinePause(handle, {projectId,descriptorHash,ttlMilliseconds=30_000}={}) {
+    // Retain the exact random handle at the requester before sending. If the
+    // child fences A but its response is lost, cancel only our own attempt.
+    const token=randomUUID();
+    try {
+      const result = await this.#privatePauseRequest(handle,"private_pause_prepare",
+        {projectId,descriptorHash,ttlMilliseconds,pauseToken:token},10_000);
+      const pause=result.pause;
+      if (!pause || pause.projectId!==projectId || pause.descriptorHash!==descriptorHash ||
+          pause.token!==token || !Array.isArray(pause.checkpoints) || !pause.checkpoints.length ||
+          pause.checkpoints.length>128 || pause.commitPermitted!==false || pause.editorResumePermitted!==false)
+        fail("private_pause_unavailable","Owned Coordinator did not prove the expected private pause.");
+      return pause;
+    } catch(error) {
+      try { await this.cancelCoordinatorOfflinePause(handle,{projectId,descriptorHash,token}); }
+      catch { /* a lost IPC path cannot be called recovered; the fence still expires */ }
+      throw error;
+    }
+  }
+
+  async cancelCoordinatorOfflinePause(handle,{projectId,descriptorHash,token}={}) {
+    if (typeof token!=="string" || !/^[a-f0-9-]{36}$/u.test(token)) return false;
+    const result=await this.#privatePauseRequest(handle,"private_pause_cancel",{projectId,descriptorHash,pauseToken:token},10_000);
+    return result.cancelled===true;
+  }
+
+  async stopCoordinatorOfflinePause(handle,{projectId,descriptorHash,token,checkpoints}={}) {
+    if(typeof token!=="string" || !Array.isArray(checkpoints) || !checkpoints.length || checkpoints.length>128)
+      fail("private_pause_unavailable","An exact live cut is required for controlled shutdown.");
+    const record=this.records.get(handle?.handleId);
+    const reply=await this.#privatePauseRequest(handle,"private_pause_stop",
+      {projectId,descriptorHash,pauseToken:token,checkpoints:structuredClone(checkpoints)},10_000);
+    if(reply.graceful!==true || reply.pauseToken!==token)
+      fail("private_pause_stop_unconfirmed","The owned Coordinator did not confirm this exact cut.");
+    const closed=await waitForClose(record.child,10_000);
+    if(closed.code!==0 || closed.signal!==null)
+      fail("private_pause_stop_unconfirmed","The owned Coordinator did not exit cleanly.");
+    this.#forget(record);
+    return Object.freeze({stopped:true,owned:true,graceful:true,forced:false,method:"private_pause_stop",exitCode:closed.code,signal:closed.signal});
+  }
+
+  async commitCoordinatorPrivateSuccessor(handle,{confirmation,pin,options}={}){
+    const record=handle?.managerId===this.managerId&&handle.owned&&handle.kind==="coordinator"
+      ?this.records.get(handle.handleId):null;
+    const identity=record?.privateSuccessorIdentity;
+    if(!identity||record.instanceId!==handle.instanceId||record.startupPending||
+       record.child.exitCode!==null||record.child.signalCode!==null||!record.child.connected||
+       confirmation!=="COMMIT_REVIEWED_B"||pin?.descriptorHash!==identity.previousDescriptorHash||
+       options?.expectedDescriptorHash!==identity.descriptorHash)
+      fail("private_successor_unavailable","The exact live reviewed successor is required.");
+    if(process.platform==="win32"){
+      let binding;
+      try{binding=windowsPrivateSuccessorReviewBinding(pin,options);}catch{fail("private_successor_unavailable","The exact reviewed Windows attempt is required.");}
+      if(identity.reviewBinding!==binding)fail("private_successor_unavailable","The exact reviewed Windows attempt is required.");
+    }
+    const reply=await sendAuthenticated(record,"private_successor_commit",120_000,
+      {confirmation,pin:structuredClone(pin),options:structuredClone(options),
+        projectId:identity.projectId,descriptorHash:identity.descriptorHash});
+    if(reply.type==="failure")fail(reply.code,"The owned child did not confirm the successor approval.");
+    const result=reply.result;
+    if(result?.published!==true||result.descriptorHash!==identity.descriptorHash||
+       result.manifestHash!==options.expectedManifestHash||result.admissionBlocked!==true||
+       result.editorResumePermitted!==false)
+      fail("private_successor_commit_unconfirmed","The owned child did not confirm the exact blocked successor approval.");
+    return Object.freeze(result);
   }
 
   stopCoordinator(handle, options) {

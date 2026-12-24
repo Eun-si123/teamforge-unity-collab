@@ -166,7 +166,9 @@ export class ChunkStore {
     }
   }
 
-  async read(hash, expectedSize = undefined) {
+  async read(hash, expectedSize = undefined, { entryPolicy } = {}) {
+    if (entryPolicy !== undefined && typeof entryPolicy !== "function")
+      throw new TypeError("Chunk entry policy must be a function.");
     const filePath = this.pathForHash(hash);
     const bucket = await this.#bucketStatus(hash);
     if (bucket === "missing") {
@@ -184,9 +186,15 @@ export class ChunkStore {
       }
       throw error;
     }
-    if (!information.isFile() || information.isSymbolicLink()) {
+    if (!information.isFile() || information.isSymbolicLink() || (entryPolicy && !entryPolicy(information))) {
       fail("invalid_stored_chunk", `Stored chunk is not a regular file: ${hash}.`);
     }
+
+    const verifyPrivateEntry = (entry) => {
+      if (entryPolicy && (!entryPolicy(entry) || entry.dev !== information.dev || entry.ino !== information.ino ||
+          entry.size !== information.size || entry.mode !== information.mode))
+        fail("invalid_stored_chunk", "Stored chunk identity or policy changed.");
+    };
 
     // On POSIX, O_NOFOLLOW closes the final-symlink swap window between
     // lstat and open. Windows still gets the lstat guard when this flag is
@@ -194,9 +202,11 @@ export class ChunkStore {
     let handle;
     let bytes;
     try {
-      const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : (constants.O_NOFOLLOW ?? 0));
+      const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 :
+        (constants.O_NOFOLLOW ?? 0) | (entryPolicy ? (constants.O_NONBLOCK ?? 0) : 0));
       handle = await open(filePath, flags);
       const opened = await handle.stat();
+      verifyPrivateEntry(opened);
       if (!opened.isFile()) {
         fail("invalid_stored_chunk", `Stored chunk is not a regular file: ${hash}.`);
       }
@@ -207,6 +217,10 @@ export class ChunkStore {
         fail("invalid_stored_chunk", `Stored chunk size is invalid: ${hash}.`);
       }
       bytes = await this.#readBounded(handle, opened.size);
+      if (entryPolicy) {
+        verifyPrivateEntry(await handle.stat());
+        verifyPrivateEntry(await lstat(filePath));
+      }
       if (bytes === null) {
         fail("invalid_stored_chunk", `Stored chunk size changed: ${hash}.`);
       }

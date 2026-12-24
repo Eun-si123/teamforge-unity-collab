@@ -175,6 +175,10 @@ namespace EunSung.TeamForge
         public static bool HierarchyObjectSettingsAvailable { get; private set; }
         // A UI object's layout travels beside its Transform (#1143).
         public static bool RectTransformLayoutAvailable { get; private set; }
+        // A new UI object with only a RectTransform is shared on creation (#1143).
+        public static bool RectTransformCreateAvailable { get; private set; }
+        // A Prefab instance placed from the shared Project is shared (#1143).
+        public static bool PrefabInstanceCreateAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
@@ -717,6 +721,10 @@ namespace EunSung.TeamForge
                 (acknowledgement.hierarchyActiveStateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.hierarchyObjectSettingsEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.rectTransformLayoutEnabled && !acknowledgement.transformSyncEnabled) ||
+                (acknowledgement.rectTransformCreateEnabled &&
+                 (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
+                (acknowledgement.prefabInstanceCreateEnabled &&
+                 (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
                 (acknowledgement.hierarchySyncEnabled &&
                  (!acknowledgement.presenceEnabled || !acknowledgement.transformSyncEnabled)) ||
@@ -774,6 +782,10 @@ namespace EunSung.TeamForge
             _messageParts = MessagePartsAvailable ? new TeamForgeMessagePartAssembler(_maxAssembledMessageBytes) : null;
             RealtimeBatchAvailable = acknowledgement.transformSyncEnabled && acknowledgement.realtimeBatchEnabled;
             RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
+            RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
+                acknowledgement.rectTransformCreateEnabled;
+            PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
+                acknowledgement.prefabInstanceCreateEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
@@ -1066,6 +1078,8 @@ namespace EunSung.TeamForge
             MessagePartsAvailable = false;
             RealtimeBatchAvailable = false;
             RectTransformLayoutAvailable = false;
+            RectTransformCreateAvailable = false;
+            PrefabInstanceCreateAvailable = false;
             MaxLocksPerConnection = 0;
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();
