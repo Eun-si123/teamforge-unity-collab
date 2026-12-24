@@ -17,11 +17,17 @@ namespace EunSung.TeamForge
         private sealed class PlayEdit
         {
             internal PlayFields Fields;
-            internal string Path, Connection, Epoch;
+            internal string Path, SavedId, Connection, Epoch;
             internal TeamForgeHierarchyState Before, Latest;
             internal TeamForgeTransformRecoveryScope Scope;
 
+            internal bool MatchesTarget(TeamForgeHierarchyState row, GameObject target) =>
+                !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
+                (SavedId == SavedPlayObjectId(row.ObjectId) &&
+                 TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(row.ObjectId, target));
+
             internal bool Matches(TeamForgeHierarchyState row) =>
+                SavedId == SavedPlayObjectId(row.ObjectId) &&
                 Latest.HierarchyRevision == row.HierarchyRevision && Latest.CreatedRevision == row.CreatedRevision &&
                 Latest.StructuralEquals(row) && Latest.ActiveState == row.ActiveState && SameSettings(Latest, row);
         }
@@ -48,14 +54,25 @@ namespace EunSung.TeamForge
             return activeOk && settingsOk;
         }
 
+        // Objects created after joining keep their logical authority key after
+        // Save. Read only the existing alias here, never bind a runtime object.
+        private static string SavedPlayObjectId(string objectId)
+        {
+            if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId)) return objectId;
+            return TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(objectId)
+                ? TeamForgeHierarchyIdentityRegistry.SavedAliasFor(objectId) : string.Empty;
+        }
+
         private static bool DeferPlayEdit(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
             if (!EditorApplication.isPlaying || changed.Count != 1 ||
                 !_wasConnected || !SnapshotReady || string.IsNullOrEmpty(Authority.ConnectionId) ||
                 message.objectId != changed[0].ObjectId || message.sceneId != changed[0].SceneId ||
                 !AuthoritativeSceneIds.Contains(message.sceneId) || ReopenedSceneIds.Contains(message.sceneId) ||
-                !TryFindLoadedScene(message.sceneId, out var scene) ||
-                !GlobalObjectId.TryParse(message.objectId, out var id) || id.identifierType != 2 ||
+                !TryFindLoadedScene(message.sceneId, out var scene)) return false;
+
+            var savedId = SavedPlayObjectId(message.objectId);
+            if (string.IsNullOrEmpty(savedId) || !GlobalObjectId.TryParse(savedId, out var id) || id.identifierType != 2 ||
                 id.targetObjectId == 0 || id.targetPrefabId != 0 || id.assetGUID.ToString() != message.sceneId) return false;
 
             // This is a received commit, not permission to send. The teammate
@@ -89,7 +106,7 @@ namespace EunSung.TeamForge
                 TeamForgeTransformRecoveryScope scope = null;
                 if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && !TryRenameScope(out scope)) return false;
                 held = new PlayEdit {
-                    Before = prior, Path = scene.path,
+                    Before = prior, Path = scene.path, SavedId = savedId,
                     Connection = Authority.ConnectionId, Epoch = TeamForgeConnectionService.AuthorityEpoch, Scope = scope,
                 };
                 PlayEdits.Add(key, held);
@@ -107,7 +124,7 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyState shared, GameObject target) =>
             PlayEdits.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var held) &&
             (held.Fields & PlayFields.Name) != 0 && ReferenceEquals(held.Scope, scope) && held.Matches(shared) &&
-            held.Path == target.scene.path && held.Before.Name == target.name;
+            held.Path == target.scene.path && held.Before.Name == target.name && held.MatchesTarget(shared, target);
 
         private static bool CanRestorePlayEdit(string key, PlayEdit held, out GameObject target,
             PlayFields requireLatest = PlayFields.None)
@@ -120,7 +137,7 @@ namespace EunSung.TeamForge
                 (held.Scope != null && (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable ||
                     !TryRenameScope(out var scope) || !ReferenceEquals(held.Scope, scope))) ||
                 ReopenedSceneIds.Contains(row.SceneId) ||
-                !TryRenameTarget(row, out target) || target.scene.path != held.Path ||
+                !TryRenameTarget(row, out target) || target.scene.path != held.Path || !held.MatchesTarget(row, target) ||
                 !TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) || id != row.ObjectId ||
                 !IsPlayEditGroup(held.Fields, held.Before, row)) return false;
             // A pre-Play change outside the accepted group remains local.
