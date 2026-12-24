@@ -443,7 +443,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
                 Assert.That(TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null).Keys,
                     Has.Member("m_Materials.Array.data[0]"), "a row without Materials of its own leaves them here");
-                Assert.That(values.Keys, Has.Member("m_Enabled").And.Member("m_CastShadows"));
+                Assert.That(values.Keys, Has.Member("m_Enabled").And.Member("m_CastShadows").And.Member("m_SortingOrder"));
             }
             finally { Object.DestroyImmediate(target); }
         }
