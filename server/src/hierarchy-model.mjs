@@ -915,14 +915,17 @@ function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
 }
 
 export function prepareHierarchySeed(session, message, config, timestamp = Date.now()) {
-  if (message.baseRevision !== session.revision) {
+  const sceneId = message.sceneId.trim();
+  // A Scene this Session does not know yet has nothing newer to miss; moves
+  // confirmed before it are put into its rows below.
+  if (message.baseRevision > session.revision ||
+      (message.baseRevision < session.revision && session.hierarchySceneIds?.has(sceneId))) {
     return {
       error: "hierarchy_seed_revision_conflict",
       reason: `Hierarchy seed baseRevision ${message.baseRevision} does not match server revision ${session.revision}.`,
     };
   }
 
-  const sceneId = message.sceneId.trim();
   const incoming = normalizedSeedObjects(message);
   const graphError = validateNoCyclesAndDepth(incoming, sceneId, config.maxHierarchyDepth);
   if (graphError) {
@@ -1087,6 +1090,34 @@ function changedRecords(objects, changedKeys) {
       left.objectId.localeCompare(right.objectId));
 }
 
+/** The edits that change which objects exist or how they are parented and ordered. */
+export const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delete_object", "reparent_object", "reorder_sibling"]));
+
+// The Session revision also advances for every confirmed Transform, so while
+// someone drags an object an Editor is always a few revisions behind. An edit
+// is stale only when something it depends on changed since: the object itself,
+// or for a structural edit any parent or order, and for a move under another
+// parent, whose message carries a pose, the object's own Transform. A shared
+// primitive's create or delete is one transaction with its Collider and keeps
+// the exact revision.
+function hasSeenWhatItEdits(session, message, key) {
+  const seen = message.baseRevision;
+  if (seen === session.revision) return true;
+  const target = session.hierarchyObjects.get(key);
+  if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
+  if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
+  // Unknown after a restore or for a Session built elsewhere: assume just now.
+  if ((session.hierarchyStructureRevision ?? session.revision) > seen) return false;
+  if (message.kind === "reparent_object") return (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
+  return !isPrimitiveTemplate(message.primitiveTemplate) &&
+    !(message.kind === "delete_object" && containsPrimitive(session.hierarchyObjects, target));
+}
+
+function containsPrimitive(objects, root) {
+  return Boolean(root) && descendantsIncluding(objects, root.sceneId, root.objectId)
+    .some(id => isPrimitiveTemplate(objects.get(objectKey(root.sceneId, id))?.primitiveTemplate));
+}
+
 export function prepareHierarchyOperation(
   session,
   message,
@@ -1133,7 +1164,7 @@ export function prepareHierarchyOperation(
   let transformState = null;
   let reparentedFromDepth = 0;
 
-  if (message.baseRevision !== session.revision) {
+  if (!hasSeenWhatItEdits(session, message, key)) {
     return {
       conflict: "stale_revision",
       reason: `baseRevision ${message.baseRevision} does not match server revision ${session.revision}.`,

@@ -12,6 +12,7 @@ import {
   validateVector3,
 } from "./protocol.mjs";
 import {
+  HIERARCHY_STRUCTURE_KINDS,
   hierarchyOperationFingerprint,
   hierarchyRecordForTransform,
   setHierarchyRecordTransform,
@@ -66,6 +67,8 @@ export function createSessionState() {
     hierarchyObjects: new Map(),
     hierarchyTombstones: new Map(),
     hierarchySceneIds: new Set(),
+    // The revision that last changed which objects exist or their order.
+    hierarchyStructureRevision: 0,
     operations: new Map(),
     revision: 0,
   };
@@ -105,7 +108,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
   if (checkpoint.version < 3 && [...hierarchy.hierarchyObjects.values()].some(row => row.prefabChildActive === true))
     throw new Error("The stored realtime Session does not match the supported checkpoint format.");
   // v3 requires the scale capability too; retain both fences even after deletion.
-  const session = {...createSessionState(), ...hierarchy, revision,
+  const session = {...createSessionState(), ...hierarchy, revision, hierarchyStructureRevision: revision,
     ...(checkpoint.version >= 2 ? {prefabChildScaleUsed:true} : {}),
     ...(checkpoint.version === 3 ? {prefabChildActiveUsed:true} : {})};
   for (const row of checkpoint.transforms) {
@@ -1314,7 +1317,9 @@ export class SessionAuthority {
       kind: message.kind,
       sceneId,
       objectId,
-      baseRevision: message.baseRevision,
+      // The revision it was applied on, which can be newer than the one its
+      // sender had seen. A receiver at this revision has missed nothing.
+      baseRevision: session.revision,
       serverRevision: prepared.serverRevision,
       changedObjects: prepared.changedObjects,
       deletedObjectIds: prepared.deletedObjectIds,
@@ -1346,6 +1351,7 @@ export class SessionAuthority {
       }
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
+      if (HIERARCHY_STRUCTURE_KINDS.has(message.kind)) session.hierarchyStructureRevision = prepared.serverRevision;
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);
         publicationEffects.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));

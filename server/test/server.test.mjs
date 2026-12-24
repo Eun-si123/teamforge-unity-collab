@@ -1777,6 +1777,62 @@ test("a Rigidbody can be added, changed and removed on any shared object (#1143)
   }
 });
 
+test("edits made while a teammate drags another object are kept, and only a real conflict is stale (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "edit-during-drag-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async userId => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId })));
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox };
+  };
+  const id = number => `GlobalObjectId_V1-2-drag-${number}-0`;
+  try {
+    const a = await join("editor-a");
+    const b = await join("editor-b");
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "drag-seed", objects: [1, 2, 3].map((number, siblingIndex) =>
+      hierarchyRecord({ objectId: id(number), name: `Crate ${number}`, siblingIndex })) })));
+    const seen = (await nextOfType(a.inbox, "hierarchy_seed_accepted")).serverRevision;
+    const edit = async (editor, kind, requestId, fields) => {
+      editor.socket.send(JSON.stringify(hierarchyOperation(kind, { userId: editor === a ? "editor-a" : "editor-b",
+        requestId, operationId: requestId, baseRevision: seen, ...fields })));
+      for (;;) {
+        const reply = await editor.inbox.next();
+        if (reply.requestId === requestId) return reply;
+      }
+    };
+    b.socket.send(JSON.stringify(lockRequest({ requestId: "drag-lock", userId: "editor-b", objectId: id(3) })));
+    await nextOfType(b.inbox, "lock_granted");
+    for (const step of [1, 2]) {
+      b.socket.send(JSON.stringify(transformUpdate({ requestId: `drag-${step}`, operationId: `drag-${step}`, userId: "editor-b",
+        objectId: id(3), baseRevision: seen, localPosition: { x: step, y: 0, z: 0 } })));
+      await nextOfType(b.inbox, "transform_applied");
+    }
+
+    // Everything below was sent by an Editor that had not seen the drag yet.
+    const renamed = await edit(a, "rename_object", "rename", { objectId: id(1), name: "Renamed" });
+    assert.deepEqual([renamed.type, renamed.baseRevision, renamed.serverRevision], ["hierarchy_applied", seen + 2, seen + 3],
+      "a receiver sees the revision it was applied on");
+    const second = await edit(b, "rename_object", "same-object", { objectId: id(1), name: "Second writer" });
+    assert.equal(second.reason, "stale_revision", "a teammate's change to the same object is not overwritten");
+    const moved = await edit(a, "reorder_sibling", "reorder", { objectId: id(2), siblingIndex: 0 });
+    assert.equal(moved.type, "hierarchy_applied", "a rename does not change the order either");
+    const reordered = await edit(b, "reorder_sibling", "stale-reorder", { objectId: id(3), siblingIndex: 0 });
+    assert.equal(reordered.reason, "stale_revision", "two orders decided from the same list still conflict");
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";

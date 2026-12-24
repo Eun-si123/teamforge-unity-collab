@@ -300,7 +300,7 @@ Session 중 Scene에 놓은 Prefab instance는 optional Hello `supportsPrefabIns
 
 Editor는 일반 regular Prefab의 원본 Transform과 실제 인스턴스 자식의 정확한 대응, 원본 순서, 유효한 scale과 native `m_LocalScale` 변경 기록을 검사한다. 첫 live 작성에 표시된 자식에만 localScale을 적용하며 위치·회전이나 다른 자식의 scale은 덮어쓰지 않는다. 기존 root의 지원 범위(위치·회전·이름, 검증된 root scale/비활성화/일부 설정)와 자식 이름 변경을 함께 쓸 수 있지만 자식 position/rotation, RectTransform, variant 및 중첩 구조나 임의 Component 변경은 이 확장에서 제외된다. 오래된 동일 배치 receipt는 최신 논리 identity 및 revision이 확인된 경우 무시하고, 확인할 수 없다면 Scene을 보존하여 동기화를 중지한다. source-order 증명은 원본의 ID와 순서를 검증하는 것이지 모든 원본 속성의 동일성을 증명하지 않는다.
 
-Hierarchy operation은 Transform과 달리 **정확한** `baseRevision == serverRevision`을 요구한다. 승인되면 Session Revision을 1 증가시키고 `hierarchy_applied`를 Hierarchy-capable Client에 방송한다. 응답에는 `changedObjects`, `deletedObjectIds`, 새 `serverRevision`이 포함된다.
+Hierarchy operation은 편집이 의존하는 상태가 `baseRevision` 뒤에 바뀌었으면 `stale_revision`으로 거부된다(#1143). 이름·Active·설정·Component 값은 대상 오브젝트의 행, 생성·삭제·부모·순서 변경은 여기에 더해 Session의 마지막 구조 변경, 부모 변경은 대상의 Transform까지 본다. 다른 오브젝트의 이동이나 값 변경은 Revision을 올려도 거부 이유가 아니다. 공유 Primitive의 생성·삭제와 검토 후 재제출(`expectedHierarchyRevision`)은 여전히 **정확한** `baseRevision == serverRevision`을 요구한다. 새 Scene의 `hierarchy_seed`도 뒤처진 `baseRevision`을 허용한다. `hierarchy_applied.baseRevision`은 보낸 쪽 값이 아니라 실제로 적용된 직전 Revision이다. 승인되면 Session Revision을 1 증가시키고 `hierarchy_applied`를 Hierarchy-capable Client에 방송한다. 응답에는 `changedObjects`, `deletedObjectIds`, 새 `serverRevision`이 포함된다.
 
 구조 충돌/안전 거부는 `hierarchy_conflict` 또는 공통 `error`로 fail closed한다. 주요 사유는 stale revision, missing parent, parent cycle, reused/deleted logical ID, unseeded Scene, 다른 Connection이 가진 target/parent/subtree lock, object/snapshot safety limit이다.
 
