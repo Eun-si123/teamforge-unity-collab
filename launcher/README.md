@@ -134,7 +134,10 @@ selection problem. **Open existing verified project (without joining)** after a 
 opens the earlier working copy without joining that failed session.
 
 Receive feedback distinguishes transferred bytes from file verification and
-Project preparation. Verification remains visibly busy after all bytes arrive;
+Project preparation. When the runtime supplies consistent byte counts, the Launcher
+shows how much verified data was reused locally and how much was newly received.
+These are unique payload bytes, not network usage including retries.
+Verification remains visibly busy after all bytes arrive;
 progress alone never enables Unity launch. Non-finite/malformed percentages use
 an indeterminate indicator, and queued progress cannot overwrite a confirmed
 pause. Diagnostics retain the current verification/paused phase.

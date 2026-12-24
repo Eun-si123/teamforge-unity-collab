@@ -6,7 +6,7 @@ import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import filesystem from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -698,6 +698,19 @@ test("Host checkpoint and signed Guest review agree; refresh reuses chunks and k
     .flatMap((file) => file.chunks.map((chunk) => chunk.hash)).filter((hash) => !oldChunks.has(hash)));
   assert(missingChunks.size > 0, "actual new chunks are required");
   assert.deepEqual(fixture.chunkReads, missingChunks);
+  const sizes = new Map(fixture.revision2.manifest.files.flatMap(file => file.chunks.map(chunk => [chunk.hash, chunk.size])));
+  const totalUniqueBytes = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+  const newlyReceivedBytes = [...fixture.chunkReads].reduce((sum, hash) => sum + sizes.get(hash), 0);
+  const verifiedTransfer = progress.findLast(event => event.state === "Verifying" &&
+    Number.isInteger(event.completedChunks));
+  assert.ok(verifiedTransfer, "completed transfer verification must expose byte counters");
+  assert.equal(verifiedTransfer.totalBytes, totalUniqueBytes);
+  assert.equal(verifiedTransfer.completedBytes, totalUniqueBytes);
+  assert.equal(verifiedTransfer.transferredBytes, newlyReceivedBytes);
+  assert.equal(verifiedTransfer.resumedBytes, totalUniqueBytes - newlyReceivedBytes);
+  assert.ok(verifiedTransfer.resumedBytes > 0 && verifiedTransfer.transferredBytes > 0);
+  assert.ok(copies.every(event => event.resumedBytes === undefined && event.transferredBytes === undefined));
+
   assert.equal(await readFile(path.join(fresh.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
   assert.equal(await readFile(path.join(fresh.activePath, "Assets", "Added.txt.meta"), "utf8"),
     "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n");
@@ -1044,11 +1057,11 @@ for (const [disconnected, testName] of [
   }
 });
 
-test("real Coordinator changes and disconnects block a reviewed Guest update", { timeout: 95_000 }, async (t) => {
+test("real Coordinator refresh preserves Active on authority, connection or destination failure", { timeout: 110_000 }, async (t) => {
   // Each phase starts and cleans up its own real Coordinator and Guest; don't
   // spend the final phase's timeout on the five earlier setups.
   for (const phase of ["review", "staging", "trust decision", "final saved-work scan",
-    "disconnect after download", "disconnect at activation"]) {
+    "disconnect after download", "disconnect at activation", "destination collision"]) {
     await t.test(phase, { timeout: 15_000 }, async (context) => {
       const root = await temporaryRoot();
       const server = createTeamForgeServer({
@@ -1123,6 +1136,61 @@ test("real Coordinator changes and disconnects block a reviewed Guest update", {
       const { orchestrator, review, completion } = await startUpdate(context,
         { secondSession, managedRoot, stateRoot }, engineFactory);
       assert.equal(review.proposedManifestHash, revision2.manifest.manifestHash);
+      if (phase === "destination collision") {
+        const originalHandoff = await readFile(first.result.handoffPath);
+        const stage = path.join(managedRoot, host.projectUuid, "staging");
+        const before = new Set(await readdir(stage));
+        let collision;
+        orchestrator.on("guestEvent", (event) => {
+          if (collision || event.event !== "progress" || event.state !== "Materializing") return;
+          const fresh = readdirSync(stage).filter(name => !before.has(name));
+          assert.equal(fresh.length, 1);
+          collision = path.join(stage, fresh[0]);
+          mkdirSync(path.join(collision, "project"));
+        });
+        const inspectB = async () => {
+          const observer = new CoordinatorClient({
+            serverAddress, realtimePath, projectId: host.projectId, sessionId,
+            userId: "independent-observer", userName: "Observer",
+          });
+          try {
+            assert.equal((await observer.connect()).baseline.descriptorHash, revision2.descriptor.descriptorHash);
+          } finally { observer.close(); }
+        };
+        const stillA = async () => {
+          assert.deepEqual(await readFile(currentPath), pointerBefore);
+          assert.deepEqual(await readFile(first.result.handoffPath), originalHandoff);
+          assert.equal(await readFile(priorActiveAsset, "utf8"), "locally edited\n");
+          assert.deepEqual(await readdir(path.join(managedRoot, host.projectUuid, "active")),
+            [path.basename(first.result.activePath)]);
+          await inspectB();
+        };
+        await inspectB();
+        orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+        await assert.rejects(completion, { code: "EEXIST" });
+        assert.ok(collision);
+        const status = JSON.parse(await readFile(path.join(collision, "status.json"), "utf8"));
+        assert.equal(status.state, "Rejected");
+        assert.equal(status.code, "EEXIST");
+        await stillA();
+        const retry = await startUpdate(context, { secondSession, managedRoot, stateRoot });
+        assert.equal(retry.review.currentRevision, 1);
+        assert.equal(retry.review.proposedManifestHash, revision2.manifest.manifestHash);
+        assert.notEqual(retry.review.challengeId, review.challengeId);
+        assert.throws(() => retry.orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true }),
+          { code: "invalid_project_update_decision" });
+        await stillA();
+        retry.orchestrator.reviewProjectUpdate({ challengeId: retry.review.challengeId, approved: true });
+        const active = await retry.completion;
+        assert.equal(active.baselineRevision, 2);
+        assert.equal(await readFile(path.join(active.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
+        assert.equal(await readFile(priorActiveAsset, "utf8"), "locally edited\n");
+        const handoff = JSON.parse(await readFile(active.handoffPath, "utf8"));
+        assert.equal(handoff.baselineRevision, 2);
+        assert.equal(handoff.activeProjectPath, active.activePath);
+        await inspectB();
+        return;
+      }
       if (phase === "review") await advanceHost();
       const originalRead = filesystem.readdir;
       const v1Assets = await realpath(path.dirname(priorActiveAsset));
