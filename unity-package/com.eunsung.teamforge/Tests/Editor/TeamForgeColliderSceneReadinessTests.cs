@@ -1004,6 +1004,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [TestCase(64)]
+        [TestCase(128)] // The server's default per-connection lock budget.
         [TestCase(256)]
         public void ChangingOneMemberOfALargeNativeSelectionTouchesOnlyThatMembersLease(int capacity)
         {
