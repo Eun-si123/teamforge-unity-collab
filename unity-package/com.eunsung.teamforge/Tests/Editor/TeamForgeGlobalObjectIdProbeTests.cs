@@ -248,9 +248,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(EditorSceneManager.SaveScene(a, aPath), Is.True);
 
                 var b = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                Assert.That(SceneManager.SetActiveScene(b), Is.True);
+                // SetActiveScene may return false for a fresh unnamed
+                // additive Scene in EditMode. Use the already-proven explicit
+                // fixture placement path, then assert the actual Scene.
                 var bFirst = new GameObject("B first");
+                if (bFirst.scene != b) SceneManager.MoveGameObjectToScene(bFirst, b);
                 var twin = new GameObject("Same name");
+                if (twin.scene != b) SceneManager.MoveGameObjectToScene(twin, b);
+                Assert.That(bFirst.scene, Is.EqualTo(b));
+                Assert.That(twin.scene, Is.EqualTo(b));
                 twin.transform.position = twinPosition;
                 Assert.That(EditorSceneManager.SaveScene(b, bPath), Is.True);
                 var aIds = new[] { aFirst, aSecond, mover }.Select(obj => GlobalObjectId.GetGlobalObjectIdSlow(obj)).ToArray();
