@@ -22,6 +22,7 @@ namespace EunSung.TeamForge
         public bool Equals(TeamForgePropertyValue other) => Kind == other.Kind && Text == other.Text;
         public override bool Equals(object other) => other is TeamForgePropertyValue value && Equals(value);
         public override int GetHashCode() => Text?.GetHashCode() ?? 0;
+        public override string ToString() => $"{Kind} {Text}";
     }
 
     // Reads and writes the Inspector values of any Component through Unity's

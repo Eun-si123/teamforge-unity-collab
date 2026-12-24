@@ -675,7 +675,8 @@ namespace EunSung.TeamForge.Tests
                 main.startColor = Color.green;
                 main.maxParticles = 77;
                 var emission = system.emission;
-                emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 5), new ParticleSystem.Burst(1f, 9) });
+                // The shorter constructor leaves an interval that Unity corrects when it loads one.
+                emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 5, 5, 2, 0.5f), new ParticleSystem.Burst(1f, 9, 9, 1, 0.25f) });
                 // Not the new one's: a teammate can have changed this before.
                 var other = copy.GetComponent<ParticleSystem>().main;
                 other.loop = false;
