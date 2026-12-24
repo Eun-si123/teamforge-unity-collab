@@ -712,10 +712,11 @@ public partial class MainWindow : Window
             TransferState = "complete",
             PreviousVerifiedActiveAvailable = true,
         };
-        ReadySummaryText.Text = $"Approved project received and activated. Required Unity: {project.UnityVersion}";
+        ReadySummaryText.Text = $"Revision {project.BaselineRevision} requires Unity {project.UnityVersion}.";
+        ReadyFolderText.Text = project.ActivePath;
+        SetChosenUnityEditor(null);
         ReadyBorder.Visibility = Visibility.Visible;
         ClearFailure();
-        UnityEditorTextBox.Text = UnityLaunchPolicy.FindStandardEditor(project.UnityVersion);
         var openAutomatically = !_cancellingReceive;
         StatusText.Text = openAutomatically ? "Project received and verified. Opening the exact Unity version…"
             : "Project received and verified. Automatic Unity opening was cancelled; you can open it when ready.";
@@ -1222,7 +1223,11 @@ public partial class MainWindow : Window
 
     private void UpdateExistingRecoveryAction()
     {
-        var available = _offerExistingRecovery && _existingVerifiedProject is not null;
+        var project = _offerExistingRecovery ? _existingVerifiedProject : null;
+        var available = project is not null;
+        ExistingProjectSummaryText.Text = project is null ? string.Empty
+            : $"Offline copy · Revision {project.BaselineRevision} · Unity {project.UnityVersion}{Environment.NewLine}{project.ActivePath}";
+        ExistingProjectSummaryText.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.IsEnabled = available && !_closing && !_receiving && _unityOperation is null;
         ChooseUnityRecoveryButton.IsEnabled = CanMutateRecovery && (_readyProject is not null || _existingVerifiedProject is not null);
@@ -1244,7 +1249,9 @@ public partial class MainWindow : Window
         _existingVerifiedProject = null;
         _offerExistingRecovery = false;
         _readyResult = null;
-        _explicitlyVerifiedEditor = null;
+        SetChosenUnityEditor(null);
+        ReadySummaryText.Text = string.Empty;
+        ReadyFolderText.Text = string.Empty;
         _verifiedServerHost = null;
         ReadyBorder.Visibility = Visibility.Collapsed;
         UpdateButtons();

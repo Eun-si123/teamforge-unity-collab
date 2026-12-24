@@ -235,7 +235,8 @@ namespace EunSung.TeamForge
 
             // Only allow-listed runtime codes select local guidance.
             // Never display its message or trust a mixed success/failure reply.
-            if (state == "needs_action" && !fields.ContainsKey("baseline") && !fields.ContainsKey("review") && !fields.ContainsKey("assetReview"))
+            if (state == "needs_action" && !fields.ContainsKey("baseline") && !fields.ContainsKey("review") &&
+                !fields.ContainsKey("assetReview") && !fields.ContainsKey("reviewedManifestHash"))
             {
                 if (!fields.TryGetValue("failure", out var failureJson) ||
                     !TeamForgeColliderPropertyWire.TryReadBoundedTopLevelObject(failureJson, CheckpointReplyBytes, out var failure) ||
@@ -279,6 +280,17 @@ namespace EunSung.TeamForge
                 !ValidCheckpointPaths(review.addedPreview, review.added, review.previewTruncated) ||
                 !ValidCheckpointPaths(review.changedPreview, review.changed, review.previewTruncated) ||
                 !ValidCheckpointPaths(review.deletedPreview, review.deleted, review.previewTruncated)) return null;
+            // Legacy preview replies remain useful for read-only review.
+            // Only the canonical hash of a changed successor can identify an
+            // exact later local preparation. The pin does not grant approval.
+            if (fields.ContainsKey("reviewedManifestHash"))
+            {
+                if (review.reuseExistingBaseline || baseline.revision >= MaximumSafePeerInteger ||
+                    !TeamForgeColliderPropertyWire.TryReadStringField(fields, "reviewedManifestHash", out var reviewedHash) ||
+                    !TeamForgeProjectValidation.TryValidateSha256(reviewedHash, "Reviewed Manifest hash", out _) ||
+                    reviewedHash == baseline.manifestHash) return null;
+                review.ReviewedManifestHash = reviewedHash;
+            }
             // Older bundled runtimes have no asset summary. Preserve the
             // existing preview without presenting unknown counts as zero.
             if (fields.TryGetValue("assetReview", out var assetJson) &&

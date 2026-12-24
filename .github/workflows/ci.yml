@@ -99,7 +99,7 @@ jobs:
         run: python3 scripts/test_compose_defaults.py
 
       - name: Test release C# source contract
-        run: node --test scripts/release-csharp-contract.test.mjs
+        run: node --test scripts/release-csharp-contract.test.mjs scripts/private-storage-runtime.test.mjs
 
       - name: Test WP6 NUnit evidence parser and fail-closed XML fixtures
         run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results.py
@@ -200,8 +200,22 @@ jobs:
       - name: Source and policy checks
         run: npm --prefix project-peer run check
 
+      - name: Setup .NET 10 for the existing Host–Guest–Core crossover
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.303'
+
+      - name: Build Launcher Core crossover probe
+        run: dotnet build launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
+
       - name: Run tests
-        run: npm --prefix project-peer test
+        run: |
+          export TF_CROSSOVER_PROBE="$GITHUB_WORKSPACE/launcher/tests/TeamForge.Launcher.Core.Tests/bin/Release/net10.0/TeamForge.Launcher.Core.Tests"
+          test -x "$TF_CROSSOVER_PROBE"
+          set -o pipefail
+          npm --prefix project-peer test | tee "$RUNNER_TEMP/teamforge-project-peer-tests.log"
+          grep -F "REAL_GENERATION_CROSS:" "$RUNNER_TEMP/teamforge-project-peer-tests.log"
+          grep -F "PRIVATE_RECOVERED_B_CORE_CROSS:" "$RUNNER_TEMP/teamforge-project-peer-tests.log"
 
       - name: Validate physical field-runner source fixtures
         run: npm run test:field-two-pc
@@ -370,7 +384,7 @@ jobs:
         run: node --test --test-reporter=spec project-peer/test/project-identity-concurrency.test.mjs project-peer/test/process-bound-lock.test.mjs project-peer/test/orphan-active-activation.test.mjs
 
       - name: Verify signed empty Asset folder transfer on Windows
-        run: node --test --test-reporter=spec --test-name-pattern="preserves nested empty Asset folders" project-peer/test/project-transfer-integration.test.mjs
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "signed Project transfer preserves nested empty Asset folders and their GUIDs across updates (#674)" project-peer/test/project-transfer-integration.test.mjs
 
       - name: Verify opt-in Guest copy reuse and Publisher approval on Windows
         run: |
@@ -388,7 +402,10 @@ jobs:
         run: node --test --test-reporter=spec project-peer/test/guest-bridge.test.mjs
 
       - name: Verify Guest cancellation and Project record restoration on Windows
-        run: node --test --test-reporter=spec --test-name-pattern="cancelling the Guest bridge before its first chunk|reopens after target repair" project-peer/test/guest-refresh.test.mjs
+        shell: bash
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "cancelling the Guest bridge before its first chunk allows an explicit receive on the same child" project-peer/test/guest-refresh.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Guest receives beside a damaged sibling and reopens after target repair (#678)" project-peer/test/guest-refresh.test.mjs
 
       - name: Verify bounded Host NDJSON bridge on Windows
         run: node --test --test-reporter=spec project-peer/test/host-orchestrator-cli-json-error.test.mjs
@@ -396,11 +413,22 @@ jobs:
       - name: Verify Host Session archive after a real SQLite writer loss on Windows
         run: node scripts/test-lab-verified-node-tests.mjs --exact "Host archives the committed SQLite WAL after writer loss and leaves the next Session independent" project-peer/test/host-durable-archive-wal.test.mjs
 
+      - name: Verify owned Coordinator pause, cancel and A restart on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "M5 owned Coordinator pause cancel and controlled close preserve A across restart" project-peer/test/host-orchestrator.test.mjs
+
       - name: Verify owned Host and Seed startup cleanup on Windows
         run: node --test --test-reporter=spec project-peer/test/process-seed-startup-cleanup.test.mjs project-peer/test/process-startup-cleanup.test.mjs project-peer/test/host-stop-unconfirmed-child.test.mjs
 
       - name: Verify bounded owned Seed availability and repair on Windows
-        run: node --test --test-reporter=spec --test-name-pattern='#666|#745' project-peer/test/host-orchestrator.test.mjs project-peer/test/seed-availability.test.mjs project-peer/test/server-engine-e2e.test.mjs
+        shell: bash
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "#745 Ready Host refuses repeat publication without disturbing the owned Seed" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Host and Coordinator reflect verified owned Seed loss, corruption, and repair (#666)" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Seed audit rotates with a ceiling on chunks and signed bytes per pass (#666)" project-peer/test/seed-availability.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "unreadable chunks stay unavailable and disconnected reads cannot restore availability (#666)" project-peer/test/seed-availability.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Seed re-verifies after restart and replaces an unacknowledged registration (#666)" project-peer/test/server-engine-e2e.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "WP4 Host rejects a prior cached Scene fingerprint after a reviewed Scene source change" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "same signed Host generation takes over another endpoint after its owner stops" project-peer/test/host-orchestrator.test.mjs
 
       - name: Verify publication approval and metadata crash recovery on Windows
         run: node --test --test-reporter=spec project-peer/test/publication-recovery.test.mjs project-peer/test/publication-metadata.test.mjs
@@ -471,6 +499,45 @@ jobs:
       - name: Run launcher core tests
         run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
 
+      - name: Setup pinned Node.js for the native storage cross-runtime test
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Run Windows access-code UI tests
+        run: dotnet run --project launcher/tests/TeamForge.Launcher.Ui.Tests/TeamForge.Launcher.Ui.Tests.csproj -c Release -- --signed-guest
+
+      - name: Verify real Node private storage pipe on Windows
+        run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross
+
+      - name: Validate published self-contained Windows private storage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Build only the existing Runtime~ layout in this disposable CI checkout.
+          # No Launcher release ZIP, artifact publication or deployment.
+          $contract = Get-Content -LiteralPath release-contract.json -Raw | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP $contract.node.sourceArchive
+          $extract = Join-Path $env:RUNNER_TEMP 'teamforge-private-node'
+          Invoke-WebRequest -Uri ("https://nodejs.org/dist/v"+$contract.node.version+"/"+$contract.node.sourceArchive) -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $contract.node.sourceArchiveSha256) { throw 'Node archive pin mismatch.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          $nodeRoot = Join-Path $extract ([IO.Path]::GetFileNameWithoutExtension($contract.node.sourceArchive))
+          node scripts/build-runtime-bundle.mjs --node-root $nodeRoot --node-archive $archive
+          node scripts/verify-runtime-bundle.mjs --packaged
+          $runtime = (Resolve-Path -LiteralPath 'unity-package/com.eunsung.teamforge/Runtime~').Path
+          $helper = Join-Path $runtime 'platforms/win-x64/private-storage/TeamForge.PrivateStorage.exe'
+          $bundledNode = Join-Path $runtime 'platforms/win-x64/node.exe'
+          dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-published $helper $bundledNode
+          $pinSource = Get-Content -LiteralPath 'unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeRuntimeManifest.g.cs' -Raw
+          if ($pinSource -notmatch 'ExpectedSha256 = "([a-f0-9]{64})"') { throw 'Missing compiled Runtime pin.' }
+          $pin = $Matches[1]
+          dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-bundle $runtime $bundledNode $pin
+
       - name: Validate Unity result handling on Windows PowerShell
         shell: powershell
         run: ./scripts/test-teamforge-unity-results.ps1
@@ -481,9 +548,6 @@ jobs:
 
       - name: Run diagnostics support bundle safety tests
         run: dotnet run --project launcher/tests/TeamForge.Diagnostics.Tests/TeamForge.Diagnostics.Tests.csproj -c Release
-
-      - name: Run Windows access-code UI tests
-        run: dotnet run --project launcher/tests/TeamForge.Launcher.Ui.Tests/TeamForge.Launcher.Ui.Tests.csproj -c Release
 
       - name: Restore Windows launcher
         run: dotnet restore launcher/src/TeamForge.Launcher/TeamForge.Launcher.csproj -r win-x64
