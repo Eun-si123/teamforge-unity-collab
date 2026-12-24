@@ -21,21 +21,26 @@ namespace EunSung.TeamForge
 
         private const string MaterialsKind = "set_materials";
 
-        // In the order a scan sends them.
-        private static readonly ComponentValueType[] ComponentValueTypes =
+        // A fixed table, apart from the service's own fields, which hold its
+        // state and are cleared between tests.
+        private static class ComponentValueTypes
         {
-            new ComponentValueType { Kind = "set_light", OnRow = row => row.Light,
-                EditAvailable = () => TeamForgeConnectionService.LightEditAvailable },
-            new ComponentValueType { Kind = "set_camera", OnRow = row => row.Camera,
-                EditAvailable = () => TeamForgeConnectionService.CameraAvailable },
-            new ComponentValueType { Kind = MaterialsKind, OnRow = row => row.Materials,
-                EditAvailable = () => TeamForgeConnectionService.RendererMaterialsAvailable },
-        };
+            // In the order a scan sends them.
+            internal static readonly ComponentValueType[] All =
+            {
+                new ComponentValueType { Kind = "set_light", OnRow = row => row.Light,
+                    EditAvailable = () => TeamForgeConnectionService.LightEditAvailable },
+                new ComponentValueType { Kind = "set_camera", OnRow = row => row.Camera,
+                    EditAvailable = () => TeamForgeConnectionService.CameraAvailable },
+                new ComponentValueType { Kind = MaterialsKind, OnRow = row => row.Materials,
+                    EditAvailable = () => TeamForgeConnectionService.RendererMaterialsAvailable },
+            };
+        }
 
         private static ComponentValueType ComponentValueTypeOf(string kind) =>
-            Array.Find(ComponentValueTypes, type => type.Kind == kind);
+            Array.Find(ComponentValueTypes.All, type => type.Kind == kind);
 
-        private static bool AnyComponentValueEditAvailable => Array.Exists(ComponentValueTypes, type => type.EditAvailable());
+        private static bool AnyComponentValueEditAvailable => Array.Exists(ComponentValueTypes.All, type => type.EditAvailable());
 
         // What this Editor's object shows while nobody here has changed it.
         private static ITeamForgeComponentValues ExpectedValues(ComponentValueType type, TeamForgeHierarchyState state, GameObject target) =>
@@ -90,7 +95,7 @@ namespace EunSung.TeamForge
         // to the shared values, or null when it shows them.
         private static string ComponentValueEditKind(TeamForgeHierarchyState state, GameObject target)
         {
-            foreach (var type in ComponentValueTypes)
+            foreach (var type in ComponentValueTypes.All)
             {
                 if (!type.EditAvailable() || (type.Kind == MaterialsKind && MaterialDragActive)) continue;
                 var expected = ExpectedValues(type, state, target);
@@ -109,7 +114,7 @@ namespace EunSung.TeamForge
         {
             foreach (var currentState in current)
             {
-                foreach (var type in ComponentValueTypes)
+                foreach (var type in ComponentValueTypes.All)
                 {
                     var values = type.EditAvailable() ? type.OnRow(currentState) : null;
                     if (values == null || (type.Kind == MaterialsKind && MaterialDragActive) ||
@@ -150,7 +155,7 @@ namespace EunSung.TeamForge
         {
             var prior = exists && !_reconcilingCleanReopenedScene &&
                 Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var known) ? known : null;
-            foreach (var type in ComponentValueTypes)
+            foreach (var type in ComponentValueTypes.All)
             {
                 var values = type.EditAvailable() ? type.OnRow(state) : null;
                 var component = values?.FindOn(target);
