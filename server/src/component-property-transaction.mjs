@@ -614,7 +614,9 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
       !session.componentPropertyConnections?.has(connection.connectionId))
     return rejected("primitive_authority_unavailable","A current joined member and genuine same-Session Hierarchy projection are required.",session);
   const sceneId = message.sceneId.trim(), objectId = message.objectId.trim();
-  if (sceneId !== tx.sceneId || message.baseRevision !== session.revision ||
+  // The Hierarchy preparation above already refused a create or delete that
+  // missed a change it depends on; a teammate moving something else is none.
+  if (sceneId !== tx.sceneId || message.baseRevision > session.revision ||
       !Number.isSafeInteger(now) || !Number.isSafeInteger(session.revision) || session.revision >= Number.MAX_SAFE_INTEGER)
     return rejected("primitive_stale_revision","Primitive creation/deletion must observe the current Scene revision.",session);
   const creating = message.kind === "create_object" && isPrimitiveTemplate(message.primitiveTemplate);
@@ -661,7 +663,11 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
       catalog.delete(row.componentId);
       tombstones.set(row.componentId,Object.freeze({...row,serverRevision:revision}));
     }
-    for (const [key,row] of ledger) if (deleted.has(row.objectId)) ledger.delete(key);
+    for (const [key,row] of ledger) if (deleted.has(row.objectId)) {
+      if (row.serverRevision > message.baseRevision)
+        return rejected("primitive_stale_revision","A Collider of the deleted primitive changed meanwhile.",session);
+      ledger.delete(key);
+    }
   }
   const properties = snapshotRows(ledger);
   if (catalog.size > MAX_COLLIDERS || tombstones.size > 4096 || properties.length > MAX_COLLIDER_PROPERTIES || snapshotSize(properties) > MAX_LEDGER_BYTES)

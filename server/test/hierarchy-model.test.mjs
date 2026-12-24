@@ -789,9 +789,8 @@ test("only a change to what an edit depends on makes it stale (#1143)", () => {
   const movedSince = state => { state.transforms.set(JSON.stringify(["scene-ops", "child"]), { serverRevision: 4 }); };
   assert.equal(at("reparent_object", toRoot, movedSince), "stale_revision");
   assert.equal(at("rename_object", { name: "Name" }, movedSince), "applied");
-  // A shared primitive is one transaction with its Collider.
-  assert.equal(at("create_object", { ...created, primitiveTemplate: "cube-v1" }), "stale_revision");
-  assert.equal(at("delete_object", {}, (_, child) => { child.primitiveTemplate = "cube-v1"; }), "stale_revision");
+  assert.equal(at("create_object", { ...created, primitiveTemplate: "cube-v1" }), "applied");
+  assert.equal(at("delete_object", {}, (_, child) => { child.primitiveTemplate = "cube-v1"; }), "applied");
 });
 
 test("a Scene the Session does not know can be seeded while teammates work in another (#1143)", () => {
