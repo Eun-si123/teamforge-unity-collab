@@ -1272,7 +1272,7 @@ namespace EunSung.TeamForge
                         SendOperation(PrefabPlacementOperation(state, placement));
                         return;
                     }
-                    if (!CanShareAsHierarchyOnly(target, state))
+                    if (IsSharedAsPrimitive(target, state) || !CanShareAsHierarchyOnly(target))
                     {
                         // A plain earlier insert keeps its true index. A native
                         // M3 receipt still requires complete sibling membership.
@@ -1514,16 +1514,15 @@ namespace EunSung.TeamForge
         // An exact Cube or other primitive gets a Collider identity of its own
         // where the Scene has Collider collaboration.
         private static bool IsSharedAsPrimitive(GameObject root, TeamForgeHierarchyState state) =>
-            state != null && TeamForgeConnectionService.PrimitiveTemplateSyncAvailable && root.TryGetComponent<Collider>(out _) &&
+            TeamForgeConnectionService.PrimitiveTemplateSyncAvailable && root.TryGetComponent<Collider>(out _) &&
             !string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) && TeamForgeColliderSyncService.SceneId == state.SceneId &&
             TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(root, out _,
                 TeamForgeConnectionService.HierarchyActiveStateAvailable ? state.ActiveState : string.Empty,
                 TeamForgeConnectionService.HierarchyObjectSettingsAvailable ? state : null);
 
-        private static bool CanShareAsHierarchyOnly(GameObject root, TeamForgeHierarchyState state = null)
+        private static bool CanShareAsHierarchyOnly(GameObject root)
         {
             if (root == null) return false;
-            if (IsSharedAsPrimitive(root, state)) return false;
             // The generic create operation cannot serialize any Component except
             // Transform. Check descendants too: otherwise a newly created parent
             // can commit while a visual child is silently omitted from its peers.
