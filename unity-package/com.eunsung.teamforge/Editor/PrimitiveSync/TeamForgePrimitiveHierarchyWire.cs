@@ -24,6 +24,7 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class ObjectSettingsFields { public string tag; public int layer, staticFlags; }
         [Serializable] private sealed class RectLayoutFields { public bool hasRectLayout = true; public TeamForgeRectLayoutDto rectLayout; }
         [Serializable] private sealed class LightFields { public bool hasLight = true; public TeamForgeLightDto light; }
+        [Serializable] private sealed class CameraFields { public bool hasCamera = true; public TeamForgeCameraDto camera; }
         [Serializable] private sealed class PrefabFields { public string prefabAssetGuid; public TeamForgePrefabPartDto[] prefabParts; }
         [Serializable] private sealed class PrefabSourceField { public string prefabSourceOrderHash; }
         [Serializable] private sealed class PrefabChildScaleField { public string[] prefabChildScaleIds; }
@@ -84,6 +85,8 @@ namespace EunSung.TeamForge
                 json = Append(json, new RectLayoutFields { rectLayout = message.rectLayout });
             if (message.hasLight && message.light != null)
                 json = Append(json, new LightFields { light = message.light });
+            if (message.hasCamera && message.camera != null)
+                json = Append(json, new CameraFields { camera = message.camera });
             if (!string.IsNullOrEmpty(message.prefabAssetGuid))
                 json = Append(json, new PrefabFields
                 { prefabAssetGuid = message.prefabAssetGuid, prefabParts = message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>() });

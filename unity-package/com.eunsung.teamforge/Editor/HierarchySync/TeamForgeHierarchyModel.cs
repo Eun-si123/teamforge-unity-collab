@@ -31,6 +31,9 @@ namespace EunSung.TeamForge
         // A Light created in this Session, or a saved Scene Light whose values
         // are shared, or null (#1143).
         internal TeamForgeLightSettings Light;
+        // A Camera created in this Session, or a saved Scene Camera whose
+        // values are shared, or null (#1143).
+        internal TeamForgeCameraSettings Camera;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -55,6 +58,7 @@ namespace EunSung.TeamForge
                 PrefabChildScale = PrefabChildScale,
                 PrefabChildActive = PrefabChildActive,
                 Light = Light?.Clone(),
+                Camera = Camera?.Clone(),
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -82,6 +86,8 @@ namespace EunSung.TeamForge
                 rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
                 hasLight = Light != null,
                 light = Light?.ToDto(),
+                hasCamera = Camera != null,
+                camera = Camera?.ToDto(),
                 prefabAssetGuid = PrefabAssetGuid,
                 prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
@@ -131,6 +137,16 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            TeamForgeCameraSettings camera = null;
+            if (record.hasCamera &&
+                (record.hasRectLayout ||
+                 !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                 record.prefabPart || !TeamForgeCameraSettings.TryFromDto(record.camera, out camera)))
+            {
+                error = "Hierarchy Camera metadata is invalid.";
+                return false;
+            }
+
             var synthetic = new TransformAppliedMessage
             {
                 localPosition = record.localPosition,
@@ -163,6 +179,7 @@ namespace EunSung.TeamForge
                 PrefabChildScale = record.prefabChildScale,
                 PrefabChildActive = record.prefabChildActive,
                 Light = light,
+                Camera = camera,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };
