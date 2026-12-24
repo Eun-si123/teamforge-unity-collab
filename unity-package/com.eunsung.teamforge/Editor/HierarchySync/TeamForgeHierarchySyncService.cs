@@ -347,8 +347,6 @@ namespace EunSung.TeamForge
         private static bool LocalObjectFlagsDiffer()
         {
             var activeAvailable = TeamForgeConnectionService.HierarchyActiveStateAvailable;
-            var lightAvailable = TeamForgeConnectionService.LightEditAvailable;
-            var cameraAvailable = TeamForgeConnectionService.CameraAvailable;
             var definedTags = TeamForgeConnectionService.HierarchyObjectSettingsAvailable
                 ? TeamForgeHierarchyState.DefinedTags() : null;
             foreach (var pair in LocalObjectByKey)
@@ -358,10 +356,7 @@ namespace EunSung.TeamForge
                     pair.Value.activeSelf != activeSelf)
                     return true;
                 if (definedTags != null && state.ObjectSettingsDiffer(pair.Value, definedTags)) return true;
-                if (lightAvailable && state.Light != null && pair.Value.TryGetComponent<Light>(out var light) &&
-                    !state.Light.Matches(light)) return true;
-                if (cameraAvailable && state.Camera != null && pair.Value.TryGetComponent<Camera>(out var camera) &&
-                    !state.Camera.Matches(camera)) return true;
+                if (ComponentValueEditKind(state, pair.Value) != null) return true;
             }
             return false;
         }
@@ -1410,41 +1405,7 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                // A value changed on a Light this Session created (#1143).
-                foreach (var currentState in current)
-                {
-                    if (!TeamForgeConnectionService.LightEditAvailable || currentState.Light == null ||
-                        !TryGetInspectorState(currentState, out var previousState) || previousState.Light == null ||
-                        currentState.Light.SameAs(previousState.Light))
-                    {
-                        continue;
-                    }
-                    if (!ValidateEditableTarget(currentObjects, currentState, false, out var lightEditError))
-                    {
-                        RevertUnsafeLocalChange(lightEditError, currentState.SceneId, currentState.ObjectId);
-                        return;
-                    }
-                    SendOperation(CreateOperation("set_light", currentState, previousState));
-                    return;
-                }
-
-                // A value changed on a shared Camera (#1143).
-                foreach (var currentState in current)
-                {
-                    if (!TeamForgeConnectionService.CameraAvailable || currentState.Camera == null ||
-                        !TryGetInspectorState(currentState, out var previousState) || previousState.Camera == null ||
-                        currentState.Camera.SameAs(previousState.Camera))
-                    {
-                        continue;
-                    }
-                    if (!ValidateEditableTarget(currentObjects, currentState, false, out var cameraEditError))
-                    {
-                        RevertUnsafeLocalChange(cameraEditError, currentState.SceneId, currentState.ObjectId);
-                        return;
-                    }
-                    SendOperation(CreateOperation("set_camera", currentState, previousState));
-                    return;
-                }
+                if (TrySendComponentValueEdit(current, currentObjects)) return;
 
                 // A retained local copy can become unsupported even between the
                 // first Hierarchy ACK and Collider adoption. Never send an index
@@ -1538,9 +1499,7 @@ namespace EunSung.TeamForge
                     if (type == typeof(RectTransform) && TeamForgeConnectionService.RectTransformCreateAvailable) continue;
                     // A Light from Unity's Light menu: every Editor builds it
                     // with the same Inspector values (#1143).
-                    if (TeamForgeConnectionService.LightCreateAvailable && TeamForgeLightSettings.IsLightPart(component)) continue;
-                    // A Camera from Unity's Camera menu, with its Audio Listener (#1143).
-                    if (TeamForgeConnectionService.CameraAvailable && TeamForgeCameraSettings.IsCameraPart(component)) continue;
+                    if (IsSharedComponentValuePart(component)) continue;
                     return false;
                 }
             }
@@ -1632,18 +1591,7 @@ namespace EunSung.TeamForge
                 message.hasRectLayout = transform.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable;
                 if (message.hasRectLayout) message.rectLayout = transform.RectLayoutDto();
             }
-            if (current.Light != null && ((kind == "create_object" && TeamForgeConnectionService.LightCreateAvailable) ||
-                                          (kind == "set_light" && TeamForgeConnectionService.LightEditAvailable)))
-            {
-                message.hasLight = true;
-                message.light = current.Light.ToDto();
-            }
-            if (current.Camera != null && (kind == "create_object" || kind == "set_camera") &&
-                TeamForgeConnectionService.CameraAvailable)
-            {
-                message.hasCamera = true;
-                message.camera = current.Camera.ToDto();
-            }
+            AddComponentValues(kind, current, message);
             return message;
         }
 
@@ -1764,10 +1712,7 @@ namespace EunSung.TeamForge
                         : TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
                           target.activeSelf != authoritativeActive ? "set_active_state"
                         : state.ObjectSettingsDiffer(target) ? "set_object_settings"
-                        : state.Light != null && target.TryGetComponent<Light>(out var rejectedLight) &&
-                          !state.Light.Matches(rejectedLight) ? "set_light"
-                        : state.Camera != null && target.TryGetComponent<Camera>(out var rejectedCamera) &&
-                          !state.Camera.Matches(rejectedCamera) ? "set_camera" : "reorder_sibling";
+                        : ComponentValueEditKind(state, target) ?? "reorder_sibling";
                     if (!TryRestoreRejectedTarget(sceneId, objectId, kind, out var error))
                     {
                         PauseHierarchyRecovery(reason + " " + error);
@@ -1813,50 +1758,6 @@ namespace EunSung.TeamForge
                 ? parent.transform : null;
         }
 
-        // A teammate's Light values replace this Editor's only where it has no
-        // unsent change of its own: the Light still shows the last shared
-        // values. An unsent change stays, and the next scan shares it (#1143).
-        // A Scene reopened clean shows its saved file, which can be older than
-        // the shared values, so it takes them (#1143).
-        private static void ApplySharedLightValues(TeamForgeHierarchyState state, GameObject target, bool exists)
-        {
-            if (!TeamForgeConnectionService.LightEditAvailable || state.Light == null ||
-                !target.TryGetComponent<Light>(out var light) || state.Light.Matches(light)) return;
-            if (!_reconcilingCleanReopenedScene && exists &&
-                Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) &&
-                prior.Light != null && !prior.Light.Matches(light)) return;
-            ApplyLight(state.Light, light);
-        }
-
-        // A teammate's Camera values, on the same terms as Light values (#1143).
-        private static void ApplySharedCameraValues(TeamForgeHierarchyState state, GameObject target, bool exists)
-        {
-            if (!TeamForgeConnectionService.CameraAvailable || state.Camera == null ||
-                !target.TryGetComponent<Camera>(out var camera) || state.Camera.Matches(camera)) return;
-            if (!_reconcilingCleanReopenedScene && exists &&
-                Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var prior) &&
-                prior.Camera != null && !prior.Camera.Matches(camera)) return;
-            ApplyCamera(state.Camera, camera);
-        }
-
-        private static void ApplyCamera(TeamForgeCameraSettings values, Camera camera)
-        {
-            Undo.ClearUndo(camera);
-            values.Apply(camera);
-            if (PrefabUtility.IsPartOfPrefabInstance(camera))
-                PrefabUtility.RecordPrefabInstancePropertyModifications(camera);
-            EditorSceneManager.MarkSceneDirty(camera.gameObject.scene);
-        }
-
-        private static void ApplyLight(TeamForgeLightSettings values, Light light)
-        {
-            Undo.ClearUndo(light);
-            values.Apply(light);
-            if (PrefabUtility.IsPartOfPrefabInstance(light))
-                PrefabUtility.RecordPrefabInstancePropertyModifications(light);
-            EditorSceneManager.MarkSceneDirty(light.gameObject.scene);
-        }
-
         private static bool TryRestoreRejectedTarget(string sceneId, string objectId, string kind, out string error)
         {
             error = "Exact live target recovery is unavailable; no arbitrary Undo or object reconstruction was attempted.";
@@ -1881,18 +1782,9 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            if (kind == "set_light")
+            if (kind == "set_light" || kind == "set_camera")
             {
-                if (state.Light == null || !target.TryGetComponent<Light>(out var light)) return false;
-                ApplyLight(state.Light, light);
-                error = string.Empty;
-                return true;
-            }
-
-            if (kind == "set_camera")
-            {
-                if (state.Camera == null || !target.TryGetComponent<Camera>(out var camera)) return false;
-                ApplyCamera(state.Camera, camera);
+                if (!TryRestoreComponentValues(kind, state, target)) return false;
                 error = string.Empty;
                 return true;
             }
@@ -2059,14 +1951,7 @@ namespace EunSung.TeamForge
                         ? TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
-                // A Light made in this Session needs Light creation; a Light saved
-                // in the Scene shares its values with Light editing (#1143).
-                if ((TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId)
-                        ? TeamForgeConnectionService.LightCreateAvailable
-                        : TeamForgeConnectionService.LightEditAvailable) &&
-                    TeamForgeLightSettings.TryCapture(gameObject, out var light)) state.Light = light;
-                if (TeamForgeConnectionService.CameraAvailable &&
-                    TeamForgeCameraSettings.TryCapture(gameObject, out var camera)) state.Camera = camera;
+                CaptureComponentValues(state, gameObject);
                 states.Add(state);
                 var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
@@ -3186,13 +3071,7 @@ namespace EunSung.TeamForge
                     target = state.Transform?.HasRectLayout == true
                         ? new GameObject(state.Name, typeof(RectTransform))
                         : new GameObject(state.Name);
-                    if (state.Light != null) state.Light.Apply(target.AddComponent<Light>());
-                    if (state.Camera != null)
-                    {
-                        state.Camera.Apply(target.AddComponent<Camera>());
-                        if (state.Camera.AudioListener) target.AddComponent<AudioListener>();
-                    }
-                    if (state.Light == null && state.Camera == null && _wasConnected && !_hierarchyOnlyCreationNoticeIssued)
+                    if (!BuildComponentValues(state, target) && _wasConnected && !_hierarchyOnlyCreationNoticeIssued)
                     {
                         _hierarchyOnlyCreationNoticeIssued = true;
                         TeamForgeDiagnostics.Warning(HierarchyOnlyCreationNotice);
@@ -3294,8 +3173,7 @@ namespace EunSung.TeamForge
                 if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
                 if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
             }
-            ApplySharedLightValues(state, target, exists);
-            ApplySharedCameraValues(state, target, exists);
+            ApplySharedComponentValues(state, target, exists);
             var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
             if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
             {
