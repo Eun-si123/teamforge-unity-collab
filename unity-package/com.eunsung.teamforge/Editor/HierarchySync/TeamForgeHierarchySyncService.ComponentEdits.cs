@@ -368,6 +368,9 @@ namespace EunSung.TeamForge
             var key = Key(state.SceneId, state.ObjectId);
             ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component));
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
+            // Of a placed Prefab, only what this instance overrides is sent.
+            if (state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid))
+                foreach (var component in target.GetComponents<Component>()) ComponentEdits.Tracker.NoteChanged(component);
             ComponentEdits.Tracker.RetryLocalValues();
         }
 

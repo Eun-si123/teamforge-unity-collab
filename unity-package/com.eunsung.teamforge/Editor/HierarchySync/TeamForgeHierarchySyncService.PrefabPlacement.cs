@@ -152,12 +152,18 @@ namespace EunSung.TeamForge
         {
             childScales = null;
             activeChild = null;
-            var modifications = PrefabUtility.GetPropertyModifications(instance);
-            if (asset == null || modifications == null ||
+            var allModifications = PrefabUtility.GetPropertyModifications(instance);
+            var addedComponents = PrefabUtility.GetAddedComponents(instance);
+            if (asset == null || allModifications == null ||
                 PrefabUtility.GetAddedGameObjects(instance).Count != 0 ||
                 PrefabUtility.GetRemovedGameObjects(instance).Count != 0 ||
-                PrefabUtility.GetAddedComponents(instance).Count != 0 ||
+                !addedComponents.TrueForAll(added => TeamForgeConnectionService.ComponentEditsAvailable && IsAddableComponent(added.instanceComponent)) ||
                 PrefabUtility.GetRemovedComponents(instance).Count != 0) return false;
+
+            // Values and added Components follow the placement as its first
+            // change, like those of any new object.
+            var modifications = Array.FindAll(allModifications, modification => !FollowsPlacement(modification));
+            var hasFollowing = addedComponents.Count != 0 || modifications.Length != allModifications.Length;
 
             // Receivers bind by sibling index. Check source identity at every
             // position, including children that were not renamed.
@@ -213,7 +219,7 @@ namespace EunSung.TeamForge
             // Keep this first checkbox feature bounded, not a partial mixed override.
             if (activeChildren.Count > 1 || (activeChildren.Count != 0 &&
                 (renamed.Count != 0 || changedAxes != 0 || activeChanged || changedSettings != 0 || scaledChildren.Count != 0))) return false;
-            if (renamed.Count == 0 && changedAxes == 0 && !activeChanged && changedSettings == 0 && scaledChildren.Count == 0 &&
+            if (!hasFollowing && renamed.Count == 0 && changedAxes == 0 && !activeChanged && changedSettings == 0 && scaledChildren.Count == 0 &&
                 activeChildren.Count == 0) return false;
             var recordedChildActive = false;
             var recordedActive = false;
@@ -304,6 +310,10 @@ namespace EunSung.TeamForge
             }
             return true;
         }
+
+        private static bool FollowsPlacement(PropertyModification modification) =>
+            TeamForgeConnectionService.ComponentEditsAvailable && modification?.target is Component component &&
+            !(component is Transform) && IsAddableComponent(component);
 
         private static bool TryCollectOrderedPrefabNames(Transform node, Transform source, GameObject root,
             Dictionary<GameObject, string> renamed, Dictionary<Transform, (Transform Target, int Axes)> scaledChildren,

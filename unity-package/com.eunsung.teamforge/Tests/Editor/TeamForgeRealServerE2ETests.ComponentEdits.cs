@@ -172,6 +172,39 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As a duplicate of an adjusted instance is.
+        [UnityTest]
+        public IEnumerator RealServer_AnAdjustedPrefabInstanceReachesAnEditorThatJoinsLater()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("World")))
+            {
+                var template = new GameObject("Crate", typeof(TeamForgeComponentEditProbe), typeof(BoxCollider), typeof(Rigidbody));
+                var asset = PrefabUtility.SaveAsPrefabAsset(template, live.Folder + "/" + Guid.NewGuid().ToString("N") + ".prefab");
+                UnityEngine.Object.DestroyImmediate(template);
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-a");
+                yield return Until(() => SharedRow(GameObject.Find("World")) != null, "the saved Scene to be shared");
+
+                var crate = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+                crate.name = "Adjusted";
+                Edit(crate.GetComponent<TeamForgeComponentEditProbe>(), "speed", property => property.floatValue = 3f);
+                Edit(crate.GetComponent<Rigidbody>(), "m_Mass", property => property.floatValue = 8f);
+                crate.AddComponent<TeamForgeComponentEditOther>();
+                Undo.RegisterCreatedObjectUndo(crate, "Duplicate");
+                yield return Until(() => SharedRow(crate) is { } row && row.ComponentEdits != null && row.Rigidbody != null, "the instance and its changes");
+                Assert.That(Array.Find(SharedRow(crate).ComponentEdits, edit => !edit.whole).values.Length, Is.EqualTo(1), "only the override");
+
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-prefab-b");
+                yield return Until(() => GameObject.Find("Adjusted") is { } found && found.GetComponent<TeamForgeComponentEditProbe>().speed == 3f &&
+                    found.GetComponent<TeamForgeComponentEditOther>() != null, "the instance to be built");
+                crate = GameObject.Find("Adjusted");
+                Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(crate), Is.EqualTo(asset));
+                Assert.That(crate.GetComponent<Rigidbody>().mass, Is.EqualTo(8f));
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
         // A Canvas, a Button with an Image and a Text, and an Event System, as
         // Unity's UI menu makes them.
         [UnityTest]
@@ -262,6 +295,8 @@ namespace EunSung.TeamForge.Tests
             private readonly EnterPlayModeOptions _playOptions = EditorSettings.enterPlayModeOptions;
             private readonly ClientWebSocket _teammate = new ClientWebSocket();
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
+
+            internal string Folder => TemporaryFolder;
 
             internal SavedSceneSession(Action build)
             {
