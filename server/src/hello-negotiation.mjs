@@ -24,6 +24,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsRectTransformCreate",
   "supportsLightCreate",
   "supportsLightEdit",
+  "supportsCamera",
   "supportsPrefabInstanceCreate",
   "supportsPrefabSourceOrder",
   "supportsPrefabChildScale",

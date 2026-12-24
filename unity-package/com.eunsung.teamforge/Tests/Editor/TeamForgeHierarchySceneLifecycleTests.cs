@@ -1375,6 +1375,81 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A teammate's new Camera is built with its values and Audio Listener;
+        // a saved Camera is seeded with its values, takes a teammate's change
+        // and sends its own as set_camera (#1143).
+        [Test]
+        public void CamerasAreBuiltSeededAndChangedBothWays()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            {
+                var field = Field(typeof(TeamForgeConnectionService), "<CameraAvailable>k__BackingField");
+                var saved = field.GetValue(null);
+                try
+                {
+                    field.SetValue(null, true);
+                    const string id = "tf:abcdefabcdefabcdefabcdefabcdef03";
+                    scenario.ReceiveTeammateChange("create_object", id, new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = id, Name = "Camera",
+                        ParentObjectId = scenario.FirstRootId, SiblingIndex = scenario.FirstRoot.transform.childCount,
+                        Transform = new TeamForgeTransformState(),
+                        Camera = new TeamForgeCameraSettings
+                        {
+                            Orthographic = true, FieldOfView = 60f, OrthographicSize = 7f, NearClipPlane = 0.3f,
+                            FarClipPlane = 500f, ClearFlags = "solidColor", Background = new Color(0.1f, 0.2f, 0.3f, 1f),
+                            Depth = 2f, AudioListener = true,
+                        },
+                    });
+                    scenario.Update();
+                    var built = scenario.FirstRoot.transform.Find("Camera");
+                    Assert.That(built, Is.Not.Null);
+                    var builtCamera = built.GetComponent<Camera>();
+                    Assert.That(builtCamera, Is.Not.Null, "an empty GameObject would render nothing");
+                    Assert.That(builtCamera.orthographic, Is.True);
+                    Assert.That(builtCamera.orthographicSize, Is.EqualTo(7f));
+                    Assert.That(builtCamera.farClipPlane, Is.EqualTo(500f));
+                    Assert.That(builtCamera.clearFlags, Is.EqualTo(CameraClearFlags.SolidColor));
+                    Assert.That(builtCamera.backgroundColor.b, Is.EqualTo(0.3f).Within(1e-6f));
+                    Assert.That(built.GetComponent<AudioListener>(), Is.Not.Null);
+
+                    var camera = scenario.FirstRoot.AddComponent<Camera>();
+                    camera.fieldOfView = 50f;
+                    var capture = typeof(TeamForgeHierarchySyncService).GetMethod(
+                        "TryCaptureScene", BindingFlags.Static | BindingFlags.NonPublic);
+                    Assert.That(capture, Is.Not.Null);
+                    var arguments = new object[] { scenario.FirstRoot.scene, true, null, null, null };
+                    Assert.That((bool)capture.Invoke(null, arguments), Is.True, arguments[4] as string);
+                    var captured = ((List<TeamForgeHierarchyState>)arguments[2]).Find(state => state.ObjectId == scenario.FirstRootId);
+                    Assert.That(captured.Camera, Is.Not.Null);
+                    Assert.That(captured.Camera.FieldOfView, Is.EqualTo(50f));
+                    Assert.That(captured.ToRecord().hasCamera, Is.True);
+
+                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
+                    var teammate = state.Clone();
+                    teammate.Camera = captured.Camera.Clone();
+                    teammate.Camera.FieldOfView = 70f;
+                    scenario.ReceiveTeammateChange("set_camera", scenario.FirstRootId, teammate);
+                    scenario.Update();
+                    Assert.That(camera.fieldOfView, Is.EqualTo(70f), "a teammate's change reaches the saved Camera");
+                    Assert.That(scenario.SentOperations, Is.Empty);
+
+                    camera.fieldOfView = 40f;
+                    Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    var sent = scenario.SentOperations[0];
+                    Assert.That(sent.kind, Is.EqualTo("set_camera"));
+                    Assert.That(sent.objectId, Is.EqualTo(scenario.FirstRootId));
+                    Assert.That(sent.camera.fieldOfView, Is.EqualTo(40f));
+                }
+                finally
+                {
+                    field.SetValue(null, saved);
+                }
+            }
+        }
+
         [Test]
         public void TeammatesUiContainerIsBuiltWithARectTransformAtItsLayout()
         {

@@ -84,6 +84,9 @@ namespace EunSung.TeamForge
         public bool supportsLightCreate = true;
         // Apply a teammate's change to such a Light's values (#1143).
         public bool supportsLightEdit = true;
+        // Build a Camera a teammate created, and apply changes to a shared
+        // Camera's values (#1143).
+        public bool supportsCamera = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         public bool supportsPrefabSourceOrder = true;
@@ -147,6 +150,7 @@ namespace EunSung.TeamForge
         public bool rectTransformCreateEnabled;
         public bool lightCreateEnabled;
         public bool lightEditEnabled;
+        public bool cameraEnabled;
         public bool prefabInstanceCreateEnabled;
         public bool prefabSourceOrderEnabled;
         public bool prefabChildScaleEnabled;
@@ -346,6 +350,30 @@ namespace EunSung.TeamForge
         public string mode;
     }
 
+    // A Camera's Inspector values; see server/src/camera-settings.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeColorAlphaDto
+    {
+        public float r;
+        public float g;
+        public float b;
+        public float a;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeCameraDto
+    {
+        public string projection;
+        public float fieldOfView;
+        public float orthographicSize;
+        public float nearClipPlane;
+        public float farClipPlane;
+        public string clearFlags;
+        public TeamForgeColorAlphaDto backgroundColor = new TeamForgeColorAlphaDto();
+        public float depth;
+        public bool audioListener;
+    }
+
     [Serializable]
     public sealed class TeamForgeQuaternionDto
     {
@@ -534,6 +562,9 @@ namespace EunSung.TeamForge
         // A Light created in this Session and its Inspector values (#1143).
         public bool hasLight;
         public TeamForgeLightDto light;
+        // A Camera created in this Session, or a saved one, and its values (#1143).
+        public bool hasCamera;
+        public TeamForgeCameraDto camera;
         // The asset GUID of a Prefab instance placed in this Session, or empty.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;
@@ -632,6 +663,10 @@ namespace EunSung.TeamForge
         // negotiated Light creation (#1143).
         public bool hasLight;
         public TeamForgeLightDto light;
+        // A Camera's Inspector values; sent only on a connection that
+        // negotiated Cameras (#1143).
+        public bool hasCamera;
+        public TeamForgeCameraDto camera;
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;

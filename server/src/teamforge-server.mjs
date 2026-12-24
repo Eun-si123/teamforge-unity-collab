@@ -36,7 +36,7 @@ import {
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
   from "./realtime-batch.mjs";
-import { isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface,
+import { isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isSharedCameraRow, isStockSurface,
   requiresHierarchyObjectSettings } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
@@ -1280,6 +1280,14 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync && !wants.supportsCamera &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isSharedCameraRow)) {
+      // An older Editor would miss a created Camera or keep a saved one's old view.
+      closeWithProtocolError(socket, "camera_upgrade_required",
+        "This Session shared Cameras. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     if (wants.supportsHierarchySync &&
         !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate) &&
         Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionPrefabRow)) {
@@ -1337,6 +1345,8 @@ export function createTeamForgeServer(options = {}) {
     state.supportsLightCreate = wants.supportsHierarchySync && wants.supportsLightCreate;
     // Changing one needs an Editor that can build it in the first place.
     state.supportsLightEdit = state.supportsLightCreate && wants.supportsLightEdit;
+    // A created Camera is a new GameObject with a Camera component.
+    state.supportsCamera = wants.supportsHierarchySync && wants.supportsCamera;
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
@@ -1438,6 +1448,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
       ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
       ...(state.supportsLightEdit ? { lightEditEnabled: true } : {}),
+      ...(state.supportsCamera ? { cameraEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
       ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
       ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
@@ -1576,6 +1587,7 @@ export function createTeamForgeServer(options = {}) {
       supportsRectTransformCreate: false,
       supportsLightCreate: false,
       supportsLightEdit: false,
+      supportsCamera: false,
       supportsPrefabInstanceCreate: false,
       supportsPrefabSourceOrder: false,
       supportsPrefabChildScale: false,

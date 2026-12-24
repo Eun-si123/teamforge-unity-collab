@@ -1572,6 +1572,87 @@ test("a Light saved in the Scene shares its changed values, and older Editors wa
   }
 });
 
+test("a Camera is created and changed only where every Hierarchy Editor can apply it (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "camera-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const open = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    return { socket, inbox };
+  };
+  const join = async (userId, overrides) => {
+    const editor = await open(userId, overrides);
+    const ack = await nextOfType(editor.inbox, "hello_ack");
+    await nextOfType(editor.inbox, "transform_snapshot");
+    return { ...editor, ack };
+  };
+  const camera = { projection: "perspective", fieldOfView: 60, orthographicSize: 5, nearClipPlane: 0.3,
+    farClipPlane: 1000, clearFlags: "skybox", backgroundColor: { r: 0.19, g: 0.3, b: 0.47, a: 0 }, depth: -1,
+    audioListener: true };
+  const capable = { supportsCamera: true };
+  const saved = hierarchyRecord({ name: "Main Camera", hasCamera: true, camera });
+  try {
+    const legacy = await join("editor-old", {});
+    assert.equal(Object.hasOwn(legacy.ack, "cameraEnabled"), false);
+    legacy.socket.send(JSON.stringify({ ...hierarchySeed({ requestId: "legacy-seed", objects: [saved] }), userId: "editor-old" }));
+    assert.equal((await nextOfType(legacy.inbox, "error")).code, "camera_not_negotiated");
+
+    const a = await join("editor-a", capable);
+    assert.equal(a.ack.cameraEnabled, true);
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "camera-seed", objects: [saved] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+    legacy.socket.send(JSON.stringify({
+      ...hierarchySeed({ requestId: "legacy-reseed", objects: [hierarchyRecord({ name: "Main Camera" })] }),
+      userId: "editor-old",
+    }));
+    assert.equal((await nextOfType(legacy.inbox, "hierarchy_seed_accepted")).idempotent, true);
+
+    const cameraId = "tf:0123456789abcdef0123456789abcd02";
+    const create = (requestId, baseRevision) => hierarchyOperation("create_object", {
+      requestId, operationId: requestId, baseRevision, objectId: cameraId, name: "Camera", hasCamera: true,
+      camera: { ...camera, audioListener: false },
+    });
+    a.socket.send(JSON.stringify(create("camera-blocked", seeded.serverRevision)));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_conflict")).reason, "hierarchy_camera_peer_unsupported");
+    legacy.socket.send(JSON.stringify({ ...create("camera-legacy", seeded.serverRevision), userId: "editor-old" }));
+    assert.equal((await nextOfType(legacy.inbox, "error")).code, "camera_not_negotiated");
+    await closeWebSocket(legacy.socket);
+    await nextOfType(a.inbox, "user_left");
+
+    const b = await join("editor-b", capable);
+    a.socket.send(JSON.stringify(create("camera", seeded.serverRevision)));
+    const created = await nextOfType(a.inbox, "hierarchy_applied");
+    const built = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.objectId === cameraId);
+    assert.equal(built.camera.audioListener, false);
+
+    const wide = { ...camera, projection: "orthographic", orthographicSize: 12, clearFlags: "solidColor" };
+    const edit = (requestId, baseRevision, objectId, value = wide) => hierarchyOperation("set_camera", {
+      requestId, operationId: requestId, baseRevision, objectId, hasCamera: true, camera: value,
+    });
+    a.socket.send(JSON.stringify(edit("bad-camera", created.serverRevision, saved.objectId, { ...wide, farClipPlane: 0.1 })));
+    assert.equal((await nextOfType(a.inbox, "error")).requestId, "bad-camera");
+    a.socket.send(JSON.stringify(edit("wide", created.serverRevision, saved.objectId)));
+    await nextOfType(a.inbox, "hierarchy_applied");
+    const row = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.objectId === saved.objectId);
+    assert.deepEqual(row.camera, wide);
+    assert.equal(Object.hasOwn(row, "cameraChanged"), false, "the changed mark stays on the server");
+
+    const late = await open("editor-late", {});
+    assert.equal((await nextOfType(late.inbox, "error")).code, "camera_upgrade_required");
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";
