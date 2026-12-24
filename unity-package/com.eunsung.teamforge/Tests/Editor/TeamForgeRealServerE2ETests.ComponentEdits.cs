@@ -148,6 +148,84 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A Canvas, a Button with an Image and a Text, and an Event System, as
+        // Unity's UI menu makes them.
+        [UnityTest]
+        public IEnumerator RealServer_NewUiObjectsReachAnEditorThatJoinsLater()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("World")))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-ui-a");
+                yield return Until(() => SharedRow(GameObject.Find("World")) != null, "the saved Scene to be shared");
+
+                var canvas = new GameObject("Canvas", typeof(Canvas), Ui("CanvasScaler"), Ui("GraphicRaycaster"));
+                canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+                canvas.layer = LayerMask.NameToLayer("UI");
+                var button = new GameObject("Button", typeof(RectTransform), Ui("Image"), Ui("Button"));
+                button.transform.SetParent(canvas.transform, false);
+                ((RectTransform)button.transform).anchoredPosition = new Vector2(30f, -40f);
+                ((RectTransform)button.transform).sizeDelta = new Vector2(160f, 30f);
+                var label = new GameObject("Label", typeof(RectTransform), Ui("Text"));
+                label.transform.SetParent(button.transform, false);
+                using (var image = new SerializedObject(button.GetComponent(Ui("Image"))))
+                {
+                    image.FindProperty("m_Color").colorValue = Color.red;
+                    image.FindProperty("m_Sprite").objectReferenceValue = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd");
+                    image.FindProperty("m_Type").intValue = 1;
+                    image.ApplyModifiedPropertiesWithoutUndo();
+                }
+                using (var logic = new SerializedObject(button.GetComponent(Ui("Button"))))
+                {
+                    logic.FindProperty("m_TargetGraphic").objectReferenceValue = button.GetComponent(Ui("Image"));
+                    logic.ApplyModifiedPropertiesWithoutUndo();
+                }
+                using (var text = new SerializedObject(label.GetComponent(Ui("Text"))))
+                {
+                    text.FindProperty("m_Text").stringValue = "시작";
+                    text.ApplyModifiedPropertiesWithoutUndo();
+                }
+                Undo.RegisterCreatedObjectUndo(canvas, "Create Button");
+                var events = new GameObject("EventSystem", Ui("EventSystems.EventSystem"), Ui("EventSystems.StandaloneInputModule"));
+                Undo.RegisterCreatedObjectUndo(events, "Create EventSystem");
+                Selection.activeGameObject = button;
+                yield return Until(() => Array.TrueForAll(new[] { canvas, button, label, events }, item => SharedRow(item)?.ComponentEdits != null), "the new UI");
+
+                // Resizing in the Inspector is an ordinary move.
+                yield return Until(() => TeamForgeTransformSyncService.TryGetSelectedLock(out var held) &&
+                    held.ownerConnectionId == TeamForgeConnectionService.ConnectionId, "the lock on the selected Button");
+                var before = TeamForgeTransformSyncService.CurrentRevision;
+                ((RectTransform)button.transform).sizeDelta = new Vector2(200f, 50f);
+                yield return Until(() => TeamForgeTransformSyncService.CurrentRevision > before, "the new size");
+
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-ui-b");
+                yield return Until(() => GameObject.Find("Canvas/Button/Label") is { } found && found.GetComponent(Ui("Text")) != null &&
+                    GameObject.Find("EventSystem") is { } module && module.GetComponents<MonoBehaviour>().Length == 2, "the UI to be built");
+                canvas = GameObject.Find("Canvas");
+                button = GameObject.Find("Canvas/Button");
+                Assert.That(canvas.GetComponent<Canvas>().renderMode, Is.EqualTo(RenderMode.ScreenSpaceOverlay));
+                Assert.That(canvas.GetComponent(Ui("GraphicRaycaster")), Is.Not.Null);
+                Assert.That(canvas.layer, Is.EqualTo(LayerMask.NameToLayer("UI")));
+                Assert.That(((RectTransform)button.transform).sizeDelta, Is.EqualTo(new Vector2(200f, 50f)));
+                Assert.That(((RectTransform)button.transform).anchoredPosition, Is.EqualTo(new Vector2(30f, -40f)));
+                using (var image = new SerializedObject(button.GetComponent(Ui("Image"))))
+                {
+                    Assert.That(image.FindProperty("m_Color").colorValue, Is.EqualTo(Color.red));
+                    Assert.That(image.FindProperty("m_Sprite").objectReferenceValue,
+                        Is.EqualTo(AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd")));
+                }
+                using (var logic = new SerializedObject(button.GetComponent(Ui("Button"))))
+                    Assert.That(logic.FindProperty("m_TargetGraphic").objectReferenceValue, Is.EqualTo(button.GetComponent(Ui("Image"))));
+                using (var text = new SerializedObject(GameObject.Find("Canvas/Button/Label").GetComponent(Ui("Text"))))
+                    Assert.That(text.FindProperty("m_Text").stringValue, Is.EqualTo("시작"));
+                Assert.That(canvas.GetComponentsInChildren<CanvasRenderer>().Length, Is.EqualTo(2), "one for each graphic");
+            }
+        }
+
+        // By name, so a Project without the UI package can still build these tests.
+        private static Type Ui(string name) => Type.GetType("UnityEngine." + (name.Contains(".") ? name : "UI." + name) + ", UnityEngine.UI", throwOnError: true);
+
         // A saved Scene shared through the real Server with a teammate, who
         // keeps the Session going while this Editor is away.
         private sealed class SavedSceneSession : IDisposable
