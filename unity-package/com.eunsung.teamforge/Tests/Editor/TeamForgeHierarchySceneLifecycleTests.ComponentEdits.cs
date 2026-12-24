@@ -235,6 +235,8 @@ namespace EunSung.TeamForge.Tests
                 Settle(scenario);
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "nothing changed since");
 
+                InvokeHierarchy("HandleHierarchyConflict", new HierarchyConflictMessage { requestId = sent.requestId, reason = "answered" });
+
                 // Unsaved here: the file still has the old values.
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
                 row.ComponentEdits = sent.componentEdits;
