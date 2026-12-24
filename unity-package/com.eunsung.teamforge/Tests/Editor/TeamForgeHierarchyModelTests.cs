@@ -373,6 +373,52 @@ namespace EunSung.TeamForge.Tests
             Assert.That(seedJson, Does.Not.Contain("activeState").And.Not.Contain("\"tag\""));
         }
 
+        // The seed is what makes a saved Light or Camera editable for the
+        // Session: the Server refuses a value change on a row without values.
+        [Test]
+        public void HierarchySeedCarriesSavedLightAndCameraValues()
+        {
+            var target = new GameObject("Seeded values");
+            try
+            {
+                var light = target.AddComponent<Light>();
+                light.type = LightType.Point;
+                light.intensity = 2.5f;
+                var camera = target.AddComponent<Camera>();
+                camera.fieldOfView = 47f;
+                var valued = State("scene-a", "GlobalObjectId_V1-2-a-1-0", "Valued", string.Empty, 0);
+                Assert.That(TeamForgeLightSettings.TryCapture(target, out valued.Light), Is.True);
+                Assert.That(TeamForgeCameraSettings.TryCapture(target, out valued.Camera), Is.True);
+                var plain = State("scene-a", "GlobalObjectId_V1-2-a-2-0", "Plain", string.Empty, 1);
+                foreach (var activeState in new[] { string.Empty, TeamForgeHierarchyState.Active })
+                {
+                    valued.ActiveState = plain.ActiveState = activeState;
+                    var seed = new HierarchySeedMessage
+                    {
+                        type = "hierarchy_seed", protocolVersion = 1, requestId = "seed", sceneId = "scene-a", baseRevision = 3,
+                        objects = new[] { valued.ToRecord(), plain.ToRecord() },
+                    };
+                    Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out var json), Is.True);
+                    var received = JsonUtility.FromJson<HierarchySeedMessage>(json);
+                    Assert.That(received.requestId, Is.EqualTo("seed"));
+                    Assert.That(received.baseRevision, Is.EqualTo(3));
+                    Assert.That(received.objects, Has.Length.EqualTo(2));
+                    Assert.That(received.objects[0].hasLight, Is.True);
+                    Assert.That(received.objects[0].light.intensity, Is.EqualTo(2.5f));
+                    Assert.That(received.objects[0].hasCamera, Is.True);
+                    Assert.That(received.objects[0].camera.fieldOfView, Is.EqualTo(47f).Within(1e-4f));
+                    Assert.That(received.objects[1].hasLight, Is.False);
+                    Assert.That(received.objects[1].hasCamera, Is.False);
+                    var plainRow = json.Substring(json.IndexOf("\"Plain\"", StringComparison.Ordinal));
+                    Assert.That(plainRow, Does.Not.Contain("light").And.Not.Contain("camera"), "a row without values stays as it was");
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(target);
+            }
+        }
+
         [Test]
         public void HierarchyObjectSettingsApplyOnlyTagsThisProjectDefines()
         {
