@@ -435,6 +435,16 @@ function objectSettingsNegotiationError(connection, message) {
     : null;
 }
 
+function lightNegotiationError(connection, message) {
+  return Array.isArray(message.objects) && message.objects.some(carriesLight) && connection.supportsLightEdit !== true
+    ? send(connection.connectionId, errorMessage(
+      "light_edit_not_negotiated",
+      "Saved Scene Light values require the negotiated Light edit capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
 function rectLayoutNegotiationError(connection, message) {
   return carriesRectLayout(message) && connection.supportsRectTransformLayout !== true
     ? send(connection.connectionId, errorMessage(
@@ -703,6 +713,7 @@ export class SessionAuthority {
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
       supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
       supportsLightCreate: connection.supportsLightCreate === true,
+      supportsLightEdit: connection.supportsLightEdit === true,
       supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
       supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
@@ -877,7 +888,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? lightNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
@@ -1133,6 +1144,24 @@ export class SessionAuthority {
         effects.push(send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_rect_transform_create_peer_unsupported",
           "Another Editor in this Session cannot create UI objects yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    // A changed Light value must reach every Editor, or one keeps the old one.
+    if (message.kind === "set_light") {
+      if (connection.supportsLightEdit !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "light_edit_not_negotiated",
+          "Changing a shared Light requires the negotiated Light edit capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsLightEdit")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_light_edit_peer_unsupported",
+          "Another Editor in this Session cannot apply Light changes yet. Update TeamForge there first.",
           existingHierarchyRecord, timestamp,
         )));
         return { effects };

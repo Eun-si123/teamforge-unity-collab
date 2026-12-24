@@ -36,8 +36,8 @@ import {
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
   from "./realtime-batch.mjs";
-import { isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface, requiresHierarchyObjectSettings }
-  from "./hierarchy-model.mjs";
+import { isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface,
+  requiresHierarchyObjectSettings } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -1272,6 +1272,14 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync && !(wants.supportsLightCreate && wants.supportsLightEdit) &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isChangedSavedLightRow)) {
+      // An older Editor would keep the saved values of a Light changed here.
+      closeWithProtocolError(socket, "light_edit_upgrade_required",
+        "This Session changed saved Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     if (wants.supportsHierarchySync &&
         !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate) &&
         Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionPrefabRow)) {
@@ -1327,6 +1335,8 @@ export function createTeamForgeServer(options = {}) {
       wants.supportsRectTransformCreate;
     // A created Light is a new GameObject with a Light component.
     state.supportsLightCreate = wants.supportsHierarchySync && wants.supportsLightCreate;
+    // Changing one needs an Editor that can build it in the first place.
+    state.supportsLightEdit = state.supportsLightCreate && wants.supportsLightEdit;
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
@@ -1427,6 +1437,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
       ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
+      ...(state.supportsLightEdit ? { lightEditEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
       ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
       ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
@@ -1564,6 +1575,7 @@ export function createTeamForgeServer(options = {}) {
       supportsRectTransformLayout: false,
       supportsRectTransformCreate: false,
       supportsLightCreate: false,
+      supportsLightEdit: false,
       supportsPrefabInstanceCreate: false,
       supportsPrefabSourceOrder: false,
       supportsPrefabChildScale: false,

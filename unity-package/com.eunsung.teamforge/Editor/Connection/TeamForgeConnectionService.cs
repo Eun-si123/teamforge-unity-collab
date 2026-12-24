@@ -179,6 +179,8 @@ namespace EunSung.TeamForge
         public static bool RectTransformCreateAvailable { get; private set; }
         // A new Light from Unity's Light menu is shared with its values (#1143).
         public static bool LightCreateAvailable { get; private set; }
+        // Changes to such a Light's values are shared too (#1143).
+        public static bool LightEditAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
         internal static bool PrefabSourceOrderAvailable { get; private set; }
@@ -735,6 +737,7 @@ namespace EunSung.TeamForge
                 (acknowledgement.rectTransformCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -800,6 +803,7 @@ namespace EunSung.TeamForge
             RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.rectTransformCreateEnabled;
             LightCreateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.lightCreateEnabled;
+            LightEditAvailable = LightCreateAvailable && acknowledgement.lightEditEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
@@ -1101,6 +1105,7 @@ namespace EunSung.TeamForge
             RectTransformLayoutAvailable = false;
             RectTransformCreateAvailable = false;
             LightCreateAvailable = false;
+            LightEditAvailable = false;
             PrefabInstanceCreateAvailable = false;
             PrefabSourceOrderAvailable = false;
             PrefabChildScaleAvailable = false;

@@ -28,7 +28,8 @@ namespace EunSung.TeamForge
         public bool PrefabPart;
         public bool PrefabChildScale;
         public bool PrefabChildActive;
-        // A Light created in this Session, or null (#1143).
+        // A Light created in this Session, or a saved Scene Light whose values
+        // are shared, or null (#1143).
         internal TeamForgeLightSettings Light;
         public long CreatedRevision;
         public long HierarchyRevision;
@@ -122,7 +123,7 @@ namespace EunSung.TeamForge
 
             TeamForgeLightSettings light = null;
             if (record.hasLight &&
-                (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId) || record.hasRectLayout ||
+                (record.hasRectLayout ||
                  !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
                  record.prefabPart || !TeamForgeLightSettings.TryFromDto(record.light, out light)))
             {

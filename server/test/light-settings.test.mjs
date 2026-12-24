@@ -58,7 +58,20 @@ test("a Light created in the Session survives a durable checkpoint and restart",
   assert.deepEqual(row.light, light);
 });
 
-test("a stored Light on a saved Scene object is refused at restore", () => {
-  const session = sessionWith({ objectId: `GlobalObjectId_V1-2-${sceneId}-200-0`, hasLight: true, light });
-  assert.throws(() => restoreRealtimeCheckpoint(captureRealtimeCheckpoint(session), defaults), /invalid object record/);
+test("a saved Scene Light keeps its shared values and changed mark across a restart", () => {
+  const objectId = `GlobalObjectId_V1-2-${sceneId}-200-0`;
+  const session = sessionWith({ objectId, hasLight: true, light, lightChanged: true });
+  const restored = restoreRealtimeCheckpoint(captureRealtimeCheckpoint(session), defaults);
+  const row = restored.hierarchyObjects.get(JSON.stringify([sceneId, objectId]));
+  assert.deepEqual(row.light, light);
+  assert.equal(row.lightChanged, true);
+});
+
+test("a stored changed mark without Light values is refused at restore", () => {
+  const session = sessionWith({ objectId: `GlobalObjectId_V1-2-${sceneId}-200-0` });
+  const checkpoint = structuredClone(captureRealtimeCheckpoint(session));
+  const stored = JSON.stringify(checkpoint).includes('"lightChanged"');
+  assert.equal(stored, false);
+  checkpoint.hierarchy.objects[0].lightChanged = true;
+  assert.throws(() => restoreRealtimeCheckpoint(checkpoint, defaults), /invalid object record/);
 });
