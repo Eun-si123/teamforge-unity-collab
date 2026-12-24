@@ -126,3 +126,21 @@ test("a Guest activation can be retried after the activating process was killed 
       await cleanup(root);
     }
   });
+
+test("strict crash-released fence refuses instead of falling back to a file", {skip:!crashReleased}, async t=>{
+  const root=await temporaryRoot("teamforge-strict-fence-");
+  try{
+    const lockPath=path.join(root,"strict.lock");
+    const binder=t.mock.method(net,"createServer",()=>{
+      const server=new EventEmitter();
+      server.listen=()=>queueMicrotask(()=>server.emit("error",Object.assign(new Error("Unavailable"),{code:"EACCES"})));
+      return server;
+    });
+    try{
+      await assert.rejects(withProcessBoundLock(lockPath,async()=>assert.fail("fallback entered"),
+        {...options,requireCrashReleasedMutex:true}),{code:"test_busy"});
+      await assert.rejects(readFile(lockPath),{code:"ENOENT"});
+    }finally{binder.mock.restore();}
+    assert.equal(await withProcessBoundLock(lockPath,async()=>"held",{...options,requireCrashReleasedMutex:true}),"held");
+  }finally{await cleanup(root);}
+});

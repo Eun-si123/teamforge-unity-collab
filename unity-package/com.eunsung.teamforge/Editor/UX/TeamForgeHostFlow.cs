@@ -78,6 +78,10 @@ namespace EunSung.TeamForge
             public string[] changedPreview;
             public string[] deletedPreview;
             public bool previewTruncated;
+
+            // Local-only checkpoint freshness pin, populated only by the
+            // bounded checkpoint preview decoder. It is not publish approval.
+            internal string ReviewedManifestHash { get; set; }
         }
 
         [Serializable]

@@ -87,6 +87,24 @@ class CloneProbeTests(unittest.TestCase):
         self.json_write(self.root / "probe.json", proof)
         self.xml("probe")
 
+    def test_original_project_requires_its_own_exact_return_after_the_verified_clone(self):
+        receipt = self.synthetic_export()
+        probe.verify_export(self.args)
+        self.synthetic_proof(receipt)
+        self.args.return_results = self.args.probe_results
+        with self.assertRaises(probe.ProbeError):
+            probe.verify_return(self.args)
+        self.args.return_results = self.outputs["returnResultsPath"]
+        for wrong in (probe.PROBE_TEST, probe.EXPORT_TEST):
+            self.xml("return", wrong)
+            with self.assertRaises(probe.ProbeError):
+                probe.verify_return(self.args)
+        self.xml("return", probe.RETURN_TEST)
+        self.assertEqual(probe.verify_return(self.args)["result"], "PASS")
+        self.xml("probe", probe.RETURN_TEST)
+        with self.assertRaises(probe.ProbeError):
+            probe.verify_return(self.args)
+
     def test_valid_two_stage_contract_preserves_source_old_runs_and_evidence(self):
         old = self.root.parent / "old-run/keep.txt"
         self.write(old, "previous contents")

@@ -1,8 +1,9 @@
+import { exactAssetMoves } from "./asset-moves.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
-import { buildManifest } from "./manifest.mjs";
+import { buildManifest, calculateManifestHash } from "./manifest.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { assertPublicationManifestFits } from "./publication-metadata.mjs";
 import { publicPublishReview } from "./publication-plan.mjs";
@@ -55,33 +56,9 @@ function reviewAssetChanges(beforeManifest, afterManifest, review) {
     if (old?.kind === "projectSettings" || next?.kind === "projectSettings") counts.settingsFiles++;
   }
 
-  function uniqueMetadata(files) {
-    const result = new Map();
-    for (const file of files.values()) {
-      if (!file.path.endsWith(".meta")) continue;
-      // A duplicated .meta fingerprint is ambiguous even if only one of
-      // those paths is added or deleted.
-      result.set(file.fileHash, result.has(file.fileHash) ? null : file.path);
-    }
-    return result;
-  }
-  const oldMeta = uniqueMetadata(before);
-  const newMeta = uniqueMetadata(after);
-  const added = new Set(review.added);
-  const deleted = new Set(review.deleted);
   const moves = [];
   let moveCount = 0;
-  const equal = (a, b) => a && b && a.fileHash === b.fileHash &&
-    a.kind === b.kind && a.script === b.script && a.executable === b.executable;
-  for (const from of review.deleted) {
-    if (!from.startsWith("Assets/") || from.endsWith(".meta") || !deleted.has(from + ".meta")) continue;
-    const meta = before.get(from + ".meta");
-    if (!meta || meta.size === 0 || oldMeta.get(meta.fileHash) !== meta.path) continue;
-    const toMeta = newMeta.get(meta.fileHash);
-    if (!toMeta || !added.has(toMeta)) continue;
-    const to = toMeta.slice(0, -5);
-    if (!to.startsWith("Assets/") || to.endsWith(".meta") || !added.has(to) ||
-        !equal(before.get(from), after.get(to)) || !equal(meta, after.get(toMeta))) continue;
+  for (const { from, to } of exactAssetMoves(before, after)) {
     moveCount++;
     if (moves.length < 8 && [from, to].every(path =>
       checkpointDisplayPath(path) && Buffer.byteLength(path, "utf8") <= 256)) {
@@ -89,6 +66,17 @@ function reviewAssetChanges(beforeManifest, afterManifest, review) {
     }
   }
   return { ...counts, moveCount, moves };
+}
+
+// Shared bounded review of two verified manifests. Neither this summary
+// nor a caller's freshness check grants authority to publish.
+export function summarizeCheckpointReview(engine, previousManifest, candidateManifest) {
+  const review = engine.summarizePublicationChanges(candidateManifest, previousManifest);
+  review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
+  const assetReview = reviewAssetChanges(previousManifest, candidateManifest, review);
+  const displayedMovePaths = new Set(assetReview.moves.flatMap(({ from, to }) => [from, to]));
+  return { review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath, displayedMovePaths }),
+    assetReview };
 }
 
 export async function previewHostCheckpoint({
@@ -131,15 +119,14 @@ export async function previewHostCheckpoint({
   // the early conservative estimate. Preview stays read-only.
   assertPublicationManifestFits(manifest);
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
-  const review = engine.summarizePublicationChanges(manifest, approved.manifest);
-  review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
-  const assetReview = reviewAssetChanges(approved.manifest, manifest, review);
-  const displayedMovePaths = new Set(assetReview.moves.flatMap(({ from, to }) => [from, to]));
   const response = { state: "preview_ready", baseline,
-    review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath, displayedMovePaths }),
-    assetReview };
+    ...summarizeCheckpointReview(engine, approved.manifest, manifest) };
   // Saving ordinary Project files during the pin re-read must not return
   // the preceding scan as the current on-disk result.
+  // Pin the bytes being reviewed, not just the counts or filenames. This
+  // optional local preparation pin is not a signed descriptor or approval.
+  if (!response.review.reuseExistingBaseline && revision < Number.MAX_SAFE_INTEGER)
+    response.reviewedManifestHash = calculateManifestHash({ ...manifest, baselineRevision: revision + 1 });
   await assertSourceUnchanged();
   return response;
 }
