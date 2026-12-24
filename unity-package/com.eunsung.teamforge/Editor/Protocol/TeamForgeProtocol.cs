@@ -82,8 +82,13 @@ namespace EunSung.TeamForge
         public bool supportsRectTransformCreate = true;
         // Build a Light a teammate created with its Inspector values (#1143).
         public bool supportsLightCreate = true;
+        // Apply a teammate's change to such a Light's values (#1143).
+        public bool supportsLightEdit = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
+        public bool supportsPrefabSourceOrder = true;
+        public bool supportsPrefabChildScale = true;
+        public bool supportsPrefabChildActive = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -141,7 +146,11 @@ namespace EunSung.TeamForge
         public bool rectTransformLayoutEnabled;
         public bool rectTransformCreateEnabled;
         public bool lightCreateEnabled;
+        public bool lightEditEnabled;
         public bool prefabInstanceCreateEnabled;
+        public bool prefabSourceOrderEnabled;
+        public bool prefabChildScaleEnabled;
+        public bool prefabChildActiveEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -527,8 +536,11 @@ namespace EunSung.TeamForge
         public TeamForgeLightDto light;
         // The asset GUID of a Prefab instance placed in this Session, or empty.
         public string prefabAssetGuid;
+        public string prefabSourceOrderHash;
         // An object the placed instance's asset defines inside it.
         public bool prefabPart;
+        public bool prefabChildScale;
+        public bool prefabChildActive;
         public long createdRevision;
         public long hierarchyRevision;
     }
@@ -622,6 +634,9 @@ namespace EunSung.TeamForge
         public TeamForgeLightDto light;
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
+        public string prefabSourceOrderHash;
+        public string[] prefabChildScaleIds;
+        public string[] prefabChildActiveIds;
         public TeamForgePrefabPartDto[] prefabParts;
     }
 

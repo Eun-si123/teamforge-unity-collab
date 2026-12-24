@@ -24,8 +24,12 @@ namespace EunSung.TeamForge
         // A Prefab instance placed in this Session: the root names its asset,
         // and every object the asset defines inside it is a part (#1143).
         public string PrefabAssetGuid = string.Empty;
+        public string PrefabSourceOrderHash = string.Empty;
         public bool PrefabPart;
-        // A Light created in this Session, or null (#1143).
+        public bool PrefabChildScale;
+        public bool PrefabChildActive;
+        // A Light created in this Session, or a saved Scene Light whose values
+        // are shared, or null (#1143).
         internal TeamForgeLightSettings Light;
         public long CreatedRevision;
         public long HierarchyRevision;
@@ -46,7 +50,10 @@ namespace EunSung.TeamForge
                 SiblingIndex = SiblingIndex,
                 Transform = Transform?.Clone(),
                 PrefabAssetGuid = PrefabAssetGuid,
+                PrefabSourceOrderHash = PrefabSourceOrderHash,
                 PrefabPart = PrefabPart,
+                PrefabChildScale = PrefabChildScale,
+                PrefabChildActive = PrefabChildActive,
                 Light = Light?.Clone(),
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
@@ -76,7 +83,10 @@ namespace EunSung.TeamForge
                 hasLight = Light != null,
                 light = Light?.ToDto(),
                 prefabAssetGuid = PrefabAssetGuid,
+                prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
+                prefabChildScale = PrefabChildScale,
+                prefabChildActive = PrefabChildActive,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
             };
@@ -99,6 +109,11 @@ namespace EunSung.TeamForge
                  (!IsPrefabAssetGuid(record.prefabAssetGuid) || record.prefabPart ||
                   !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId))) ||
                 (record.prefabPart && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
+                (record.prefabChildScale && (!record.prefabPart || record.hasRectLayout)) ||
+                (record.prefabChildActive && (!record.prefabPart || record.hasRectLayout || string.IsNullOrEmpty(record.activeState))) ||
+                (!string.IsNullOrEmpty(record.prefabSourceOrderHash) &&
+                 (string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                  !TeamForgeProjectValidation.TryValidateSha256(record.prefabSourceOrderHash, "Prefab source order", out _))) ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
             {
@@ -108,7 +123,7 @@ namespace EunSung.TeamForge
 
             TeamForgeLightSettings light = null;
             if (record.hasLight &&
-                (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId) || record.hasRectLayout ||
+                (record.hasRectLayout ||
                  !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
                  record.prefabPart || !TeamForgeLightSettings.TryFromDto(record.light, out light)))
             {
@@ -143,7 +158,10 @@ namespace EunSung.TeamForge
                 SiblingIndex = record.siblingIndex,
                 Transform = transform,
                 PrefabAssetGuid = record.prefabAssetGuid ?? string.Empty,
+                PrefabSourceOrderHash = record.prefabSourceOrderHash ?? string.Empty,
                 PrefabPart = record.prefabPart,
+                PrefabChildScale = record.prefabChildScale,
+                PrefabChildActive = record.prefabChildActive,
                 Light = light,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,

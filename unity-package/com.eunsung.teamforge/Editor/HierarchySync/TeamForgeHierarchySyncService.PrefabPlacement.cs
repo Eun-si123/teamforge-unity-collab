@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -8,18 +11,18 @@ using UnityEngine.SceneManagement;
 namespace EunSung.TeamForge
 {
     // A Prefab instance placed in a Scene during the Session (#1143, #600).
-    // Every Editor has the Prefab asset at the same GUID in the signed
-    // Project, so the create names the asset and lists every object Unity
-    // builds for the instance. Each Editor instantiates the asset and binds
-    // those objects by parent and sibling index. Only an instance with no
-    // overrides beyond its root's pose and name is placed this way, so that
-    // order is the same on every Editor; any other stays a local Prefab slot.
+    // A signed Scene can still have locally changed Prefab assets. Check
+    // the source order before binding children by parent and sibling index.
+    // Names are instance overrides and cannot identify source objects.
     public static partial class TeamForgeHierarchySyncService
     {
         private sealed class PrefabPlacement
         {
             internal string AssetGuid;
+            internal string SourceOrderHash;
             internal TeamForgePrefabPartDto[] Parts;
+            internal string[] ChildScaleIds;
+            internal string[] ChildActiveIds;
         }
 
         // The new outermost Prefab instance roots in one Scene that can be
@@ -41,19 +44,306 @@ namespace EunSung.TeamForge
                 // instance, which its own asset does not describe.
                 var parent = instance.transform.parent;
                 if (parent != null && PrefabUtility.IsPartOfPrefabInstance(parent.gameObject)) continue;
-                if (PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false)) continue;
                 var assetPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance);
                 if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
                 if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) continue;
+                var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+                if (asset == null) continue;
+                List<Transform> childScales = null;
+                GameObject activeChild = null;
+                if ((PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) || PrefabRootSettingsDifference(instance, asset) != 0 ||
+                    instance.activeSelf != asset.activeSelf || HasChildPlacementDifference(instance.transform, asset.transform)) &&
+                    !HasOnlySupportedPlacementOverrides(instance, asset, added, out childScales, out activeChild)) continue;
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
                     continue;
+                string order = null;
+                if (parts.Count > 0 && TeamForgeConnectionService.PrefabSourceOrderAvailable)
+                {
+                    order = PrefabSourceOrderHash(asset);
+                    if (order == null) continue;
+                }
+                string[] scaleIds = null;
+                if (childScales != null && childScales.Count > 0)
+                {
+                    if (order == null || !TryGetPrefabChildScaleIds(childScales, currentById, parts, out scaleIds)) continue;
+                }
+                string[] activeIds = null;
+                if (activeChild != null)
+                {
+                    if (order == null || !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(activeChild, out var id) ||
+                        !currentById.TryGetValue(id, out var row) ||
+                        row.ActiveState != TeamForgeHierarchyState.ActiveStateOf(activeChild) ||
+                        !parts.Exists(part => part.objectId == id && part.activeState == row.ActiveState)) continue;
+                    activeIds = new[] { id };
+                }
                 (placements ??= new Dictionary<string, PrefabPlacement>(StringComparer.Ordinal))[added.ObjectId] =
-                    new PrefabPlacement { AssetGuid = guid, Parts = parts.ToArray() };
+                    new PrefabPlacement { AssetGuid = guid, Parts = parts.ToArray(), SourceOrderHash = order, ChildScaleIds = scaleIds, ChildActiveIds = activeIds };
             }
             return placements;
+        }
+
+        private const int PrefabTagChanged = 1;
+        private const int PrefabLayerChanged = 2;
+        private const int PrefabStaticChanged = 4;
+
+        private static int PrefabRootSettingsDifference(GameObject instance, GameObject source) =>
+            (instance.tag != source.tag ? PrefabTagChanged : 0) |
+            (instance.layer != source.layer ? PrefabLayerChanged : 0) |
+            (TeamForgeHierarchyState.StaticFlagsOf(instance) != TeamForgeHierarchyState.StaticFlagsOf(source)
+                ? PrefabStaticChanged : 0);
+
+        private static readonly int KnownPrefabStaticFlags = KnownStaticFlagMask();
+
+        private static int KnownStaticFlagMask()
+        {
+            var mask = 0;
+            foreach (StaticEditorFlags flag in Enum.GetValues(typeof(StaticEditorFlags)))
+            {
+                var bit = (int)flag;
+                if (bit > 0 && (bit & (bit - 1)) == 0) mask |= bit;
+            }
+            return mask;
+        }
+
+        // The existing server stores objectSettingsChanged and excludes
+        // non-capable present/late peers only on non-default creates.
+        private static bool NonDefaultPrefabPlacementSettings(TeamForgeHierarchyState row) =>
+            row.TracksObjectSettings && (row.Tag != TeamForgeHierarchyState.DefaultTag ||
+                row.Layer != 0 || row.StaticFlags != 0);
+
+        private static bool HasChildPlacementDifference(Transform instance, Transform source)
+        {
+            if (instance.childCount != source.childCount) return true;
+            for (var index = 0; index < instance.childCount; index++)
+            {
+                var child = instance.GetChild(index);
+                var original = source.GetChild(index);
+                if (!child.localScale.Equals(original.localScale) || child.gameObject.activeSelf != original.gameObject.activeSelf ||
+                    PrefabRootSettingsDifference(child.gameObject, original.gameObject) != 0 ||
+                    HasChildPlacementDifference(child, original)) return true;
+            }
+            return false;
+        }
+
+        private static bool TryGetPrefabChildScaleIds(List<Transform> scaled,
+            Dictionary<string, TeamForgeHierarchyState> currentById, List<TeamForgePrefabPartDto> parts, out string[] ids)
+        {
+            ids = null;
+            var selected = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var target in scaled)
+            {
+                if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target.gameObject, out var id) ||
+                    !currentById.TryGetValue(id, out var row) || row.Transform == null || row.Transform.HasRectLayout ||
+                    !row.Transform.LocalScale.Equals(target.localScale) || !selected.Add(id)) return false;
+            }
+            var ordered = new List<string>();
+            foreach (var part in parts)
+                if (selected.Contains(part.objectId)) ordered.Add(part.objectId);
+            if (ordered.Count != selected.Count) return false;
+            ids = ordered.ToArray();
+            return true;
+        }
+
+        private static bool HasOnlySupportedPlacementOverrides(GameObject instance, GameObject asset,
+            TeamForgeHierarchyState captured, out List<Transform> childScales, out GameObject activeChild)
+        {
+            childScales = null;
+            activeChild = null;
+            var modifications = PrefabUtility.GetPropertyModifications(instance);
+            if (asset == null || modifications == null ||
+                PrefabUtility.GetAddedGameObjects(instance).Count != 0 ||
+                PrefabUtility.GetRemovedGameObjects(instance).Count != 0 ||
+                PrefabUtility.GetAddedComponents(instance).Count != 0 ||
+                PrefabUtility.GetRemovedComponents(instance).Count != 0) return false;
+
+            // Receivers bind by sibling index. Check source identity at every
+            // position, including children that were not renamed.
+            var renamed = new Dictionary<GameObject, string>();
+            var scaledChildren = new Dictionary<Transform, (Transform Target, int Axes)>();
+            var canScaleChildren = TeamForgeConnectionService.PrefabChildScaleAvailable &&
+                TeamForgeConnectionService.PrefabSourceOrderAvailable &&
+                PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.Regular;
+            var activeChildren = new Dictionary<GameObject, GameObject>();
+            var canToggleChild = TeamForgeConnectionService.PrefabChildActiveAvailable && canScaleChildren &&
+                TeamForgeConnectionService.HierarchyActiveStateAvailable;
+            if (!TryCollectOrderedPrefabNames(instance.transform, asset.transform, instance, renamed, scaledChildren,
+                canScaleChildren, activeChildren, canToggleChild)) return false;
+
+            // Scale is not a default instance override. The create already sends
+            // the root's local scale, and matching Editors record it on the
+            // instance. Do not admit a difference below their pose tolerance.
+            var scale = instance.transform.localScale;
+            var sourceScale = asset.transform.localScale;
+            var changedAxes = 0;
+            for (var axis = 0; axis < 3; axis++)
+                if (scale[axis] != sourceScale[axis]) changedAxes |= 1 << axis;
+            if (changedAxes != 0)
+            {
+                if (instance.transform is RectTransform || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular)
+                    return false;
+                var pose = TeamForgeTransformState.Capture(instance.transform);
+                if (pose == null || !pose.IsValidPose()) return false;
+                var withoutScale = pose.Clone();
+                withoutScale.LocalScale = sourceScale;
+                if (pose.ApproximatelyEquals(withoutScale)) return false;
+            }
+            // The root checkbox goes on the existing create record, not on the
+            // children: activeInHierarchy is inherited, activeSelf is authored.
+            var activeChanged = instance.activeSelf != asset.activeSelf;
+            // Only disabling an active source is safe with the current protocol:
+            // the authority bars legacy peers for inactive rows, not active ones.
+            if (activeChanged && (instance.activeSelf || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
+                !TeamForgeConnectionService.HierarchyActiveStateAvailable ||
+                captured.ActiveState != TeamForgeHierarchyState.ActiveStateOf(instance))) return false;
+            // A regular root's own Tag/Layer/Static overrides use the
+            // already-negotiated root create fields. If the final settings
+            // are all defaults, the existing server has no legacy-peer gate.
+            // Leave that reset local, not silently misapply it on an old peer.
+            var changedSettings = PrefabRootSettingsDifference(instance, asset);
+            if (changedSettings != 0 && (instance.transform is RectTransform ||
+                PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
+                !TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
+                !NonDefaultPrefabPlacementSettings(captured) || captured.Tag != instance.tag ||
+                captured.Layer != instance.layer || captured.StaticFlags != TeamForgeHierarchyState.StaticFlagsOf(instance) ||
+                !TeamForgeHierarchyState.IsObjectSettings(captured.Tag, captured.Layer, captured.StaticFlags) ||
+                (captured.StaticFlags & ~KnownPrefabStaticFlags) != 0)) return false;
+            // Keep this first checkbox feature bounded, not a partial mixed override.
+            if (activeChildren.Count > 1 || (activeChildren.Count != 0 &&
+                (renamed.Count != 0 || changedAxes != 0 || activeChanged || changedSettings != 0 || scaledChildren.Count != 0))) return false;
+            if (renamed.Count == 0 && changedAxes == 0 && !activeChanged && changedSettings == 0 && scaledChildren.Count == 0 &&
+                activeChildren.Count == 0) return false;
+            var recordedChildActive = false;
+            var recordedActive = false;
+            var recordedAxes = 0;
+            var recordedSettings = 0;
+            var recordedChildAxes = new Dictionary<Transform, int>();
+            foreach (var modification in modifications)
+            {
+                if (modification == null || modification.target == null) return false;
+                if (modification.propertyPath == "m_IsActive")
+                {
+                    if (modification.target is GameObject childSource && activeChildren.TryGetValue(childSource, out var child))
+                    {
+                        if (recordedChildActive || modification.objectReference != null ||
+                            modification.value != (child.activeSelf ? "1" : "0")) return false;
+                        recordedChildActive = true;
+                        activeChild = child;
+                        continue;
+                    }
+                    if (!activeChanged || recordedActive || modification.target != asset ||
+                        modification.objectReference != null || modification.value != "0")
+                        return false;
+                    recordedActive = true;
+                    continue;
+                }
+                if (changedAxes != 0 && modification.target == asset.transform &&
+                    (modification.propertyPath == "m_LocalScale.x" || modification.propertyPath == "m_LocalScale.y" ||
+                     modification.propertyPath == "m_LocalScale.z"))
+                {
+                    var axis = modification.propertyPath[modification.propertyPath.Length - 1] - 'x';
+                    var bit = 1 << axis;
+                    if ((recordedAxes & bit) != 0 || modification.objectReference != null ||
+                        !float.TryParse(modification.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                        float.IsNaN(value) || float.IsInfinity(value) || value != scale[axis]) return false;
+                    recordedAxes |= bit;
+                    continue;
+                }
+                if (modification.target is Transform scaleSource && scaledChildren.TryGetValue(scaleSource, out var childScale) &&
+                    (modification.propertyPath == "m_LocalScale.x" || modification.propertyPath == "m_LocalScale.y" ||
+                     modification.propertyPath == "m_LocalScale.z"))
+                {
+                    var axis = modification.propertyPath[modification.propertyPath.Length - 1] - 'x';
+                    var bit = 1 << axis;
+                    recordedChildAxes.TryGetValue(scaleSource, out var recorded);
+                    if ((recorded & bit) != 0 || modification.objectReference != null ||
+                        !float.TryParse(modification.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                        float.IsNaN(value) || float.IsInfinity(value) || value != childScale.Target.localScale[axis]) return false;
+                    recordedChildAxes[scaleSource] = recorded | bit;
+                    continue;
+                }
+                if (modification.target == asset)
+                {
+                    var field = modification.propertyPath switch
+                    {
+                        "m_TagString" => PrefabTagChanged,
+                        "m_Layer" => PrefabLayerChanged,
+                        "m_StaticEditorFlags" => PrefabStaticChanged,
+                        _ => 0,
+                    };
+                    if (field != 0)
+                    {
+                        if ((changedSettings & field) == 0 || (recordedSettings & field) != 0 ||
+                            modification.objectReference != null) return false;
+                        if (field == PrefabTagChanged)
+                        {
+                            if (!string.Equals(modification.value, captured.Tag, StringComparison.Ordinal)) return false;
+                        }
+                        else if (!int.TryParse(modification.value, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
+                            value != (field == PrefabLayerChanged ? captured.Layer : captured.StaticFlags)) return false;
+                        recordedSettings |= field;
+                        continue;
+                    }
+                }
+                if ((modification.target == asset || modification.target == asset.transform) &&
+                    PrefabUtility.IsDefaultOverride(modification)) continue;
+                if (modification.propertyPath != "m_Name" || modification.objectReference != null ||
+                    !(modification.target is GameObject source) || !renamed.TryGetValue(source, out var name) ||
+                    !string.Equals(modification.value, name, StringComparison.Ordinal)) return false;
+                renamed.Remove(source);
+            }
+            if (renamed.Count != 0 || recordedActive != activeChanged || (recordedAxes & changedAxes) != changedAxes ||
+                recordedSettings != changedSettings || recordedChildActive != (activeChildren.Count == 1)) return false;
+            foreach (var pair in scaledChildren)
+            {
+                if (!recordedChildAxes.TryGetValue(pair.Key, out var recorded) ||
+                    (recorded & pair.Value.Axes) != pair.Value.Axes) return false;
+                (childScales ??= new List<Transform>()).Add(pair.Value.Target);
+            }
+            return true;
+        }
+
+        private static bool TryCollectOrderedPrefabNames(Transform node, Transform source, GameObject root,
+            Dictionary<GameObject, string> renamed, Dictionary<Transform, (Transform Target, int Axes)> scaledChildren,
+            bool canScaleChildren, Dictionary<GameObject, GameObject> activeChildren, bool canToggleChild)
+        {
+            if (PrefabUtility.GetNearestPrefabInstanceRoot(node.gameObject) != root ||
+                PrefabUtility.GetCorrespondingObjectFromSource(node.gameObject) != source.gameObject ||
+                node.childCount != source.childCount) return false;
+
+            if (node.gameObject != root)
+            {
+                // Applying layer/static to the whole hierarchy in the native
+                // Inspector must not publish just the root and drop child edits.
+                if (PrefabRootSettingsDifference(node.gameObject, source.gameObject) != 0) return false;
+                if (node.gameObject.activeSelf != source.gameObject.activeSelf)
+                {
+                    if (!canToggleChild || node is RectTransform || source is RectTransform) return false;
+                    activeChildren.Add(source.gameObject, node.gameObject);
+                }
+                var axes = 0;
+                for (var axis = 0; axis < 3; axis++)
+                    if (node.localScale[axis] != source.localScale[axis]) axes |= 1 << axis;
+                if (axes != 0)
+                {
+                    if (!canScaleChildren || node is RectTransform || source is RectTransform ||
+                        PrefabUtility.GetCorrespondingObjectFromSource(node) != source) return false;
+                    var pose = TeamForgeTransformState.Capture(node);
+                    if (pose == null || !pose.IsValidPose()) return false;
+                    var withoutScale = pose.Clone();
+                    withoutScale.LocalScale = source.localScale;
+                    if (pose.ApproximatelyEquals(withoutScale)) return false;
+                    scaledChildren.Add(source, (node, axes));
+                }
+                if (!string.Equals(node.name, source.name, StringComparison.Ordinal))
+                    renamed.Add(source.gameObject, node.name);
+            }
+            for (var index = 0; index < node.childCount; index++)
+                if (!TryCollectOrderedPrefabNames(node.GetChild(index), source.GetChild(index), root, renamed, scaledChildren, canScaleChildren, activeChildren, canToggleChild))
+                    return false;
+            return true;
         }
 
         // The objects Unity built inside the instance, parent first and in
@@ -110,10 +400,38 @@ namespace EunSung.TeamForge
             return part;
         }
 
+        // One fixed-size witness for the whole ordered tree. Use persistent
+        // source GameObjects, never scene IDs, instance names or file bytes.
+        private static string PrefabSourceOrderHash(GameObject asset)
+        {
+            var order = new StringBuilder();
+            bool Visit(Transform node)
+            {
+                if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(node.gameObject, out var guid, out long id) ||
+                    id == 0 || !TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) return false;
+                order.Append(guid).Append(':').Append(id.ToString(CultureInfo.InvariantCulture)).Append(':')
+                    .Append(node.childCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                for (var i = 0; i < node.childCount; i++)
+                    if (!Visit(node.GetChild(i))) return false;
+                return true;
+            }
+            if (asset == null || !Visit(asset.transform)) return null;
+            using var sha = SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(order.ToString())))
+                .Replace("-", string.Empty).ToLowerInvariant();
+        }
+
         private static HierarchyOperationMessage PrefabPlacementOperation(TeamForgeHierarchyState root, PrefabPlacement placement)
         {
             var message = CreateOperation("create_object", root, null);
+            // The asset supplies a root Light; the Server accepts light only
+            // on a plain create_object.
+            message.hasLight = false;
+            message.light = null;
             message.prefabAssetGuid = placement.AssetGuid;
+            message.prefabSourceOrderHash = placement.SourceOrderHash;
+            message.prefabChildScaleIds = placement.ChildScaleIds;
+            message.prefabChildActiveIds = placement.ChildActiveIds;
             message.prefabParts = placement.Parts;
             return message;
         }
@@ -124,11 +442,68 @@ namespace EunSung.TeamForge
         private static bool TryValidatePrefabRows(List<TeamForgeHierarchyState> rows, out string error)
         {
             error = string.Empty;
+            if (!TryValidateMarkedPrefabOverrides(rows, out error)) return false;
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
+            // Before any materialization or sibling mutation, refuse unknown
+            // tags or static bits among the Prefab rows. Do not reinterpret a
+            // serialized layer index as a named layer on a divergent Project.
+            foreach (var row in rows)
+            {
+                var rootRow = !string.IsNullOrEmpty(row.PrefabAssetGuid);
+                if (!rootRow && !row.PrefabPart) continue;
+                if (!TeamForgeConnectionService.HierarchyActiveStateAvailable && row.ActiveState == TeamForgeHierarchyState.Inactive)
+                {
+                    error = "This Editor cannot apply the shared Prefab active state. Update TeamForge before rejoining.";
+                    return false;
+                }
+                if (!TeamForgeConnectionService.HierarchyObjectSettingsAvailable)
+                {
+                    if (NonDefaultPrefabPlacementSettings(row))
+                    {
+                        error = rootRow
+                            ? "This Editor cannot apply the shared Prefab root's Tag, Layer or Static settings. Update TeamForge before rejoining."
+                            : "This Editor cannot apply the shared Prefab child's Tag, Layer or Static settings. Update TeamForge before rejoining.";
+                        return false;
+                    }
+                    continue;
+                }
+                if (!row.TracksObjectSettings) continue;
+                if (!row.CanApplyObjectSettings(out error)) return false;
+                if ((row.StaticFlags & ~KnownPrefabStaticFlags) != 0)
+                {
+                    error = "The shared Prefab uses Static flags unknown to this Editor.";
+                    return false;
+                }
+            }
             foreach (var root in rows)
             {
-                if (string.IsNullOrEmpty(root.PrefabAssetGuid) ||
-                    TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out _)) continue;
+                if (string.IsNullOrEmpty(root.PrefabAssetGuid)) continue;
+                if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
+                {
+                    // A logical ID alone is not proof that the local instance
+                    // still uses the shared asset (including legacy rows).
+                    var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
+                        ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
+                    if (string.IsNullOrEmpty(existingPath) ||
+                        !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
+                    {
+                        error = $"Local object '{existing.name}' no longer uses the shared Prefab ({ShortId(root.PrefabAssetGuid)}). " +
+                            "Keep a copy of local edits, then open a Scene with the matching Prefab instance before rejoining.";
+                        return false;
+                    }
+                    // Modern rows additionally retain the source-order witness
+                    // from placement, so a same-GUID reorder still fails closed.
+                    if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
+                    var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+                    if (existingAsset == null ||
+                        PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash)
+                    {
+                        error = $"The source order of the shared Prefab '{existing.name}' differs in this Project. " +
+                            "Keep a copy of local edits, then restore the matching Prefab before rejoining.";
+                        return false;
+                    }
+                    continue;
+                }
                 if (partsByParent == null)
                 {
                     partsByParent = new Dictionary<string, List<TeamForgeHierarchyState>>(StringComparer.Ordinal);
@@ -150,13 +525,98 @@ namespace EunSung.TeamForge
                         "Update the Project to the Session's version before rejoining.";
                     return false;
                 }
-                if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent))
+                if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent) ||
+                    (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
+                     PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash))
                 {
                     error = $"This Project's copy of Prefab '{asset.name}' differs from the one a teammate placed. " +
                         "Update the Project to the Session's version before rejoining.";
                     return false;
                 }
             }
+            return true;
+        }
+
+        // A marked child override must belong to the exact witnessed regular
+        // asset and an ordinary Transform. Validate every path before any
+        // actual instance or sibling mutation, including already-bound roots.
+        private static bool TryValidateMarkedPrefabOverrides(List<TeamForgeHierarchyState> rows, out string error)
+        {
+            error = string.Empty;
+            if (!rows.Exists(row => row.PrefabChildScale || row.PrefabChildActive)) return true;
+            if (rows.Exists(row => row.PrefabChildActive) &&
+                (!TeamForgeConnectionService.PrefabChildActiveAvailable || !TeamForgeConnectionService.HierarchyActiveStateAvailable))
+            {
+                error = "This Editor cannot apply shared Prefab child checkbox overrides. Update TeamForge before rejoining.";
+                return false;
+            }
+            if (!TeamForgeConnectionService.PrefabChildScaleAvailable || !TeamForgeConnectionService.PrefabSourceOrderAvailable)
+            {
+                error = "This Editor cannot apply shared Prefab child scale overrides. Update TeamForge before rejoining.";
+                return false;
+            }
+            var byId = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                var key = Key(row.SceneId, row.ObjectId);
+                if (byId.ContainsKey(key))
+                {
+                    error = "Shared Prefab child scale has duplicate Hierarchy identities.";
+                    return false;
+                }
+                byId.Add(key, row);
+            }
+            var roots = new Dictionary<string, (Transform Source, Transform Local)>(StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                if (!row.PrefabChildScale && !row.PrefabChildActive) continue;
+                error = row.PrefabChildActive ? "Shared Prefab child checkbox does not match its witnessed ordinary GameObject." :
+                    "Shared Prefab child scale does not match its witnessed ordinary Transform.";
+                if (!row.PrefabPart || row.Transform == null || row.Transform.HasRectLayout || !row.Transform.IsValidPose()) return false;
+                var indices = new Stack<int>();
+                var root = row;
+                while (root.PrefabPart)
+                {
+                    if (indices.Count >= rows.Count || root.SiblingIndex < 0) return false;
+                    indices.Push(root.SiblingIndex);
+                    if (!byId.TryGetValue(Key(root.SceneId, root.ParentObjectId), out root)) return false;
+                }
+                if (string.IsNullOrEmpty(root.PrefabAssetGuid) || string.IsNullOrEmpty(root.PrefabSourceOrderHash) ||
+                    row.CreatedRevision <= 0 || root.CreatedRevision != row.CreatedRevision) return false;
+                var rootKey = Key(root.SceneId, root.ObjectId);
+                if (!roots.TryGetValue(rootKey, out var tree))
+                {
+                    var path = AssetDatabase.GUIDToAssetPath(root.PrefabAssetGuid);
+                    var asset = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    if (asset == null || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
+                        PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash) return false;
+                    Transform local = null;
+                    if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
+                    {
+                        if (existing == null || !PrefabUtility.IsOutermostPrefabInstanceRoot(existing) ||
+                            PrefabUtility.GetCorrespondingObjectFromSource(existing) != asset) return false;
+                        local = existing.transform;
+                    }
+                    tree = (asset.transform, local);
+                    roots.Add(rootKey, tree);
+                }
+                var source = tree.Source;
+                var native = tree.Local;
+                foreach (var index in indices)
+                {
+                    if (index >= source.childCount || (native != null && index >= native.childCount)) return false;
+                    source = source.GetChild(index);
+                    if (native != null)
+                    {
+                        native = native.GetChild(index);
+                        if (PrefabUtility.GetCorrespondingObjectFromSource(native) != source) return false;
+                    }
+                }
+                if (source is RectTransform || native is RectTransform) return false;
+                if (TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var bound) &&
+                    (native == null || bound != native.gameObject)) return false;
+            }
+            error = string.Empty;
             return true;
         }
 

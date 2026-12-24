@@ -1265,6 +1265,92 @@ test("a placed Prefab instance asks a later older Editor to update first (#1143)
   }
 });
 
+test("Prefab root settings require present and late settings-capable Editors without partial placement (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "prefab-root-settings-session";
+  const clients = [];
+  const next = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+      assert.notEqual(message.type, "error", JSON.stringify(message));
+    }
+  };
+  async function connect(userId, settings) {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    clients.push({socket, inbox});
+    socket.send(JSON.stringify(hierarchyHello({requestId: userId + "-hello", sessionId, userId,
+      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true,
+      supportsPrefabSourceOrder: true, supportsHierarchyObjectSettings: settings})));
+    return {socket, inbox};
+  }
+  async function join(userId, settings) {
+    const client = await connect(userId, settings);
+    const ack = await next(client.inbox, "hello_ack");
+    assert.equal(ack.prefabInstanceCreateEnabled, true);
+    assert.equal(ack.prefabSourceOrderEnabled, true);
+    assert.equal(ack.hierarchyObjectSettingsEnabled === true, settings);
+    return client;
+  }
+
+  const rootId = "tf:" + "1".repeat(32), partId = "tf:" + "2".repeat(32);
+  const asset = "0123456789abcdef0123456789abcdef";
+  const witness = "a6".repeat(32);
+  try {
+    const a = await join("editor-a", true);
+    const legacy = await join("editor-b", false);
+    a.socket.send(JSON.stringify(hierarchySeed({objects: [hierarchyRecord()]})));
+    const seeded = await next(a.inbox, "hierarchy_seed_accepted");
+    const placement = hierarchyOperation("create_object", {
+      requestId: "configure-placement", operationId: "configure-placement", baseRevision: seeded.serverRevision,
+      name: "Fixture", objectId: rootId, prefabAssetGuid: asset, prefabSourceOrderHash: witness,
+      tag: "Player", layer: 0, staticFlags: 8,
+      prefabParts: [hierarchyRecord({objectId: partId, name: "Child", parentObjectId: rootId,
+        tag: "Untagged", layer: 0, staticFlags: 0})],
+    });
+    a.socket.send(JSON.stringify(placement));
+    const conflict = await next(a.inbox, "hierarchy_conflict");
+    assert.equal(conflict.reason, "hierarchy_object_settings_peer_unsupported");
+    // Independent observer sees the actual unchanged scene, not just an error reason.
+    const observer = await join("editor-observer", true);
+    const before = await next(observer.inbox, "hierarchy_snapshot");
+    assert.equal(before.serverRevision, seeded.serverRevision);
+    assert.ok(!before.objects.some(row => row.objectId === rootId || row.objectId === partId));
+    await closeWebSocket(legacy.socket);
+    await next(a.inbox, "user_left");
+
+    // Retry the exact operation with the same IDs after the incompatible peer exits.
+    a.socket.send(JSON.stringify({...placement, requestId: "configure-placement-retry"}));
+    const applied = await next(a.inbox, "hierarchy_applied");
+    const inspect = rows => {
+      const root = rows.find(row => row.objectId === rootId);
+      const child = rows.find(row => row.objectId === partId);
+      assert.equal(root.prefabAssetGuid, asset);
+      assert.equal(root.prefabSourceOrderHash, witness);
+      assert.deepEqual([root.tag, root.layer, root.staticFlags, root.objectSettingsChanged], ["Player", 0, 8, true]);
+      assert.equal(child.parentObjectId, rootId);
+      assert.equal(child.prefabPart, true);
+      assert.deepEqual([child.tag, child.layer, child.staticFlags], ["Untagged", 0, 0]);
+    };
+    assert.equal(applied.serverRevision, seeded.serverRevision + 1);
+    assert.equal(applied.changedObjects.length, 2);
+    inspect(applied.changedObjects);
+    const received = await next(observer.inbox, "hierarchy_applied");
+    assert.deepEqual(received.changedObjects, applied.changedObjects);
+    const lateLegacy = await connect("editor-c", false);
+    const refusal = await lateLegacy.inbox.next();
+    assert.equal(refusal.type, "error");
+    assert.equal(refusal.code, "hierarchy_object_settings_upgrade_required");
+    const lateModern = await join("editor-d", true);
+    const snapshot = await next(lateModern.inbox, "hierarchy_snapshot");
+    assert.equal(snapshot.serverRevision, applied.serverRevision);
+    inspect(snapshot.objects);
+  } finally {
+    for (const {socket, inbox} of clients) { inbox.dispose(); await closeWebSocket(socket); }
+  }
+});
+
 test("a new Light is created only where every Hierarchy Editor can build it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "light-create-session";
@@ -1346,6 +1432,141 @@ test("a new Light is created only where every Hierarchy Editor can build it (#11
     assert.equal(late.requestId, "editor-d-hello");
     const modern = await join("editor-e", capable);
     assert.equal(modern.ack.lightCreateEnabled, true);
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
+test("a shared Light's changed values reach every Editor that can apply them (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "light-edit-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const join = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    const ack = await nextOfType(inbox, "hello_ack");
+    await nextOfType(inbox, "transform_snapshot");
+    return { socket, inbox, ack };
+  };
+  const light = { type: "point", color: { r: 1, g: 1, b: 1 }, intensity: 1, range: 10,
+    spotAngle: 30, shadows: "none", mode: "realtime" };
+  const capable = { supportsLightCreate: true, supportsLightEdit: true };
+  try {
+    const a = await join("editor-a", capable);
+    assert.equal(a.ack.lightEditEnabled, true);
+    const createOnly = await join("editor-b", { supportsLightCreate: true });
+    assert.equal(createOnly.ack.lightCreateEnabled, true);
+    assert.equal(Object.hasOwn(createOnly.ack, "lightEditEnabled"), false);
+    const editOnly = await join("editor-x", { supportsLightEdit: true });
+    assert.equal(Object.hasOwn(editOnly.ack, "lightEditEnabled"), false, "editing needs the create capability too");
+    await closeWebSocket(editOnly.socket);
+    await nextOfType(a.inbox, "user_left");
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "light-edit-seed", objects: [hierarchyRecord({})] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+    const lightId = "tf:0123456789abcdef0123456789abcd01";
+    a.socket.send(JSON.stringify(hierarchyOperation("create_object", {
+      requestId: "point-create", operationId: "point-create", baseRevision: seeded.serverRevision,
+      objectId: lightId, name: "Point Light", hasLight: true, light,
+    })));
+    const created = await nextOfType(a.inbox, "hierarchy_applied");
+    await nextOfType(createOnly.inbox, "hierarchy_applied");
+
+    const brighter = { ...light, intensity: 4, color: { r: 1, g: 0.5, b: 0 } };
+    const edit = (requestId, baseRevision, extra = {}) => hierarchyOperation("set_light", {
+      requestId, operationId: requestId, baseRevision, objectId: lightId, hasLight: true, light: brighter, ...extra,
+    });
+    a.socket.send(JSON.stringify(edit("edit-blocked", created.serverRevision)));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_conflict")).reason, "hierarchy_light_edit_peer_unsupported");
+    createOnly.socket.send(JSON.stringify({ ...edit("edit-legacy", created.serverRevision), userId: "editor-b" }));
+    assert.equal((await nextOfType(createOnly.inbox, "error")).code, "light_edit_not_negotiated");
+
+    await closeWebSocket(createOnly.socket);
+    await nextOfType(a.inbox, "user_left");
+    const b = await join("editor-c", capable);
+    // A saved object has no shared Light to change.
+    a.socket.send(JSON.stringify(edit("edit-saved", created.serverRevision, { objectId: hierarchyRecord({}).objectId })));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_conflict")).reason, "hierarchy_light_not_shared");
+    a.socket.send(JSON.stringify(edit("edit-no-light", created.serverRevision, { hasLight: false })));
+    assert.equal((await nextOfType(a.inbox, "error")).requestId, "edit-no-light");
+
+    a.socket.send(JSON.stringify(edit("edit", created.serverRevision)));
+    const applied = await nextOfType(a.inbox, "hierarchy_applied");
+    assert.equal(applied.kind, "set_light");
+    const row = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.objectId === lightId);
+    assert.deepEqual(row.light, brighter);
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
+test("a Light saved in the Scene shares its changed values, and older Editors wait for an update (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "saved-light-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const open = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    return { socket, inbox };
+  };
+  const join = async (userId, overrides) => {
+    const editor = await open(userId, overrides);
+    await nextOfType(editor.inbox, "hello_ack");
+    await nextOfType(editor.inbox, "transform_snapshot");
+    return editor;
+  };
+  const light = { type: "directional", color: { r: 1, g: 0.96, b: 0.84 }, intensity: 1, range: 10,
+    spotAngle: 30, shadows: "soft", mode: "realtime" };
+  const capable = { supportsLightCreate: true, supportsLightEdit: true };
+  const saved = hierarchyRecord({ name: "Directional Light", hasLight: true, light });
+  try {
+    const legacy = await join("editor-old", {});
+    legacy.socket.send(JSON.stringify({ ...hierarchySeed({ requestId: "legacy-seed", objects: [saved] }), userId: "editor-old" }));
+    assert.equal((await nextOfType(legacy.inbox, "error")).code, "light_edit_not_negotiated");
+
+    const a = await join("editor-a", capable);
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "saved-seed", objects: [saved] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+    // The older Editor's own seed of the same Scene carries no Light values and is the same Hierarchy.
+    legacy.socket.send(JSON.stringify({
+      ...hierarchySeed({ requestId: "legacy-reseed", objects: [hierarchyRecord({ name: "Directional Light" })] }),
+      userId: "editor-old",
+    }));
+    assert.equal((await nextOfType(legacy.inbox, "hierarchy_seed_accepted")).idempotent, true);
+
+    const dusk = { ...light, intensity: 0.4, color: { r: 1, g: 0.5, b: 0.3 } };
+    const edit = (requestId, baseRevision) => hierarchyOperation("set_light", {
+      requestId, operationId: requestId, baseRevision, objectId: saved.objectId, hasLight: true, light: dusk,
+    });
+    a.socket.send(JSON.stringify(edit("dusk-blocked", seeded.serverRevision)));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_conflict")).reason, "hierarchy_light_edit_peer_unsupported");
+    await closeWebSocket(legacy.socket);
+    await nextOfType(a.inbox, "user_left");
+
+    const b = await join("editor-b", capable);
+    a.socket.send(JSON.stringify(edit("dusk", seeded.serverRevision)));
+    await nextOfType(a.inbox, "hierarchy_applied");
+    const row = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.objectId === saved.objectId);
+    assert.deepEqual(row.light, dusk);
+    assert.equal(Object.hasOwn(row, "lightChanged"), false, "the changed mark stays on the server");
+
+    const late = await open("editor-late", {});
+    assert.equal((await nextOfType(late.inbox, "error")).code, "light_edit_upgrade_required");
   } finally {
     for (const socket of editors) await closeWebSocket(socket);
   }
@@ -3363,6 +3584,222 @@ test("accepted locks and empty Scene seeds always fit the snapshot a late joiner
     for (const inbox of inboxes) inbox.dispose();
     for (const socket of sockets) await closeWebSocket(socket);
     await limited.stop();
+  }
+});
+
+
+for (const [label, missingCapability, flags, conflict, lateCode] of [
+  ["active", "supportsHierarchyActiveState", {activeState:"inactive"}, "hierarchy_active_state_peer_unsupported", "hierarchy_active_state_upgrade_required"],
+  ["settings", "supportsHierarchyObjectSettings", {tag:"Player",layer:3,staticFlags:8}, "hierarchy_object_settings_peer_unsupported", "hierarchy_object_settings_upgrade_required"],
+]) test(`Prefab child ${label} refuses present and late unsupported Hierarchy peers`, async () => {
+  const url=`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const clients=[];
+  const sessionId=`prefab-child-${label}-capability`;
+  const next=async(inbox,type)=>{
+    for(;;){ const m=await inbox.next(); if(m.type===type)return m; assert.notEqual(m.type,"error",JSON.stringify(m)); }
+  };
+  async function connect(userId,legacy=false){
+    const socket=await openWebSocket(url); const inbox=createJsonInbox(socket); clients.push({socket,inbox});
+    socket.send(JSON.stringify(hierarchyHello({requestId:userId+"-hello",sessionId,userId,
+      supportsRectTransformLayout:true,supportsPrefabInstanceCreate:true,supportsPrefabSourceOrder:true,
+      supportsHierarchyActiveState:true,supportsHierarchyObjectSettings:true,...(legacy?{[missingCapability]:false}:{})})));
+    return {socket,inbox};
+  }
+  async function join(userId,legacy=false){const c=await connect(userId,legacy);await next(c.inbox,"hello_ack");return c;}
+  const rootId="tf:"+"1".repeat(32), partId="tf:"+"2".repeat(32), otherId="tf:"+"3".repeat(32);
+  try{
+    const a=await join("editor-a"), legacy=await join("legacy",true);
+    a.socket.send(JSON.stringify(hierarchySeed({objects:[hierarchyRecord()]})));
+    const seed=await next(a.inbox,"hierarchy_seed_accepted");
+    const msg=hierarchyOperation("create_object",{requestId:"placed-part",operationId:"placed-part",baseRevision:seed.serverRevision,
+      name:"Fixture",objectId:rootId,prefabAssetGuid:"0123456789abcdef0123456789abcdef",prefabSourceOrderHash:"a6".repeat(32),
+      prefabParts:[hierarchyRecord({objectId:partId,name:"Changed child",parentObjectId:rootId,...flags}),
+        hierarchyRecord({objectId:otherId,name:"Unchanged child",parentObjectId:rootId,siblingIndex:1})]});
+    a.socket.send(JSON.stringify(msg));
+    assert.equal((await next(a.inbox,"hierarchy_conflict")).reason,conflict);
+    const observer=await join("observer");
+    const before=await next(observer.inbox,"hierarchy_snapshot");
+    assert.equal(before.serverRevision,seed.serverRevision);
+    assert.ok(!before.objects.some(row=>[rootId,partId,otherId].includes(row.objectId)));
+    await closeWebSocket(legacy.socket);await next(a.inbox,"user_left");
+    a.socket.send(JSON.stringify({...msg,requestId:"placed-part-retry"}));
+    const applied=await next(a.inbox,"hierarchy_applied");
+    assert.equal(applied.serverRevision,seed.serverRevision+1);
+    const inspect=rows=>{
+      const part=rows.find(row=>row.objectId===partId), sibling=rows.find(row=>row.objectId===otherId),root=rows.find(row=>row.objectId===rootId);
+      for(const [k,v] of Object.entries(flags)){assert.equal(part[k],v);assert.equal(sibling[k],undefined);assert.equal(root[k],undefined);}
+      assert.equal(part.objectSettingsChanged,label==="settings"?true:undefined);
+    };
+    inspect(applied.changedObjects);
+    const received=await next(observer.inbox,"hierarchy_applied");assert.deepEqual(received.changedObjects,applied.changedObjects);
+    const late=await connect("late-old",true);const refused=await late.inbox.next();assert.equal(refused.type,"error");assert.equal(refused.code,lateCode);
+    const modern=await join("late-modern");inspect((await next(modern.inbox,"hierarchy_snapshot")).objects);
+  }finally{for(const {socket,inbox} of clients.reverse()){inbox.dispose();await closeWebSocket(socket);}}
+});
+
+test("witnessed Prefab child scale requires modern peers and fences late legacy Editors", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "prefab-child-scale-session";
+  const clients = [];
+  const next = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+      assert.notEqual(message.type,"error",JSON.stringify(message));
+    }
+  };
+  async function connect(userId, scale) {
+    const socket=await openWebSocket(url);
+    const inbox=createJsonInbox(socket);
+    clients.push({socket,inbox});
+    socket.send(JSON.stringify(hierarchyHello({requestId:userId+"-hello",sessionId,userId,
+      supportsRectTransformLayout:true, supportsPrefabInstanceCreate:true,
+      supportsPrefabSourceOrder:true, supportsPrefabChildScale:scale})));
+    return {socket,inbox};
+  }
+  async function join(userId, scale) {
+    const client=await connect(userId,scale);
+    const ack=await next(client.inbox,"hello_ack");
+    assert.equal(ack.prefabSourceOrderEnabled,true);
+    assert.equal(ack.prefabChildScaleEnabled===true,scale);
+    return client;
+  }
+  const rootId="tf:"+"1".repeat(32), partId="tf:"+"2".repeat(32);
+  const otherId="tf:"+"3".repeat(32), childScale={x:2,y:0.5,z:1.5};
+  try {
+    const a=await join("editor-a",true);
+    const legacy=await join("editor-b",false);
+    a.socket.send(JSON.stringify(hierarchySeed({objects:[hierarchyRecord()]})));
+    const seeded=await next(a.inbox,"hierarchy_seed_accepted");
+    const placement=hierarchyOperation("create_object",{
+      requestId:"child-scale",operationId:"child-scale",baseRevision:seeded.serverRevision,
+      name:"Fixture",objectId:rootId,prefabAssetGuid:"0123456789abcdef0123456789abcdef",
+      prefabSourceOrderHash:"a6".repeat(32),prefabChildScaleIds:[partId],
+      prefabParts:[hierarchyRecord({objectId:partId,name:"Scaled child",parentObjectId:rootId,localScale:childScale}),
+        hierarchyRecord({objectId:otherId,name:"Unchanged child",parentObjectId:rootId,siblingIndex:1})],
+    });
+    a.socket.send(JSON.stringify(placement));
+    const refusal=await next(a.inbox,"hierarchy_conflict");
+    assert.equal(refusal.reason,"hierarchy_prefab_child_scale_peer_unsupported");
+    const observer=await join("editor-observer",true);
+    const before=await next(observer.inbox,"hierarchy_snapshot");
+    assert.equal(before.serverRevision,seeded.serverRevision);
+    assert.ok(!before.objects.some(row=>[rootId,partId,otherId].includes(row.objectId)));
+    await closeWebSocket(legacy.socket);
+    await next(a.inbox,"user_left");
+    a.socket.send(JSON.stringify({...placement,requestId:"child-scale-retry"}));
+    const applied=await next(a.inbox,"hierarchy_applied");
+    const inspect=rows=>{
+      assert.equal(rows.find(row=>row.objectId===rootId).prefabSourceOrderHash,placement.prefabSourceOrderHash);
+      const marked=rows.filter(row=>row.prefabChildScale===true);
+      assert.deepEqual(marked.map(row=>row.objectId),[partId]);
+      assert.equal(marked[0].name,"Scaled child");
+      assert.deepEqual(marked[0].localScale,childScale);
+      assert.equal(rows.find(row=>row.objectId===otherId).prefabChildScale,undefined);
+    };
+    assert.equal(applied.serverRevision,seeded.serverRevision+1);
+    inspect(applied.changedObjects);
+    const received=await next(observer.inbox,"hierarchy_applied");
+    assert.deepEqual(received.changedObjects,applied.changedObjects);
+    const late=await connect("editor-c",false);
+    const lateRefusal=await late.inbox.next();
+    assert.equal(lateRefusal.type,"error");
+    assert.equal(lateRefusal.code,"prefab_child_scale_upgrade_required");
+    const modern=await join("editor-d",true);
+    inspect((await next(modern.inbox,"hierarchy_snapshot")).objects);
+    a.socket.send(JSON.stringify(hierarchyOperation("delete_object",{
+      requestId:"delete-child-scale",operationId:"delete-child-scale",objectId:rootId,
+      baseRevision:applied.serverRevision
+    })));
+    const deleted=await next(a.inbox,"hierarchy_applied");
+    assert.deepEqual(deleted.deletedObjectIds.toSorted(),[rootId,partId,otherId].toSorted());
+    const afterDelete=await connect("editor-e",false);
+    assert.equal((await afterDelete.inbox.next()).code,"prefab_child_scale_upgrade_required");
+  } finally {
+    for(const {socket,inbox} of clients.reverse()) {inbox.dispose();await closeWebSocket(socket);}
+  }
+});
+
+test("witnessed Prefab child active requires modern peers and fences late legacy Editors", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "prefab-child-active-session";
+  const clients = [];
+  const next = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+      assert.notEqual(message.type,"error",JSON.stringify(message));
+    }
+  };
+  async function connect(userId, scale) {
+    const socket=await openWebSocket(url);
+    const inbox=createJsonInbox(socket);
+    clients.push({socket,inbox});
+    socket.send(JSON.stringify(hierarchyHello({requestId:userId+"-hello",sessionId,userId,
+      supportsRectTransformLayout:true, supportsPrefabInstanceCreate:true,
+      supportsPrefabSourceOrder:true, supportsPrefabChildScale:true, supportsHierarchyActiveState:true, supportsPrefabChildActive:scale})));
+    return {socket,inbox};
+  }
+  async function join(userId, scale) {
+    const client=await connect(userId,scale);
+    const ack=await next(client.inbox,"hello_ack");
+    assert.equal(ack.prefabSourceOrderEnabled,true);
+    assert.equal(ack.prefabChildActiveEnabled===true,scale);
+    return client;
+  }
+  const rootId="tf:"+"1".repeat(32), partId="tf:"+"2".repeat(32);
+  const otherId="tf:"+"3".repeat(32);
+  try {
+    const a=await join("editor-a",true);
+    const legacy=await join("editor-b",false);
+    a.socket.send(JSON.stringify(hierarchySeed({objects:[hierarchyRecord()]})));
+    const seeded=await next(a.inbox,"hierarchy_seed_accepted");
+    const placement=hierarchyOperation("create_object",{
+      requestId:"child-active",operationId:"child-active",baseRevision:seeded.serverRevision,
+      name:"Fixture",objectId:rootId,prefabAssetGuid:"0123456789abcdef0123456789abcdef",
+      prefabSourceOrderHash:"a6".repeat(32),prefabChildActiveIds:[partId],
+      prefabParts:[hierarchyRecord({objectId:partId,name:"Activated child",parentObjectId:rootId,activeState:"active"}),
+        hierarchyRecord({objectId:otherId,name:"Unchanged child",parentObjectId:rootId,siblingIndex:1})],
+    });
+    a.socket.send(JSON.stringify(placement));
+    const refusal=await next(a.inbox,"hierarchy_conflict");
+    assert.equal(refusal.reason,"hierarchy_prefab_child_active_peer_unsupported");
+    const observer=await join("editor-observer",true);
+    const before=await next(observer.inbox,"hierarchy_snapshot");
+    assert.equal(before.serverRevision,seeded.serverRevision);
+    assert.ok(!before.objects.some(row=>[rootId,partId,otherId].includes(row.objectId)));
+    await closeWebSocket(legacy.socket);
+    await next(a.inbox,"user_left");
+    a.socket.send(JSON.stringify({...placement,requestId:"child-active-retry"}));
+    const applied=await next(a.inbox,"hierarchy_applied");
+    const inspect=rows=>{
+      assert.equal(rows.find(row=>row.objectId===rootId).prefabSourceOrderHash,placement.prefabSourceOrderHash);
+      const marked=rows.filter(row=>row.prefabChildActive===true);
+      assert.deepEqual(marked.map(row=>row.objectId),[partId]);
+      assert.equal(marked[0].name,"Activated child");
+      assert.equal(marked[0].activeState,"active");
+      assert.equal(rows.find(row=>row.objectId===otherId).prefabChildActive,undefined);
+    };
+    assert.equal(applied.serverRevision,seeded.serverRevision+1);
+    inspect(applied.changedObjects);
+    const received=await next(observer.inbox,"hierarchy_applied");
+    assert.deepEqual(received.changedObjects,applied.changedObjects);
+    const late=await connect("editor-c",false);
+    const lateRefusal=await late.inbox.next();
+    assert.equal(lateRefusal.type,"error");
+    assert.equal(lateRefusal.code,"prefab_child_active_upgrade_required");
+    const modern=await join("editor-d",true);
+    inspect((await next(modern.inbox,"hierarchy_snapshot")).objects);
+    a.socket.send(JSON.stringify(hierarchyOperation("delete_object",{
+      requestId:"delete-child-active",operationId:"delete-child-active",objectId:rootId,
+      baseRevision:applied.serverRevision
+    })));
+    const deleted=await next(a.inbox,"hierarchy_applied");
+    assert.deepEqual(deleted.deletedObjectIds.toSorted(),[rootId,partId,otherId].toSorted());
+    const afterDelete=await connect("editor-e",false);
+    assert.equal((await afterDelete.inbox.next()).code,"prefab_child_active_upgrade_required");
+  } finally {
+    for(const {socket,inbox} of clients.reverse()) {inbox.dispose();await closeWebSocket(socket);}
   }
 });
 

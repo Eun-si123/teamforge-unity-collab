@@ -23,7 +23,11 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsRectTransformLayout",
   "supportsRectTransformCreate",
   "supportsLightCreate",
+  "supportsLightEdit",
   "supportsPrefabInstanceCreate",
+  "supportsPrefabSourceOrder",
+  "supportsPrefabChildScale",
+  "supportsPrefabChildActive",
   "supportsMessageParts",
   "supportsRealtimeBatch",
 ]);
@@ -73,6 +77,11 @@ export function helloValidationError(message, wants, { durable, enablePrimitiveT
       ? "Transform Sync requires Presence capability." : null) ??
     (wants.supportsHierarchySync && (!wants.supportsPresence || !wants.supportsTransformSync)
       ? "Hierarchy Sync requires Presence and Transform Sync capabilities." : null) ??
+    (wants.supportsPrefabChildScale && (!wants.supportsPrefabSourceOrder || !wants.supportsPrefabInstanceCreate ||
+        !wants.supportsRectTransformLayout || !wants.supportsHierarchySync)
+      ? "Prefab child scale requires witnessed Prefab placement and Hierarchy layout capabilities." : null) ??
+    (wants.supportsPrefabChildActive && (!wants.supportsPrefabChildScale || !wants.supportsHierarchyActiveState)
+      ? "Prefab child activation requires witnessed placement and Hierarchy active-state capabilities." : null) ??
     (wants.supportsComponentRecoveryPreview && !wants.supportsHierarchySync
       ? "Read-only Component preview requires Hierarchy Sync capability." : null);
   if (dependencyError) return dependencyError;

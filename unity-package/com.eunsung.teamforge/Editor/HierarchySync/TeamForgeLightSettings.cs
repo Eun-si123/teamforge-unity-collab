@@ -26,6 +26,19 @@ namespace EunSung.TeamForge
 
         internal TeamForgeLightSettings Clone() => (TeamForgeLightSettings)MemberwiseClone();
 
+        // The same Inspector values, allowing for float text round trips.
+        internal bool SameAs(TeamForgeLightSettings other) =>
+            other != null && Type == other.Type && Shadows == other.Shadows && Mode == other.Mode &&
+            Near(LightColor.r, other.LightColor.r) && Near(LightColor.g, other.LightColor.g) &&
+            Near(LightColor.b, other.LightColor.b) && Near(Intensity, other.Intensity) &&
+            Near(Range, other.Range) && Near(SpotAngle, other.SpotAngle);
+
+        // False for a Light whose values this build cannot describe: an
+        // unknown value is never taken as unchanged.
+        internal bool Matches(Light light) => TryCapture(light, out var current) && SameAs(current);
+
+        private static bool Near(float a, float b) => Math.Abs(a - b) <= 1e-5f * Math.Max(1f, Math.Max(Math.Abs(a), Math.Abs(b)));
+
         // True for the Components a new shared Light may carry beside its
         // Transform: the Light itself and the URP data URP adds to any Light.
         internal static bool IsLightPart(Component component) =>

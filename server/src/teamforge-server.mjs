@@ -36,8 +36,8 @@ import {
 import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
   from "./realtime-batch.mjs";
-import { hasSessionObjectSettingsChange, isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface }
-  from "./hierarchy-model.mjs";
+import { isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isStockSurface,
+  requiresHierarchyObjectSettings } from "./hierarchy-model.mjs";
 import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
@@ -1246,7 +1246,7 @@ export function createTeamForgeServer(options = {}) {
       }
     }
     if (wants.supportsHierarchySync && !wants.supportsHierarchyObjectSettings &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(hasSessionObjectSettingsChange)) {
+        Array.from(session?.hierarchyObjects.values() ?? []).some(requiresHierarchyObjectSettings)) {
       // Same boundary for Tag, Layer or Static values shared in this Session.
       closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
         "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
@@ -1272,6 +1272,14 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync && !(wants.supportsLightCreate && wants.supportsLightEdit) &&
+        Array.from(session?.hierarchyObjects.values() ?? []).some(isChangedSavedLightRow)) {
+      // An older Editor would keep the saved values of a Light changed here.
+      closeWithProtocolError(socket, "light_edit_upgrade_required",
+        "This Session changed saved Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     if (wants.supportsHierarchySync &&
         !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate) &&
         Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionPrefabRow)) {
@@ -1279,6 +1287,21 @@ export function createTeamForgeServer(options = {}) {
       // Session or bind its parts.
       closeWithProtocolError(socket, "prefab_instance_create_upgrade_required",
         "This Session shared placed Prefab instances. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
+    if (wants.supportsHierarchySync && session?.prefabChildScaleUsed === true &&
+        !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate &&
+          wants.supportsPrefabSourceOrder && wants.supportsPrefabChildScale)) {
+      closeWithProtocolError(socket, "prefab_child_scale_upgrade_required",
+        "This Session shared Prefab child scale overrides. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
+    if (wants.supportsHierarchySync && session?.prefabChildActiveUsed === true &&
+        !(wants.supportsPrefabChildActive && wants.supportsPrefabChildScale && wants.supportsHierarchyActiveState)) {
+      closeWithProtocolError(socket, "prefab_child_active_upgrade_required",
+        "This Session shared a Prefab child checkbox override. Update TeamForge to join Hierarchy Sync.", message.requestId);
       return;
     }
 
@@ -1312,9 +1335,14 @@ export function createTeamForgeServer(options = {}) {
       wants.supportsRectTransformCreate;
     // A created Light is a new GameObject with a Light component.
     state.supportsLightCreate = wants.supportsHierarchySync && wants.supportsLightCreate;
+    // Changing one needs an Editor that can build it in the first place.
+    state.supportsLightEdit = state.supportsLightCreate && wants.supportsLightEdit;
     // A placed Prefab instance can hold UI objects, so it needs the layout too.
     state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
       wants.supportsPrefabInstanceCreate;
+    state.supportsPrefabSourceOrder = state.supportsPrefabInstanceCreate && wants.supportsPrefabSourceOrder;
+    state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
+    state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1409,7 +1437,11 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
       ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
       ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
+      ...(state.supportsLightEdit ? { lightEditEnabled: true } : {}),
       ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
+      ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
+      ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
+      ...(state.supportsPrefabChildActive ? { prefabChildActiveEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1543,7 +1575,11 @@ export function createTeamForgeServer(options = {}) {
       supportsRectTransformLayout: false,
       supportsRectTransformCreate: false,
       supportsLightCreate: false,
+      supportsLightEdit: false,
       supportsPrefabInstanceCreate: false,
+      supportsPrefabSourceOrder: false,
+      supportsPrefabChildScale: false,
+      supportsPrefabChildActive: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,
