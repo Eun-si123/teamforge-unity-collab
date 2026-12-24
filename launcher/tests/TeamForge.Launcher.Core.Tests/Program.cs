@@ -1146,6 +1146,31 @@ static Task TestReceiveProgressAsync()
     }
     Equal("custom progress", Read("""{"state":"Downloading","completedChunks":2,"totalChunks":3,"resumedChunks":1,"message":"custom progress"}""").StatusText);
     Equal("Receiving project data… 0 of 3 chunks verified.", Read("""{"state":"Downloading","completedChunks":0,"totalChunks":3}""").StatusText);
+    // Same chunk count, radically different sizes: neither count nor progress percent estimates traffic.
+    var split = Read("""{"state":"Downloading","completedBytes":1572877,"totalBytes":3145754,"completedChunks":2,"totalChunks":3,"resumedChunks":1,"resumedBytes":1572864,"transferredBytes":13}""");
+    Equal<double?>(50, split.Percent);
+    True(split.StatusText.EndsWith($"{1.5m:0.##} MiB reused locally, 13 B newly received.", StringComparison.Ordinal));
+    foreach (var pair in new[] { (0, 255), (242, 13), (255, 0) })
+    {
+        var final = Read(JsonSerializer.Serialize(new {state = "Verifying", completedBytes = 255, totalBytes = 255, resumedBytes = pair.Item1, transferredBytes = pair.Item2}));
+        Equal("verifying", final.TransferState);
+        True(final.IsIndeterminate);
+        True(final.StatusText.EndsWith($"{pair.Item1} B reused locally, {pair.Item2} B newly received.", StringComparison.Ordinal));
+    }
+    foreach (var fields in new[] { """{"totalBytes":100,"completedBytes":20,"resumedBytes":19}""",
+        """{"totalBytes":100,"completedBytes":20,"transferredBytes":1}""",
+        """{"totalBytes":100,"completedBytes":20,"resumedBytes":19,"transferredBytes":2}""",
+        """{"totalBytes":19,"completedBytes":20,"resumedBytes":19,"transferredBytes":1}""",
+        """{"totalBytes":100,"completedBytes":20,"resumedBytes":-1,"transferredBytes":21}""",
+        """{"totalBytes":100,"completedBytes":20,"resumedBytes":"19","transferredBytes":1}""",
+        """{"totalBytes":9007199254740992,"completedBytes":9007199254740992,"resumedBytes":0,"transferredBytes":9007199254740992}""" })
+    {
+        var feedback = Read("{\"state\":\"Downloading\"," + fields[1..]);
+        Equal("Receiving project data…", feedback.StatusText);
+    }
+    Equal("explicit feedback", Read("""{"state":"Downloading","completedBytes":20,"totalBytes":100,"resumedBytes":19,"transferredBytes":1,"message":"explicit feedback"}""").StatusText);
+    var afterTransfer = Read("""{"state":"Activating","completedBytes":20,"totalBytes":100,"resumedBytes":19,"transferredBytes":1}""");
+    Equal("Activating the verified Project…", afterTransfer.StatusText);
     var allChunksWithoutBytes = Read("""{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
     Equal("Receiving project data… 3 of 3 chunks verified.", allChunksWithoutBytes.StatusText);
     Equal("downloading", allChunksWithoutBytes.TransferState);

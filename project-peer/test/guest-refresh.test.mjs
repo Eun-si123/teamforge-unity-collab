@@ -698,6 +698,19 @@ test("Host checkpoint and signed Guest review agree; refresh reuses chunks and k
     .flatMap((file) => file.chunks.map((chunk) => chunk.hash)).filter((hash) => !oldChunks.has(hash)));
   assert(missingChunks.size > 0, "actual new chunks are required");
   assert.deepEqual(fixture.chunkReads, missingChunks);
+  const sizes = new Map(fixture.revision2.manifest.files.flatMap(file => file.chunks.map(chunk => [chunk.hash, chunk.size])));
+  const totalUniqueBytes = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+  const newlyReceivedBytes = [...fixture.chunkReads].reduce((sum, hash) => sum + sizes.get(hash), 0);
+  const verifiedTransfer = progress.findLast(event => event.state === "Verifying" &&
+    Number.isInteger(event.completedChunks));
+  assert.ok(verifiedTransfer, "completed transfer verification must expose byte counters");
+  assert.equal(verifiedTransfer.totalBytes, totalUniqueBytes);
+  assert.equal(verifiedTransfer.completedBytes, totalUniqueBytes);
+  assert.equal(verifiedTransfer.transferredBytes, newlyReceivedBytes);
+  assert.equal(verifiedTransfer.resumedBytes, totalUniqueBytes - newlyReceivedBytes);
+  assert.ok(verifiedTransfer.resumedBytes > 0 && verifiedTransfer.transferredBytes > 0);
+  assert.ok(copies.every(event => event.resumedBytes === undefined && event.transferredBytes === undefined));
+
   assert.equal(await readFile(path.join(fresh.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
   assert.equal(await readFile(path.join(fresh.activePath, "Assets", "Added.txt.meta"), "utf8"),
     "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n");
