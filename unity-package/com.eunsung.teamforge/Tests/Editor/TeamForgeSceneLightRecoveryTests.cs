@@ -9,7 +9,7 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeSceneLightRecoveryTests
     {
-        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip, CameraAndSiblingLight, PerspectiveFieldOfView }
+        private enum RecoveryEdit { Intensity, IntensityWithCamera, Range, OrthographicSize, OrthographicNearClip, OrthographicFarClip, CameraAndSiblingLight, PerspectiveFieldOfView, PerspectiveFovAndNear }
 
         [Test]
         public void SignedDraftReopensDisabledPointLightWithPeerIntensityWithoutChangingItsTwin()
@@ -58,6 +58,12 @@ namespace EunSung.TeamForge.Tests
         public void SignedDraftReopensDisabledPerspectiveCameraWithPeerFieldOfViewWithoutChangingItsTwin()
         {
             CheckOrdinaryRecovery(RecoveryEdit.PerspectiveFieldOfView);
+        }
+
+        [Test]
+        public void SignedDraftReopensPerspectiveFieldOfViewAndNearClipWithoutChangingItsTwin()
+        {
+            CheckOrdinaryRecovery(RecoveryEdit.PerspectiveFovAndNear);
         }
 
         [Test]
@@ -242,7 +248,8 @@ namespace EunSung.TeamForge.Tests
             bool editFarClip = edit == RecoveryEdit.OrthographicFarClip;
             bool editOrthoCamera = edit == RecoveryEdit.OrthographicSize || editNearClip || editFarClip;
             bool siblingLight = edit == RecoveryEdit.CameraAndSiblingLight;
-            bool editFov = edit == RecoveryEdit.PerspectiveFieldOfView;
+            bool fovAndNear = edit == RecoveryEdit.PerspectiveFovAndNear;
+            bool editFov = edit == RecoveryEdit.PerspectiveFieldOfView || fovAndNear;
             bool editCamera = editOrthoCamera || siblingLight || editFov;
             bool editRange = edit == RecoveryEdit.Range;
             bool withCamera = edit != RecoveryEdit.Intensity;
@@ -287,6 +294,12 @@ namespace EunSung.TeamForge.Tests
                     camera.usePhysicalProperties = twinCamera.usePhysicalProperties = false;
                     camera.orthographic = twinCamera.orthographic = false;
                     twinCamera.fieldOfView = 35f;
+                    if (fovAndNear)
+                    {
+                        camera.nearClipPlane = 0.3f;
+                        twinCamera.nearClipPlane = 0.65f;
+                        camera.farClipPlane = twinCamera.farClipPlane = 1000f;
+                    }
                 }
                 if (camera != null && !editOrthoCamera) camera.fieldOfView = 63.25f;
                 var source = PrefabUtility.SaveAsPrefabAsset(lamp.gameObject, prefabPath);
@@ -326,7 +339,9 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(target, Is.Not.Null);
                     using (var obj = new SerializedObject(target))
                     {
-                        if (guest) obj.FindProperty("m_Enabled").boolValue = false;
+                        if (fovAndNear)
+                            obj.FindProperty(guest ? "field of view" : "near clip plane").floatValue = guest ? 72f : 1.25f;
+                        else if (guest) obj.FindProperty("m_Enabled").boolValue = false;
                         else if (editFov) obj.FindProperty("field of view").floatValue = 72f;
                         else if (editNearClip) obj.FindProperty("near clip plane").floatValue = 1.25f;
                         else if (editFarClip) obj.FindProperty("far clip plane").floatValue = 128.5f;
@@ -362,13 +377,20 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(reopened.gameObject, Is.EqualTo(Find(id).gameObject));
                         Assert.That(other.gameObject.name, Is.EqualTo(reopened.gameObject.name));
                         Assert.That(reopened.orthographic, Is.False);
-                        Assert.That(reopened.enabled, Is.False);
+                        Assert.That(reopened.enabled, Is.EqualTo(fovAndNear));
                         Assert.That(other.enabled, Is.True);
                         if (editFov)
                         {
                             Assert.That(reopened.usePhysicalProperties, Is.False);
                             Assert.That(other.usePhysicalProperties, Is.False);
                             Assert.That(other.fieldOfView, Is.EqualTo(35f));
+                            if (fovAndNear)
+                            {
+                                Assert.That(reopened.nearClipPlane, Is.EqualTo(1.25f));
+                                Assert.That(other.nearClipPlane, Is.EqualTo(0.65f));
+                                Assert.That(reopened.farClipPlane, Is.EqualTo(1000f));
+                                Assert.That(other.farClipPlane, Is.EqualTo(1000f));
+                            }
                         }
                     }
                     if (editOrthoCamera)

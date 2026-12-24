@@ -675,3 +675,23 @@ test("nonphysical perspective Camera FoV and enabled use exact whole donors, not
     [off,scene("1","72","2")],[off,lens.replace("field of view: 72","field of view: 72\n  field of view: 72")]])
     assert.notEqual(merge(base,l,h).state,"merged");
 });
+
+test("same ordinary perspective Camera keeps the exact FoV and near donors in either order",()=>{
+  const base=orthoCameraScene().replaceAll("orthographic: 1","orthographic: 0")
+    .replaceAll("  field of view: 60","  m_projectionMatrixMode: 1\n  field of view: 60");
+  const fov=base.replace("field of view: 60","field of view: 72");
+  const near=base.replace("near clip plane: 0.3","near clip plane: 1.25");
+  const expected=fov.replace("near clip plane: 0.3","near clip plane: 1.25");
+  for (const [local,host] of [[fov,near],[near,fov]])
+    assert.equal(merge(base,local,host).bytes?.toString(),expected);
+  for (const value of ["0","-1","1e-100","1000","999.9999999","1001","1e80"])
+    assert.notEqual(merge(base,fov,near.replace("plane: 1.25","plane: "+value)).state,"merged",value);
+  for (const value of ["0","180","179.9999999","NaN"])
+    assert.notEqual(merge(base,near,fov.replace("view: 72","view: "+value)).state,"merged",value);
+  for (const [from,to] of [["m_projectionMatrixMode: 1","m_projectionMatrixMode: 2"],
+    ["  m_projectionMatrixMode: 1\n",""],["orthographic: 0","orthographic: 1"],
+    ["  - component: {fileID: 22}\n",""],["  near clip plane:","  near clip plane: 0.2\n  near clip plane:"]])
+    assert.notEqual(merge(...[base,fov,near].map(x=>x.replace(from,to))).state,"merged",from);
+  for (const h of [near.replace("m_Enabled: 1","m_Enabled: 0"), near.replace("m_projectionMatrixMode: 1","m_projectionMatrixMode: 2"),
+    base.replace("far clip plane: 1000","far clip plane: 250")]) assert.notEqual(merge(base,fov,h).state,"merged");
+});

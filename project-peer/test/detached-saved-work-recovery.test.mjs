@@ -2324,11 +2324,12 @@ test("Editor-authored native Inspector signed draft", {skip:!nativeColliderFixtu
   await writeFile(path.join(dir,"Candidate.unity"),bytes,{flag:"wx"});
 });
 
-test("signed perspective conflict preserves both different field-of-view edits without switching the Active pointer",async t=>{
-  const scene=fov=>orthoCameraScene().replaceAll("orthographic: 1","orthographic: 0")
+for (const [key,a,b,c] of [["field of view","60","72","48"],["near clip plane","0.3","1.25","2.5"]])
+  test(`signed perspective conflict preserves both ${key} edits without switching the Active pointer`,async t=>{
+  const scene=value=>orthoCameraScene().replaceAll("orthographic: 1","orthographic: 0")
     .replaceAll("  field of view: 60","  m_projectionMatrixMode: 1\n  field of view: 60")
-    .replace("field of view: 60","field of view: "+fov);
-  const base=scene("60"),guest=scene("72"),host=scene("48"),prefab=prefabSource(),sceneMeta=meta("4");
+    .replace(key+": "+a,key+": "+value);
+  const base=scene(a),guest=scene(b),host=scene(c),prefab=prefabSource(),sceneMeta=meta("4");
   const d=await fixture(t,false,false,false,{prefab,prefabMeta:meta("8"),base,sceneMeta,guest,host});
   const frame=await openRecoveryBridge(t).send(recoveryFrame(d));
   assert.equal(frame.event,"complete",JSON.stringify(frame));
