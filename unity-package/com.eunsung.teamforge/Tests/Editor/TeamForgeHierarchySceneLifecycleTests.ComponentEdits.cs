@@ -435,7 +435,7 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 foreach (var component in target.GetComponents<Component>())
-                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(component is MeshRenderer), component.GetType().Name);
+                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(component is MeshRenderer || component is BoxCollider), component.GetType().Name);
                 var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null, materials: false);
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
                 Assert.That(TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null).Keys,
@@ -547,6 +547,30 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.FirstRoot.GetComponent<Light>(), Is.Null, "shared another way");
                 var notices = (HashSet<string>)Field(EditState, "Notices").GetValue(null);
                 Assert.That(notices, Has.Some.Contain("Game.NotHere"));
+            }
+        }
+
+        // Decided by the row, so that two Editors never disagree on it.
+        [Test]
+        public void OnlyCollidersWithoutASharedIdentityTravelWithTheOtherComponents()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var box = scenario.FirstRoot.AddComponent<BoxCollider>();
+                var mesh = scenario.FirstRoot.AddComponent<MeshCollider>();
+                using (new NegotiatedCapability("ComponentPropertySyncAvailable"))
+                {
+                    Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "saved in the Scene");
+                    Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.True);
+                }
+                Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.True, "no Collider collaboration here");
+
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.PrimitiveTemplate = TeamForgePrimitiveTemplateRuntime.Cube;
+                scenario.Registry.Upsert(row);
+                Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "the template built it");
+                Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.False);
             }
         }
     }

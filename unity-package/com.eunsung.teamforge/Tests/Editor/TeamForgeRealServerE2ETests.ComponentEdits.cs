@@ -120,8 +120,9 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => Array.Exists(SharedRow(crate).ComponentEdits, TeamForgeComponentEdits.IsRemoval), "the removed Component");
 
                 // A script on a new object that refers to a new child with a mesh.
-                var enemy = new GameObject("Enemy", typeof(TeamForgeComponentEditProbe));
-                var eye = new GameObject("Eye", typeof(MeshFilter), typeof(MeshRenderer));
+                var enemy = new GameObject("Enemy", typeof(TeamForgeComponentEditProbe), typeof(BoxCollider), typeof(Rigidbody));
+                enemy.GetComponent<BoxCollider>().size = new Vector3(1f, 2f, 3f);
+                var eye = new GameObject("Eye", typeof(MeshFilter), typeof(MeshRenderer), typeof(MeshCollider));
                 eye.transform.SetParent(enemy.transform);
                 var script = enemy.GetComponent<TeamForgeComponentEditProbe>();
                 script.target = eye;
@@ -129,6 +130,7 @@ namespace EunSung.TeamForge.Tests
                 script.speed = 12f;
                 var mesh = Resources.GetBuiltinResource<Mesh>("Sphere.fbx");
                 eye.GetComponent<MeshFilter>().sharedMesh = mesh;
+                eye.GetComponent<MeshCollider>().sharedMesh = mesh;
                 var material = eye.GetComponent<MeshRenderer>().sharedMaterial = AssetDatabase.GetBuiltinExtraResource<Material>("Default-Material.mat");
                 Undo.RegisterCreatedObjectUndo(enemy, "Create Enemy");
                 Selection.activeGameObject = enemy;
@@ -144,6 +146,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(enemy.GetComponent<TeamForgeComponentEditProbe>().target, Is.EqualTo(eye));
                 Assert.That(enemy.GetComponent<TeamForgeComponentEditProbe>().anchor, Is.EqualTo(eye.transform));
                 Assert.That(eye.GetComponent<MeshFilter>().sharedMesh, Is.EqualTo(mesh));
+                Assert.That(eye.GetComponent<MeshCollider>().sharedMesh, Is.EqualTo(mesh));
+                Assert.That(enemy.GetComponent<BoxCollider>().size, Is.EqualTo(new Vector3(1f, 2f, 3f)));
+                Assert.That(enemy.GetComponent<Rigidbody>(), Is.Not.Null);
                 Assert.That(eye.GetComponent<MeshRenderer>().sharedMaterial, Is.EqualTo(material));
                 Assert.That(Array.ConvertAll(GameObject.Find("Crate").GetComponents<TeamForgeComponentEditProbe>(), probe => probe.title),
                     Is.EqualTo(new[] { string.Empty, "added" }));

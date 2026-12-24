@@ -1271,7 +1271,7 @@ namespace EunSung.TeamForge
                         SendOperation(PrefabPlacementOperation(state, placement));
                         return;
                     }
-                    if (!CanShareAsHierarchyOnly(target))
+                    if (!CanShareAsHierarchyOnly(target, state))
                     {
                         // A plain earlier insert keeps its true index. A native
                         // M3 receipt still requires complete sibling membership.
@@ -1292,8 +1292,7 @@ namespace EunSung.TeamForge
                         }
                         var message = TeamForgeConnectionService.ComponentEditsAvailable
                             ? "The new GameObject was NOT shared: it or an object under it has something TeamForge cannot share yet, " +
-                              "such as a Collider, an Area Light or a missing script. It stays as it is in your Scene. Default Cube, Sphere, " +
-                              "Capsule, Cylinder and Built-in Plane or Quad from Unity’s 3D Object menu can be shared."
+                              "such as an Area Light or a missing script. It stays as it is in your Scene."
                             : "The new local GameObject was NOT shared: ordinary Hierarchy Sync carries " +
                             "plain Transform (and, with compatible Editors, an empty RectTransform, a Directional, Point or " +
                             "Spot Light, a Camera, a Rigidbody or an Audio Source), not UI, Mesh, Renderer, Collider or other Components. " +
@@ -1511,9 +1510,19 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static bool CanShareAsHierarchyOnly(GameObject root)
+        // An exact Cube or other primitive gets a Collider identity of its own
+        // where the Scene has Collider collaboration.
+        private static bool IsSharedAsPrimitive(GameObject root, TeamForgeHierarchyState state) =>
+            state != null && TeamForgeConnectionService.PrimitiveTemplateSyncAvailable && root.TryGetComponent<Collider>(out _) &&
+            !string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) && TeamForgeColliderSyncService.SceneId == state.SceneId &&
+            TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(root, out _,
+                TeamForgeConnectionService.HierarchyActiveStateAvailable ? state.ActiveState : string.Empty,
+                TeamForgeConnectionService.HierarchyObjectSettingsAvailable ? state : null);
+
+        private static bool CanShareAsHierarchyOnly(GameObject root, TeamForgeHierarchyState state = null)
         {
             if (root == null) return false;
+            if (IsSharedAsPrimitive(root, state)) return false;
             // The generic create operation cannot serialize any Component except
             // Transform. Check descendants too: otherwise a newly created parent
             // can commit while a visual child is silently omitted from its peers.

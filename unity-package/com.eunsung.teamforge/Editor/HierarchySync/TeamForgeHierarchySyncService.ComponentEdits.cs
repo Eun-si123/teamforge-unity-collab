@@ -148,6 +148,17 @@ namespace EunSung.TeamForge
             ObserveSelectedComponents();
         }
 
+        // Box, Sphere and Capsule Colliders saved in a Scene, and the one a shared
+        // primitive is built with, belong to Collider collaboration, which gives
+        // each its own identity. Every Editor can tell that from the row alone.
+        internal static bool HasCataloguedColliders(GameObject target, Type type)
+        {
+            if (!TryFindSharedRow(target, out var row)) return false;
+            if (!string.IsNullOrEmpty(row.PrimitiveTemplate)) return true;
+            return TeamForgeConnectionService.ComponentPropertySyncAvailable && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) &&
+                (type == typeof(BoxCollider) || type == typeof(SphereCollider) || type == typeof(CapsuleCollider));
+        }
+
         // A row that has Materials of its own keeps them out of the Renderer's values.
         private static bool SharesMaterialsApart(Component component) => component is Renderer && TeamForgeConnectionService.RendererMaterialsAvailable &&
             TryFindSharedRow(component.gameObject, out var state) && ExpectedValues(MaterialsType, state, component.gameObject) != null;

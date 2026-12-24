@@ -108,7 +108,7 @@ namespace EunSung.TeamForge
                 if (CountOf(target, pair.Key) < pair.Value)
                 {
                     var type = Type.GetType(pair.Key, throwOnError: false);
-                    if (type == null || !TeamForgeComponentProperties.IsShareableType(type))
+                    if (type == null || !TeamForgeComponentProperties.IsShareableOn(target, type))
                     {
                         failed[pair.Key] = "is not in your Project yet";
                         continue;
