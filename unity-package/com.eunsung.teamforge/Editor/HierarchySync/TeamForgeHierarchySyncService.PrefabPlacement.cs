@@ -424,6 +424,10 @@ namespace EunSung.TeamForge
         private static HierarchyOperationMessage PrefabPlacementOperation(TeamForgeHierarchyState root, PrefabPlacement placement)
         {
             var message = CreateOperation("create_object", root, null);
+            // The asset supplies a root Light; the Server accepts light only
+            // on a plain create_object.
+            message.hasLight = false;
+            message.light = null;
             message.prefabAssetGuid = placement.AssetGuid;
             message.prefabSourceOrderHash = placement.SourceOrderHash;
             message.prefabChildScaleIds = placement.ChildScaleIds;
