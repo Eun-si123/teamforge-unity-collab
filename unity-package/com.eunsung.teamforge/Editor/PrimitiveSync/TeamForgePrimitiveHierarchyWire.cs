@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using UnityEngine;
 
 namespace EunSung.TeamForge
@@ -38,11 +39,11 @@ namespace EunSung.TeamForge
             public TeamForgeVector3Dto localScale;
             public long createdRevision, hierarchyRevision;
         }
-        [Serializable] private sealed class LegacySeed : ProtocolEnvelope
+        // A seed's rows are written one by one after these fields.
+        [Serializable] private sealed class SeedHead : ProtocolEnvelope
         {
             public string userId, sceneId;
             public long baseRevision;
-            public LegacyRecord[] objects;
         }
         [Serializable] private sealed class TrackedRecord
         {
@@ -54,12 +55,6 @@ namespace EunSung.TeamForge
             public long createdRevision, hierarchyRevision;
             public string activeState, tag;
             public int layer, staticFlags;
-        }
-        [Serializable] private sealed class TrackedSeed : ProtocolEnvelope
-        {
-            public string userId, sceneId;
-            public long baseRevision;
-            public TrackedRecord[] objects;
         }
 
         internal static string SerializeOperation(HierarchyOperationMessage message)
@@ -83,10 +78,7 @@ namespace EunSung.TeamForge
                 json = Append(json, new ObjectSettingsFields { tag = message.tag, layer = message.layer, staticFlags = message.staticFlags });
             if (message.hasRectLayout && message.rectLayout != null)
                 json = Append(json, new RectLayoutFields { rectLayout = message.rectLayout });
-            if (message.hasLight && message.light != null)
-                json = Append(json, new LightFields { light = message.light });
-            if (message.hasCamera && message.camera != null)
-                json = Append(json, new CameraFields { camera = message.camera });
+            json = AppendComponentValues(json, message.hasLight ? message.light : null, message.hasCamera ? message.camera : null);
             if (!string.IsNullOrEmpty(message.prefabAssetGuid))
                 json = Append(json, new PrefabFields
                 { prefabAssetGuid = message.prefabAssetGuid, prefabParts = message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>() });
@@ -115,50 +107,52 @@ namespace EunSung.TeamForge
                 if (row == null || !string.IsNullOrEmpty(row.primitiveTemplate)) return false;
                 tracked |= !string.IsNullOrEmpty(row.activeState) || !string.IsNullOrEmpty(row.tag);
             }
-            if (tracked)
-            {
-                json = SerializeTrackedSeed(message);
-                return true;
-            }
-            var rows = new LegacyRecord[message.objects.Length];
-            for (var index = 0; index < rows.Length; index++)
+            var text = new StringBuilder(JsonUtility.ToJson(new SeedHead
+            { type = message.type, protocolVersion = message.protocolVersion, requestId = message.requestId,
+                userId = message.userId, sceneId = message.sceneId, baseRevision = message.baseRevision }));
+            text.Length -= 1;
+            text.Append(",\"objects\":[");
+            for (var index = 0; index < message.objects.Length; index++)
             {
                 var row = message.objects[index];
-                rows[index] = new LegacyRecord
-                {
-                    sceneId = row.sceneId, objectId = row.objectId, name = row.name, parentObjectId = row.parentObjectId,
-                    siblingIndex = row.siblingIndex, localPosition = row.localPosition,
-                    localRotation = row.localRotation, localScale = row.localScale,
-                    createdRevision = row.createdRevision, hierarchyRevision = row.hierarchyRevision,
-                };
+                if (index > 0) text.Append(',');
+                text.Append(AppendComponentValues(tracked ? TrackedRow(row) : LegacyRow(row),
+                    row.hasLight ? row.light : null, row.hasCamera ? row.camera : null));
             }
-            json = JsonUtility.ToJson(new LegacySeed
-            { type = message.type, protocolVersion = message.protocolVersion, requestId = message.requestId,
-                userId = message.userId, sceneId = message.sceneId, baseRevision = message.baseRevision, objects = rows });
+            json = text.Append("]}").ToString();
             return true;
         }
 
-        // Untracked rows write "" and 0, which the server reads as "not tracked".
-        private static string SerializeTrackedSeed(HierarchySeedMessage message)
+        private static string LegacyRow(TeamForgeHierarchyObjectRecord row) => JsonUtility.ToJson(new LegacyRecord
         {
-            var rows = new TrackedRecord[message.objects.Length];
-            for (var index = 0; index < rows.Length; index++)
+            sceneId = row.sceneId, objectId = row.objectId, name = row.name, parentObjectId = row.parentObjectId,
+            siblingIndex = row.siblingIndex, localPosition = row.localPosition,
+            localRotation = row.localRotation, localScale = row.localScale,
+            createdRevision = row.createdRevision, hierarchyRevision = row.hierarchyRevision,
+        });
+
+        // Untracked rows write "" and 0, which the server reads as "not tracked".
+        private static string TrackedRow(TeamForgeHierarchyObjectRecord row)
+        {
+            var settings = !string.IsNullOrEmpty(row.tag);
+            return JsonUtility.ToJson(new TrackedRecord
             {
-                var row = message.objects[index];
-                var settings = !string.IsNullOrEmpty(row.tag);
-                rows[index] = new TrackedRecord
-                {
-                    sceneId = row.sceneId, objectId = row.objectId, name = row.name, parentObjectId = row.parentObjectId,
-                    siblingIndex = row.siblingIndex, localPosition = row.localPosition,
-                    localRotation = row.localRotation, localScale = row.localScale,
-                    createdRevision = row.createdRevision, hierarchyRevision = row.hierarchyRevision,
-                    activeState = row.activeState ?? string.Empty, tag = settings ? row.tag : string.Empty,
-                    layer = settings ? row.layer : 0, staticFlags = settings ? row.staticFlags : 0,
-                };
-            }
-            return JsonUtility.ToJson(new TrackedSeed
-            { type = message.type, protocolVersion = message.protocolVersion, requestId = message.requestId,
-                userId = message.userId, sceneId = message.sceneId, baseRevision = message.baseRevision, objects = rows });
+                sceneId = row.sceneId, objectId = row.objectId, name = row.name, parentObjectId = row.parentObjectId,
+                siblingIndex = row.siblingIndex, localPosition = row.localPosition,
+                localRotation = row.localRotation, localScale = row.localScale,
+                createdRevision = row.createdRevision, hierarchyRevision = row.hierarchyRevision,
+                activeState = row.activeState ?? string.Empty, tag = settings ? row.tag : string.Empty,
+                layer = settings ? row.layer : 0, staticFlags = settings ? row.staticFlags : 0,
+            });
+        }
+
+        // JsonUtility writes an absent nested object as an empty one, so these
+        // are added only to an object that has them.
+        private static string AppendComponentValues(string json, TeamForgeLightDto light, TeamForgeCameraDto camera)
+        {
+            if (light != null) json = Append(json, new LightFields { light = light });
+            if (camera != null) json = Append(json, new CameraFields { camera = camera });
+            return json;
         }
     }
 }
