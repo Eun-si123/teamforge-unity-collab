@@ -243,8 +243,7 @@ namespace EunSung.TeamForge.Tests
                 var a = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 var aFirst = new GameObject("A first");
                 var aSecond = new GameObject("A second");
-                var mover = new GameObject("Same name");
-                mover.transform.position = moverPosition;
+                var mover = new GameObject("A third");
                 Assert.That(EditorSceneManager.SaveScene(a, aPath), Is.True);
 
                 var b = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
@@ -288,8 +287,30 @@ namespace EunSung.TeamForge.Tests
                 var destination = bIds.Select(Resolve).ToArray();
                 Assert.That(a.GetRootGameObjects(), Is.EqualTo(source));
                 Assert.That(b.GetRootGameObjects(), Is.EqualTo(destination));
+                // Choose the positive control only from the fixture's actual
+                // saved identities. Three distinct source numbers and two
+                // destination numbers guarantee at least one non-colliding
+                // candidate. Unity has assigned the last two A numbers to B
+                // in both LTS runs; creation order alone is not a proof.
+                var candidateIndex = Array.FindIndex(aIds,
+                    candidate => bIds.All(id => id.targetObjectId != candidate.targetObjectId));
+                Assert.That(candidateIndex, Is.GreaterThanOrEqualTo(0));
+                var chosen = aIds[candidateIndex];
+                mover = source[candidateIndex];
+                mover.name = "Same name";
+                mover.transform.position = moverPosition;
+                mover.transform.SetAsLastSibling();
+                EditorSceneManager.MarkSceneDirty(a);
+                Assert.That(EditorSceneManager.SaveScene(a), Is.True);
+                aIds = aIds.Where(id => !id.Equals(chosen)).Concat(new[] { chosen }).ToArray();
+                Reopen();
+                source = aIds.Select(Resolve).ToArray();
+                destination = bIds.Select(Resolve).ToArray();
+                Assert.That(a.GetRootGameObjects(), Is.EqualTo(source));
+                Assert.That(b.GetRootGameObjects(), Is.EqualTo(destination));
                 mover = source[2];
                 twin = destination[1];
+                Assert.That(mover.name, Is.EqualTo(twin.name));
                 Assert.That(mover.transform.position, Is.EqualTo(moverPosition));
                 Assert.That(twin.transform.position, Is.EqualTo(twinPosition));
                 TestContext.WriteLine("Native noncollision initial A=" + string.Join(",", aIds.Select(id => id.ToString())) +
