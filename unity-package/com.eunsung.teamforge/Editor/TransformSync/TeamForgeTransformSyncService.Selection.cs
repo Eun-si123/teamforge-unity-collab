@@ -137,18 +137,20 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        // Preserve the first request, or an owned lease whose unsent drag
-        // cannot be flushed because a same-object rename is still pending.
+        // Keep a continuous first request, a clean held lease, or an owned lease
+        // whose unsent drag cannot be flushed because a rename is pending.
+        // A dirty ordinary target still flushes its final pose before release.
         // Never promote that drag to a new confirmed baseline on re-selection.
-        private static Dictionary<GameObject, TrackedTransformTarget> TakeContinuousLockRequests(out bool heldRename)
+        private static Dictionary<GameObject, TrackedTransformTarget> TakeContinuousLockRequests(out bool retainedLease)
         {
-            heldRename = false;
+            retainedLease = false;
             if (!_wasConnected || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
                 string.IsNullOrEmpty(Authority.ConnectionId) || TeamForgeRemoteApplyScope.IsActive) return null;
 
             var selection = Selection.gameObjects;
             if (Selection.activeGameObject == null || selection == null || selection.Length == 0 ||
                 selection.Length > MaximumTrackedSelection) return null;
+            var selected = new HashSet<GameObject>(selection);
             StoreFocusedTarget();
             Dictionary<GameObject, TrackedTransformTarget> pending = null;
             for (var i = 0; i <= SecondaryTargets.Count; i++)
@@ -162,7 +164,6 @@ namespace EunSung.TeamForge
                 {
                     if (prior.AwaitingColliderScene ||
                         prior.LastConfirmed == null || !prior.LastConfirmed.ApproximatelyEquals(prior.LastObserved) ||
-                        prior.LastConfirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(prior.Object.transform)) ||
                         !(prior.LockExpiresAt > EditorApplication.timeSinceStartup) ||
                         !Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out held) ||
                         held.ownerConnectionId != Authority.ConnectionId ||
@@ -186,14 +187,21 @@ namespace EunSung.TeamForge
                 }
                 else if (prior.PendingConnectionId != Authority.ConnectionId) continue;
 
-                if (Array.IndexOf(selection, prior.Object) < 0 ||
+                if (!selected.Contains(prior.Object) ||
                     (held == null && Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out var leaving) &&
                         (prior.AwaitingColliderScene || !IsLeavingSelectionLease(leaving))) ||
                     HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
                     (!prior.AwaitingColliderScene && !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId))) continue;
                 var reconciling = TeamForgeHierarchySyncService.IsReconciliationPendingFor(
                     prior.SceneId, prior.ObjectId, prior.Object);
-                if (held != null && !reconciling) continue;
+                if (held != null)
+                {
+                    var clean = prior.LastConfirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(prior.Object.transform));
+                    // Keep the old narrow rename handoff for outstanding drags.
+                    // Never carry a normal dirty pose through a selection change.
+                    if (PlayModeActive || (reconciling && clean)) continue;
+                    if (!reconciling && (!clean || !string.IsNullOrEmpty(prior.PendingLockRequestId))) continue;
+                }
                 // Keep the original baseline. Neither gate is permission to send.
                 if (reconciling && (PlayModeActive ||
                     !TeamForgeHierarchySyncService.CanRetainLockDuringRename(
@@ -206,7 +214,7 @@ namespace EunSung.TeamForge
                 // A dropped socket clears its Project pin before the disconnect
                 // callback. Keep the scope that ending this drag would have
                 // captured, but not a stale pose if the user next undoes it.
-                if (reconciling && TeamForgeConnectionService.DurableSessionRecoveryAvailable)
+                if ((reconciling || held != null) && TeamForgeConnectionService.DurableSessionRecoveryAvailable)
                 {
                     if (!TryRecoveryScope(out var scope) ||
                         (held != null && _transformRecovery.NeedsReview(scope.Key, prior.SceneId, prior.ObjectId))) continue;
@@ -215,18 +223,19 @@ namespace EunSung.TeamForge
                 }
 
                 var retained = prior.CloneTrackingState();
-                heldRename |= held != null;
+                retainedLease |= held != null;
                 if (navigationDrag)
                 {
                     retained.Navigation = prior.Navigation;
                     retained.Navigation.BeforeRequest = retained.StateAtLockRequest;
                 }
                 retained.LockGranted = held != null;
-                retained.RenameLease = held;
+                retained.SelectionLease = held;
+                retained.DuringRename = reconciling;
                 if (held != null && TeamForgeConnectionService.DurableSessionRecoveryAvailable)
                 {
-                    retained.RenameScope = _lastRecoveryScope.Key;
-                    retained.RenameEpoch = _lastRecoveryEpoch;
+                    retained.SelectionScope = _lastRecoveryScope.Key;
+                    retained.SelectionEpoch = _lastRecoveryEpoch;
                 }
                 retained.NextTransformSendAt = prior.NextTransformSendAt;
                 retained.NextLockRenewalAt = prior.NextLockRenewalAt;
@@ -242,35 +251,35 @@ namespace EunSung.TeamForge
             return pending;
         }
 
-        private static bool SameRenameLease(TrackedTransformTarget prior) =>
-            prior.RenameLease != null && prior.RenameLease.ownerConnectionId == Authority.ConnectionId &&
-            prior.RenameLease.ownerUserId == TeamForgeConnectionService.Settings.UserId &&
+        private static bool SameSelectionLease(TrackedTransformTarget prior) =>
+            prior.SelectionLease != null && prior.SelectionLease.ownerConnectionId == Authority.ConnectionId &&
+            prior.SelectionLease.ownerUserId == TeamForgeConnectionService.Settings.UserId &&
             Authority.Locks.TryGet(prior.SceneId, prior.ObjectId, out var current) &&
-            ReferenceEquals(current, prior.RenameLease) && !SelectionReleases.TryGetValue(current, out _);
+            ReferenceEquals(current, prior.SelectionLease) && !SelectionReleases.TryGetValue(current, out _);
 
-        private static bool SameRenameScope(TrackedTransformTarget prior) =>
-            prior.RenameScope == null
+        private static bool SameSelectionScope(TrackedTransformTarget prior) =>
+            prior.SelectionScope == null
                 ? !TeamForgeConnectionService.DurableSessionRecoveryAvailable
-                : prior.RenameEpoch == TeamForgeConnectionService.AuthorityEpoch &&
-                  TryRecoveryScope(out var scope) && scope.Key == prior.RenameScope;
+                : prior.SelectionEpoch == TeamForgeConnectionService.AuthorityEpoch &&
+                  TryRecoveryScope(out var scope) && scope.Key == prior.SelectionScope;
 
-        private static bool RenameNeedsReview(TrackedTransformTarget prior) =>
-            prior.RenameScope != null &&
-            _transformRecovery.NeedsReview(prior.RenameScope, prior.SceneId, prior.ObjectId);
+        private static bool SelectionNeedsReview(TrackedTransformTarget prior) =>
+            prior.SelectionScope != null &&
+            _transformRecovery.NeedsReview(prior.SelectionScope, prior.SceneId, prior.ObjectId);
 
         // A callback may also make the target untrackable before it
         // consumes its hand-off copy. Never release a replacement lease
         // or apply an old local pose to a different object or parent.
-        private static void ProtectDetachedRename(TrackedTransformTarget prior)
+        private static void ProtectDetachedLease(TrackedTransformTarget prior)
         {
             if (prior.Object == null || !Authority.IsConnected ||
-                prior.RenameLease.ownerConnectionId != Authority.ConnectionId ||
+                prior.SelectionLease.ownerConnectionId != Authority.ConnectionId ||
                 !Baseline.Contains(prior.SceneId, prior.ObjectId) ||
                 prior.LastConfirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(prior.Object.transform))) return;
 
             if (ProtectedConflictKeys.Add(ObjectKey(prior.SceneId, prior.ObjectId)))
                 RecoverableTransformConflicts.MarkNonRecoverable(prior.SceneId, prior.ObjectId);
-            if (prior.RenameScope == null || !SameRenameScope(prior) || RenameNeedsReview(prior) ||
+            if (prior.SelectionScope == null || !SameSelectionScope(prior) || SelectionNeedsReview(prior) ||
                 !TryGetSceneId(prior.Object, out var scene) || scene != prior.SceneId ||
                 !Baseline.TryGetCanonicalObjectId(scene, prior.Object, out var id) || id != prior.ObjectId ||
                 !Baseline.TryGetCanonicalParentObjectId(prior.SceneId, prior.Object, out var parent) ||
@@ -281,21 +290,22 @@ namespace EunSung.TeamForge
         // Even an immediate callback can install a different lease or
         // recovery decision. Preserve the old confirmed pose independently
         // of whether the old authority is still valid.
-        private static void ResumeRenameLease(TrackedTransformTarget prior)
+        private static void ResumeSelectionLease(TrackedTransformTarget prior)
         {
             var sameConnection = Authority.IsConnected && Authority.TransformSyncAvailable &&
-                prior.RenameLease.ownerConnectionId == Authority.ConnectionId;
-            var sameSession = sameConnection && SameRenameScope(prior);
-            var sameLease = sameSession && SameRenameLease(prior);
-            prior.RenameLease = null;
-            var sameScope = sameSession && !RenameNeedsReview(prior);
+                prior.SelectionLease.ownerConnectionId == Authority.ConnectionId;
+            var sameSession = sameConnection && SameSelectionScope(prior);
+            var sameLease = sameSession && SameSelectionLease(prior);
+            prior.SelectionLease = null;
+            var sameScope = sameSession && !SelectionNeedsReview(prior);
             if (!sameLease || !sameScope || !(prior.LockExpiresAt > EditorApplication.timeSinceStartup) ||
                 PlayModeActive || !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId) ||
                 HasPendingTransformForObject(prior.SceneId, prior.ObjectId) ||
-                !TeamForgeHierarchySyncService.CanRetainLockDuringRename(
-                    prior.SceneId, prior.ObjectId, prior.Object, prior.LastConfirmed))
+                (prior.DuringRename ? !TeamForgeHierarchySyncService.CanRetainLockDuringRename(
+                    prior.SceneId, prior.ObjectId, prior.Object, prior.LastConfirmed) :
+                    TeamForgeHierarchySyncService.IsReconciliationPendingFor(prior.SceneId, prior.ObjectId, prior.Object)))
             {
-                if (sameScope && prior.RenameScope != null) PreserveCurrentRecoveryIntent(true);
+                if (sameScope && prior.SelectionScope != null) PreserveCurrentRecoveryIntent(true);
                 if (sameLease) SendLockReleaseFor(prior.SceneId, prior.ObjectId, leavingSelection: true);
                 if (sameScope) HandleSelectedLockLoss("Previous lock no longer applies.");
                 else
@@ -319,7 +329,7 @@ namespace EunSung.TeamForge
         // Sending a release or requesting the new active lock can trigger
         // a synchronous selection change mid-handoff. Finish the snapshot,
         // then follow the latest selection without promoting navigation.
-        private static void RebindDuringRename(Dictionary<GameObject, TrackedTransformTarget> pending)
+        private static void RebindWithHeldLeases(Dictionary<GameObject, TrackedTransformTarget> pending)
         {
             _finishingRemovedTargets = true;
             _deferredSelectionSuppressed = false;
@@ -333,11 +343,11 @@ namespace EunSung.TeamForge
                 BeginChangedSelection(!_deferredSelectionSuppressed, pending);
                 foreach (var prior in pending.Values)
                 {
-                    if (prior.RenameLease == null) continue;
-                    ProtectDetachedRename(prior);
+                    if (prior.SelectionLease == null) continue;
+                    ProtectDetachedLease(prior);
                     // The release owns no archive rights, and the archive
                     // owns no lease. Recheck the original session and record.
-                    if (SameRenameScope(prior) && SameRenameLease(prior))
+                    if (SameSelectionScope(prior) && SameSelectionLease(prior))
                         SendLockReleaseFor(prior.SceneId, prior.ObjectId, leavingSelection: true);
                 }
             }
@@ -803,8 +813,9 @@ namespace EunSung.TeamForge
             public TeamForgeTransformState LastConfirmed;
             public TeamForgeTransformState StateAtLockRequest;
             // Used on the hand-off copy only, never as evidence of ownership.
-            public TeamForgeLockRecord RenameLease;
-            public string RenameScope, RenameEpoch;
+            public TeamForgeLockRecord SelectionLease;
+            public bool DuringRename;
+            public string SelectionScope, SelectionEpoch;
             public bool LockGranted;
             public bool Dirty;
             public bool AwaitingColliderScene;
