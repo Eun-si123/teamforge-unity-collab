@@ -170,6 +170,11 @@ namespace EunSung.TeamForge
         public bool realtimeBatchEnabled;
         public int maxRealtimeBatchItems;
         public int maxLocksPerConnection;
+        // Sent with realtimeBatchEnabled by newer servers only; 0 otherwise.
+        // How many batched items one rate unit covers, and the units allowed
+        // per second, so a large drag can be paced to this server.
+        public int realtimeBatchItemsPerRateUnit;
+        public int rateLimitPerSecond;
     }
 
     // One slice of a larger message's exact JSON text (#1143).

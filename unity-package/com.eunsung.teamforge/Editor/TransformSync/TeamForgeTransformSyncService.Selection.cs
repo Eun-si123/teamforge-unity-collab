@@ -663,20 +663,14 @@ namespace EunSung.TeamForge
             _selectedLockStatus = target.Status ?? string.Empty;
         }
 
-        private static double SharedTransformSendInterval()
-        {
-            // Every tracked object shares one update budget so a multi-object
-            // drag never exceeds the configured rate (and the server's
-            // per-connection message limit) that one object would use. A
-            // batch costs one rate unit per eight items, so with batching each
-            // object updates up to eight times as often for the same budget.
-            var rate = Math.Max(1, TeamForgeConnectionService.ResolvedProfile.Connection.TransformUpdatesPerSecond);
-            var tracked = Math.Max(1, TrackedSelectionCount);
-            var units = TeamForgeConnectionService.RealtimeBatchAvailable
-                ? (tracked + TeamForgeRealtimeBatch.ItemsPerRateUnit - 1) / TeamForgeRealtimeBatch.ItemsPerRateUnit
-                : tracked;
-            return units / (double)rate;
-        }
+        // Every tracked object shares one update budget so a multi-object drag
+        // stays within the server's per-connection message limit.
+        private static double SharedTransformSendInterval() =>
+            TeamForgeRealtimeBatch.SharedSendInterval(TrackedSelectionCount,
+                TeamForgeConnectionService.ResolvedProfile.Connection.TransformUpdatesPerSecond,
+                TeamForgeConnectionService.RealtimeBatchAvailable,
+                TeamForgeConnectionService.RealtimeBatchItemsPerRateUnit,
+                TeamForgeConnectionService.ServerRateLimitPerSecond);
 
         private static string ComposeSelectionStatus()
         {

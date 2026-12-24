@@ -173,7 +173,7 @@ lockState는 sceneId, objectId, ownerUserId, ownerConnectionId, ownerDisplayName
 
 여러 오브젝트를 선택해 움직이면 Editor는 한 틱에 오브젝트마다 Lock 요청, Transform, 해제를 보낸다. 한 프레임씩 보내면 수십 개 선택만으로 연결별 메시지 빈도 제한(기본 초당 60개)에 걸려 연결이 `rate_limited`로 닫혔다.
 
-Hello의 optional `supportsRealtimeBatch: true`를 Transform Sync와 함께 보낸 Client에게 `hello_ack`은 `realtimeBatchEnabled: true`, `maxRealtimeBatchItems`(연결 Lock 상한의 2배, 최소 16), `maxLocksPerConnection`(이 연결이 동시에 잡을 수 있는 Lock 수)을 알린다. 요청하지 않은 Client의 `hello_ack` 모양은 바뀌지 않는다.
+Hello의 optional `supportsRealtimeBatch: true`를 Transform Sync와 함께 보낸 Client에게 `hello_ack`은 `realtimeBatchEnabled: true`, `maxRealtimeBatchItems`(연결 Lock 상한의 2배, 최소 16), `maxLocksPerConnection`(이 연결이 동시에 잡을 수 있는 Lock 수)을 알린다. 이 변경 이후 Server는 `realtimeBatchItemsPerRateUnit`(빈도 단위 1개가 덮는 배치 항목 수)와 `rateLimitPerSecond`(이 연결의 초당 빈도 단위)도 함께 보낸다. 둘은 함께 오거나 함께 빠지며, 이전 Server에는 없다. 요청하지 않은 Client의 `hello_ack` 모양은 바뀌지 않는다.
 
 협상한 Client는 `lock_request`, `lock_release`, `transform_update`를 `realtime_batch` 한 메시지에 담아 보낼 수 있다.
 
@@ -186,7 +186,7 @@ Server는 각 항목을 단독 프레임으로 온 것처럼 주어진 순서대
 
 Durable Session에서는 한 배치가 확정한 편집을 체크포인트 한 번에 함께 저장한다. 각 편집은 자기 revision과 작업 기록을 그대로 가지며, 배치 안 항목의 응답과 브로드캐스트는 순서대로 모였다가 그 체크포인트가 디스크에 기록된 뒤에 나간다(J5). 저장이 실패하면 그 배치의 응답은 하나도 나가지 않고 Session은 `durable_storage_unavailable`로 멈춘다. 비동기 durable 승인을 기다린 항목은 배치가 끝난 뒤 순서대로 각자 저장된다.
 
-Unity Editor는 Transform 서비스의 한 틱(선택 변경, 매 Update, 연결 종료 직전) 동안 보내는 위 세 type 메시지를 모아 `maxRealtimeBatchItems`와 프레임 크기 한도 안에서 묶어 보낸다. 그 사이 다른 type을 보내면 모인 메시지를 먼저 보내므로 연결 위 순서는 호출 순서와 같다. 한 번에 추적하는 선택 수는 협상한 Server의 `maxLocksPerConnection`(최대 256)이고, 배치를 협상하지 않은 Server와는 예전처럼 8이다. 배치를 협상하면 추적 중인 오브젝트는 공유 틱에만 Transform을 보내고, 틱 간격은 `ceil(N/8)/TransformUpdatesPerSecond`초다(N은 추적 수). 한 틱의 갱신은 빈도 제한에서 `ceil(N/8)`로 계산되므로 초당 비용은 한 오브젝트일 때와 같고, 각 오브젝트는 배치 없이 보낼 때(`N/TransformUpdatesPerSecond`초)보다 최대 8배 자주 갱신된다.
+Unity Editor는 Transform 서비스의 한 틱(선택 변경, 매 Update, 연결 종료 직전) 동안 보내는 위 세 type 메시지를 모아 `maxRealtimeBatchItems`와 프레임 크기 한도 안에서 묶어 보낸다. 그 사이 다른 type을 보내면 모인 메시지를 먼저 보내므로 연결 위 순서는 호출 순서와 같다. 한 번에 추적하는 선택 수는 협상한 Server의 `maxLocksPerConnection`(최대 256)이고, 배치를 협상하지 않은 Server와는 예전처럼 8이다. 배치를 협상하면 추적 중인 오브젝트는 공유 틱에만 Transform을 보내고, 틱 간격은 `max(1/R, ceil(N/K)/B)`초다(N은 추적 수, R은 `TransformUpdatesPerSecond`). Server가 빈도 수치를 알리면 K는 `realtimeBatchItemsPerRateUnit`, B는 `max(R, floor(rateLimitPerSecond/3))`이다. 끄는 동안 Transform 갱신에 Server 예산의 3분의 1까지 쓰고, 나머지는 선택 변경 때의 Lock·해제 배치와 다른 메시지에 남긴다. 기본 Server(16개당 1단위, 초당 60단위)에서 128개는 0.4초, 64개는 0.2초마다 갱신된다. 수치를 알리지 않는 이전 Server에서는 K=8, B=R이라 초당 비용이 한 오브젝트일 때와 같다.
 
 ## Transform Update와 Revision
 
