@@ -10,13 +10,16 @@ namespace EunSung.TeamForge
     // connection was closed. With a server that negotiated realtime batches,
     // those messages travel together in `realtime_batch` frames, and the
     // server handles each item exactly as if it had arrived alone (#1143).
-    // This mirrors server/src/realtime-batch.mjs.
+    // See server/src/realtime-batch.mjs for the server's side.
     internal static class TeamForgeRealtimeBatch
     {
         internal const string BatchType = "realtime_batch";
         // The server never offers fewer items per batch than this.
         internal const int MinimumItemLimit = 16;
-        // The server charges one rate unit per this many items in a frame.
+        // The rate units this Editor assumes per item when pacing. A current
+        // server charges one unit per 16 items, an older one per 8; pacing by
+        // 8 stays within either, so a move only updates more slowly than the
+        // newer server would allow.
         internal const int ItemsPerRateUnit = 8;
         // Bounds a server's advertised values before they size anything here.
         internal const int MaximumLocksPerConnection = 10_000;

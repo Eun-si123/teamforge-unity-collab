@@ -253,8 +253,9 @@ test("batch limits follow the per-connection lock budget", () => {
   assert.equal(realtimeBatchItemLimit({ maxLocksPerConnection: 1 }), 16);
   assert.equal(realtimeBatchItemLimit({ maxLocksPerConnection: 8 }), 16);
   assert.equal(realtimeBatchItemLimit({ maxLocksPerConnection: 64 }), 128);
+  assert.equal(realtimeBatchItemLimit({ maxLocksPerConnection: 128 }), 256);
   assert.equal(realtimeBatchRateWeight(1), 1);
-  assert.equal(realtimeBatchRateWeight(8), 1);
-  assert.equal(realtimeBatchRateWeight(9), 2);
+  assert.equal(realtimeBatchRateWeight(16), 1);
+  assert.equal(realtimeBatchRateWeight(17), 2);
   assert.equal(realtimeBatchError(batch([lock(0)]), 16), null);
 });
