@@ -182,7 +182,7 @@ Hello의 optional `supportsRealtimeBatch: true`를 Transform Sync와 함께 보�
 | `requestId` | string ≤128 | 배치 자체의 오류 응답에만 쓰인다 |
 | `messages` | object array | 1~`maxRealtimeBatchItems`개의 위 세 type 메시지. 각 항목은 단독 메시지와 같은 모양이고 자기 `requestId`를 가진다 |
 
-Server는 각 항목을 단독 프레임으로 온 것처럼 주어진 순서대로 처리한다. 검증, 권한 검사, 영속 커밋, 응답이 모두 같고, 배치는 원자적이지 않다. 한 항목의 거부는 그 항목의 `requestId`로만 응답하고 나머지 항목은 계속 처리된다. 반면 항목 중 하나라도 Envelope가 잘못됐거나 허용되지 않은 type(중첩 배치 포함)이거나 개수가 범위를 벗어나면 어떤 항목도 처리하지 않고 `invalid_realtime_batch`로 답한다. 협상하지 않은 연결의 배치는 `realtime_batch_not_negotiated`로 답하고 처리하지 않는다. 빈도 제한에는 항목 8개마다 1개로 계산된다(8개 이하 배치는 1개).
+Server는 각 항목을 단독 프레임으로 온 것처럼 주어진 순서대로 처리한다. 검증, 권한 검사, 영속 커밋, 응답이 모두 같고, 배치는 원자적이지 않다. 한 항목의 거부는 그 항목의 `requestId`로만 응답하고 나머지 항목은 계속 처리된다. 반면 항목 중 하나라도 Envelope가 잘못됐거나 허용되지 않은 type(중첩 배치 포함)이거나 개수가 범위를 벗어나면 어떤 항목도 처리하지 않고 `invalid_realtime_batch`로 답한다. 협상하지 않은 연결의 배치는 `realtime_batch_not_negotiated`로 답하고 처리하지 않는다. 빈도 제한에는 항목 16개마다 1개로 계산된다(16개 이하 배치는 1개). 이전 Server는 8개마다 1개로 계산했으므로, 8개 기준으로 보내는 Client는 두 Server 모두에서 허용 범위 안에 있다.
 
 Durable Session에서는 한 배치가 확정한 편집을 체크포인트 한 번에 함께 저장한다. 각 편집은 자기 revision과 작업 기록을 그대로 가지며, 배치 안 항목의 응답과 브로드캐스트는 순서대로 모였다가 그 체크포인트가 디스크에 기록된 뒤에 나간다(J5). 저장이 실패하면 그 배치의 응답은 하나도 나가지 않고 Session은 `durable_storage_unavailable`로 멈춘다. 비동기 durable 승인을 기다린 항목은 배치가 끝난 뒤 순서대로 각자 저장된다.
 
@@ -313,7 +313,7 @@ Scene이 Phase 4 hierarchy seed를 받아 authoritative `sceneIds`에 들어간 
 - Snapshot 예산과 `maxMessageBytes`는 같은 WebSocket 메시지 한 건을 재는 값이므로, 실제 적용되는 상한은 둘 중 작은 값이다. 예산이 더 큰 설정은 거부되지 않고 기동 시 경고하며, 그 Operation은 작은 상한으로 거부된다(#658).
 - Hello에는 선택 필드 `maxReceivedMessageBytes`(1024~16,777,216)를 실을 수 있다. 서버는 이 연결로 보내는 한 건의 메시지를 `min(maxMessageBytes, 선언값)`으로 제한하고, 넘는 메시지는 보내지 않고 `outbound_message_budget_exceeded` 오류 뒤 1009로 닫는다. 선언이 없으면 Unity Editor 상한 1 MiB를 적용한다. Hello Ack은 `maxInboundMessageBytes`, `maxOutboundMessageBytes`, `maxHierarchySnapshotBytes`, `maxSnapshotBytes`(모두 실제 적용값)를 함께 알린다.
 - Server 연결별 메시지 빈도 기본값: 초당 60개, 설정 가능
-- Session 최신 Transform 8,192개, Connection Lock 64개(`TEAMFORGE_MAX_LOCKS_PER_CONNECTION`), Session Lock 256개가 기본 상한이다. 여러 오브젝트 선택을 위해 Connection Lock 기본값이 8개에서 64개로 올랐다(#1143).
+- Session 최신 Transform 8,192개, Connection Lock 128개(`TEAMFORGE_MAX_LOCKS_PER_CONNECTION`), Session Lock 512개가 기본 상한이다. 여러 오브젝트 선택을 위해 Connection Lock 기본값이 8개에서 64개로, 다시 128개로 올랐다(#1143). 128개 선택의 잡기·이동·놓기 한 주기는 1초 안에 빈도 단위 60개 중 33개를 쓴다.
 - 느린 Client의 Server 발신 Buffer가 기본 1 MiB를 넘으면 해당 연결을 종료한다.
 - Presence, Phase 2 Transform/Lock, Phase 4 Hierarchy/Tombstone Snapshot은 메모리 전용이다. Server restart recovery는 Phase 5 범위다.
 - 알 수 없는 Server 메시지는 경고 후 무시한다.
