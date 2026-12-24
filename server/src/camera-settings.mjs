@@ -1,7 +1,8 @@
+import { componentValueField } from "./component-value-field.mjs";
+
 // A Camera made from Unity's Camera menu, or one saved in the Scene (#1143).
 // The values the Camera shows in the Inspector travel with the row, so every
-// Editor renders the same view. Like a Light, a row says hasCamera: true when
-// it carries one, because Unity's JsonUtility cannot leave a nested object out.
+// Editor renders the same view.
 
 export const CAMERA_PROJECTIONS = Object.freeze(["perspective", "orthographic"]);
 export const CAMERA_CLEAR_FLAGS = Object.freeze(["skybox", "solidColor", "depth", "nothing"]);
@@ -37,17 +38,6 @@ export function validateCamera(value, name = "camera") {
   return null;
 }
 
-export function carriesCamera(message) {
-  return message?.hasCamera !== false && Object.hasOwn(message ?? {}, "camera");
-}
-
-/** The first reason a message's optional Camera fields are wrong, or null. */
-export function validateOptionalCamera(message) {
-  if (Object.hasOwn(message, "hasCamera") && typeof message.hasCamera !== "boolean") return "hasCamera must be a boolean.";
-  if (message.hasCamera === true && !Object.hasOwn(message, "camera")) return "hasCamera requires a camera.";
-  return carriesCamera(message) ? validateCamera(message.camera) : null;
-}
-
 function copyCamera(value) {
   const color = value.backgroundColor;
   return { projection: value.projection, fieldOfView: value.fieldOfView, orthographicSize: value.orthographicSize,
@@ -56,7 +46,4 @@ function copyCamera(value) {
     audioListener: value.audioListener };
 }
 
-/** The Camera fields of a row that carries one, spread-ready. */
-export function cameraFieldOf(source) {
-  return source && carriesCamera(source) ? { hasCamera: true, camera: copyCamera(source.camera) } : {};
-}
+export const CAMERA = componentValueField({ field: "camera", label: "Camera", validate: validateCamera, copy: copyCamera });

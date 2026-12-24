@@ -184,6 +184,8 @@ namespace EunSung.TeamForge
         // A new Camera from Unity's Camera menu, and changes to a shared
         // Camera's values, are shared (#1143).
         public static bool CameraAvailable { get; private set; }
+        // Which Material assets a shared object's Renderer uses is shared (#1143).
+        public static bool RendererMaterialsAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
         internal static bool PrefabSourceOrderAvailable { get; private set; }
@@ -742,6 +744,7 @@ namespace EunSung.TeamForge
                 (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
                 (acknowledgement.cameraEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                (acknowledgement.rendererMaterialsEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -809,6 +812,7 @@ namespace EunSung.TeamForge
             LightCreateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.lightCreateEnabled;
             LightEditAvailable = LightCreateAvailable && acknowledgement.lightEditEnabled;
             CameraAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.cameraEnabled;
+            RendererMaterialsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rendererMaterialsEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
@@ -1112,6 +1116,7 @@ namespace EunSung.TeamForge
             LightCreateAvailable = false;
             LightEditAvailable = false;
             CameraAvailable = false;
+            RendererMaterialsAvailable = false;
             PrefabInstanceCreateAvailable = false;
             PrefabSourceOrderAvailable = false;
             PrefabChildScaleAvailable = false;
@@ -1596,10 +1601,27 @@ namespace EunSung.TeamForge
             if (message is HierarchyOperationMessage hierarchy)
                 json = TeamForgePrimitiveHierarchyWire.SerializeOperation(hierarchy);
             else if (message is HierarchySeedMessage seed)
-            { if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false; }
+            {
+                if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
+                // A Scene that only its Materials push over the limit is shared
+                // without them, as the Coordinator does too (#1143).
+                if (json.Length > HierarchyMessageLimit("hierarchy_seed") &&
+                    Array.Exists(seed.objects, row => row.hasMaterials))
+                {
+                    foreach (var row in seed.objects) row.hasMaterials = false;
+                    if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
+                }
+            }
             else json = TeamForgeProtocol.Serialize(message);
             return SendHierarchyJson(json, operation);
         }
+
+        // Only a seed may be larger than one message, and only to a server
+        // that takes it in parts; everything else keeps the one-frame limit.
+        private static bool SendsInParts(string type) => type == "hierarchy_seed" && MessagePartsAvailable &&
+            _maxInboundMessageBytes >= TeamForgeMessageParts.MinimumPartFrameBytes;
+
+        private static long HierarchyMessageLimit(string type) => SendsInParts(type) ? _maxAssembledMessageBytes : 1024 * 1024;
 
         internal static bool SendHierarchyJson(string json, string operation)
         {
@@ -1608,13 +1630,10 @@ namespace EunSung.TeamForge
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
                 (envelope.type != "hierarchy_operation" && envelope.type != "hierarchy_seed")) return false;
-            // Only a seed may be larger than one message, and only to a server
-            // that takes it in parts; everything else keeps the one-frame limit.
-            var inParts = envelope.type == "hierarchy_seed" && MessagePartsAvailable &&
-                _maxInboundMessageBytes >= TeamForgeMessageParts.MinimumPartFrameBytes;
-            if (json.Length > (inParts ? _maxAssembledMessageBytes : 1024 * 1024))
+            var inParts = SendsInParts(envelope.type);
+            if (json.Length > HierarchyMessageLimit(envelope.type))
             {
-                WarnHierarchyTooLarge(operation, json.Length, inParts ? _maxAssembledMessageBytes : 1024 * 1024);
+                WarnHierarchyTooLarge(operation, json.Length, HierarchyMessageLimit(envelope.type));
                 return false;
             }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;

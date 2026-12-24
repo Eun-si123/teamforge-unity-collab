@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lightFieldOf, validateLight, validateOptionalLight } from "../src/light-settings.mjs";
+import { LIGHT, validateLight } from "../src/light-settings.mjs";
 import { prepareHierarchySeed } from "../src/hierarchy-model.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS as defaults } from "../src/policy-profile.mjs";
 import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
@@ -25,11 +25,11 @@ test("a Light holds only the Inspector values Unity can build again (#1143)", ()
 
 test("hasLight false beside an all-default light means no Light, as JsonUtility sends it", () => {
   const empty = { type: "", color: { r: 0, g: 0, b: 0 }, intensity: 0, range: 0, spotAngle: 0, shadows: "", mode: "" };
-  assert.equal(validateOptionalLight({ hasLight: false, light: empty }), null);
-  assert.deepEqual(lightFieldOf({ hasLight: false, light: empty }), {});
-  assert.match(validateOptionalLight({ hasLight: true }), /requires a light/);
-  assert.match(validateOptionalLight({ hasLight: "yes", light }), /boolean/);
-  assert.deepEqual(lightFieldOf({ light }), { hasLight: true, light: { ...light, color: { ...light.color } } });
+  assert.equal(LIGHT.validateOptional({ hasLight: false, light: empty }), null);
+  assert.deepEqual(LIGHT.fieldOf({ hasLight: false, light: empty }), {});
+  assert.match(LIGHT.validateOptional({ hasLight: true }), /requires light/);
+  assert.match(LIGHT.validateOptional({ hasLight: "yes", light }), /boolean/);
+  assert.deepEqual(LIGHT.fieldOf({ light }), { hasLight: true, light: { ...light, color: { ...light.color } } });
 });
 
 const sceneId = "e".repeat(32);

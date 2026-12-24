@@ -1,6 +1,17 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
-import { carriesCamera, cameraFieldOf, validateOptionalCamera } from "./camera-settings.mjs";
-import { carriesLight, lightFieldOf, validateOptionalLight } from "./light-settings.mjs";
+import { CAMERA } from "./camera-settings.mjs";
+import {
+  COMPONENT_VALUE_KINDS,
+  COMPONENT_VALUES,
+  componentValueFieldsOf,
+  componentValueMarksOf,
+  componentValueOfKind,
+  hasInvalidStoredComponentValues,
+  validateComponentValues,
+  withoutComponentValueFields,
+} from "./component-values.mjs";
+import { LIGHT } from "./light-settings.mjs";
+import { MATERIALS } from "./renderer-materials.mjs";
 import {
   carriesPrefabPlacement,
   hasInvalidStoredPrefabFields,
@@ -26,8 +37,7 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "reorder_sibling",
   "set_active_state",
   "set_object_settings",
-  "set_light",
-  "set_camera",
+  ...COMPONENT_VALUE_KINDS,
 ]);
 
 // A GameObject's own active checkbox (activeSelf). Records carry it only when
@@ -153,10 +163,8 @@ function cloneRecord(record) {
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
     ...rectLayoutFieldOf(record),
-    ...lightFieldOf(record),
-    ...(record.lightChanged === true && carriesLight(record) ? {lightChanged: true} : {}),
-    ...cameraFieldOf(record),
-    ...(record.cameraChanged === true && carriesCamera(record) ? {cameraChanged: true} : {}),
+    ...componentValueFieldsOf(record),
+    ...componentValueMarksOf(record),
     ...prefabFieldsOf(record),
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
@@ -284,19 +292,25 @@ export function isSessionCreatedUiRow(record) {
 // A Light created in this Session: an older Editor would build it as an
 // empty GameObject (#1143).
 export function isSessionCreatedLightRow(record) {
-  return isLogicalHierarchyObjectId(record?.objectId) && carriesLight(record);
+  return isLogicalHierarchyObjectId(record?.objectId) && LIGHT.carries(record);
 }
 
 // A saved Scene Light whose values changed in this Session: an Editor that
 // cannot apply them would keep the saved ones (#1143).
 export function isChangedSavedLightRow(record) {
-  return !isLogicalHierarchyObjectId(record?.objectId) && record?.lightChanged === true && carriesLight(record);
+  return !isLogicalHierarchyObjectId(record?.objectId) && record?.lightChanged === true && LIGHT.carries(record);
 }
 
 // A row whose Camera an older Editor would miss: a Camera created in this
 // Session, or a saved one whose values changed here (#1143).
 export function isSharedCameraRow(record) {
-  return carriesCamera(record) && (isLogicalHierarchyObjectId(record?.objectId) || record?.cameraChanged === true);
+  return CAMERA.carries(record) && (isLogicalHierarchyObjectId(record?.objectId) || record?.cameraChanged === true);
+}
+
+// An object whose Materials changed in this Session: an older Editor would
+// keep showing the ones it had (#1143).
+export function isChangedMaterialsRow(record) {
+  return record?.materialsChanged === true && MATERIALS.carries(record);
 }
 
 export function isLogicalHierarchyObjectId(value) {
@@ -336,17 +350,11 @@ export function validateHierarchySeed(message, config) {
       validateTextOrEmpty(record.parentObjectId, `${prefix}.parentObjectId`, 512) ??
       validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
       validateOptionalObjectSettings(record, `${prefix}.`) ??
-      validateOptionalLight(record) ??
-      validateOptionalCamera(record) ??
+      validateComponentValues(record) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
     }
-    // A saved Scene Light's values, as the Scene has them (#1143).
-    if (carriesLight(record) && isLogicalHierarchyObjectId(record.objectId.trim()))
-      return `${prefix}.light is allowed on a saved Scene object only.`;
-    if (carriesCamera(record) && isLogicalHierarchyObjectId(record.objectId.trim()))
-      return `${prefix}.camera is allowed on a saved Scene object only.`;
     const objectId = record.objectId.trim();
     if (isLogicalHierarchyObjectId(objectId)) {
       return `${prefix}.objectId must use the saved-object identity in a clean baseline seed.`;
@@ -414,18 +422,17 @@ export function validateHierarchyOperation(message, config) {
   if (layoutError) return layoutError;
   if (carriesRectLayout(message) && !["create_object", "reparent_object"].includes(message.kind))
     return "rectLayout is allowed on a create_object or reparent_object only.";
-  const lightError = validateOptionalLight(message);
-  if (lightError) return lightError;
-  if (carriesLight(message) && message.kind !== "set_light" && (message.kind !== "create_object" || carriesRectLayout(message) ||
-      (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "") ||
-      carriesPrefabPlacement(message)))
-    return "light is allowed on a plain create_object or set_light only.";
-  const cameraError = validateOptionalCamera(message);
-  if (cameraError) return cameraError;
-  if (carriesCamera(message) && message.kind !== "set_camera" && (message.kind !== "create_object" || carriesRectLayout(message) ||
-      (message.primitiveTemplate !== undefined && message.primitiveTemplate !== null && message.primitiveTemplate !== "") ||
-      carriesPrefabPlacement(message)))
-    return "camera is allowed on a plain create_object or set_camera only.";
+  const valuesError = validateComponentValues(message);
+  if (valuesError) return valuesError;
+  // A plain new Light or Camera travels with its values. Materials follow a
+  // created object in their own operation.
+  const plainCreate = message.kind === "create_object" && !carriesRectLayout(message) && !carriesPrefabPlacement(message) &&
+    (message.primitiveTemplate === undefined || message.primitiveTemplate === null || message.primitiveTemplate === "");
+  for (const value of COMPONENT_VALUES) {
+    if (!value.carries(message) || message.kind === value.kind || (plainCreate && value !== MATERIALS)) continue;
+    return value === MATERIALS ? `${value.field} is allowed on ${value.kind} only.`
+      : `${value.field} is allowed on a plain create_object or ${value.kind} only.`;
+  }
   const prefabError = validatePrefabPlacement(message, config);
   if (prefabError) return prefabError;
   if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
@@ -477,12 +484,11 @@ export function validateHierarchyOperation(message, config) {
       return isHierarchyActiveState(message.activeState) ? null : "set_active_state requires activeState active or inactive.";
     case "set_object_settings":
       return isHierarchyObjectSettings(message) ? null : "set_object_settings requires tag, layer and staticFlags.";
-    case "set_light":
-      return carriesLight(message) ? null : "set_light requires a light.";
-    case "set_camera":
-      return carriesCamera(message) ? null : "set_camera requires a camera.";
-    default:
-      return "Unsupported Hierarchy operation.";
+    default: {
+      const value = componentValueOfKind(message.kind);
+      if (!value) return "Unsupported Hierarchy operation.";
+      return value.carries(message) ? null : `${value.kind} requires ${value.field}.`;
+    }
   }
 }
 
@@ -506,8 +512,7 @@ export function hierarchyOperationFingerprint(message) {
     localRotation: message.localRotation ? copyQuaternion(message.localRotation) : null,
     localScale: message.localScale ? copyVector3(message.localScale) : null,
     ...rectLayoutFieldOf(message),
-    ...lightFieldOf(message),
-    ...cameraFieldOf(message),
+    ...componentValueFieldsOf(message),
     ...prefabPlacementFingerprintOf(message),
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
@@ -516,11 +521,10 @@ export function hierarchyOperationFingerprint(message) {
   });
 }
 
-// What Editors are sent of a row: whether a saved Light changed in this
+// What Editors are sent of a row: which Component values changed in this
 // Session is the server's own bookkeeping (#1143).
 function wireRecord(record) {
-  const { lightChanged, cameraChanged, ...rest } = cloneRecord(record);
-  return rest;
+  return withoutComponentValueFields(cloneRecord(record));
 }
 
 function projectHierarchySnapshot(session, requestId, timestamp, ordered,
@@ -729,8 +733,7 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
         (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
         validateOptionalRectLayout(row) !== null || hasInvalidStoredPrefabFields(row) ||
-        validateOptionalLight(row) !== null || (row.lightChanged !== undefined && !(row.lightChanged === true && carriesLight(row))) ||
-        validateOptionalCamera(row) !== null || (row.cameraChanged !== undefined && !(row.cameraChanged === true && carriesCamera(row))) ||
+        hasInvalidStoredComponentValues(row) ||
         ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
         (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
@@ -795,8 +798,7 @@ function normalizedSeedObjects(message) {
       hierarchyRevision: message.baseRevision,
       ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
       ...objectSettingsOf(source),
-      ...lightFieldOf(source),
-      ...cameraFieldOf(source),
+      ...componentValueFieldsOf(source),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -805,15 +807,14 @@ function normalizedSeedObjects(message) {
 }
 
 // A seed carries no UI layout, and the same Scene seeded again is the same
-// Hierarchy whatever layout its UI objects were given since. Light and Camera values
-// are the same: an older Editor's seed of the same Scene carries none.
+// Hierarchy whatever layout its UI objects were given since. Component values are
+// the same: an older Editor's seed of the same Scene carries none.
 function sceneFingerprint(records, sceneId) {
   return JSON.stringify(
     sceneRecords(records, sceneId)
       .map(record => {
-        const { hasRectLayout, rectLayout, hasLight, light, lightChanged, hasCamera, camera, cameraChanged, ...rest } =
-          cloneRecord(record);
-        return rest;
+        const { hasRectLayout, rectLayout, ...rest } = cloneRecord(record);
+        return withoutComponentValueFields(rest, { values: true });
       })
       .sort((left, right) => left.objectId.localeCompare(right.objectId)),
   );
@@ -825,8 +826,8 @@ function sceneFingerprint(records, sceneId) {
 // and each gets the same verdict as a full walk, so the first error found is
 // the same one.
 const ON_CURRENT_WALK = -1;
-const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "set_light", "set_camera", "reorder_sibling",
-  "delete_object"]);
+const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", ...COMPONENT_VALUE_KINDS,
+  "reorder_sibling", "delete_object"]);
 
 const DEPTH_LIMIT_ERROR = "Hierarchy exceeds the configured maximum parent depth.";
 
@@ -999,7 +1000,17 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
     hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
   // Entry order does not change the length, so measure without sorting.
-  const shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
+  let shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
+  // A Scene that only its Materials push over the budget is shared without
+  // them, as it was before rows could carry any. Each is shared once changed.
+  if (shadowBytes > hierarchySnapshotBudget(config, session) &&
+      Array.from(incoming.values()).some(MATERIALS.carries)) {
+    for (const record of incoming.values()) {
+      delete record.hasMaterials;
+      delete record.materials;
+    }
+    shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
+  }
   if (shadowBytes > hierarchySnapshotBudget(config, session)) {
     return {
       error: "hierarchy_snapshot_size_limit",
@@ -1195,8 +1206,7 @@ export function prepareHierarchyOperation(
         localRotation: normalizedQuaternion(message.localRotation),
         localScale: copyVector3(message.localScale),
         ...rectLayoutFieldOf(message),
-        ...lightFieldOf(message),
-        ...cameraFieldOf(message),
+        ...componentValueFieldsOf(message),
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
@@ -1333,26 +1343,23 @@ export function prepareHierarchyOperation(
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;
-    case "set_light":
-      // Only a row that carries Light values can change them: a Light this
-      // Session created, or a saved one a capable Editor seeded (#1143).
-      if (!carriesLight(existing)) {
-        return { conflict: "hierarchy_light_not_shared",
-          reason: "This object has no shared Light values.", authoritativeObject: existing };
+    case LIGHT.kind:
+    case CAMERA.kind:
+    case MATERIALS.kind: {
+      const value = componentValueOfKind(message.kind);
+      // Only a row that carries a Light or Camera can change it: one this
+      // Session created, or a saved one a capable Editor seeded (#1143). Any
+      // object can have a Renderer: a shared primitive or placed Prefab gets
+      // its first Materials from its template or asset, not from its row.
+      if (value !== MATERIALS && !value.carries(existing)) {
+        return { conflict: `hierarchy_${value.field}_not_shared`,
+          reason: `This object has no shared ${value.label} values.`, authoritativeObject: existing };
       }
-      Object.assign(existing, lightFieldOf(message), {lightChanged: true});
+      Object.assign(existing, value.fieldOf(message), {[value.changed]: true});
       existing.hierarchyRevision = operationRevision;
       changedKeys.add(key);
       break;
-    case "set_camera":
-      if (!carriesCamera(existing)) {
-        return { conflict: "hierarchy_camera_not_shared",
-          reason: "This object has no shared Camera values.", authoritativeObject: existing };
-      }
-      Object.assign(existing, cameraFieldOf(message), {cameraChanged: true});
-      existing.hierarchyRevision = operationRevision;
-      changedKeys.add(key);
-      break;
+    }
     case "reorder_sibling": {
       if (existing.prefabPart === true) return prefabStructureConflict(existing);
       if (Object.hasOwn(message, "expectedHierarchyRevision") &&

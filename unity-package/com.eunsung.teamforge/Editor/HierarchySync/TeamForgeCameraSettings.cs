@@ -5,7 +5,7 @@ namespace EunSung.TeamForge
 {
     // The Inspector values of a Camera made from Unity's Camera menu, or of
     // one saved in the Scene (#1143). Mirrors server/src/camera-settings.mjs.
-    internal sealed class TeamForgeCameraSettings
+    internal sealed class TeamForgeCameraSettings : ITeamForgeComponentValues
     {
         private const float MaximumDistance = 10_000_000f;
         private const float MaximumDepth = 1_000_000f;
@@ -26,6 +26,13 @@ namespace EunSung.TeamForge
 
         internal TeamForgeCameraSettings Clone() => (TeamForgeCameraSettings)MemberwiseClone();
 
+        bool ITeamForgeComponentValues.CanApply => true;
+        Component ITeamForgeComponentValues.FindOn(GameObject target) => target.TryGetComponent<Camera>(out var found) ? found : null;
+        ITeamForgeComponentValues ITeamForgeComponentValues.Read(Component component) =>
+            TryCapture((Camera)component, out var current) ? current : null;
+        bool ITeamForgeComponentValues.SameAs(ITeamForgeComponentValues other) => SameAs(other as TeamForgeCameraSettings);
+        void ITeamForgeComponentValues.ApplyTo(Component component) => Apply((Camera)component);
+
         // The same Inspector values, allowing for float text round trips.
         internal bool SameAs(TeamForgeCameraSettings other) =>
             other != null && Orthographic == other.Orthographic && ClearFlags == other.ClearFlags &&
@@ -33,9 +40,6 @@ namespace EunSung.TeamForge
             Near(NearClipPlane, other.NearClipPlane) && Near(FarClipPlane, other.FarClipPlane) &&
             Near(Background.r, other.Background.r) && Near(Background.g, other.Background.g) &&
             Near(Background.b, other.Background.b) && Near(Background.a, other.Background.a) && Near(Depth, other.Depth);
-
-        // False for a Camera whose values this build cannot describe.
-        internal bool Matches(Camera camera) => TryCapture(camera, out var current) && SameAs(current);
 
         private static bool Near(float a, float b) => Math.Abs(a - b) <= 1e-5f * Math.Max(1f, Math.Max(Math.Abs(a), Math.Abs(b)));
 

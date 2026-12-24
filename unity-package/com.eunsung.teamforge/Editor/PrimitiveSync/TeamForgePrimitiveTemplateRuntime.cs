@@ -96,6 +96,13 @@ namespace EunSung.TeamForge
             return expected != null && material == expected;
         }
 
+        // The template builds the material Unity's own menu gives a new 3D
+        // object. Any other Material asset follows as the object's first
+        // Material change (#1143); without that the object stays local.
+        internal static bool IsShareableMaterial(MeshRenderer renderer) =>
+            IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
+            (TeamForgeConnectionService.RendererMaterialsAvailable && TeamForgeRendererMaterials.TryCapture(renderer.gameObject, out _));
+
         internal static bool TryCreate(string template, out GameObject target, out string error)
         {
             target = null;
@@ -215,12 +222,8 @@ namespace EunSung.TeamForge
             if (forNewShare && (colliders[0].providesContacts || colliders[0].includeLayers.value != 0 ||
                 colliders[0].excludeLayers.value != 0 || colliders[0].layerOverridePriority != 0))
                 return false;
-            // Only the material Unity's own menu gives a new 3D object in this
-            // pipeline. An imported, renamed or edited material stays local.
             var renderer = renderers[0];
-            var materials = renderer.sharedMaterials;
-            var material = renderer.sharedMaterial;
-            if (materials.Length != 1 || !renderer.enabled || !IsPipelineDefaultMaterial(material))
+            if (renderer.sharedMaterials.Length != 1 || !renderer.enabled || !IsShareableMaterial(renderer))
                 return false;
             // Duplicate copies these Inspector overrides; the fixed template
             // does not. Do not start a new share that would lose them. After

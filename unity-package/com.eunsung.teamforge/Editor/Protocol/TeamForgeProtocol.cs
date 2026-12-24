@@ -87,6 +87,8 @@ namespace EunSung.TeamForge
         // Build a Camera a teammate created, and apply changes to a shared
         // Camera's values (#1143).
         public bool supportsCamera = true;
+        // Share which Material assets a Renderer uses (#1143).
+        public bool supportsRendererMaterials = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
         public bool supportsPrefabSourceOrder = true;
@@ -151,6 +153,7 @@ namespace EunSung.TeamForge
         public bool lightCreateEnabled;
         public bool lightEditEnabled;
         public bool cameraEnabled;
+        public bool rendererMaterialsEnabled;
         public bool prefabInstanceCreateEnabled;
         public bool prefabSourceOrderEnabled;
         public bool prefabChildScaleEnabled;
@@ -565,6 +568,10 @@ namespace EunSung.TeamForge
         // A Camera created in this Session, or a saved one, and its values (#1143).
         public bool hasCamera;
         public TeamForgeCameraDto camera;
+        // A Renderer's Material assets, one "<GUID>:<local file id>" or empty
+        // string for each slot (#1143).
+        public bool hasMaterials;
+        public string[] materials;
         // The asset GUID of a Prefab instance placed in this Session, or empty.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;
@@ -667,6 +674,9 @@ namespace EunSung.TeamForge
         // negotiated Cameras (#1143).
         public bool hasCamera;
         public TeamForgeCameraDto camera;
+        // A Renderer's Material assets; sent only with set_materials (#1143).
+        public bool hasMaterials;
+        public string[] materials;
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
         public string prefabSourceOrderHash;

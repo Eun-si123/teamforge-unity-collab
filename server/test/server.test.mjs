@@ -1653,6 +1653,80 @@ test("a Camera is created and changed only where every Hierarchy Editor can appl
   }
 });
 
+test("a Renderer's Materials are shared only between Editors that negotiated them (#1143)", async () => {
+  const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
+  const sessionId = "materials-session";
+  const editors = [];
+  const nextOfType = async (inbox, type) => {
+    for (;;) {
+      const message = await inbox.next();
+      if (message.type === type) return message;
+    }
+  };
+  const open = async (userId, overrides) => {
+    const socket = await openWebSocket(url);
+    const inbox = createJsonInbox(socket);
+    editors.push(socket);
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `${userId}-hello`, sessionId, userId, ...overrides })));
+    return { socket, inbox };
+  };
+  const join = async (userId, overrides) => {
+    const editor = await open(userId, overrides);
+    const ack = await nextOfType(editor.inbox, "hello_ack");
+    await nextOfType(editor.inbox, "transform_snapshot");
+    return { ...editor, ack };
+  };
+  const red = `${"a".repeat(32)}:2100000`;
+  const blue = `${"b".repeat(32)}:2100000`;
+  const capable = { supportsRendererMaterials: true };
+  const wall = hierarchyRecord({ name: "Wall", hasMaterials: true, materials: [red] });
+  const plain = hierarchyRecord({ objectId: "GlobalObjectId_V1-2-scene-guid-200-0", name: "Door", siblingIndex: 1,
+    hasMaterials: false, materials: [] });
+  const assign = (requestId, baseRevision, objectId, materials) => hierarchyOperation("set_materials", {
+    requestId, operationId: requestId, baseRevision, objectId, hasMaterials: true, materials,
+  });
+  try {
+    const legacy = await join("editor-old", {});
+    assert.equal(Object.hasOwn(legacy.ack, "rendererMaterialsEnabled"), false);
+    legacy.socket.send(JSON.stringify({ ...hierarchySeed({ requestId: "legacy-seed", objects: [wall] }), userId: "editor-old" }));
+    assert.equal((await nextOfType(legacy.inbox, "error")).code, "renderer_materials_not_negotiated");
+
+    const a = await join("editor-a", capable);
+    assert.equal(a.ack.rendererMaterialsEnabled, true);
+    a.socket.send(JSON.stringify(hierarchySeed({ requestId: "materials-seed", objects: [wall, plain] })));
+    const seeded = await nextOfType(a.inbox, "hierarchy_seed_accepted");
+    a.socket.send(JSON.stringify(assign("blocked", seeded.serverRevision, wall.objectId, [blue])));
+    assert.equal((await nextOfType(a.inbox, "hierarchy_conflict")).reason, "hierarchy_renderer_materials_peer_unsupported");
+    legacy.socket.send(JSON.stringify({ ...assign("old", seeded.serverRevision, wall.objectId, [blue]), userId: "editor-old" }));
+    assert.equal((await nextOfType(legacy.inbox, "error")).code, "renderer_materials_not_negotiated");
+    await closeWebSocket(legacy.socket);
+    await nextOfType(a.inbox, "user_left");
+
+    const b = await open("editor-b", capable);
+    const snapshot = await nextOfType(b.inbox, "hierarchy_snapshot");
+    assert.deepEqual(snapshot.objects.find((item) => item.objectId === wall.objectId).materials, [red]);
+    assert.equal(Object.hasOwn(snapshot.objects.find((item) => item.objectId === plain.objectId), "materials"), false);
+
+    a.socket.send(JSON.stringify(assign("path", seeded.serverRevision, wall.objectId, ["Assets/Blue.mat"])));
+    assert.equal((await nextOfType(a.inbox, "error")).requestId, "path");
+    a.socket.send(JSON.stringify({ ...assign("rename", seeded.serverRevision, wall.objectId, [blue]), kind: "rename_object" }));
+    assert.equal((await nextOfType(a.inbox, "error")).requestId, "rename");
+    a.socket.send(JSON.stringify(assign("two-slots", seeded.serverRevision, wall.objectId, [blue, ""])));
+    const applied = await nextOfType(a.inbox, "hierarchy_applied");
+    const row = (await nextOfType(b.inbox, "hierarchy_applied")).changedObjects.find((item) => item.objectId === wall.objectId);
+    assert.deepEqual(row.materials, [blue, ""]);
+    assert.equal(Object.hasOwn(row, "materialsChanged"), false, "the changed mark stays on the server");
+    // A shared primitive or placed Prefab has no Materials on its row yet.
+    b.socket.send(JSON.stringify({ ...assign("first", applied.serverRevision, plain.objectId, [red]), userId: "editor-b" }));
+    assert.deepEqual((await nextOfType(a.inbox, "hierarchy_applied")).changedObjects[0].materials, [red]);
+
+    const late = await open("editor-late", {});
+    assert.equal((await nextOfType(late.inbox, "error")).code, "renderer_materials_upgrade_required");
+  } finally {
+    for (const socket of editors) await closeWebSocket(socket);
+  }
+});
+
 test("GameObject active state is shared only between Editors that negotiated it (#1143)", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "hierarchy-active-state-session";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cameraFieldOf, validateCamera, validateOptionalCamera } from "../src/camera-settings.mjs";
+import { CAMERA, validateCamera } from "../src/camera-settings.mjs";
 import { prepareHierarchySeed } from "../src/hierarchy-model.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS as defaults } from "../src/policy-profile.mjs";
 import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
@@ -28,10 +28,10 @@ test("a Camera holds only the Inspector values Unity can render again (#1143)", 
 test("hasCamera false beside an all-default camera means no Camera, as JsonUtility sends it", () => {
   const empty = { projection: "", fieldOfView: 0, orthographicSize: 0, nearClipPlane: 0, farClipPlane: 0, clearFlags: "",
     backgroundColor: { r: 0, g: 0, b: 0, a: 0 }, depth: 0, audioListener: false };
-  assert.equal(validateOptionalCamera({ hasCamera: false, camera: empty }), null);
-  assert.deepEqual(cameraFieldOf({ hasCamera: false, camera: empty }), {});
-  assert.match(validateOptionalCamera({ hasCamera: true }), /requires a camera/);
-  assert.deepEqual(cameraFieldOf({ camera }),
+  assert.equal(CAMERA.validateOptional({ hasCamera: false, camera: empty }), null);
+  assert.deepEqual(CAMERA.fieldOf({ hasCamera: false, camera: empty }), {});
+  assert.match(CAMERA.validateOptional({ hasCamera: true }), /requires camera/);
+  assert.deepEqual(CAMERA.fieldOf({ camera }),
     { hasCamera: true, camera: { ...camera, backgroundColor: { ...camera.backgroundColor } } });
 });
 
