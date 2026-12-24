@@ -24,6 +24,9 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class ObjectSettingsFields { public string tag; public int layer, staticFlags; }
         [Serializable] private sealed class RectLayoutFields { public bool hasRectLayout = true; public TeamForgeRectLayoutDto rectLayout; }
         [Serializable] private sealed class PrefabFields { public string prefabAssetGuid; public TeamForgePrefabPartDto[] prefabParts; }
+        [Serializable] private sealed class PrefabSourceField { public string prefabSourceOrderHash; }
+        [Serializable] private sealed class PrefabChildScaleField { public string[] prefabChildScaleIds; }
+        [Serializable] private sealed class PrefabChildActiveField { public string[] prefabChildActiveIds; }
         [Serializable] private sealed class LegacyRecord
         {
             public string sceneId, objectId, name, parentObjectId;
@@ -81,6 +84,12 @@ namespace EunSung.TeamForge
             if (!string.IsNullOrEmpty(message.prefabAssetGuid))
                 json = Append(json, new PrefabFields
                 { prefabAssetGuid = message.prefabAssetGuid, prefabParts = message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>() });
+            if (!string.IsNullOrEmpty(message.prefabSourceOrderHash))
+                json = Append(json, new PrefabSourceField { prefabSourceOrderHash = message.prefabSourceOrderHash });
+            if (message.prefabChildScaleIds != null && message.prefabChildScaleIds.Length > 0)
+                json = Append(json, new PrefabChildScaleField { prefabChildScaleIds = message.prefabChildScaleIds });
+            if (message.prefabChildActiveIds != null && message.prefabChildActiveIds.Length > 0)
+                json = Append(json, new PrefabChildActiveField { prefabChildActiveIds = message.prefabChildActiveIds });
             return json;
         }
 
