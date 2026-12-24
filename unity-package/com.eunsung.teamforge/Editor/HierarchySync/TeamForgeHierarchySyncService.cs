@@ -182,6 +182,7 @@ namespace EunSung.TeamForge
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
             _wasConnected = connected;
+            CarryLastShared(connected);
             CarryComponentEdits(connected);
             _retrySeedScanInEditMode = false;
             ResetPrimitiveOperations();
@@ -201,7 +202,7 @@ namespace EunSung.TeamForge
                     LocalObjectByKey.Clear();
                     UnsafePrefabKeys.Clear();
                     AuthoritativeSceneIds.Clear();
-                    ForgetExpectedValues();
+                    if (LastShared.SceneIds.Count == 0) ForgetExpectedValues();
                 }
                 _pendingOperation = null;
                 _receivedSnapshot = false;
@@ -287,6 +288,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
+            if (!_wasConnected && TryGetSceneId(scene, out var openedId)) ForgetLastShared(openedId);
             if (_wasConnected)
             {
                 _scanScheduled = true;
@@ -519,7 +521,8 @@ namespace EunSung.TeamForge
 
             if (protectedPlayRow != null)
                 TeamForgeTransformSyncService.HoldOwnedPlaySnapshotPose(protectedPlayRow, snapshot.serverRevision);
-            if (!ApplyAuthoritativeSnapshot(states, snapshot.tombstones, firstSnapshot, out var applyError))
+            var rows = firstSnapshot && LastShared.Plan != null ? LastShared.Plan.RowsFor(states) : states;
+            if (!ApplyAuthoritativeSnapshot(rows, snapshot.tombstones, firstSnapshot, out var applyError))
             {
                 RejectSnapshot(applyError);
                 return;
@@ -542,6 +545,7 @@ namespace EunSung.TeamForge
             _appliedHierarchyRevision = snapshot.serverRevision;
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);
+            if (firstSnapshot) FinishRejoin();
             ConfirmPrimitiveDeletes();
             ObserveSelectedComponents();
             RecordAllComponents();
@@ -2194,6 +2198,7 @@ namespace EunSung.TeamForge
             out TeamForgeHierarchyState protectedPlayRow, out string error)
         {
             protectedPlayRow = null;
+            LastShared.Plan = new RejoinPlan();
             var scenes = new HashSet<string>(authoritativeSceneIds ?? Array.Empty<string>(), StringComparer.Ordinal);
             foreach (var state in states) scenes.Add(state.SceneId);
             foreach (var tombstone in tombstones) scenes.Add(tombstone.sceneId);
@@ -2204,7 +2209,10 @@ namespace EunSung.TeamForge
                 {
                     continue;
                 }
-                if (scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
+                // A pose Play Mode left has a check of its own.
+                var rejoins = witness.fence == null && LastShared.SceneIds.Contains(sceneId);
+                if (rejoins && !TryPlanRejoin(scene, sceneId, states, out error)) return false;
+                if (!rejoins && scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
                 {
                     return false;
                 }
@@ -2221,6 +2229,7 @@ namespace EunSung.TeamForge
                         if (!definedTags.Contains(state.Tag) && !state.CanApplyObjectSettings(out error)) return false;
                     }
                 }
+                if (rejoins) continue;
                 foreach (var tombstone in tombstones)
                 {
                     if (tombstone.sceneId == sceneId) authoritativeIds.Add(tombstone.objectId);
@@ -2529,6 +2538,11 @@ namespace EunSung.TeamForge
                             {
                                 continue;
                             }
+                            if (initial && Rejoins(state.SceneId))
+                            {
+                                if (WaitsForParentToMove(state)) continue;
+                                KeepPlaceUntilArranged(state);
+                            }
                             var writePose = !TeamForgeTransformSyncService.IsHoldingOwnedPlaySnapshotPose(state.SceneId, state.ObjectId);
                             if (!EnsureAndApplyObjectCore(state, out var target, out error, writePose, reopenedScene))
                             {
@@ -2549,8 +2563,10 @@ namespace EunSung.TeamForge
                     {
                         // A reverse pass can append equal-index children to the wrong
                         // end of their new parent, or clamp not-yet-present siblings.
+                        initialOrder.RemoveAll(state => Rejoins(state.SceneId));
                         initialOrder.Sort(CompareHierarchyStates);
-                        if (!FinishSnapshotSiblingOrder(initialOrder, out error, initial: true)) return false;
+                        if (!FinishSnapshotSiblingOrder(initialOrder, out error, initial: true) ||
+                            !ArrangeRejoinedSiblings(out error)) return false;
                     }
                     else if (_reconcilingCleanReopenedScene && !FinishSnapshotSiblingOrder(states, out error))
                         return false;

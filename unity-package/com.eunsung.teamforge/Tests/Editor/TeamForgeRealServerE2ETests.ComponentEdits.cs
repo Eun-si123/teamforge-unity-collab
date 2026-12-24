@@ -348,6 +348,13 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
             }
 
+            // As a Wi-Fi that drops.
+            internal IEnumerator Drop()
+            {
+                _link.Break();
+                yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to be gone");
+            }
+
             internal IEnumerator Leave()
             {
                 TeamForgeConnectionService.Disconnect();

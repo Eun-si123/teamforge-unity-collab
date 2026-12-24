@@ -579,7 +579,8 @@ namespace EunSung.TeamForge
                 var target = SelectionSlot(i);
                 if (target.SceneId == sceneId && target.ObjectId == objectId && target.Object != null) return target;
             }
-            return null;
+            var kept = KeptPoses.Sending;
+            return kept.SceneId == sceneId && kept.ObjectId == objectId && kept.Object != null ? kept : null;
         }
 
         private static TrackedTransformTarget TargetFor(GameObject gameObject)
@@ -603,7 +604,7 @@ namespace EunSung.TeamForge
                 var target = SelectionSlot(i);
                 if (target.PendingLockRequestId == requestId && target.Object != null) return target;
             }
-            return null;
+            return KeptPoses.Sending.PendingLockRequestId == requestId && KeptPoses.Sending.Object != null ? KeptPoses.Sending : null;
         }
 
         // Events that belong to no tracked target keep the active selection in

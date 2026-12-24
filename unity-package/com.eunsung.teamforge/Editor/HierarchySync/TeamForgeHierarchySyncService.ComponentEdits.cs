@@ -85,9 +85,7 @@ namespace EunSung.TeamForge
             ComponentEdits.Notices.Clear();
             ComponentEdits.NextSend = 0;
             if (!connected) return;
-            var settings = TeamForgeConnectionService.Settings;
-            var session = TeamForgeConnectionService.ComponentEditsAvailable
-                ? settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId : string.Empty;
+            var session = TeamForgeConnectionService.ComponentEditsAvailable ? SessionOfSettings() : string.Empty;
             if (session != ComponentEdits.Session) ComponentEdits.Clear();
             ComponentEdits.Session = session;
         }

@@ -140,6 +140,8 @@ namespace EunSung.TeamForge.Tests
                 var parent = target.transform.parent == null ? string.Empty : IdOf(target.transform.parent.gameObject);
                 if (target.name != row.name || parent != row.parentObjectId || target.transform.GetSiblingIndex() != row.siblingIndex)
                     return $"'{target.name}' at {target.transform.GetSiblingIndex()} is '{row.name}' at {row.siblingIndex}, or has another parent";
+                if (Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
+                    return $"'{target.name}' is at {target.transform.localPosition}, not {PositionOf(row)}";
                 if (!row.hasComponentEdits) continue;
                 foreach (var edit in row.componentEdits)
                 {
@@ -159,12 +161,16 @@ namespace EunSung.TeamForge.Tests
             return objects.Count == rows.Count ? null : $"{rows.Count} rows and {objects.Count} objects";
         }
 
+        private static Vector3 PositionOf(TeamForgeHierarchyObjectRecord row) =>
+            new Vector3(row.localPosition.x, row.localPosition.y, row.localPosition.z);
+
         // Someone in the same Session with a copy of the Hierarchy of their own.
         private sealed class ProtocolTeammate : IDisposable
         {
             private readonly ClientWebSocket _socket = new ClientWebSocket();
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
             private readonly Dictionary<string, Action> _unanswered = new Dictionary<string, Action>();
+            private readonly Dictionary<string, Vector3> _moves = new Dictionary<string, Vector3>();
             private readonly string _userId;
             private Task _sending = Task.CompletedTask;
 
@@ -218,6 +224,42 @@ namespace EunSung.TeamForge.Tests
             }
 
             internal void Rename(string id, string name) => Operate("rename_object", id, message => message.name = name);
+
+            internal void Reparent(string id, string parentId) => Operate("reparent_object", id, message =>
+            {
+                var row = Rows[id];
+                message.parentObjectId = parentId;
+                message.localPosition = row.localPosition;
+                message.localRotation = row.localRotation;
+                message.localScale = row.localScale;
+                foreach (var other in Rows.Values)
+                    if (other.parentObjectId == parentId && other.objectId != id) message.siblingIndex++;
+            });
+
+            // As a drag does: with a lock, and released afterwards.
+            internal void Move(string id, Vector3 position)
+            {
+                var request = new LockRequestMessage { type = "lock_request", protocolVersion = TeamForgeProtocol.Version,
+                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id };
+                _moves[id] = position;
+                _unanswered[id] = () => { };
+                _ = SendText(JsonUtility.ToJson(request));
+            }
+
+            private void MoveLocked(string id)
+            {
+                var row = Rows[id];
+                _ = SendText(JsonUtility.ToJson(new TransformUpdateMessage
+                {
+                    type = "transform_update", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
+                    operationId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id, baseRevision = Revision,
+                    localPosition = new TeamForgeVector3Dto { x = _moves[id].x, y = _moves[id].y, z = _moves[id].z },
+                    localRotation = row.localRotation, localScale = row.localScale,
+                }));
+                _moves.Remove(id);
+                _ = SendText(JsonUtility.ToJson(new LockReleaseMessage { type = "lock_release", protocolVersion = TeamForgeProtocol.Version,
+                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id }));
+            }
 
             internal void Delete(string id) => Operate("delete_object", id, _ => { });
 
@@ -299,7 +341,20 @@ namespace EunSung.TeamForge.Tests
                         HasSnapshot = true;
                         break;
                     case "transform_applied":
-                        Revision = Math.Max(Revision, TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json).serverRevision);
+                        var moved = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);
+                        Revision = Math.Max(Revision, moved.serverRevision);
+                        if (moved.userId == _userId) _unanswered.Remove(moved.objectId);
+                        if (!Rows.TryGetValue(moved.objectId, out var place)) break;
+                        place.localPosition = moved.localPosition;
+                        place.localRotation = moved.localRotation;
+                        place.localScale = moved.localScale;
+                        break;
+                    case "lock_granted":
+                        var granted = TeamForgeProtocol.Deserialize<LockStateMessage>(json).lockState;
+                        if (granted.ownerUserId == _userId && _moves.ContainsKey(granted.objectId)) MoveLocked(granted.objectId);
+                        break;
+                    case "lock_denied":
+                        Refusals.Add("lock_denied");
                         break;
                     case "hierarchy_applied":
                         var applied = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
