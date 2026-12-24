@@ -49,6 +49,8 @@ namespace EunSung.TeamForge.Tests
                 Edit(door.GetComponent<MeshRenderer>(), "m_SortingOrder", property => property.intValue = 12);
                 yield return Until(() => SharedRow(door)?.ComponentEdits != null, "the Server to confirm the Renderer");
 
+                // The lock on what was selected ends a moment later.
+                yield return Until(() => !IsLocked(lamp), "the lock on the Lamp to end");
                 var probe = lamp.GetComponent<TeamForgeComponentEditProbe>();
                 live.SendAsTeammate(TeammateEdit(lamp, probe, "title", TeamForgeComponentEdits.Text, "from a teammate"));
                 yield return Until(() => probe.title == "from a teammate", "a teammate's value");
@@ -247,6 +249,18 @@ namespace EunSung.TeamForge.Tests
             SharedRows.TryGet(sceneId, objectId, out var state) && state.ComponentEdits != null &&
             Array.Exists(state.ComponentEdits, edit => Array.Exists(edit.values, item => item.path == path && item.value == value));
 
+        private static bool IsLocked(GameObject target) => SharedRow(target) is { } row &&
+            TeamForgeAuthorityView.Current.Locks.TryGet(row.SceneId, row.ObjectId, out _);
+
+        // The next test connects at once.
+        [UnityTearDown]
+        public IEnumerator WaitUntilDisconnected()
+        {
+            var deadline = EditorApplication.timeSinceStartup + 10.0;
+            while (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected &&
+                   EditorApplication.timeSinceStartup < deadline) yield return null;
+        }
+
         private static IEnumerator Until(Func<bool> condition, string what)
         {
             var deadline = EditorApplication.timeSinceStartup + 20.0;
@@ -288,8 +302,12 @@ namespace EunSung.TeamForge.Tests
             };
         }
 
-        private static Task Send(ClientWebSocket socket, ProtocolEnvelope message, CancellationToken stop) => socket.SendAsync(
-            new ArraySegment<byte>(Encoding.UTF8.GetBytes(JsonUtility.ToJson(message))), WebSocketMessageType.Text, true, stop);
+        private static Task Send(ClientWebSocket socket, ProtocolEnvelope message, CancellationToken stop)
+        {
+            var json = message is HierarchyOperationMessage operation
+                ? TeamForgePrimitiveHierarchyWire.SerializeOperation(operation) : JsonUtility.ToJson(message);
+            return socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)), WebSocketMessageType.Text, true, stop);
+        }
 
         // Reads what the Server sends until the test ends.
         private static async Task Listen(ClientWebSocket socket, ArraySegment<byte> buffer, CancellationToken stop)
