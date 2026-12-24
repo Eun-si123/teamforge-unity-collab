@@ -10,10 +10,12 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
+import { prepareWindowsHostCheckpointInSlot, reviewWindowsHostCheckpointInSlot, createWindowsHostReadinessRoundInSlot, reviewWindowsHostReadinessInSlot, exportWindowsHostCheckpointInSlot } from "../src/host-private-checkpoint.mjs";
 import { loadLaunchSettings } from "../src/launch-settings.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { sha256 } from "../src/hash.mjs";
+import { generateIdentity, signText } from "../src/identity.mjs";
 import { unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
@@ -803,4 +805,214 @@ for (const afterCommit of [false, true]) test(
   assert.deepEqual(readback, result);
   await assert.rejects(preparePrivateHostCheckpoint(d.input, options), { code: "checkpoint_slot_occupied" });
   assert.deepEqual((await treeSnapshot(d.root)).filter(([name]) => !name.startsWith("Private/")), before);
+});
+
+
+// Logical Host preparation test adapter. Real Windows helper/ACL/lock
+// qualification is separately in the packaged Windows Launcher test.
+function windowsIntentFixture() {
+  const records=new Map(),stages=new Map(),chunks=new Map();
+  let writes=0,failChunk=false,failSeal=false,afterWrite,afterSeal;
+  function client() {return {
+    async acquirePrepareLease(){},
+    async readCheckpointRecord(kind){return records.has(kind)?Buffer.from(records.get(kind)):null;},
+    async writePrepareIntent(stage,bytes){stages.set(stage,Buffer.from(bytes));},
+    async sealPrepareIntent(stage,bytes){assert.deepEqual(stages.get(stage),bytes);assert.equal(records.has("intent"),false);records.set("intent",Buffer.from(bytes));},
+    async read(stage){return Buffer.from(stages.get(stage));},
+    async putChunk(hash,bytes){writes++;assert.equal(sha256(bytes),hash);chunks.set(hash,Buffer.from(bytes));if(afterWrite){const mutate=afterWrite;afterWrite=undefined;await mutate();}if(failChunk){failChunk=false;throw Error("simulated interrupted write");}},
+    async readChunk(hash,size){const bytes=chunks.get(hash);assert.equal(bytes.length,size);return Buffer.from(bytes);},
+    async writeStage(stage,bytes){stages.set(stage,Buffer.from(bytes));},
+    async seal(stage,bytes){assert.deepEqual(stages.get(stage),bytes);assert.equal(records.has("candidate"),false);records.set("candidate",Buffer.from(bytes));if(afterSeal){const mutate=afterSeal;afterSeal=undefined;await mutate();}if(failSeal){failSeal=false;throw Error("simulated lost acknowledgement");}},
+  };}
+  return {client,records,chunks,writes:()=>writes,interruptChunk(){failChunk=true;},loseSeal(){failSeal=true;},afterNextWrite(mutate){afterWrite=mutate;},afterNextSeal(mutate){afterSeal=mutate;}};
+}
+test("Windows Host preparation pins exact saved B before chunks, refuses changed source and resumes identical B",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Change.txt");
+  await writeFile(changed,"candidate B");
+  const original=await treeSnapshot(d.root);
+  const prepare=()=>prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  f.interruptChunk();
+  await assert.rejects(prepare(),/simulated interrupted write/);
+  assert.ok(f.records.has("intent"));assert.equal(f.records.has("candidate"),false);
+  const intended=Buffer.from(f.records.get("intent"));const writes=f.writes();
+  await writeFile(changed,"different saved content");
+  await assert.rejects(prepare(),{code:"checkpoint_slot_occupied"});
+  assert.equal(f.writes(),writes);assert.deepEqual(f.records.get("intent"),intended);
+  await writeFile(changed,"candidate B");
+  const result=await prepare();
+  assert.equal(result.state,"prepared_locally");assert.equal(result.shared,false);assert.equal(result.revision,2);
+  assert.deepEqual(f.records.get("candidate"),intended);assert.deepEqual(await treeSnapshot(d.root),original);
+  const before=f.writes();const recovered=await prepare();
+  assert.deepEqual(recovered,{...result,state:"recovered_locally"});assert.equal(f.writes(),before);
+});
+test("Windows Host preparation reconciles only exact committed B after a lost seal reply",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  await writeFile(path.join(d.source,"Assets","Change.txt"),"B");
+  const before=await treeSnapshot(d.root);
+  const prepare=()=>prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  f.loseSeal();
+  let expected;
+  await assert.rejects(prepare(),error=>{assert.equal(error.code,"checkpoint_commit_unconfirmed");expected=error.recovery;return true;});
+  const recovered=await prepare();
+  assert.equal(recovered.state,"recovered_locally");
+  assert.equal(recovered.manifestHash,expected.expectedManifestHash);
+  assert.equal(recovered.descriptorHash,expected.expectedDescriptorHash);
+  assert.deepEqual(await treeSnapshot(d.root),before);
+  const corrupt=Buffer.from(f.records.get("candidate"));corrupt[0]^=1;f.records.set("candidate",corrupt);
+  const writes=f.writes();
+  await assert.rejects(prepare(),{code:"checkpoint_slot_occupied"});assert.equal(f.writes(),writes);
+});
+
+test("Windows prepare cannot add a chunk introduced after the immutable intent",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Stable.txt");
+  await writeFile(path.join(d.source,"Assets","Change.txt"),"B");
+  // The first content write is on another file; replace a later saved file.
+  f.afterNextWrite(()=>writeFile(changed,"late unexpected source bytes"));
+  await assert.rejects(prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024}));
+  const intent=JSON.parse(f.records.get("intent"));
+  const allowed=new Set(intent.manifest.files.flatMap(file=>file.chunks.map(chunk=>chunk.hash)));
+  assert.ok(f.chunks.size>0);
+  assert.ok([...f.chunks.keys()].every(hash=>allowed.has(hash)));
+  assert.equal(f.records.has("candidate"),false);
+  assert.equal(await readFile(changed,"utf8"),"late unexpected source bytes");
+});
+
+test("Windows candidate remains private but is not recovered after published A changes at the seal boundary",async t=>{
+  const d=await fixture(t);const f=windowsIntentFixture();
+  await writeFile(path.join(d.source,"Assets","Change.txt"),"B");
+  const prepare=()=>prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  f.afterNextSeal(()=>writeFile(d.approvedPath,JSON.stringify({...d.approved,baselineRevision:2})));
+  await assert.rejects(prepare(),{code:"checkpoint_commit_unconfirmed"});
+  assert.ok(f.records.has("candidate"));const record=Buffer.from(f.records.get("candidate"));
+  const writes=f.writes();
+  await assert.rejects(prepare(),{code:"host_checkpoint_stale"});
+  assert.equal(f.writes(),writes);assert.deepEqual(f.records.get("candidate"),record);
+  assert.equal(JSON.parse(await readFile(d.approvedPath,"utf8")).baselineRevision,2);
+});
+
+test("Windows read-only review rejects absent, corrupt, stale or wrongly selected candidate",async t=>{
+  const d=await fixture(t),f=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Change.txt");
+  await writeFile(changed,"B");
+  const prepare=()=>prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  const candidate=await prepare();
+  const options={expectedManifestHash:candidate.manifestHash,expectedDescriptorHash:candidate.descriptorHash};
+  const review=(overrides={})=>reviewWindowsHostCheckpointInSlot(d.input,{client:f.client(),...options,...overrides});
+  const before=await treeSnapshot(d.root),writes=f.writes();
+  const read=await review();
+  assert.equal(read.state,"private_review_ready");
+  assert.equal(read.commitPermitted,false);assert.equal(read.editorResumePermitted,false);
+  assert.deepEqual(read.candidate,{revision:2,manifestHash:candidate.manifestHash,descriptorHash:candidate.descriptorHash});
+  assert.deepEqual(read.fileDelta,{added:0,changed:1,deleted:0});
+  await assert.rejects(review({expectedDescriptorHash:"a".repeat(64)}),{code:"invalid_checkpoint_record"});
+  const original=f.records.get("candidate");
+  f.records.delete("candidate");
+  await assert.rejects(review(),{code:"invalid_checkpoint_record"});
+  f.records.set("candidate",original);
+  const forged=JSON.parse(original);
+  forged.descriptor.baselineSignature="A".repeat(88);
+  const corrupt=Buffer.from(JSON.stringify(forged));
+  f.records.set("candidate",corrupt);f.records.set("intent",corrupt);
+  await assert.rejects(review(),{code:"invalid_baseline_signature"});
+  f.records.set("candidate",original);f.records.set("intent",original);
+  const [hash,bytes]=[...f.chunks][0];
+  const invalid=Buffer.from(bytes);invalid[0]^=1;f.chunks.set(hash,invalid);
+  await assert.rejects(review(),{code:"checkpoint_content_changed"});
+  f.chunks.set(hash,bytes);
+  await writeFile(changed,"C");
+  await assert.rejects(review(),{code:"checkpoint_source_differs"});
+  await writeFile(changed,"B");
+  assert.deepEqual(await review(),read);
+  assert.deepEqual(await treeSnapshot(d.root),before);assert.equal(f.writes(),writes);
+  assert.deepEqual(f.records.get("candidate"),original);
+  await writeFile(d.approvedPath,JSON.stringify({...d.approved,baselineRevision:2}));
+  await assert.rejects(review(),{code:"host_checkpoint_stale"});
+  assert.equal(f.writes(),writes);
+});
+
+test("Windows Host readiness uses verified candidate, full independent roster and exact signed round without authority",async t=>{
+  const d=await fixture(t),f=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Change.txt");
+  await writeFile(changed,"reviewed candidate B");
+  const candidate=await prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  const options={client:f.client(),expectedManifestHash:candidate.manifestHash,expectedDescriptorHash:candidate.descriptorHash};
+  const ids=[generateIdentity("Test one"),generateIdentity("Test two")];
+  const expectedRoster=ids.map((id,i)=>({participantId:"guest-"+i,keyId:id.keyId,publicKey:id.publicKey,stageId:randomUUID()}));
+  const before=await treeSnapshot(d.root),writes=f.writes();
+  const challenge=await createWindowsHostReadinessRoundInSlot(d.input,options,expectedRoster);
+  assert.equal(challenge.body.candidateDescriptorHash,candidate.descriptorHash);
+  assert.equal(challenge.body.previousDescriptorHash,d.input.descriptorHash);
+  // Test-only independently signed receipt fixtures; not a staged Guest audit.
+  const receipts=expectedRoster.map((p,i)=>{
+    const body={kind:"teamforge-private-readiness-receipt-v1",roundHash:sha256(JSON.stringify(challenge.body)),
+      participantId:p.participantId,keyId:p.keyId,stageId:p.stageId,savedCandidateMatches:true};
+    return {...body,signature:signText(ids[i],JSON.stringify(body))};
+  });
+  const proof={challenge,expectedRoster,expectedRoundId:challenge.body.roundId,receipts};
+  const review=(p=proof)=>reviewWindowsHostReadinessInSlot(d.input,options,p);
+  const result=await review();
+  assert.deepEqual(result,{state:"private_readiness_receipts_match",roundId:challenge.body.roundId,participants:2,
+    commitPermitted:false,editorResumePermitted:false,hostSavedCandidateMatches:true});
+  await assert.rejects(review({...proof,receipts:receipts.slice(0,1)}),{code:"private_readiness_invalid"});
+  await assert.rejects(review({...proof,receipts:[receipts[0],{...receipts[1],stageId:randomUUID()}]}),{code:"private_readiness_invalid"});
+  const newRound=await createWindowsHostReadinessRoundInSlot(d.input,options,expectedRoster);
+  await assert.rejects(review({...proof,challenge:newRound,expectedRoundId:newRound.body.roundId}),{code:"private_readiness_invalid"});
+  await writeFile(changed,"late saved C");
+  await assert.rejects(review(),{code:"checkpoint_source_differs"});
+  await assert.rejects(createWindowsHostReadinessRoundInSlot(d.input,options,expectedRoster),{code:"checkpoint_source_differs"});
+  await writeFile(changed,"reviewed candidate B");
+  assert.deepEqual(await review(),result);
+  const summary=await reviewWindowsHostCheckpointInSlot(d.input,options);
+  assert.equal(summary.review.changed,1);
+  assert.ok(summary.assetReview);
+  assert.deepEqual(await treeSnapshot(d.root),before);assert.equal(f.writes(),writes);
+});
+
+test("Windows explicit transport contains only signed metadata and verified chunks, retries exact B and refuses stale source",async t=>{
+  const d=await fixture(t),f=windowsIntentFixture(),dest=windowsIntentFixture(),staleDest=windowsIntentFixture();
+  const changed=path.join(d.source,"Assets","Change.txt");
+  await writeFile(changed,"exported B");
+  const a=await treeSnapshot(d.root);
+  const prepared=await prepareWindowsHostCheckpointInSlot(d.input,{client:f.client(),maxChunkBytes:8*1024*1024});
+  const source={client:f.client(),expectedManifestHash:prepared.manifestHash,expectedDescriptorHash:prepared.descriptorHash};
+  const bundleId=randomUUID();
+  const exportB=(target=dest,budget=8*1024*1024)=>exportWindowsHostCheckpointInSlot(d.input,source,{client:target.client(),bundleId,maxChunkBytes:budget});
+  await assert.rejects(exportB(dest,1),{code:"checkpoint_storage_budget"});
+  const intent=Buffer.from(dest.records.get("intent"));
+  assert.equal(dest.records.has("candidate"),false);
+  const ready=await exportB();
+  assert.deepEqual([ready.state,ready.shared,ready.commitPermitted,ready.editorResumePermitted],["private_candidate_exported",false,false,false]);
+  const record=JSON.parse(dest.records.get("candidate"));
+  assert.deepEqual(Object.keys(record).sort(),["descriptor","manifest"]);
+  assert.equal(record.descriptor.descriptorHash,prepared.descriptorHash);
+  assert.equal(record.manifest.manifestHash,prepared.manifestHash);
+  assert.deepEqual(dest.records.get("candidate"),intent);
+  assert.equal(Object.hasOwn(record,"launchSettingsDigest"),false);
+  const writes=dest.writes();
+  assert.deepEqual(await exportB(),ready);assert.equal(dest.writes(),writes);
+  // The copy may retain incomplete private data after an external save,
+  // but cannot expose a complete envelope for those stale inputs.
+  staleDest.afterNextWrite(()=>writeFile(changed,"source changed while copying"));
+  await assert.rejects(exportB(staleDest));
+  assert.equal(staleDest.records.has("candidate"),false);
+  await assert.rejects(exportB(),{code:"checkpoint_source_differs"});
+  await writeFile(changed,"exported B");
+  const [hash,data]=[...dest.chunks][0],wrong=Buffer.from(data);wrong[0]^=1;dest.chunks.set(hash,wrong);
+  await assert.rejects(exportB(),{code:"checkpoint_content_changed"});
+  dest.chunks.set(hash,data);
+  assert.deepEqual(await exportB(),ready);
+  const late=windowsIntentFixture();
+  late.afterNextSeal(()=>writeFile(changed,"late save after bundle seal"));
+  await assert.rejects(exportB(late),error=>{
+    assert.equal(error.code,"checkpoint_bundle_commit_unconfirmed");
+    assert.deepEqual(error.recovery,{bundleId,expectedManifestHash:prepared.manifestHash,expectedDescriptorHash:prepared.descriptorHash});
+    return true;
+  });
+  assert.deepEqual(late.records.get("candidate"),intent);
+  await assert.rejects(exportB(late),{code:"checkpoint_source_differs"});
+  await writeFile(changed,"exported B");
+  assert.deepEqual(await exportB(late),ready);
+  assert.deepEqual(await treeSnapshot(d.root),a);
 });

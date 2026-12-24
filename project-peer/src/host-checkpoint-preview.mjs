@@ -91,6 +91,17 @@ function reviewAssetChanges(beforeManifest, afterManifest, review) {
   return { ...counts, moveCount, moves };
 }
 
+// Shared bounded review of two verified manifests. Neither this summary
+// nor a caller's freshness check grants authority to publish.
+export function summarizeCheckpointReview(engine, previousManifest, candidateManifest) {
+  const review = engine.summarizePublicationChanges(candidateManifest, previousManifest);
+  review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
+  const assetReview = reviewAssetChanges(previousManifest, candidateManifest, review);
+  const displayedMovePaths = new Set(assetReview.moves.flatMap(({ from, to }) => [from, to]));
+  return { review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath, displayedMovePaths }),
+    assetReview };
+}
+
 export async function previewHostCheckpoint({
   launchSettingsPath, launchSettingsDigest, projectUuid, revision, manifestHash, descriptorHash,
 }, scanManifest = buildManifest) {
@@ -131,13 +142,8 @@ export async function previewHostCheckpoint({
   // the early conservative estimate. Preview stays read-only.
   assertPublicationManifestFits(manifest);
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
-  const review = engine.summarizePublicationChanges(manifest, approved.manifest);
-  review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
-  const assetReview = reviewAssetChanges(approved.manifest, manifest, review);
-  const displayedMovePaths = new Set(assetReview.moves.flatMap(({ from, to }) => [from, to]));
   const response = { state: "preview_ready", baseline,
-    review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath, displayedMovePaths }),
-    assetReview };
+    ...summarizeCheckpointReview(engine, approved.manifest, manifest) };
   // Saving ordinary Project files during the pin re-read must not return
   // the preceding scan as the current on-disk result.
   await assertSourceUnchanged();
