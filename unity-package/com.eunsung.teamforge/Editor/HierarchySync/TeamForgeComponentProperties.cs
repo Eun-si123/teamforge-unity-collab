@@ -91,14 +91,12 @@ namespace EunSung.TeamForge
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
             using (var serialized = new SerializedObject(component))
             {
-                // A script can have [HideInInspector] fields that its custom
-                // Inspector edits. A built-in Component's hidden ones are
-                // Unity's own, except the checkbox in the header.
-                var all = component is MonoBehaviour;
-                var managedReferences = all && serialized.FindProperty("references.RefIds") != null;
+                // Hidden values too: a custom Inspector edits them, as Unity's
+                // own does with a Renderer's sorting order and every checkbox.
+                var managedReferences = component is MonoBehaviour && serialized.FindProperty("references.RefIds") != null;
                 var property = serialized.GetIterator();
                 var enter = true;
-                while (all ? property.Next(enter) : property.NextVisible(enter))
+                while (property.Next(enter))
                 {
                     enter = false;
                     if (property.depth == 0 && (IsExcluded(component, property.propertyPath) ||
@@ -110,8 +108,6 @@ namespace EunSung.TeamForge
                         values[property.propertyPath] = Describe(property, component.gameObject, sharedIdOf);
                     if (values.Count > MaximumValues) return null;
                 }
-                if (!all && serialized.FindProperty("m_Enabled") is { } enabled && (!onlyOverrides || enabled.prefabOverride))
-                    values["m_Enabled"] = Describe(enabled, component.gameObject, sharedIdOf);
             }
             return values;
         }

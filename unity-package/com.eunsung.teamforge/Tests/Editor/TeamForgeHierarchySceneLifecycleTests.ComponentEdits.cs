@@ -434,7 +434,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(component is MeshRenderer), component.GetType().Name);
                 var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null);
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
-                Assert.That(values.Keys, Has.Member("m_Enabled").And.Member("m_CastShadows"));
+                Assert.That(values.Keys, Has.Member("m_Enabled").And.Member("m_CastShadows").And.Member("m_SortingOrder"));
             }
             finally { Object.DestroyImmediate(target); }
         }
