@@ -602,5 +602,57 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.False);
             }
         }
+
+        // More values than a row holds, but few differ from a new one's.
+        [Test]
+        public void AParticleSystemIsSentAsWhatDiffersFromANewOne()
+        {
+            var source = new GameObject("Source", typeof(ParticleSystem));
+            var copy = new GameObject("Copy", typeof(ParticleSystem));
+            try
+            {
+                var system = source.GetComponent<ParticleSystem>();
+                var main = system.main;
+                main.startLifetime = new ParticleSystem.MinMaxCurve(2f, AnimationCurve.EaseInOut(0f, 0f, 1f, 1f));
+                main.startColor = Color.green;
+                main.maxParticles = 77;
+                var emission = system.emission;
+                emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 5), new ParticleSystem.Burst(1f, 9) });
+                // Not the new one's: a teammate can have changed this before.
+                var other = copy.GetComponent<ParticleSystem>().main;
+                other.loop = false;
+
+                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+                tracker.NoteChanged(system);
+                var edit = tracker.Take(system, out _, out var tooLarge, whole: true).Values;
+                Assert.That(tooLarge, Is.False);
+                Assert.That(JsonUtility.ToJson(edit).Length, Is.LessThan(16000));
+                Assert.That(TeamForgeComponentEdits.AreValid(new[] { edit }), Is.True);
+                Assert.That(tracker.Apply(copy.GetComponent<ParticleSystem>(), edit, _ => { }), Is.Null);
+                var expected = TeamForgeComponentProperties.Read(system, _ => null);
+                var actual = TeamForgeComponentProperties.Read(copy.GetComponent<ParticleSystem>(), _ => null);
+                foreach (var pair in expected) Assert.That(actual[pair.Key], Is.EqualTo(pair.Value), pair.Key);
+                Assert.That(actual.Count, Is.EqualTo(expected.Count));
+                Assert.That(copy.GetComponent<ParticleSystem>().emission.burstCount, Is.EqualTo(2));
+            }
+            finally
+            {
+                Object.DestroyImmediate(source);
+                Object.DestroyImmediate(copy);
+            }
+        }
+
+        [Test]
+        public void AShorterListLeavesOutTheRestOfTheUsualOne()
+        {
+            var type = typeof(LineRenderer);
+            var usual = TeamForgeComponentDefaults.Of(type);
+            Assert.That(usual["m_Positions.Array.size"].Text, Is.EqualTo("2"));
+            var edit = Whole(type, 0, 1, Value("m_Positions.Array.size", "integer", "1"));
+            var paths = TeamForgeComponentDefaults.Complete(type, edit).Select(value => value.path).ToArray();
+            Assert.That(paths, Has.Member("m_Positions.Array.data[0].x"));
+            Assert.That(paths, Has.No.Member("m_Positions.Array.data[1].x"));
+            Assert.That(TeamForgeComponentDefaults.Of(typeof(TeamForgeComponentEditProbe)), Is.Null);
+        }
     }
 }
