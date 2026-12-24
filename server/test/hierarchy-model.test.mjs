@@ -717,3 +717,44 @@ test("snapshot admission counts the envelope and UTF-8 bytes at the exact bounda
   assert.ok(Buffer.byteLength(JSON.stringify(longest)) <= bytes);
   assert.equal(exceedsSnapshotAdmission(longest, bytes), false);
 });
+
+test("only a change to what an edit depends on makes it stale (#1143)", () => {
+  const at = (kind, overrides, change = () => {}) => {
+    const state = { ...session(), transforms: new Map(), hierarchyStructureRevision: 0 };
+    commitPrepared(state, prepareHierarchySeed(state, seed("scene-ops", 0, [saved("parent"), saved("child", "parent")]), wideConfig));
+    state.hierarchySceneIds.add("scene-ops");
+    state.revision = 5;
+    change(state, state.hierarchyObjects.get(JSON.stringify(["scene-ops", "child"])));
+    return prepareHierarchyOperation(state, operation(kind, { sceneId: "scene-ops", objectId: "child", baseRevision: 3, ...overrides }),
+      { userId: "editor-a" }, wideConfig, false).conflict ?? "applied";
+  };
+  const created = { objectId: `tf:${"a".repeat(32)}`, name: "New", parentObjectId: "", siblingIndex: 0, ...transform() };
+  const toRoot = { parentObjectId: "", siblingIndex: 0, ...transform() };
+  const structural = [["create_object", created], ["reparent_object", toRoot], ["reorder_sibling", { siblingIndex: 0 }], ["delete_object", {}]];
+  for (const [kind, fields] of [["rename_object", { name: "Name" }], ["set_active_state", { activeState: "inactive" }], ...structural])
+    assert.equal(at(kind, fields), "applied", kind);
+  for (const [kind, fields] of [["rename_object", { name: "Name" }], ...structural.slice(1)])
+    assert.equal(at(kind, fields, (_, child) => { child.hierarchyRevision = 4; }), "stale_revision", kind);
+  for (const [kind, fields] of structural) {
+    assert.equal(at(kind, fields, state => { state.hierarchyStructureRevision = 4; }), "stale_revision", kind);
+    assert.equal(at(kind, fields, state => { delete state.hierarchyStructureRevision; }), "stale_revision", `${kind} without a known order`);
+  }
+  assert.equal(at("rename_object", { name: "Name" }, state => { state.hierarchyStructureRevision = 4; }), "applied");
+  assert.equal(at("rename_object", { name: "Name", baseRevision: 6 }), "stale_revision", "a revision this Session never reached");
+  // Its message carries the pose the sender saw.
+  const movedSince = state => { state.transforms.set(JSON.stringify(["scene-ops", "child"]), { serverRevision: 4 }); };
+  assert.equal(at("reparent_object", toRoot, movedSince), "stale_revision");
+  assert.equal(at("rename_object", { name: "Name" }, movedSince), "applied");
+  // A shared primitive is one transaction with its Collider.
+  assert.equal(at("create_object", { ...created, primitiveTemplate: "cube-v1" }), "stale_revision");
+  assert.equal(at("delete_object", {}, (_, child) => { child.primitiveTemplate = "cube-v1"; }), "stale_revision");
+});
+
+test("a Scene the Session does not know can be seeded while teammates work in another (#1143)", () => {
+  const state = session();
+  state.revision = 7;
+  assert.equal(prepareHierarchySeed(state, seed("scene-new", 4, [saved("root")]), wideConfig).error, undefined);
+  assert.equal(prepareHierarchySeed(state, seed("scene-new", 8, [saved("root")]), wideConfig).error, "hierarchy_seed_revision_conflict");
+  state.hierarchySceneIds.add("scene-new");
+  assert.equal(prepareHierarchySeed(state, seed("scene-new", 4, [saved("root")]), wideConfig).error, "hierarchy_seed_revision_conflict");
+});
