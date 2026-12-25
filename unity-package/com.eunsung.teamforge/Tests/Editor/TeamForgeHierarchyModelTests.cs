@@ -445,7 +445,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HierarchyObjectSettingsApplyOnlyTagsThisProjectDefines()
+        public void HierarchyObjectSettingsAddATagOnlyWhereTheListCanChange()
         {
             var target = new GameObject("Settings target");
             try
@@ -471,8 +471,11 @@ namespace EunSung.TeamForge.Tests
                 var undefined = "TeamForgeUndefinedTag" + Guid.NewGuid().ToString("N");
                 state.Tag = undefined;
                 Assert.That(state.ObjectSettingsDiffer(target, TeamForgeHierarchyState.DefinedTags()), Is.True);
-                Assert.That(state.CanApplyObjectSettings(out error), Is.False);
+                TeamForgeTagManager.FrozenForTests = true;
+                try { Assert.That(state.CanApplyObjectSettings(out error), Is.False); }
+                finally { TeamForgeTagManager.FrozenForTests = false; }
                 Assert.That(error, Does.Contain(undefined));
+                Assert.That(TeamForgeTagManager.HasTag(undefined), Is.False);
             }
             finally
             {

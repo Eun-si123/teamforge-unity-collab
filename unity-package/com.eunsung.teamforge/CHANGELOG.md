@@ -6,6 +6,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- When a teammate makes a new Tag and uses it, the Tag is added to your Project too, and you are told once. Before, that object's change was skipped, placing a Prefab with the Tag stopped Hierarchy sync, and nobody without the Tag could join. During Play Mode no Tag is added. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Values of a script that uses `[field: SerializeField]` are now shared. Before, the Coordinator refused every change to such a script. This needs an updated Coordinator. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Component changes that were not sent yet when Unity compiled scripts, or that you made while it did, are sent once the connection is back, also a script you just added with **Add Component > New Script**. Before, a teammate's values could replace them. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Component change that is refused no longer takes other changes to the same object with it, stays in your Scene, and is not sent again until you change it. A list that you and a teammate changed at once ends up the same for everyone. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

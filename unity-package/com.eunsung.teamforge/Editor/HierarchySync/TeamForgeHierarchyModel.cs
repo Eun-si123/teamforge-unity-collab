@@ -265,7 +265,7 @@ namespace EunSung.TeamForge
         public bool TracksObjectSettings => !string.IsNullOrEmpty(Tag);
 
         public static bool IsObjectSettings(string tag, int layer, int staticFlags) =>
-            ValidText(tag, 128) && tag == tag.Trim() && layer >= 0 && layer <= 31 && staticFlags >= 0;
+            TeamForgeTagManager.IsName(tag) && layer >= 0 && layer <= 31 && staticFlags >= 0;
 
         public void CaptureObjectSettings(GameObject target)
         {
@@ -288,17 +288,12 @@ namespace EunSung.TeamForge
             return definedTags != null && definedTags.Contains(Tag) ? !target.CompareTag(Tag) : target.tag != Tag;
         }
 
-        // Unity refuses an undefined tag. A Project whose Tag Manager lacks it
-        // must receive the updated Project instead of guessing another tag.
+        // Unity refuses an undefined tag, so one that a teammate added is added
+        // here too. False when it cannot be; another tag is never guessed.
         public bool CanApplyObjectSettings(out string error)
         {
-            if (!TracksObjectSettings || Array.IndexOf(InternalEditorUtility.tags, Tag) >= 0)
-            {
-                error = string.Empty;
-                return true;
-            }
-            error = $"Tag '{Tag}' is not defined in this Project's Tag Manager. Receive the updated Project, then reconnect.";
-            return false;
+            error = string.Empty;
+            return !TracksObjectSettings || TeamForgeTagManager.TryAddTag(Tag, out error);
         }
 
         public void ApplyObjectSettings(GameObject target)

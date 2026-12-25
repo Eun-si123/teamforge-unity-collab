@@ -2300,8 +2300,8 @@ namespace EunSung.TeamForge
                     if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.TracksObjectSettings)
                     {
                         definedTags ??= TeamForgeHierarchyState.DefinedTags();
-                        // Only query Unity again for the actionable refusal, not for every object.
-                        if (!definedTags.Contains(state.Tag) && !state.CanApplyObjectSettings(out error)) return false;
+                        // Only query Unity again for a Tag that is new here, not for every object.
+                        if (definedTags.Add(state.Tag) && !state.CanApplyObjectSettings(out error)) return false;
                     }
                 }
                 if (rejoins) continue;
