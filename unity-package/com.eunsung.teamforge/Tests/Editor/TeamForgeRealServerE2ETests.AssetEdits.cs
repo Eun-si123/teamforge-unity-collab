@@ -124,8 +124,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
 
                 RenderSettings.fog = true;
-                RenderSettings.fogColor = new Color(0.5f, RenderSettings.fogColor.g, RenderSettings.fogColor.b);
-                yield return Until(() => teammate.AssetValue(id, "m_Fog") == "1" && teammate.AssetValue(id, "m_FogColor.r") == "0.5", "the fog to be shared");
+                RenderSettings.fogColor = new Color(0.25f, RenderSettings.fogColor.g, RenderSettings.fogColor.b);
+                yield return Until(() => teammate.AssetValue(id, "m_Fog") == "1" && teammate.AssetValue(id, "m_FogColor.r") == "0.25", "the fog to be shared");
                 teammate.EditAsset(id, typeof(RenderSettings), ("m_FogDensity", Number, "0.25"), ("m_AmbientMode", Integer, "3"));
                 yield return Until(() => RenderSettings.fogDensity == 0.25f, "the teammate's fog");
                 Assert.That(RenderSettings.ambientMode, Is.EqualTo(UnityEngine.Rendering.AmbientMode.Flat));
