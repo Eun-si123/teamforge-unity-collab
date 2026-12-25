@@ -82,6 +82,7 @@ internal static class Program
             ("MainWindow changing invite forgets the previous credential", MainWindowChangesInvite),
             ("opening an invalid invite file preserves input and allows retry", InviteFileRecoversFromInvalidEncoding),
             ("opening a share file preserves the current invite and directs to explicit import", InviteFileRejectsSensitiveShare),
+            ("clipboard read failures preserve invite and allow explicit retry", GuestShareClipboardRetry),
             ("one-paste shared invite imports masked code only after replacing old invite", MainWindowImportsGuestShare),
             ("pasting a plaintext share into ordinary invite field retires it before inspection", MainWindowRejectsPlaintextSharePaste),
             ("MainWindow shutdown forgets pending and input copies", MainWindowShutdown),
@@ -491,6 +492,52 @@ internal static class Program
                     "Never publish the synthetic reusable code from a refused file.");
             }
             finally { File.Delete(file); }
+        });
+    }
+
+    private static void GuestShareClipboardRetry()
+    {
+        WithMainWindow(window =>
+        {
+            var invite = (TextBox)window.FindName("InviteTextBox");
+            var input = (AccessCodeInput)window.FindName("AccessCodeBox");
+            var preview = (Border)window.FindName("PreviewBorder");
+            var status = (TextBlock)window.FindName("StatusText");
+            var diagnostics = (TextBox)window.FindName("DiagnosticsTextBox");
+            invite.Text = "previous signed invite";
+            input.Password = "previous-code";
+            preview.Visibility = Visibility.Visible;
+            var reads = 0;
+            var prompts = 0;
+            window.ImportGuestShare(() =>
+            {
+                reads++;
+                throw new System.Runtime.InteropServices.COMException(SampleCode, unchecked((int)0x800401D0));
+            }, () => { prompts++; return true; });
+            Require(reads == 1 && prompts == 0, "Do not loop, prompt, or assume the content was read.");
+            Require(status.Text.Contains("Try", StringComparison.Ordinal) &&
+                    status.Text.Contains("Paste invite + code", StringComparison.Ordinal) &&
+                    diagnostics.Text.Contains("shared_invite_clipboard_read_failed", StringComparison.Ordinal) &&
+                    !diagnostics.Text.Contains("shared_invite_invalid", StringComparison.Ordinal),
+                "Distinguish local clipboard access failure from an invalid share and direct to retry.");
+            Require(!diagnostics.Text.Contains(SampleCode, StringComparison.Ordinal) &&
+                    !status.Text.Contains(SampleCode, StringComparison.Ordinal), "Do not expose exception details.");
+            Require(invite.Text == "previous signed invite" && input.Password == "previous-code" &&
+                    preview.Visibility == Visibility.Visible, "Do not discard an existing preview or invite.");
+
+            window.ImportGuestShare(() => "invalid text", () => { prompts++; return true; });
+            Require(prompts == 0 && diagnostics.Text.Contains("shared_invite_invalid", StringComparison.Ordinal),
+                "Actual malformed content must stay distinguishable and cannot be imported.");
+            var share = JsonSerializer.Serialize(new {
+                format = GuestShareEnvelope.Format, signedInvite = "{}", accessCode = SampleCode
+            });
+            window.ImportGuestShare(() => share, () => { prompts++; return false; });
+            Require(prompts == 1 && input.Password == "previous-code" && invite.Text == "previous signed invite",
+                "Retrying must not bypass the user's explicit import confirmation.");
+            window.ImportGuestShare(() => share, () => { prompts++; return true; });
+            Require(prompts == 2 && invite.Text == "{}" && input.Password == SampleCode,
+                "Accepting the explicit retry should import the same valid share.");
+            RequireMasked(input);
         });
     }
 
