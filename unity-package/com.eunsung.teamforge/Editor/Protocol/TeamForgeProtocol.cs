@@ -80,8 +80,27 @@ namespace EunSung.TeamForge
         public bool supportsRectTransformLayout = true;
         // Build a UI object a teammate created with a RectTransform (#1143).
         public bool supportsRectTransformCreate = true;
+        // Build a Light a teammate created with its Inspector values (#1143).
+        public bool supportsLightCreate = true;
+        // Apply a teammate's change to such a Light's values (#1143).
+        public bool supportsLightEdit = true;
+        // Build a Camera a teammate created, and apply changes to a shared
+        // Camera's values (#1143).
+        public bool supportsCamera = true;
+        // Share which Material assets a Renderer uses (#1143).
+        public bool supportsRendererMaterials = true;
+        // Add, change and remove these Components on a shared object (#1143).
+        public bool supportsRigidbody = true;
+        public bool supportsAudioSource = true;
+        // Change, add and remove any other Component (#1143).
+        public bool supportsAnyComponent = true;
         // Place a Prefab instance from the shared Project asset (#1143).
         public bool supportsPrefabInstanceCreate = true;
+        public bool supportsPrefabSourceOrder = true;
+        public bool supportsPrefabChildScale = true;
+        public bool supportsPrefabChildActive = true;
+        // Whatever an instance changes, and the objects of its asset it lacks.
+        public bool supportsPrefabOverrides = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -138,7 +157,18 @@ namespace EunSung.TeamForge
         public bool hierarchyObjectSettingsEnabled;
         public bool rectTransformLayoutEnabled;
         public bool rectTransformCreateEnabled;
+        public bool lightCreateEnabled;
+        public bool lightEditEnabled;
+        public bool cameraEnabled;
+        public bool rendererMaterialsEnabled;
+        public bool rigidbodyEnabled;
+        public bool audioSourceEnabled;
+        public bool anyComponentEnabled;
         public bool prefabInstanceCreateEnabled;
+        public bool prefabSourceOrderEnabled;
+        public bool prefabChildScaleEnabled;
+        public bool prefabChildActiveEnabled;
+        public bool prefabOverridesEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -170,6 +200,11 @@ namespace EunSung.TeamForge
         public bool realtimeBatchEnabled;
         public int maxRealtimeBatchItems;
         public int maxLocksPerConnection;
+        // Sent with realtimeBatchEnabled by newer servers only; 0 otherwise.
+        // How many batched items one rate unit covers, and the units allowed
+        // per second, so a large drag can be paced to this server.
+        public int realtimeBatchItemsPerRateUnit;
+        public int rateLimitPerSecond;
     }
 
     // One slice of a larger message's exact JSON text (#1143).
@@ -306,6 +341,114 @@ namespace EunSung.TeamForge
         public TeamForgeVector2Dto anchorMax = new TeamForgeVector2Dto();
         public TeamForgeVector2Dto pivot = new TeamForgeVector2Dto();
         public TeamForgeVector2Dto sizeDelta = new TeamForgeVector2Dto();
+    }
+
+    // A Light's Inspector values; see server/src/light-settings.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeColorDto
+    {
+        public float r;
+        public float g;
+        public float b;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeLightDto
+    {
+        public string type;
+        public TeamForgeColorDto color = new TeamForgeColorDto();
+        public float intensity;
+        public float range;
+        public float spotAngle;
+        public string shadows;
+        public string mode;
+    }
+
+    // An added Component; see server/src/attached-components.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeRigidbodyDto
+    {
+        public bool present;
+        public float mass;
+        public float linearDamping;
+        public float angularDamping;
+        public bool useGravity;
+        public bool isKinematic;
+        public string interpolation;
+        public string collisionDetection;
+        public int constraints;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeAudioSourceDto
+    {
+        public bool present;
+        public bool enabled;
+        public string clip;
+        public string output;
+        public bool mute;
+        public bool bypassEffects;
+        public bool bypassListenerEffects;
+        public bool bypassReverbZones;
+        public bool playOnAwake;
+        public bool loop;
+        public int priority;
+        public float volume;
+        public float pitch;
+        public float panStereo;
+        public float spatialBlend;
+        public float reverbZoneMix;
+        public float dopplerLevel;
+        public float spread;
+        public string rolloff;
+        public float minDistance;
+        public float maxDistance;
+    }
+
+    // Changed values of one Component; see server/src/component-edits.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeComponentEditDto
+    {
+        public string type;
+        // Which of `count` Components of this type on the object.
+        public int index;
+        public int count;
+        // Someone added or removed one: the row holds every Component of this
+        // type with all its values, or one entry with count 0 when none is left.
+        public bool whole;
+        public TeamForgeComponentValueDto[] values;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeComponentValueDto
+    {
+        public string path;
+        public string kind;
+        public string value;
+    }
+
+    // A Camera's Inspector values; see server/src/camera-settings.mjs (#1143).
+    [Serializable]
+    public sealed class TeamForgeColorAlphaDto
+    {
+        public float r;
+        public float g;
+        public float b;
+        public float a;
+    }
+
+    [Serializable]
+    public sealed class TeamForgeCameraDto
+    {
+        public string projection;
+        public float fieldOfView;
+        public float orthographicSize;
+        public float nearClipPlane;
+        public float farClipPlane;
+        public string clearFlags;
+        public TeamForgeColorAlphaDto backgroundColor = new TeamForgeColorAlphaDto();
+        public float depth;
+        public bool audioListener;
     }
 
     [Serializable]
@@ -493,10 +636,34 @@ namespace EunSung.TeamForge
         // A UI object's anchored layout, when the server has one (#1143).
         public bool hasRectLayout;
         public TeamForgeRectLayoutDto rectLayout;
+        // A Light created in this Session and its Inspector values (#1143).
+        public bool hasLight;
+        public TeamForgeLightDto light;
+        // A Camera created in this Session, or a saved one, and its values (#1143).
+        public bool hasCamera;
+        public TeamForgeCameraDto camera;
+        // A Renderer's Material assets, one "<GUID>:<local file id>" or empty
+        // string for each slot (#1143).
+        public bool hasMaterials;
+        public string[] materials;
+        // Components added to the object; present is false for a removed one.
+        public bool hasRigidbody;
+        public TeamForgeRigidbodyDto rigidbody;
+        public bool hasAudioSource;
+        public TeamForgeAudioSourceDto audioSource;
+        // Values of any other Component that changed in this Session (#1143).
+        public bool hasComponentEdits;
+        public TeamForgeComponentEditDto[] componentEdits;
         // The asset GUID of a Prefab instance placed in this Session, or empty.
         public string prefabAssetGuid;
+        public string prefabSourceOrderHash;
         // An object the placed instance's asset defines inside it.
         public bool prefabPart;
+        public bool prefabChildScale;
+        public bool prefabChildActive;
+        // The objects of its asset this instance no longer has, each as child
+        // indices in the asset, such as "0/2".
+        public string[] prefabRemoved;
         public long createdRevision;
         public long hierarchyRevision;
     }
@@ -584,8 +751,32 @@ namespace EunSung.TeamForge
         // a connection that negotiated it (#1143).
         public bool hasRectLayout;
         public TeamForgeRectLayoutDto rectLayout;
+        // A created Light's Inspector values; sent only on a connection that
+        // negotiated Light creation (#1143).
+        public bool hasLight;
+        public TeamForgeLightDto light;
+        // A Camera's Inspector values; sent only on a connection that
+        // negotiated Cameras (#1143).
+        public bool hasCamera;
+        public TeamForgeCameraDto camera;
+        // A Renderer's Material assets; sent only with set_materials (#1143).
+        public bool hasMaterials;
+        public string[] materials;
+        // Sent only with set_rigidbody and set_audio_source (#1143).
+        public bool hasRigidbody;
+        public TeamForgeRigidbodyDto rigidbody;
+        public bool hasAudioSource;
+        public TeamForgeAudioSourceDto audioSource;
+        // Sent only with set_component_edits (#1143).
+        public bool hasComponentEdits;
+        public TeamForgeComponentEditDto[] componentEdits;
         // A placed Prefab instance: its asset and the objects inside it.
         public string prefabAssetGuid;
+        public string prefabSourceOrderHash;
+        public string[] prefabChildScaleIds;
+        public string[] prefabChildActiveIds;
+        public bool prefabOverrides;
+        public string[] prefabRemoved;
         public TeamForgePrefabPartDto[] prefabParts;
     }
 

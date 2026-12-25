@@ -1,0 +1,346 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace EunSung.TeamForge
+{
+    // A connection that drops for a moment comes back to a Session that went
+    // on, while someone here did too (#1143). What both last agreed on tells
+    // the two apart: where this Scene still shows it, the Session's newer value
+    // is taken; where only this Scene changed, it stays, and the next scan
+    // shares it as if it had been changed just now. The Session keeps what both
+    // changed. Without that record, a Scene with unsaved changes is still only
+    // accepted when it matches the Session.
+    public static partial class TeamForgeHierarchySyncService
+    {
+        // Its state, cleared as one.
+        private static class LastShared
+        {
+            // The rows of the Scenes that were open here when the connection ended.
+            internal static readonly Dictionary<string, TeamForgeHierarchyState> Rows =
+                new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
+            internal static readonly HashSet<string> SceneIds = new HashSet<string>(StringComparer.Ordinal);
+            // The Session of the current or last connection.
+            internal static string Session = string.Empty;
+            internal static RejoinPlan Plan;
+
+            internal static void Clear()
+            {
+                Rows.Clear();
+                SceneIds.Clear();
+                Plan = null;
+            }
+        }
+
+        // What a first snapshot does to Scenes that this Editor knew before.
+        private sealed class RejoinPlan
+        {
+            internal readonly HashSet<string> SceneIds = new HashSet<string>(StringComparer.Ordinal);
+            // The Session's rows, with this Scene's values where only it changed.
+            internal readonly List<TeamForgeHierarchyState> Rows = new List<TeamForgeHierarchyState>();
+            internal readonly List<string> DeletedKeys = new List<string>();
+            internal readonly List<(string SceneId, string ParentId, List<string> ObjectIds)> Orders =
+                new List<(string, string, List<string>)>();
+            internal readonly List<(TeamForgeHierarchyState Shared, GameObject Target)> Poses =
+                new List<(TeamForgeHierarchyState, GameObject)>();
+            internal readonly List<string> Overruled = new List<string>();
+
+            internal List<TeamForgeHierarchyState> RowsFor(List<TeamForgeHierarchyState> states)
+            {
+                if (SceneIds.Count == 0) return states;
+                var rows = states.FindAll(state => !SceneIds.Contains(state.SceneId));
+                rows.AddRange(Rows);
+                return rows;
+            }
+        }
+
+        private static string SessionOfSettings()
+        {
+            var settings = TeamForgeConnectionService.Settings;
+            return settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
+        }
+
+        private static void CarryLastShared(bool connected)
+        {
+            if (connected)
+            {
+                var session = SessionOfSettings();
+                if (session != LastShared.Session) LastShared.Clear();
+                LastShared.Session = session;
+                return;
+            }
+            // A connection that ended before its snapshot agreed on nothing.
+            if (!_receivedSnapshot) return;
+            LastShared.Clear();
+            // Differences that wait for review, or for Edit Mode, are not all
+            // changes someone made here.
+            if (_recoveryBlocked || PlayEdits.Count != 0 || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode) return;
+            foreach (var sceneId in AuthoritativeSceneIds)
+            {
+                if (ReopenedSceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out _)) continue;
+                LastShared.SceneIds.Add(sceneId);
+                foreach (var state in Authoritative.SceneSnapshot(sceneId)) LastShared.Rows[Key(sceneId, state.ObjectId)] = state;
+            }
+        }
+
+        // Its file can be older than what was shared.
+        private static void ForgetLastShared(string sceneId)
+        {
+            if (!LastShared.SceneIds.Remove(sceneId)) return;
+            foreach (var key in new List<string>(LastShared.Rows.Keys))
+                if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);
+        }
+
+        private static bool TryPlanRejoin(Scene scene, string sceneId, List<TeamForgeHierarchyState> states, out string error)
+        {
+            var plan = LastShared.Plan;
+            var shared = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
+            foreach (var state in states)
+                if (state.SceneId == sceneId) shared.Add(state.ObjectId, state);
+
+            var local = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            var idOf = new Dictionary<GameObject, string>();
+            bool IsKnown(string id) => shared.ContainsKey(id) || LastShared.Rows.ContainsKey(Key(sceneId, id));
+            foreach (var root in scene.GetRootGameObjects())
+            {
+                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                {
+                    var target = transform.gameObject;
+                    if (PrefabStageUtility.GetPrefabStage(target) != null) continue;
+                    if (!(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var id) && IsKnown(id)) &&
+                        !(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out id) && IsKnown(id))) continue; // Not shared yet.
+                    if (!shared.ContainsKey(id))
+                    {
+                        error = $"Shared object '{target.name}' in Scene '{scene.name}' is missing from the Session. " +
+                            "Preserve your work, then open the matching Project baseline or start a new Hierarchy session.";
+                        return false;
+                    }
+                    if (!local.TryAdd(id, target))
+                    {
+                        error = $"Scene '{scene.name}' contains duplicate local identity {ShortId(id)}.";
+                        return false;
+                    }
+                    idOf.Add(target, id);
+                }
+            }
+
+            var rows = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
+            var gone = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
+            foreach (var state in shared.Values)
+            {
+                LastShared.Rows.TryGetValue(Key(sceneId, state.ObjectId), out var before);
+                if (local.TryGetValue(state.ObjectId, out var target)) rows.Add(state.ObjectId, RejoinRow(before, state, target, idOf));
+                // A teammate made it meanwhile. A shared primitive is only
+                // deleted from TeamForge's own menu.
+                else if (before == null || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
+                else gone.Add(state.ObjectId, state);
+            }
+            if (!TryKeepDeletions(rows, gone, out error)) return false;
+            foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state);
+
+            var rowsBefore = new List<TeamForgeHierarchyState>();
+            foreach (var row in LastShared.Rows.Values)
+                if (row.SceneId == sceneId) rowsBefore.Add(row);
+            var ordersBefore = SiblingOrders(rowsBefore);
+            foreach (var order in SiblingOrders(shared.Values))
+            {
+                // Nobody else changed this list, so it stays as it is here.
+                if (!TeamForgeConnectionService.HierarchySiblingRecoveryAvailable &&
+                    ordersBefore.TryGetValue(order.Key, out var ids) && string.Join("\n", ids) == string.Join("\n", order.Value)) continue;
+                plan.Orders.Add((sceneId, order.Key, order.Value));
+            }
+            plan.Rows.AddRange(rows.Values);
+            plan.SceneIds.Add(sceneId);
+            error = string.Empty;
+            return true;
+        }
+
+        private static Dictionary<string, List<string>> SiblingOrders(IEnumerable<TeamForgeHierarchyState> states)
+        {
+            var sorted = new List<TeamForgeHierarchyState>(states);
+            sorted.Sort(CompareHierarchyStates);
+            var orders = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var state in sorted)
+            {
+                if (!orders.TryGetValue(state.ParentObjectId, out var ids)) orders.Add(state.ParentObjectId, ids = new List<string>());
+                ids.Add(state.ObjectId);
+            }
+            return orders;
+        }
+
+        // Names, parents and orders have a review of their own where the
+        // Session keeps drafts; there the shared value is applied over them.
+        private static TeamForgeHierarchyState RejoinRow(TeamForgeHierarchyState before, TeamForgeHierarchyState state,
+            GameObject target, Dictionary<GameObject, string> idOf)
+        {
+            var row = state.Clone();
+            // Created here, and the answer was lost with the connection.
+            if (before == null && state.HierarchyRevision == state.CreatedRevision) before = state;
+            if (before == null) return row;
+
+            var overruled = false;
+            if (state.Name != before.Name) overruled |= target.name != before.Name && target.name != state.Name;
+            else if (!IsSavedRename(state, target)) row.Name = target.name;
+
+            if (TeamForgeConnectionService.HierarchyActiveStateAvailable && state.ActiveState == before.ActiveState &&
+                !string.IsNullOrEmpty(state.ActiveState)) row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+            if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.TracksObjectSettings && before.TracksObjectSettings)
+            {
+                if (state.Tag == before.Tag) row.Tag = target.tag;
+                if (state.Layer == before.Layer) row.Layer = target.layer;
+                if (state.StaticFlags == before.StaticFlags) row.StaticFlags = TeamForgeHierarchyState.StaticFlagsOf(target);
+            }
+
+            var parent = target.transform.parent;
+            var parentId = string.Empty;
+            if (parent != null && !idOf.TryGetValue(parent.gameObject, out parentId))
+                parentId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(parent.gameObject); // Shared after this.
+            var pose = TeamForgeTransformState.Capture(target.transform);
+            if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId &&
+                !TeamForgeConnectionService.HierarchyReparentRecoveryAvailable)
+            {
+                // Its new place is shared together with where it is there.
+                row.ParentObjectId = parentId;
+                row.Transform = pose ?? row.Transform;
+            }
+            else if (state.ParentObjectId != before.ParentObjectId)
+                overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId;
+            else if (parentId == state.ParentObjectId && pose != null && before.Transform != null && state.Transform != null &&
+                !pose.ApproximatelyEquals(before.Transform) && !pose.ApproximatelyEquals(state.Transform))
+            {
+                // Moved by both: the Transform snapshot that follows asks which one to keep.
+                row.Transform = pose;
+                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, before.Transform, state.Transform))
+                    LastShared.Plan.Poses.Add((state, target));
+            }
+            if (overruled) LastShared.Plan.Overruled.Add(target.name);
+            return row;
+        }
+
+        // What was deleted here stays deleted, and the next scan shares that,
+        // unless something the Session still has would lose its parent.
+        private static bool TryKeepDeletions(Dictionary<string, TeamForgeHierarchyState> rows,
+            Dictionary<string, TeamForgeHierarchyState> gone, out string error)
+        {
+            error = string.Empty;
+            string TopOf(string id)
+            {
+                while (gone.ContainsKey(gone[id].ParentObjectId)) id = gone[id].ParentObjectId;
+                return id;
+            }
+            var needed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in rows.Values)
+                if (gone.ContainsKey(row.ParentObjectId)) needed.Add(TopOf(row.ParentObjectId));
+            foreach (var state in gone.Values)
+            {
+                if (!needed.Contains(TopOf(state.ObjectId)))
+                {
+                    LastShared.Plan.DeletedKeys.Add(Key(state.SceneId, state.ObjectId));
+                    continue;
+                }
+                if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
+                {
+                    error = $"'{state.Name}' was deleted here, but the Session has something new in it. Undo the deletion, then reconnect.";
+                    return false;
+                }
+                rows.Add(state.ObjectId, state.Clone());
+                LastShared.Plan.Overruled.Add(state.Name);
+            }
+            return true;
+        }
+
+        // Two moves can each be fine and together put an object inside itself.
+        private static void KeepParentUnlessCircular(Dictionary<string, TeamForgeHierarchyState> rows, TeamForgeHierarchyState state)
+        {
+            if (!rows.TryGetValue(state.ObjectId, out var row) || row.ParentObjectId == state.ParentObjectId) return;
+            var steps = rows.Count;
+            var id = row.ParentObjectId;
+            while (rows.TryGetValue(id, out var above) && id != state.ObjectId && steps-- > 0) id = above.ParentObjectId;
+            if (id != state.ObjectId && steps > 0) return;
+            row.ParentObjectId = state.ParentObjectId;
+            row.Transform = state.Transform?.Clone();
+            LastShared.Plan.Overruled.Add(state.Name);
+        }
+
+        private static bool Rejoins(string sceneId) => LastShared.Plan?.SceneIds.Contains(sceneId) == true;
+
+        // The order of a list is put right once, after everything has its
+        // parent. Until then an object keeps its place, or goes last.
+        private static void KeepPlaceUntilArranged(TeamForgeHierarchyState row)
+        {
+            var parent = ResolveParent(row);
+            row.SiblingIndex = TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) && target.transform.parent == parent
+                ? target.transform.GetSiblingIndex()
+                : LocalObjectByKey.Count + LastShared.Plan.Rows.Count;
+        }
+
+        // True while the shared parent is still inside the object, because it
+        // has not been moved out itself.
+        private static bool WaitsForParentToMove(TeamForgeHierarchyState row)
+        {
+            var parent = ResolveParent(row);
+            return parent != null && TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) &&
+                parent.IsChildOf(target.transform);
+        }
+
+        private static bool ArrangeRejoinedSiblings(out string error)
+        {
+            error = string.Empty;
+            if (LastShared.Plan == null) return true;
+            foreach (var (sceneId, parentId, objectIds) in LastShared.Plan.Orders)
+            {
+                GameObject parent = null;
+                if (parentId.Length != 0 && (!LocalObjectByKey.TryGetValue(Key(sceneId, parentId), out parent) || parent == null)) continue;
+                var under = parent != null ? parent.transform : null;
+                var members = new List<GameObject>();
+                foreach (var objectId in objectIds)
+                    if (LocalObjectByKey.TryGetValue(Key(sceneId, objectId), out var member) && member != null && member.transform.parent == under)
+                        members.Add(member);
+                var inOrder = true;
+                for (var index = 1; index < members.Count && inOrder; index++)
+                    inOrder = members[index - 1].transform.GetSiblingIndex() < members[index].transform.GetSiblingIndex();
+                if (inOrder) continue;
+
+                // What is not shared yet goes after what is.
+                var known = new HashSet<GameObject>(members);
+                if (under != null)
+                    foreach (Transform child in under) { if (!known.Contains(child.gameObject)) members.Add(child.gameObject); }
+                else
+                    foreach (var root in members[0].scene.GetRootGameObjects()) { if (!known.Contains(root)) members.Add(root); }
+                // What a Prefab defines stays; each of the others goes right
+                // after the one before it.
+                for (var index = 0; index < members.Count; index++)
+                {
+                    if (HasPrefabDefinedPlacement(members[index])) continue;
+                    var place = index == 0 ? 0 : members[index - 1].transform.GetSiblingIndex() + 1;
+                    members[index].transform.SetSiblingIndex(members[index].transform.GetSiblingIndex() < place ? place - 1 : place);
+                    RecordPrefabOverride(members[index].transform, members[index]);
+                }
+                for (var index = 1; index < members.Count; index++)
+                    if (members[index - 1].transform.GetSiblingIndex() > members[index].transform.GetSiblingIndex())
+                    {
+                        error = "The Session's order would restructure a Prefab instance.";
+                        return false;
+                    }
+                EditorSceneManager.MarkSceneDirty(members[0].scene);
+            }
+            return true;
+        }
+
+        // Once the Session's own rows are the authority again.
+        private static void FinishRejoin()
+        {
+            var plan = LastShared.Plan;
+            LastShared.Clear();
+            if (plan == null || plan.SceneIds.Count == 0) return;
+            foreach (var key in plan.DeletedKeys) LocalObjectByKey[key] = null;
+            foreach (var (state, target) in plan.Poses)
+                if (target != null) TeamForgeTransformSyncService.ShareKeptPose(state, target);
+            if (plan.Overruled.Count != 0)
+                TeamForgeDiagnostics.Warning("While you were disconnected, a teammate changed the same thing. Theirs was kept on: " +
+                    string.Join(", ", plan.Overruled) + ".");
+        }
+    }
+}

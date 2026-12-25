@@ -606,6 +606,50 @@ test("delete removes a full logical subtree, tombstones every ID, and prevents r
   assert.equal(recreate.conflict, "object_id_tombstoned");
 });
 
+test("changed Component values survive a restart, and a damaged checkpoint is refused (#1143)", () => {
+  const state = session();
+  commitPrepared(state, prepareHierarchySeed(state, seed("scene-ops", 0, [saved("player")]), wideConfig));
+  state.hierarchySceneIds.add("scene-ops");
+  const componentEdits = [{ type: "Game.Player, Assembly-CSharp", index: 0, count: 1, values: [
+    { path: "speed", kind: "number", value: "2.5" }, { path: "title", kind: "text", value: "대장" }] }];
+  commitPrepared(state, prepareHierarchyOperation(state, operation("set_component_edits", {
+    objectId: "player", baseRevision: state.revision, hasComponentEdits: true, componentEdits }), { userId: "editor-a" }, wideConfig, false));
+  const checkpoint = JSON.parse(JSON.stringify(durableHierarchySnapshot(state)));
+  const restored = { ...restoreHierarchyCheckpoint(checkpoint, state.revision, wideConfig), revision: state.revision };
+  assert.deepEqual([...restored.hierarchyObjects.values()][0].componentEdits, componentEdits);
+  assert.deepEqual(JSON.parse(JSON.stringify(durableHierarchySnapshot(restored))), checkpoint);
+  const damaged = structuredClone(checkpoint);
+  damaged.objects[0].componentEdits[0].values[0].kind = "code";
+  assert.throws(() => restoreHierarchyCheckpoint(damaged, state.revision, wideConfig), /invalid object record/);
+});
+
+const LIGHT_VALUES = Object.freeze({ type: "spot", color: { r: 1, g: 1, b: 1 }, intensity: 1, range: 12,
+  spotAngle: 45, shadows: "hard", mode: "realtime" });
+const CAMERA_VALUES = Object.freeze({ projection: "perspective", fieldOfView: 60, orthographicSize: 5, nearClipPlane: 0.3,
+  farClipPlane: 1000, clearFlags: "solidColor", backgroundColor: { r: 0.2, g: 0.3, b: 0.5, a: 1 }, depth: 0, audioListener: true });
+
+test("a removed Light or Camera takes its own values off the row (#1143)", () => {
+  const state = session();
+  commitPrepared(state, prepareHierarchySeed(state, seed("scene-ops", 0, [
+    { ...saved("lamp"), hasLight: true, light: LIGHT_VALUES, hasCamera: true, camera: CAMERA_VALUES }]), wideConfig));
+  state.hierarchySceneIds.add("scene-ops");
+  const send = (kind, fields) => prepareHierarchyOperation(state, operation(kind, {
+    objectId: "lamp", baseRevision: state.revision, operationId: `${kind}-${state.revision}`, ...fields }), { userId: "editor-a" }, wideConfig, false);
+  const row = () => [...state.hierarchyObjects.values()][0];
+  commitPrepared(state, send("set_light", { hasLight: true, light: { ...LIGHT_VALUES, intensity: 2 } }));
+  assert.equal(row().light.intensity, 2);
+  const removal = [{ type: "UnityEngine.Light, UnityEngine.CoreModule", index: 0, count: 0, whole: true, values: [] }];
+  commitPrepared(state, send("set_component_edits", { hasComponentEdits: true, componentEdits: removal }));
+  assert.deepEqual([row().light, row().hasLight, row().lightChanged], [undefined, undefined, undefined]);
+  assert.deepEqual(row().camera, CAMERA_VALUES);
+  assert.deepEqual(row().componentEdits, removal);
+  // Someone who had not seen that yet cannot bring half of it back.
+  assert.equal(send("set_light", { hasLight: true, light: LIGHT_VALUES }).conflict, "hierarchy_light_not_shared");
+  const checkpoint = JSON.parse(JSON.stringify(durableHierarchySnapshot(state)));
+  assert.deepEqual(JSON.parse(JSON.stringify(durableHierarchySnapshot({
+    ...restoreHierarchyCheckpoint(checkpoint, state.revision, wideConfig), revision: state.revision }))), checkpoint);
+});
+
 test("a restart cannot change which subtree tombstone survives the next eviction (#1143)", () => {
   const limits = { ...wideConfig, maxHierarchyTombstones: 3 };
   const live = session();
@@ -716,4 +760,44 @@ test("snapshot admission counts the envelope and UTF-8 bytes at the exact bounda
   const longest = hierarchySnapshotMessage(session, "\u0001".repeat(128), 1);
   assert.ok(Buffer.byteLength(JSON.stringify(longest)) <= bytes);
   assert.equal(exceedsSnapshotAdmission(longest, bytes), false);
+});
+
+test("only a change to what an edit depends on makes it stale (#1143)", () => {
+  const at = (kind, overrides, change = () => {}) => {
+    const state = { ...session(), transforms: new Map(), hierarchyStructureRevision: 0 };
+    commitPrepared(state, prepareHierarchySeed(state, seed("scene-ops", 0, [saved("parent"), saved("child", "parent")]), wideConfig));
+    state.hierarchySceneIds.add("scene-ops");
+    state.revision = 5;
+    change(state, state.hierarchyObjects.get(JSON.stringify(["scene-ops", "child"])));
+    return prepareHierarchyOperation(state, operation(kind, { sceneId: "scene-ops", objectId: "child", baseRevision: 3, ...overrides }),
+      { userId: "editor-a" }, wideConfig, false).conflict ?? "applied";
+  };
+  const created = { objectId: `tf:${"a".repeat(32)}`, name: "New", parentObjectId: "", siblingIndex: 0, ...transform() };
+  const toRoot = { parentObjectId: "", siblingIndex: 0, ...transform() };
+  const structural = [["create_object", created], ["reparent_object", toRoot], ["reorder_sibling", { siblingIndex: 0 }], ["delete_object", {}]];
+  for (const [kind, fields] of [["rename_object", { name: "Name" }], ["set_active_state", { activeState: "inactive" }], ...structural])
+    assert.equal(at(kind, fields), "applied", kind);
+  for (const [kind, fields] of [["rename_object", { name: "Name" }], ...structural.slice(1)])
+    assert.equal(at(kind, fields, (_, child) => { child.hierarchyRevision = 4; }), "stale_revision", kind);
+  for (const [kind, fields] of structural) {
+    assert.equal(at(kind, fields, state => { state.hierarchyStructureRevision = 4; }), "stale_revision", kind);
+    assert.equal(at(kind, fields, state => { delete state.hierarchyStructureRevision; }), "stale_revision", `${kind} without a known order`);
+  }
+  assert.equal(at("rename_object", { name: "Name" }, state => { state.hierarchyStructureRevision = 4; }), "applied");
+  assert.equal(at("rename_object", { name: "Name", baseRevision: 6 }), "stale_revision", "a revision this Session never reached");
+  // Its message carries the pose the sender saw.
+  const movedSince = state => { state.transforms.set(JSON.stringify(["scene-ops", "child"]), { serverRevision: 4 }); };
+  assert.equal(at("reparent_object", toRoot, movedSince), "stale_revision");
+  assert.equal(at("rename_object", { name: "Name" }, movedSince), "applied");
+  assert.equal(at("create_object", { ...created, primitiveTemplate: "cube-v1" }), "applied");
+  assert.equal(at("delete_object", {}, (_, child) => { child.primitiveTemplate = "cube-v1"; }), "applied");
+});
+
+test("a Scene the Session does not know can be seeded while teammates work in another (#1143)", () => {
+  const state = session();
+  state.revision = 7;
+  assert.equal(prepareHierarchySeed(state, seed("scene-new", 4, [saved("root")]), wideConfig).error, undefined);
+  assert.equal(prepareHierarchySeed(state, seed("scene-new", 8, [saved("root")]), wideConfig).error, "hierarchy_seed_revision_conflict");
+  state.hierarchySceneIds.add("scene-new");
+  assert.equal(prepareHierarchySeed(state, seed("scene-new", 4, [saved("root")]), wideConfig).error, "hierarchy_seed_revision_conflict");
 });

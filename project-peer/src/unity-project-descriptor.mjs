@@ -21,6 +21,7 @@ import {
 import { sha256 } from "./hash.mjs";
 import { fail, TeamForgePeerError } from "./errors.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
+import { replaceBundledWindowsReviewedSource } from "./windows-private-storage-bundle.mjs";
 
 export const UNITY_DESCRIPTOR_RELATIVE_PATH = "ProjectSettings/TeamForgeProject.json";
 const MAXIMUM_DESCRIPTOR_BYTES = 65_536;
@@ -270,4 +271,38 @@ export async function writeUnityProjectDescriptor({
     }
     return { descriptor, destination, digest: verified.digest };
   }, { busyCode: "unity_descriptor_busy", busyMessage: "Another Unity descriptor update is already in progress." });
+}
+
+// Internal Windows owner-local successor path. Keep the existing descriptor
+// CAS mutex and exact digest, and do not rewrite an already-selected B during
+// reconciliation. The fixed native operation must confirm the actual bytes.
+export async function replaceWindowsReviewedUnityProjectDescriptor({projectRoot,baselineDescriptor,explicitPath,expectedDigest,windowsRuntime,beforeReplace}){
+  if(process.platform!=="win32"||!windowsRuntime||typeof beforeReplace!=="function"||!SHA256_PATTERN.test(expectedDigest??""))
+    fail("private_successor_unavailable","Verified Windows descriptor replacement is required.");
+  const destination=descriptorPath(projectRoot,explicitPath);
+  const descriptor=unityProjectDescriptorFromBaseline(baselineDescriptor);
+  const bytes=Buffer.from(`${JSON.stringify(descriptor,null,2)}\n`,"utf8");
+  return withProcessBoundLock(`${destination}.lock`,async()=>{
+    const current=await readUnityProjectDescriptor(projectRoot,{explicitPath:destination,expectedProjectUuid:descriptor.projectUuid,
+      expectedUnityVersion:descriptor.unityVersion,required:true});
+    if(current.digest!==expectedDigest)fail("unity_descriptor_changed","Unity Project descriptor changed during publication.");
+    const alreadySelected=current.descriptor.baselineRevision===descriptor.baselineRevision&&
+      current.descriptor.descriptorHash===descriptor.descriptorHash&&current.descriptor.manifestHash===descriptor.manifestHash;
+    const operation={...windowsRuntime,sourceRoot:path.resolve(projectRoot),oldSha256:expectedDigest,data:bytes};
+    // Keep this source CAS lock through the authoritative pointer decision.
+    // A normal cooperating descriptor writer cannot change the reviewed A
+    // between native eligibility and actual replacement.
+    if(!alreadySelected)await replaceBundledWindowsReviewedSource({...operation,validateOnly:true});
+    await beforeReplace();
+    if(!alreadySelected){
+      const digest=await replaceBundledWindowsReviewedSource(operation);
+      if(digest!==sha256(bytes))fail("unity_descriptor_write_failed","The reviewed Windows descriptor was not confirmed.");
+    }
+    const verified=await readUnityProjectDescriptor(projectRoot,{explicitPath:destination,expectedProjectUuid:descriptor.projectUuid,
+      expectedUnityVersion:descriptor.unityVersion,required:true});
+    if(verified.descriptor.baselineRevision!==descriptor.baselineRevision||
+       verified.descriptor.descriptorHash!==descriptor.descriptorHash||verified.descriptor.manifestHash!==descriptor.manifestHash||
+       verified.digest!==(alreadySelected?expectedDigest:sha256(bytes)))fail("unity_descriptor_write_failed","Reviewed Windows descriptor did not verify.");
+    return {descriptor,destination,digest:verified.digest};
+  },{busyCode:"unity_descriptor_busy",busyMessage:"Another Unity descriptor update is already in progress."});
 }

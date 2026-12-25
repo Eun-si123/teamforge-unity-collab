@@ -46,6 +46,7 @@ namespace EunSung.TeamForge
             if (transform is RectTransform rect)
             {
                 state.HasRectLayout = true;
+                if (IsPlacedByItsCanvas(rect)) return PlacedByItsCanvas();
                 state.AnchoredPosition = rect.anchoredPosition3D;
                 state.AnchorMin = rect.anchorMin;
                 state.AnchorMax = rect.anchorMax;
@@ -54,6 +55,14 @@ namespace EunSung.TeamForge
             }
             return state;
         }
+
+        // A Screen Space Canvas gives its own RectTransform the size of this
+        // Editor's Game view. Unity neither saves that nor lets anyone edit it,
+        // so it is no pose to share: every Editor reports the same one.
+        private static bool IsPlacedByItsCanvas(RectTransform rect) => rect.drivenByObject is Canvas;
+
+        private static TeamForgeTransformState PlacedByItsCanvas() =>
+            new TeamForgeTransformState { HasRectLayout = true, Pivot = new Vector2(0.5f, 0.5f) };
 
         public static bool TryFromMessage(
             TransformAppliedMessage message,

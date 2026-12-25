@@ -229,6 +229,16 @@ public static class RecoveryUx
                 message = "Restart TeamForge Launcher and try again. If it happens again, share the technical details with TeamForge support.";
                 AddExistingAction(actions, state);
                 break;
+            case "guest_online_project_superseded":
+                title = "The active project version changed";
+                message = "Receive the current project before joining collaboration. If this invite is outdated, ask the Host for a new one." +
+                    (state.PreviousVerifiedActiveAvailable && !string.IsNullOrWhiteSpace(state.ActivePath)
+                        ? " You can still open the earlier verified copy without joining."
+                        : "");
+                actions.Add(RecoveryActionKind.Retry);
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "guest_handoff_write_failed":
                 title = "TeamForge kept the verified project but did not open it";
                 message = "Check that the Launcher state folder is writable and has enough free space. Retry with the same invite to reuse the verified project.";

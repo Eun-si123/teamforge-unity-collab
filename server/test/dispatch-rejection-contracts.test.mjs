@@ -22,6 +22,7 @@ import { inspectSerializedColliderSceneValues } from "../src/serialized-collider
 import { inspectCurrentSignedProjectForRecoveryPreview } from "../src/component-recovery-project-gate.mjs";
 import { ComponentCollaboration } from "../src/component-collaboration.mjs";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
+import { DurableSessionRuntime } from "../src/durable-session-runtime.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { ChunkStore } from "../../project-peer/src/content-store.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
@@ -131,7 +132,7 @@ async function plainFixture(t) {
   };
 }
 
-async function fixture(t, { durable = false, componentSync = true } = {}) {
+async function fixture(t, { durable = false, componentSync = true, coalescing = undefined } = {}) {
   const root = await temporaryRoot("teamforge-751-wire-");
   const publication = await publicationFixture(root, {
     projectId, projectUuid, assetFiles: { [scenePath]: sceneBytes, [scenePath + ".meta"]: metaBytes },
@@ -166,6 +167,7 @@ async function fixture(t, { durable = false, componentSync = true } = {}) {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: componentSync,
     componentProjectManagedRoot: managedRoot,
     ...(durable ? { durableSessionDatabasePath: databasePath } : {}),
+    ...(coalescing ? { durableCommitCoalescing: coalescing } : {}),
     logger: silentLogger,
   });
   const address = await server.start();
@@ -555,6 +557,118 @@ test("a durable batch saves its edits in one checkpoint and acknowledges each af
       checkpoint_checksum: checkpoint.checksum })));
   } finally {
     db.close();
+  }
+});
+
+// A slow checkpoint write (a large Scene) is shared by the same Editor's next
+// batches, and nothing is acknowledged before it is on disk (#1143). The
+// policy below makes every write count as slow so the test does not depend on
+// timing; a long window keeps the batches waiting until something saves them.
+const slowWrites = { slowCommitMs: 0, minWindowMs: 5_000, maxDelayMs: 300 };
+function batchedMove(client, revision, objectId, x) {
+  return envelope("transform_update", { operationId: `operation-${++sequence}`, userId: client.userId, sceneId,
+    objectId, baseRevision: revision, localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, authorityEpoch: client.ack.authorityEpoch });
+}
+async function lockedBatchEditor(f) {
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true });
+  const revision = await f.bootstrap(a);
+  for (const objectId of [gid(10), gid(11)])
+    assert.equal((await a.request(envelope("lock_request", { userId: a.userId, sceneId, objectId,
+      authorityEpoch: a.ack.authorityEpoch }))).type, "lock_granted");
+  return { a, revision };
+}
+function frameOrder(client) {
+  const order = [];
+  client.socket.on("message", data => order.push(JSON.parse(data.toString("utf8"))));
+  return order;
+}
+async function storedOperations(databasePath, revision) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    return {
+      checkpoint: { ...db.prepare("SELECT revision, checksum FROM session_checkpoints WHERE session_id = ?").get(sessionId) },
+      rows: db.prepare("SELECT operation_id, revision, checkpoint_checksum FROM operation_results " +
+        "WHERE session_id = ? AND revision > ? ORDER BY revision").all(sessionId, revision).map(row => ({ ...row })),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test("a slow durable Session saves the same Editor's next batches with one write, after their wait", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const first = batchedMove(a, revision, gid(10), 1), second = batchedMove(a, revision, gid(11), 2);
+  const sentAt = performance.now();
+  a.send(envelope("realtime_batch", { messages: [first] }));
+  a.send(envelope("realtime_batch", { messages: [second] }));
+  const applied = [await a.next(reply => reply.requestId === first.requestId),
+    await a.next(reply => reply.requestId === second.requestId)];
+  assert.deepEqual(applied.map(reply => [reply.type, reply.serverRevision]),
+    [["transform_applied", revision + 1], ["transform_applied", revision + 2]]);
+  assert.ok(performance.now() - sentAt >= 250, "the replies waited for the shared write");
+  await f.stop();
+  const stored = await storedOperations(f.databasePath, revision);
+  assert.equal(stored.checkpoint.revision, revision + 2);
+  assert.deepEqual(stored.rows.map(row => [row.operation_id, row.checkpoint_checksum]),
+    [[first.operationId, stored.checkpoint.checksum], [second.operationId, stored.checkpoint.checksum]],
+    "both batches were written in the same checkpoint");
+});
+
+test("any other command saves a waiting batch first, and its replies keep their order", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const order = frameOrder(a);
+  const move = batchedMove(a, revision, gid(10), 1);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  const release = envelope("lock_release", { userId: a.userId, sceneId, objectId: gid(11),
+    authorityEpoch: a.ack.authorityEpoch });
+  const released = await a.request(release);
+  const ids = order.map(frame => frame.requestId);
+  assert.ok(ids.indexOf(move.requestId) >= 0 && ids.indexOf(move.requestId) < ids.indexOf(released.requestId),
+    "the waiting batch's reply went out before the next command's");
+  await f.stop();
+  const stored = await storedOperations(f.databasePath, revision);
+  assert.deepEqual(stored.rows.map(row => row.operation_id), [move.operationId]);
+});
+
+test("stopping the Coordinator saves a batch that is still waiting", async t => {
+  const f = await fixture(t, { durable: true, coalescing: { ...slowWrites, maxDelayMs: 1_000 } });
+  const { a, revision } = await lockedBatchEditor(f);
+  const move = batchedMove(a, revision, gid(10), 1);
+  const applied = a.next(reply => reply.requestId === move.requestId);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const stopping = f.server.stop();
+  assert.equal((await applied).serverRevision, revision + 1, "the reply went out once the batch was on disk");
+  await stopping;
+  const store = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    assert.equal(store.load({ projectId, sessionId, projectUuid }).revision, revision + 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("a failed write of a waiting batch stops editing and sends none of its replies", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const peer = await f.connect({ userId: "editor-b", durable: true, batch: true });
+  const order = frameOrder(a);
+  const move = batchedMove(a, revision, gid(10), 1);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const mocked = t.mock.method(DurableSessionRuntime.prototype, "commit", () => {
+    throw Object.assign(new Error("Injected checkpoint failure"), { code: "STORAGE_ERROR" });
+  });
+  try {
+    const outcomes = [a, peer].map(client => client.next(frame => frame.code === "durable_storage_unavailable"));
+    await Promise.all(outcomes);
+    assert.equal(order.some(frame => frame.requestId === move.requestId), false);
+  } finally {
+    mocked.mock.restore();
   }
 });
 

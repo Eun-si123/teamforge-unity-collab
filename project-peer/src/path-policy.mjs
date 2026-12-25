@@ -633,6 +633,33 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
   const isLockedRuntimeDependencyPath = (relative) => lockedRuntimeDependencyPrefixes.some((prefix) =>
     relative === prefix || relative.startsWith(`${prefix}/`) || prefix.startsWith(`${relative}/`));
 
+  // Siblings share package membership unless the directory straddles a
+  // package boundary. Retain the original per-file predicate at boundaries.
+  // This one-entry cache is local to this scan, never reused by the recheck.
+  let lastDirectory;
+  let lastUniformKind;
+  function discoveredKind(relative, absolute) {
+    const kind = fileKind(relative);
+    if (kind !== "asset" || !packageRoots.size) return kind;
+    const directory = path.dirname(absolute);
+    if (directory !== lastDirectory) {
+      lastDirectory = directory;
+      lastUniformKind = "asset";
+      for (const root of packageRoots.values()) {
+        if (isInside(root.absolutePath, directory)) {
+          lastUniformKind = "package";
+          break;
+        }
+        if (isInside(directory, root.absolutePath)) lastUniformKind = null;
+      }
+    }
+    if (lastUniformKind !== null) return lastUniformKind;
+    for (const root of packageRoots.values()) {
+      if (isInside(root.absolutePath, absolute)) return "package";
+    }
+    return "asset";
+  }
+
   async function addFile(absolute, info) {
     const relative = normalizeFilesystemRelativePath(path.relative(absoluteRoot, absolute));
     if (shouldExclude(relative, false, isLockedRuntimeDependencyPath(relative),
@@ -657,19 +684,10 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
     }
     caseFolded.set(folded, relative);
     if (!discovered.has(relative)) {
-      let kind = fileKind(relative);
-      if (kind === "asset") {
-        for (const packageRoot of packageRoots.values()) {
-          if (isInside(packageRoot.absolutePath, absolute)) {
-            kind = "package";
-            break;
-          }
-        }
-      }
       discovered.set(relative, {
         absolutePath: absolute,
         path: relative,
-        kind,
+        kind: discoveredKind(relative, absolute),
         // Keep the discovery snapshot for the later reader. Recapturing it
         // after an await could bind hashing to a replacement source inode.
         sourceIdentity: info,

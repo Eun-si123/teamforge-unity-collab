@@ -407,6 +407,7 @@ namespace EunSung.TeamForge
                 Authority.IsConnected &&
                 Authority.TransformSyncAvailable;
             var wasConnected = _wasConnected;
+            if (!connected && wasConnected) EndKeptPoses();
             OnRecoveryConnectionChanged(connected, wasConnected);
             _wasConnected = connected;
 
@@ -520,9 +521,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var heldRename = false;
-            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out heldRename);
-            if (heldRename) RebindDuringRename(pending);
+            var retainedLease = false;
+            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out retainedLease);
+            if (retainedLease) RebindWithHeldLeases(pending);
             else
             {
                 FinishTrackingSelection(changingSelection: true);
@@ -746,6 +747,7 @@ namespace EunSung.TeamForge
         private static void BeginTrackingTarget(GameObject selected, bool requestImmediately,
             Dictionary<GameObject, TrackedTransformTarget> pending = null)
         {
+            StopSendingKeptPose(selected);
             ResetSelectionTracking();
             var resolution = ResolveTransformSelectionIdentity(selected);
             if (!resolution.CanTrack)
@@ -765,7 +767,7 @@ namespace EunSung.TeamForge
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
             if (pending != null && pending.TryGetValue(selected, out var prior) &&
-                (prior.RenameLease != null ||
+                (prior.SelectionLease != null ||
                     (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId) &&
                 prior.SceneId == _selectedSceneId &&
                 prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
@@ -777,7 +779,7 @@ namespace EunSung.TeamForge
                 _lastObservedState = prior.LastObserved;
                 _lastConfirmedState = prior.LastConfirmed;
                 _stateAtLockRequest = prior.StateAtLockRequest;
-                if (prior.RenameLease != null) ResumeRenameLease(prior);
+                if (prior.SelectionLease != null) ResumeSelectionLease(prior);
                 else SetStatus(prior.Status);
                 return;
             }
@@ -785,7 +787,7 @@ namespace EunSung.TeamForge
                 pending.TryGetValue(selected, out var navigation) && navigation.Object == selected &&
                 navigation.SceneId == _selectedSceneId && navigation.ObjectId == _selectedObjectId &&
                 navigation.ParentObjectId == _selectedParentObjectId && CanCarryNavigationDrag(navigation)
-                ? navigation.LastConfirmed : TeamForgeTransformState.Capture(selected.transform);
+                ? navigation.LastConfirmed : TakeKeptPose(selected) ?? TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
             _dirty = false;
@@ -1160,7 +1162,7 @@ namespace EunSung.TeamForge
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
             RefreshNativeHandleVisibility();
-            if (!_wasConnected || TrackedSelectionCount == 0)
+            if (!_wasConnected || (TrackedSelectionCount == 0 && KeptPoses.Waiting.Count == 0 && KeptPoses.Sending.Object == null))
             {
                 return;
             }
@@ -1170,6 +1172,7 @@ namespace EunSung.TeamForge
             try
             {
                 ForEachTrackedTarget(UpdateTrackedTarget);
+                SendKeptPoses();
             }
             finally
             {

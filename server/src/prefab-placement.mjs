@@ -1,4 +1,4 @@
-import { validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { carriesRectLayout, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import {
   isLogicalHierarchyObjectId,
   isPrimitiveTemplate,
@@ -8,18 +8,34 @@ import {
   validateTransformFields,
 } from "./hierarchy-model.mjs";
 
-// A Prefab instance someone placed in a Scene during the Session (#1143,
-// #600). Every Editor has the Prefab asset at the same GUID in the signed
-// Project, so the create names the asset and lists every object Unity builds
-// for the instance, in the order the asset defines them. Each Editor
-// instantiates the asset and binds those objects by parent and sibling index.
-// Only an instance with no overrides beyond its root's pose and name is
-// placed this way, so that order is the same on every Editor.
+// The signed Scene alone cannot detect local edits to a Prefab asset.
+// Preserve the sender's ordered source identities independently of names.
+const SOURCE_ORDER = /^[0-9a-f]{64}$/u;
 const PREFAB_ASSET_GUID = /^[0-9a-f]{32}$/u;
 const PART_FIELDS = new Set([
   "objectId", "name", "parentObjectId", "siblingIndex", "localPosition", "localRotation", "localScale",
   "activeState", "tag", "layer", "staticFlags", "hasRectLayout", "rectLayout",
 ]);
+
+// Which objects of its asset an instance no longer has (#1143): each by its
+// place in the asset, as child indices from the root, such as "0/2".
+const ASSET_PATH = /^(?:0|[1-9][0-9]{0,4})(?:\/(?:0|[1-9][0-9]{0,4}))*$/u;
+
+function validRemovedPaths(value, maximum) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > maximum ||
+      !value.every(path => typeof path === "string" && path.length <= 1024 && ASSET_PATH.test(path))) return false;
+  const paths = new Set(value);
+  // What goes with a removed object is not listed again.
+  return paths.size === value.length && value.every(path => {
+    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1))
+      if (paths.has(path.slice(0, end))) return false;
+    return true;
+  });
+}
+
+function validSourceOrder(value) {
+  return typeof value === "string" && SOURCE_ORDER.test(value);
+}
 
 export function isPrefabAssetGuid(value) {
   return typeof value === "string" && PREFAB_ASSET_GUID.test(value);
@@ -39,6 +55,14 @@ export function validatePrefabPlacement(message, config) {
   const listsParts = message.prefabParts !== undefined && message.prefabParts !== null &&
     !(Array.isArray(message.prefabParts) && message.prefabParts.length === 0);
   if (!carriesPrefabPlacement(message)) {
+    if (message.prefabSourceOrderHash !== undefined) return "prefabSourceOrderHash requires prefabAssetGuid.";
+    if (message.prefabRemoved !== undefined) return "prefabRemoved requires prefabAssetGuid.";
+    // A deletion says so when the object is inside an instance, which the
+    // server does not know of one that was saved in the Scene.
+    if (message.prefabOverrides !== undefined && !(message.prefabOverrides === true && message.kind === "delete_object"))
+      return "prefabOverrides must be true, with prefabAssetGuid or on a delete_object.";
+    if (message.prefabChildActiveIds !== undefined) return "prefabChildActiveIds requires prefabAssetGuid.";
+    if (message.prefabChildScaleIds !== undefined) return "prefabChildScaleIds requires prefabAssetGuid.";
     if (message.prefabAssetGuid !== undefined && message.prefabAssetGuid !== null && message.prefabAssetGuid !== "")
       return "prefabAssetGuid must be a string.";
     return listsParts ? "prefabParts requires prefabAssetGuid." : null;
@@ -49,6 +73,13 @@ export function validatePrefabPlacement(message, config) {
   if (message.prefabParts !== undefined && message.prefabParts !== null && !Array.isArray(message.prefabParts))
     return "prefabParts must be an array.";
   const parts = prefabParts(message);
+  if (message.prefabSourceOrderHash !== undefined &&
+      (!(parts.length || message.prefabRemoved !== undefined) || !validSourceOrder(message.prefabSourceOrderHash)))
+    return "prefabSourceOrderHash requires parts and 64 lowercase hexadecimal characters.";
+  if (message.prefabOverrides !== undefined && message.prefabOverrides !== true) return "prefabOverrides must be true when present.";
+  if (message.prefabRemoved !== undefined && (message.prefabOverrides !== true || !validSourceOrder(message.prefabSourceOrderHash) ||
+      !validRemovedPaths(message.prefabRemoved, config.maxHierarchyObjects)))
+    return "prefabRemoved requires prefabOverrides, a source-order witness and distinct places in the asset.";
   if (parts.length >= config.maxHierarchyObjects) return "The Prefab instance exceeds the Hierarchy object safety limit.";
   const rootId = message.objectId.trim();
   const ids = new Set([rootId]);
@@ -75,14 +106,36 @@ export function validatePrefabPlacement(message, config) {
     childCounts.set(part.parentObjectId, part.siblingIndex + 1);
     childCounts.set(part.objectId, 0);
   }
+  if (message.prefabChildScaleIds !== undefined) {
+    const marked = message.prefabChildScaleIds;
+    if (!validSourceOrder(message.prefabSourceOrderHash) || !Array.isArray(marked) || !marked.length ||
+        marked.length > parts.length || new Set(marked).size !== marked.length)
+      return "prefabChildScaleIds requires unique Prefab parts and a source-order witness.";
+    const selected = new Set(marked);
+    const canonical = parts.filter(part => selected.has(part.objectId));
+    if (canonical.length !== marked.length || canonical.some((part, index) =>
+      part.objectId !== marked[index] || carriesRectLayout(part)))
+      return "prefabChildScaleIds must name non-RectTransform parts in their source order.";
+  }
+  if (message.prefabChildActiveIds !== undefined) {
+    const ids = message.prefabChildActiveIds;
+    // One authored child checkbox per initial placement for this bounded feature.
+    if (!validSourceOrder(message.prefabSourceOrderHash) || !Array.isArray(ids) || ids.length !== 1 ||
+        !parts.some(part => part.objectId === ids[0] && !carriesRectLayout(part) &&
+          (part.activeState === "active" || part.activeState === "inactive")))
+      return "prefabChildActiveIds requires one ordinary Prefab part, explicit active state and a source-order witness.";
+  }
   return null;
 }
 
 /** The Prefab placement in a message's identity, spread-ready. */
 export function prefabPlacementFingerprintOf(message) {
-  if (!carriesPrefabPlacement(message)) return {};
+  if (!carriesPrefabPlacement(message)) return message.prefabOverrides === true ? { prefabOverrides: true } : {};
   return {
-    prefabAssetGuid: message.prefabAssetGuid,
+    ...prefabFieldsOf(message),
+    ...(message.prefabOverrides === true ? { prefabOverrides: true } : {}),
+    ...(message.prefabChildScaleIds !== undefined ? { prefabChildScaleIds: [...message.prefabChildScaleIds] } : {}),
+    ...(message.prefabChildActiveIds !== undefined ? { prefabChildActiveIds: [...message.prefabChildActiveIds] } : {}),
     prefabParts: prefabParts(message).map(part => Object.fromEntries(
       [...PART_FIELDS].filter(field => Object.hasOwn(part, field)).map(field => [field, part[field]]))),
   };
@@ -90,8 +143,41 @@ export function prefabPlacementFingerprintOf(message) {
 
 /** The Prefab fields of a stored row, spread-ready. */
 export function prefabFieldsOf(record) {
-  if (isPrefabAssetGuid(record?.prefabAssetGuid)) return { prefabAssetGuid: record.prefabAssetGuid };
-  return record?.prefabPart === true ? { prefabPart: true } : {};
+  if (isPrefabAssetGuid(record?.prefabAssetGuid)) return {
+    prefabAssetGuid: record.prefabAssetGuid,
+    ...(record.prefabSourceOrderHash !== undefined ? { prefabSourceOrderHash: record.prefabSourceOrderHash } : {}),
+    ...(record.prefabRemoved !== undefined ? { prefabRemoved: [...record.prefabRemoved] } : {}),
+  };
+  return record?.prefabPart === true ? { prefabPart: true,
+    ...(record.prefabChildScale === true ? { prefabChildScale: true } : {}),
+    ...(record.prefabChildActive === true ? { prefabChildActive: true } : {}) } : {};
+}
+
+/**
+ * What an instance no longer has once this part is gone too. `recordOf` finds
+ * a row by its objectId, `childrenOf` the rows under one. Null when the part
+ * has no instance that says so.
+ */
+export function prefabRemovedAfter(part, recordOf, childrenOf) {
+  const ancestry = [];
+  let root = part;
+  while (root?.prefabPart === true) {
+    ancestry.unshift(root);
+    root = recordOf(root.parentObjectId);
+  }
+  if (!isPrefabAssetGuid(root?.prefabAssetGuid) || !validSourceOrder(root.prefabSourceOrderHash)) return null;
+  const removed = root.prefabRemoved ?? [];
+  let path = "";
+  for (const record of ancestry) {
+    // The rows count what is left and what someone added; the asset has all its own.
+    const gone = removed.filter(other => other.startsWith(path) && !other.includes("/", path.length))
+      .map(other => Number(other.slice(path.length))).sort((left, right) => left - right);
+    let index = childrenOf(record.parentObjectId)
+      .filter(row => row.prefabPart === true && row.siblingIndex < record.siblingIndex).length;
+    for (const other of gone) if (other <= index) index += 1;
+    path += `${index}/`;
+  }
+  return { root, removed: [...removed.filter(other => !other.startsWith(path)), path.slice(0, -1)].sort() };
 }
 
 /** A row that belongs to a Prefab instance placed in this Session. */
@@ -102,8 +188,15 @@ export function isSessionPrefabRow(record) {
 
 /** True when a stored row's Prefab fields are malformed. */
 export function hasInvalidStoredPrefabFields(row) {
+  if (row.prefabSourceOrderHash !== undefined &&
+      (!validSourceOrder(row.prefabSourceOrderHash) || row.prefabAssetGuid === undefined)) return true;
   if (row.prefabAssetGuid !== undefined && (!isPrefabAssetGuid(row.prefabAssetGuid) || !isLogicalHierarchyObjectId(row.objectId)))
     return true;
+  if (row.prefabRemoved !== undefined &&
+      (row.prefabSourceOrderHash === undefined || !validRemovedPaths(row.prefabRemoved, Number.MAX_SAFE_INTEGER))) return true;
+  if (row.prefabChildScale !== undefined && (row.prefabChildScale !== true || row.prefabPart !== true || carriesRectLayout(row))) return true;
+  if (row.prefabChildActive !== undefined && (row.prefabChildActive !== true || row.prefabPart !== true || carriesRectLayout(row) ||
+      (row.activeState !== "active" && row.activeState !== "inactive"))) return true;
   if (row.prefabPart !== undefined && (row.prefabPart !== true || !isLogicalHierarchyObjectId(row.objectId) ||
       row.prefabAssetGuid !== undefined)) return true;
   return false;
