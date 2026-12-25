@@ -229,7 +229,8 @@ async function startOwnedRelay(upstreamUrl) {
         renameFault.frames.push({ downstream, message });
         return;
       }
-      if (siblingProbe && message.type === "component_property_rejected") siblingProbe.refusals.push(message);
+      // Of an edit. The Editor's report on a revision that is no longer the latest is refused too.
+      if (siblingProbe && message.type === "component_property_rejected" && message.operationId) siblingProbe.refusals.push(message);
       if (placementProbe && message.type === "hierarchy_conflict")
         placementProbe.conflicts.push({ ...message, sentBeforeConflict: placementProbe.sent.length });
       if (message.type === "hierarchy_applied" && message.kind === "delete_object" && message.componentTopologyChanged &&
