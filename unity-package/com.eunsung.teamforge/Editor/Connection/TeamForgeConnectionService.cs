@@ -177,14 +177,35 @@ namespace EunSung.TeamForge
         public static bool RectTransformLayoutAvailable { get; private set; }
         // A new UI object with only a RectTransform is shared on creation (#1143).
         public static bool RectTransformCreateAvailable { get; private set; }
+        // A new Light from Unity's Light menu is shared with its values (#1143).
+        public static bool LightCreateAvailable { get; private set; }
+        // Changes to such a Light's values are shared too (#1143).
+        public static bool LightEditAvailable { get; private set; }
+        // A new Camera from Unity's Camera menu, and changes to a shared
+        // Camera's values, are shared (#1143).
+        public static bool CameraAvailable { get; private set; }
+        // Which Material assets a shared object's Renderer uses is shared (#1143).
+        public static bool RendererMaterialsAvailable { get; private set; }
+        // A Rigidbody or Audio Source someone adds to a shared object is shared (#1143).
+        public static bool RigidbodyAvailable { get; private set; }
+        public static bool AudioSourceAvailable { get; private set; }
+        // Changed Inspector values of any other Component are shared (#1143).
+        public static bool ComponentEditsAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
+        internal static bool PrefabSourceOrderAvailable { get; private set; }
+        internal static bool PrefabChildScaleAvailable { get; private set; }
+        internal static bool PrefabChildActiveAvailable { get; private set; }
+        internal static bool PrefabOverridesAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
         public static bool RealtimeBatchAvailable { get; private set; }
         // The server's lock limit for this connection; 0 when not advertised.
         internal static int MaxLocksPerConnection { get; private set; }
+        // 0 from an older server: pace by the Editor's own conservative budget.
+        internal static int RealtimeBatchItemsPerRateUnit { get; private set; }
+        internal static int ServerRateLimitPerSecond { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -721,8 +742,18 @@ namespace EunSung.TeamForge
                 (acknowledgement.hierarchyActiveStateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.hierarchyObjectSettingsEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.rectTransformLayoutEnabled && !acknowledgement.transformSyncEnabled) ||
+                (acknowledgement.prefabSourceOrderEnabled && !acknowledgement.prefabInstanceCreateEnabled) ||
+                (acknowledgement.prefabChildScaleEnabled && !acknowledgement.prefabSourceOrderEnabled) ||
+                (acknowledgement.prefabChildActiveEnabled && (!acknowledgement.prefabChildScaleEnabled || !acknowledgement.hierarchyActiveStateEnabled)) ||
+                (acknowledgement.prefabOverridesEnabled && !acknowledgement.prefabChildActiveEnabled) ||
                 (acknowledgement.rectTransformCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
+                (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
+                (acknowledgement.cameraEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                ((acknowledgement.rendererMaterialsEnabled || acknowledgement.rigidbodyEnabled ||
+                  acknowledgement.audioSourceEnabled || acknowledgement.anyComponentEnabled) &&
+                 !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -754,7 +785,10 @@ namespace EunSung.TeamForge
                 (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0) ||
                 (acknowledgement.realtimeBatchEnabled && !acknowledgement.transformSyncEnabled) ||
                 !TeamForgeRealtimeBatch.IsValidAdvertisement(acknowledgement.realtimeBatchEnabled,
-                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection))
+                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection) ||
+                !TeamForgeRealtimeBatch.IsValidPacing(acknowledgement.realtimeBatchEnabled,
+                    acknowledgement.realtimeBatchItemsPerRateUnit, acknowledgement.rateLimitPerSecond,
+                    acknowledgement.maxRealtimeBatchItems))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -784,10 +818,23 @@ namespace EunSung.TeamForge
             RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
             RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.rectTransformCreateEnabled;
+            LightCreateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.lightCreateEnabled;
+            LightEditAvailable = LightCreateAvailable && acknowledgement.lightEditEnabled;
+            CameraAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.cameraEnabled;
+            RendererMaterialsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rendererMaterialsEnabled;
+            RigidbodyAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rigidbodyEnabled;
+            AudioSourceAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.audioSourceEnabled;
+            ComponentEditsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.anyComponentEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
+            PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
+            PrefabChildScaleAvailable = PrefabSourceOrderAvailable && acknowledgement.prefabChildScaleEnabled;
+            PrefabChildActiveAvailable = PrefabChildScaleAvailable && HierarchyActiveStateAvailable && acknowledgement.prefabChildActiveEnabled;
+            PrefabOverridesAvailable = PrefabChildActiveAvailable && acknowledgement.prefabOverridesEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
+            RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
+            ServerRateLimitPerSecond = RealtimeBatchAvailable ? acknowledgement.rateLimitPerSecond : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
@@ -1079,8 +1126,21 @@ namespace EunSung.TeamForge
             RealtimeBatchAvailable = false;
             RectTransformLayoutAvailable = false;
             RectTransformCreateAvailable = false;
+            LightCreateAvailable = false;
+            LightEditAvailable = false;
+            CameraAvailable = false;
+            RendererMaterialsAvailable = false;
+            RigidbodyAvailable = false;
+            AudioSourceAvailable = false;
+            ComponentEditsAvailable = false;
             PrefabInstanceCreateAvailable = false;
+            PrefabSourceOrderAvailable = false;
+            PrefabChildScaleAvailable = false;
+            PrefabChildActiveAvailable = false;
+            PrefabOverridesAvailable = false;
             MaxLocksPerConnection = 0;
+            RealtimeBatchItemsPerRateUnit = 0;
+            ServerRateLimitPerSecond = 0;
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;
@@ -1558,10 +1618,26 @@ namespace EunSung.TeamForge
             if (message is HierarchyOperationMessage hierarchy)
                 json = TeamForgePrimitiveHierarchyWire.SerializeOperation(hierarchy);
             else if (message is HierarchySeedMessage seed)
-            { if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false; }
+            {
+                if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
+                // A Scene that only these values push over the limit is shared
+                // without them, as the Coordinator does too (#1143).
+                if (json.Length > HierarchyMessageLimit("hierarchy_seed"))
+                {
+                    foreach (var row in seed.objects) row.hasMaterials = row.hasRigidbody = row.hasAudioSource = false;
+                    if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
+                }
+            }
             else json = TeamForgeProtocol.Serialize(message);
             return SendHierarchyJson(json, operation);
         }
+
+        // Only a seed may be larger than one message, and only to a server
+        // that takes it in parts; everything else keeps the one-frame limit.
+        private static bool SendsInParts(string type) => type == "hierarchy_seed" && MessagePartsAvailable &&
+            _maxInboundMessageBytes >= TeamForgeMessageParts.MinimumPartFrameBytes;
+
+        private static long HierarchyMessageLimit(string type) => SendsInParts(type) ? _maxAssembledMessageBytes : 1024 * 1024;
 
         internal static bool SendHierarchyJson(string json, string operation)
         {
@@ -1570,13 +1646,10 @@ namespace EunSung.TeamForge
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
                 (envelope.type != "hierarchy_operation" && envelope.type != "hierarchy_seed")) return false;
-            // Only a seed may be larger than one message, and only to a server
-            // that takes it in parts; everything else keeps the one-frame limit.
-            var inParts = envelope.type == "hierarchy_seed" && MessagePartsAvailable &&
-                _maxInboundMessageBytes >= TeamForgeMessageParts.MinimumPartFrameBytes;
-            if (json.Length > (inParts ? _maxAssembledMessageBytes : 1024 * 1024))
+            var inParts = SendsInParts(envelope.type);
+            if (json.Length > HierarchyMessageLimit(envelope.type))
             {
-                WarnHierarchyTooLarge(operation, json.Length, inParts ? _maxAssembledMessageBytes : 1024 * 1024);
+                WarnHierarchyTooLarge(operation, json.Length, HierarchyMessageLimit(envelope.type));
                 return false;
             }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;

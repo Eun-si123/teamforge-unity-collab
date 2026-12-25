@@ -11,6 +11,7 @@ on:
       - 'project-peer/**'
       - '.github/workflows/unity-tests.yml'
       - 'scripts/unity-clone-probe.py'
+      - 'scripts/unity-sequential-handoff.sh'
       - 'scripts/test_unity_clone_probe.py'
       - 'scripts/validate-workflows.test.mjs'
       - 'scripts/prepare-unity-runner.sh'
@@ -28,6 +29,7 @@ on:
       - 'project-peer/**'
       - '.github/workflows/unity-tests.yml'
       - 'scripts/unity-clone-probe.py'
+      - 'scripts/unity-sequential-handoff.sh'
       - 'scripts/test_unity_clone_probe.py'
       - 'scripts/validate-workflows.test.mjs'
       - 'scripts/prepare-unity-runner.sh'
@@ -221,7 +223,7 @@ jobs:
           artifactsPath: ${{ steps.clone-init.outputs.sourceResultsPath || 'unity-test-results' }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           checkName: TeamForge Unity Realtime Authority E2E${{ matrix.nameSuffix }}
-          customParameters: -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
+          customParameters: -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E -teamforgePrefabPlacementE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
           useHostNetwork: true
 
       - name: Verify actual WP6 EditMode NUnit execution evidence
@@ -264,6 +266,9 @@ jobs:
           args=()
           if [ '${{ matrix.editor }}' = '6000.3.21f1' ]; then
             args+=(--require-automatic-reconnect)
+          fi
+          if [ '${{ matrix.editor }}' = '6000.3.21f1' ] || [ '${{ matrix.editor }}' = '6000.3.28f1' ]; then
+            args+=(--require-prefab-placement)
           fi
           python3 scripts/verify-component-e2e-results.py \
             --editor '${{ matrix.editor }}' --results "$UNITY_RESULTS_ROOT/editmode-results.xml" \
@@ -308,6 +313,11 @@ jobs:
             --token '${{ steps.clone-init.outputs.token }}' \
             --source-results '${{ steps.clone-init.outputs.sourceResultsPath }}' >> "$GITHUB_OUTPUT"
 
+      - name: Show why a Component fixture stopped
+        if: failure()
+        shell: bash
+        run: tail -n 40 test-results/component-e2e/peer.log test-results/component-structure-e2e/peer.log || true
+
       - name: Stop E2E processes
         if: always()
         shell: bash
@@ -328,6 +338,7 @@ jobs:
         timeout-minutes: 15
         uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
         env:
+          ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
@@ -351,6 +362,37 @@ jobs:
             --token '${{ steps.clone-init.outputs.token }}' \
             --probe-results '${{ steps.clone-init.outputs.probeResultsPath }}'
 
+      - name: Return to the source Editor after B
+        id: return-tests
+        if: success() && matrix.editor == '6000.3.21f1' && steps.clone-export.outputs.ready == 'true'
+        timeout-minutes: 15
+        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        env:
+          ENGINE_LAUNCH_WRAPPER: bash /github/workspace/scripts/unity-sequential-handoff.sh
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: unity-project
+          unityVersion: ${{ matrix.editor }}
+          cliVersion: v0.1.69
+          testMode: EditMode
+          artifactsPath: ${{ steps.clone-init.outputs.returnResultsPath }}
+          githubToken: ${{ secrets.GITHUB_TOKEN }}
+          checkName: TeamForge Unity Source Recovery
+          coverageEnabled: true
+          customParameters: -testFilter EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.ReopenSourceAndReviewSavedRename -teamforgeCiReturnToSource -teamforgeCiCloneRun ${{ steps.clone-init.outputs.token }}
+
+      - name: Verify source recovery evidence
+        if: success() && matrix.editor == '6000.3.21f1' && steps.clone-export.outputs.ready == 'true'
+        shell: bash
+        run: |
+          python3 scripts/unity-clone-probe.py verify-return --workspace . \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --source-sha "$(git rev-parse HEAD)" --editor '${{ matrix.editor }}' \
+            --token '${{ steps.clone-init.outputs.token }}' \
+            --return-results '${{ steps.clone-init.outputs.returnResultsPath }}' \
+            --probe-results '${{ steps.clone-init.outputs.probeResultsPath }}'
+
       - name: Upload clone Editor evidence
         if: always() && matrix.editor == '6000.3.21f1' && steps.clone-init.outputs.token != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -358,6 +400,7 @@ jobs:
           name: unity-clone-editor-probe-results
           path: |
             ${{ steps.clone-init.outputs.probeResultsPath }}
+            ${{ steps.clone-init.outputs.returnResultsPath }}
             test-results/clone-editor/${{ steps.clone-init.outputs.token }}/owner.json
             test-results/clone-editor/${{ steps.clone-init.outputs.token }}/baseline.json
             test-results/clone-editor/${{ steps.clone-init.outputs.token }}/export.json
@@ -501,6 +544,8 @@ jobs:
             fi
             cat "test-results/contention-e2e/$evidence"
           done
+
+          node server/scripts/verify-ci-lock-contention.mjs test-results/contention-e2e
 
           if [ -f test-results/contention-e2e/unexpected-unity-transform-during-peer-lock.json ]; then
             echo 'Unity managed to publish a Transform while Peer B owned the lock.'

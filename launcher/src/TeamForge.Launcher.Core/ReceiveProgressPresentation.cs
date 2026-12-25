@@ -18,15 +18,18 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
         if (phase == "materializing")
         {
             const string preparingFiles = "Writing and verifying Project files…";
+            var spaceWarning = HasLowStagingSpace(message)
+                ? " There may not be enough free space to finish writing this Project."
+                : string.Empty;
             if (ReadFileCount(message, "completedFiles", out var completedFiles) &&
                 ReadFileCount(message, "totalFiles", out var totalFiles) &&
                 totalFiles > 0 && completedFiles >= 0 && completedFiles <= totalFiles)
             {
                 return new ReceiveProgressPresentation(phase,
-                    $"{preparingFiles} {completedFiles:N0} of {totalFiles:N0} verified.",
+                    $"{preparingFiles} {completedFiles:N0} of {totalFiles:N0} verified.{spaceWarning}",
                     (double)completedFiles / totalFiles * 100);
             }
-            return new ReceiveProgressPresentation(phase, preparingFiles, null);
+            return new ReceiveProgressPresentation(phase, preparingFiles + spaceWarning, null);
         }
 
         var (state, explanation) = phase switch
@@ -60,22 +63,43 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
         }
 
         if (state == "downloading" &&
-            ReadChunkCount(message, "completedChunks") is long completedChunks &&
-            ReadChunkCount(message, "totalChunks") is long totalChunks &&
+            ReadBridgeCount(message, "completedChunks") is long completedChunks &&
+            ReadBridgeCount(message, "totalChunks") is long totalChunks &&
             totalChunks > 0 && completedChunks <= totalChunks)
         {
             // Progress is based on verified bytes; chunk sizes can differ.
             // This is an additional textual cue, not a readiness signal.
-            var reused = ReadChunkCount(message, "resumedChunks");
+            var reused = ReadBridgeCount(message, "resumedChunks");
             var cacheDetail = reused is long resumed && resumed > 0 && resumed <= completedChunks
                 ? $" ({resumed:N0} reused from cache)"
                 : string.Empty;
             explanation = $"{explanation} {completedChunks:N0} of {totalChunks:N0} chunks verified{cacheDetail}.";
         }
 
+        // A verified chunk can be a few bytes or many MiB. Only describe the
+        // split when the peer supplied a complete, consistent byte snapshot.
+        // Newly received verified payload is not wire traffic (retries/headers).
+        if (state is ("downloading" or "verifying") &&
+            ReadBridgeCount(message, "completedBytes") is long complete && complete > 0 &&
+            ReadBridgeCount(message, "totalBytes") is long totalBytes && complete <= totalBytes &&
+            ReadBridgeCount(message, "resumedBytes") is long cached &&
+            ReadBridgeCount(message, "transferredBytes") is long received &&
+            cached <= complete && received == complete - cached)
+        {
+            explanation = $"{explanation} {DisplayBytes(cached)} reused locally, {DisplayBytes(received)} newly received.";
+        }
+
         var text = SafeStatusText(ReadString(message, "message")) ?? explanation ?? SafeStatusText(ReadString(message, "stage")) ?? "Receiving project data…";
         return new ReceiveProgressPresentation(state, text, percent);
     }
+
+    private static bool HasLowStagingSpace(JsonElement message) =>
+        message.ValueKind == JsonValueKind.Object && message.TryGetProperty("stagingSpace", out var space) &&
+        ReadString(space, "comparison") == "below_payload" &&
+        ReadBridgeCount(space, "logicalFileBytes") is > 0 and var required &&
+        ReadString(space, "availableBytes") is { Length: > 0 and <= 16 } availableText &&
+        long.TryParse(availableText, NumberStyles.None, CultureInfo.InvariantCulture, out var available) &&
+        available >= 0 && available < required;
 
     // Bridge status is display-only and may contain remote-origin text. Prevent
     // control-character spoofing and unbounded WPF text allocation.
@@ -123,7 +147,20 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
             property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out count);
     }
 
-    private static long? ReadChunkCount(JsonElement message, string name) =>
+    private static string DisplayBytes(long bytes)
+    {
+        ReadOnlySpan<string> units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+        decimal value = bytes;
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+        return $"{value:0.##} {units[unit]}";
+    }
+
+    private static long? ReadBridgeCount(JsonElement message, string name) =>
         message.ValueKind == JsonValueKind.Object && message.TryGetProperty(name, out var property) &&
         property.ValueKind == JsonValueKind.Number && property.TryGetInt64(out var count) &&
         count is >= 0 and <= MaximumBridgeCounter ? count : null;

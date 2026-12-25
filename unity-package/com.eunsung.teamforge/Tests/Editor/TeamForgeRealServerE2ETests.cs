@@ -10,7 +10,7 @@ using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
 {
-    public sealed class TeamForgeRealServerE2ETests
+    public sealed partial class TeamForgeRealServerE2ETests
     {
         private const string PeerUserId = "ci-peer-b";
         private const string UnityUserId = "ci-unity-a";

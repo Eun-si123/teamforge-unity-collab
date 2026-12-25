@@ -49,7 +49,20 @@ def failure_fields(kind):
     return {"failureKind": kind, "recoveryHint": RECOVERY_HINTS[kind]} if kind else {}
 
 
-def run_one(path, timeout=120, executor=subprocess.run):
+# The Host integration file runs sequential real Coordinator/Seed processes
+# and seven transition/restart scenarios. Exact 3c23991c CI completed those
+# cases in ~143 s (Node 24) / ~95 s (Node 22), while the separate 120 s map
+# runner timed out. Keep the individual test deadlines and every case.
+DEFAULT_TIMEOUT_SECONDS = 120
+SUITE_TIMEOUT_SECONDS = {"project-peer/test/host-orchestrator.test.mjs": 240}
+
+
+def timeout_for(path, override=None):
+    return override if override is not None else SUITE_TIMEOUT_SECONDS.get(path, DEFAULT_TIMEOUT_SECONDS)
+
+
+def run_one(path, timeout=None, executor=subprocess.run):
+    timeout = timeout_for(path, timeout)
     # Test filenames come from validated relative repository paths, not shell.
     argv = ["node", "--test", "--test-reporter=./scripts/agent-node-test-summary.mjs", path]
     began = time.monotonic()
@@ -79,7 +92,7 @@ def run_one(path, timeout=120, executor=subprocess.run):
                 failure = "no-passing-tests"
         return {"testFile": path, "argv": argv,
                 "status": "failed" if failure else "passed",
-                "exitCode": completed.returncode,
+                "exitCode": completed.returncode, "timeoutSeconds": timeout,
                 **({"counts": counts} if counts is not None else {}),
                 **failure_fields(failure),
                 "stdoutSha256": sha256(stdout).hexdigest(),
@@ -89,7 +102,7 @@ def run_one(path, timeout=120, executor=subprocess.run):
                 "seconds": round(time.monotonic() - began, 3)}
     except subprocess.TimeoutExpired as exc:
         return {"testFile": path, "argv": argv, "status": "failed",
-                "error": "timeout", **failure_fields("timeout"), "seconds": round(time.monotonic() - began, 3)}
+                "error": "timeout", "timeoutSeconds": timeout, **failure_fields("timeout"), "seconds": round(time.monotonic() - began, 3)}
     except OSError as exc:
         return {"testFile": path, "argv": argv, "status": "failed",
                 "error": type(exc).__name__,
@@ -201,7 +214,7 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--timeout", type=int, help="Explicit 1–600 second override; otherwise use the bounded suite budget.")
     args = parser.parse_args()
     try:
         # Invalidate an old successful receipt before any new run can fail.
@@ -217,7 +230,7 @@ def main():
         if args.action == "select":
             report = select_report(features, changed)
         else:
-            if args.timeout < 1 or args.timeout > 600:
+            if args.timeout is not None and not 1 <= args.timeout <= 600:
                 raise ValueError("test timeout must be 1-600 seconds")
             report = build_receipt(features, changed,
                                    runner=lambda path: run_one(path, args.timeout),

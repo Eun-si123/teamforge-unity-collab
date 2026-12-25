@@ -284,7 +284,40 @@ The server-owned `realtime-transport-recovery.test.mjs` fixture creates an authe
 
 The [Unity CI workflow](../.github/workflows/unity-tests.yml) runs the same Realtime Authority and Lock Contention E2E flows against the recorded `6000.3.21f1` baseline, the `6000.3.28f1` LTS patch and the `6000.6.8f1` Update release under TeamForge's experimental compatibility policy. Refresh the two additional selections in place to keep three versions and six matrix cells. Each matrix job uses an isolated checkout; each flow runs one Editor at a time, keeping the workflow's existing maximum of two concurrent Editors. Baseline check/artifact names are preserved, and each additional Editor has separate names and evidence. A failing matrix cell does not automatically retry or cancel its sibling. A configured matrix is not execution evidence: inspect each exact-commit result and actual Editor version. The [compatibility policy](compatibility.md#unity-compatibility) keeps 6000.6 source admission experimental; this does not change the recorded release Editor, supported minimum, packaged candidate or physical field readiness.
 
-Only baseline Authority CI is configured to export one fresh Test Lab clone and open it in a **second, sequential Editor** after the original Editor finishes and the E2E shutdown step runs. The owning `TeamForgeCloneEditorProbeTests` fixture uses the existing copier and verified package snapshot, without a clone bootstrap, session setup or launch command. Host checks bind source/package/manifest/initial lock hashes and fresh NUnit XML to a unique run/attempt receipt. The pinned baseline Editor may initialize its three observed Linux SDK dependencies at version 1.1.0; a canonical manifest fingerprint still requires every original field to remain unchanged. The exporter checks source bytes before/after copying, and subsequent stages require that exact initialized source manifest. The separate Editor must execute exactly its intended probe and report an actual embedded `PackageInfo` rooted inside that clone. UPM may update its own TeamForge lock record; unrelated lock entries and source files must remain unchanged. This lane proves only the exact clone import/compile/UPM path that ran, not concurrent Editors, physical PCs or a packaged Release. Missing or skipped selected tests, zero-test runs and wrong-test evidence never count as PASS; intentional ignores elsewhere in the source suite do not replace either required test. A license/import failure does not establish that the probe ran. There is no automatic retry or guarantee that a failed license return releases a seat.
+Only baseline Authority CI is configured to export one fresh Test Lab clone and open it in a **second, sequential Editor** after the original Editor finishes and the E2E shutdown step runs. The owning `TeamForgeCloneEditorProbeTests` fixture uses the existing copier and verified package snapshot, without a clone bootstrap or Editor launch command. Host checks bind source/package/manifest/initial lock hashes and fresh NUnit XML to a unique run/attempt receipt. The pinned baseline Editor may initialize its three observed Linux SDK dependencies at version 1.1.0; a canonical manifest fingerprint still requires every original field to remain unchanged. The exporter checks source bytes before/after copying, and subsequent stages require that exact initialized source manifest. The separate Editor must execute exactly its intended probe and report an actual embedded `PackageInfo` rooted inside that clone. UPM may update its own TeamForge lock record; unrelated lock entries and source files must remain unchanged. The clone runs after the source Editor has closed. Concurrent Editors, physical PCs and packaged releases still require separate verification. Missing or skipped selected tests, zero-test runs and wrong-test evidence never count as PASS; intentional ignores elsewhere in the source suite do not replace either required test. A license/import failure does not establish that the probe ran. There is no automatic retry or guarantee that a failed license return releases a seat.
+
+After the embedded package check, the baseline clone also exercises an explicit
+version change. The signed Collider fixture first completes its usual restart
+and recovery in A. A new rename is saved and disconnected before the next
+poll. The original scene and A’s recovery record remain in the disposable
+source project. B imports the same signed seed ID into the actual clone path
+under a second signed manifest and a new durable authority. A Node participant
+checks one B rename and a fresh snapshot. The relay counts submitted edits
+through disconnect, including attempts rejected by the Coordinator. The clone
+then checks A’s recovery file again.
+
+After the clone passes, the baseline job starts a fresh Editor on the original
+project. Before starting a peer, it opens the saved Scene offline and verifies
+the local name, GlobalObjectId and review entry in `return-a-offline.json`.
+The recovery test reconnects to A’s original database, checks the shared name,
+restores it, locks the target and resubmits the reviewed name. The peer rejects
+any submission before review and requires exactly one acknowledged rename.
+Compare `return-a-result.json` with the Editor’s operation ID and
+`version-b-after-return.json` with the earlier B revision and hierarchy.
+The return requires its own NUnit XML. After the acknowledged return, the
+same Editor saves a second A rename on the same object. The first explicit
+review stops at the relay before the Coordinator receives the command. The
+unchanged A snapshot must keep the draft for review. On the next review,
+the relay withholds only the matching rename receipt while the independent
+participant observes the commit. Both attempts reopen A’s original database
+and hold the new hierarchy snapshot until Unity verifies the recovery record
+on disk and in memory. Only the matching new name clears the draft. Compare
+`return-a-uncommitted-result.json` and `return-a-lost-result.json` for the
+operation, request, revision and reconnect write counts. B is checked after
+both attempts. The signed fixture uses a fresh Coordinator and a reconnect
+in the same returning Editor. A second Editor process restart after receipt
+loss, Launcher handover, live migration and two physical PCs remain separate
+checks.
 
 The host boundary regressions run before any Editor in that cell. On Linux with Bash and Python 3, run them separately with `python3 -m unittest discover -s scripts -p test_unity_clone_probe.py`; they use synthetic XML and temporary files, not Unity. CI retains logs, XML and bounded receipts under nonce-specific evidence paths, uploads them, then removes only that run's owned clone using a path-checked privileged cleanup command because container output can be root-owned. It does not upload the complete clone or remove earlier labs. Static path checks do not guarantee protection against another process changing filesystem links during execution.
 
@@ -353,6 +386,22 @@ means invalid input. This is a completeness check, not proof that any test ran o
 **Keep Editor options and Host options separate.** For the immutable r11 candidate, before connecting either disposable Editor, enable Collider properties → shared add/remove → shared Cube/Sphere in that order. Those toggles do not configure the Coordinator started by the Host Editor. Use the [r11 Coordinator options](https://github.com/Eun-si123/teamforge-unity-collab/blob/v0.5.1-prealpha-wp5.1-r11/server/README.md#m1-collider-collaboration-explicit-source-operation) in the process environment used to launch the Host Editor only, with the absolute approved managed Project store. For the M4 restart subtest, [configure the local SQLite path and managed root](https://github.com/Eun-si123/teamforge-unity-collab/blob/v0.5.1-prealpha-wp5.1-r11/server/README.md#m4-coordinator-restart-recovery), then restart the owned Coordinator against the same database. Verify the same signed Session restores confirmed edits under a new authority epoch, not old locks. Do not set machine-wide defaults or share the database between Coordinators. These r11 requirements do not define defaults for later source or packages.
 
 **Primitive evidence is candidate-specific.** Use the [exact candidate's documented M3 scope](STATUS.md) to choose the creation command. The r11 ZIP includes the opt-in TeamForge shared Cube/Sphere command; ordinary Unity-menu Cube/Sphere auto-sharing arrived after r11 in [#601](https://github.com/Eun-si123/teamforge-unity-collab/pull/601). Run and record these paths separately rather than substituting one for the other. On the receiving Editor, inspect the actual MeshFilter, MeshRenderer and matching Box/SphereCollider, not just the object name or Transform. Unsupported Prefab or custom Component behavior is a separate boundary. A Test Lab connection smoke PASS does not validate any primitive creation path.
+
+### Representative product journeys
+
+Use these to choose evidence across the existing field rows, not as new worksheet rows, a separate test harness or release claims. Test the intended supported journey on the **same immutable candidate** (including matching runtime/package), with ordinary Editor and Launcher actions.
+
+| Workload | Normal successful result to observe |
+| --- | --- |
+| Small or indie project | Fresh Host and Guest join, verified project import, create/edit/move multiple objects using native tools, save/reopen, reconnect and continue collaboration without manual project repair. |
+| Medium project | Representative existing assets, references, Prefabs, multiple Scenes and concurrent edits; normal multi-selection, Undo/Redo and deselection; Project refresh/rejoin preserves accepted and local dirty changes. |
+| Large project | Representative asset/metadata volume and object count; verified first join and subsequent change transfer, sustained edit and release bursts, reconnect and resume stay responsive, without silent loss or forced disconnection during supported operations. |
+
+Record fixture scale (bytes/files, objects/Scenes, peers and edit burst), expected workflow budget, observed join/import/propagation/recovery time and CPU/RAM/disk/network constraints as relevant. Use realistic disposable fixtures, not token-sized samples relabeled as large projects. For material limits, test immediately below, at and above the effective cross-layer boundary, including completion/release, and record whether over-limit behavior is safe, recoverable and understandable. A successful refusal is a negative test, not evidence that the ordinary task works. Supported scope is measured, not unlimited.
+
+Include ordinary external source edits as part of the claimed workflow: use existing Git tools against a disposable branch, save scripts/assets from outside the Editor as an AI-assisted developer would, and verify .meta/GUID references, import/compile and domain reload, local dirty-work preservation and consistent reconnect. Distinguish supported Git coexistence from live synchronization, signed Project refresh, local-only work and explicit conflicts; do not replace Git or conceal uncommitted edits.
+
+For a remote-collaboration readiness claim, the successful journey must be observed by **two physical PCs with independent Unity Editors across separate networks**, using only authorized connectivity; same-machine Editors, LAN-only results and a Node peer are useful narrower evidence. Preserve earlier exact-scoped results, state which journey and scale remain unverified, and use the existing field log and STATUS for readiness. If a second PC or remote network is unavailable, record NOT RUN instead of substituting a smoke test. The readiness claim does not depend on any particular participant.
 
 ### Reuse the same lab session for open acceptance checks
 

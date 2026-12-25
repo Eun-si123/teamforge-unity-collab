@@ -1005,7 +1005,7 @@ namespace EunSung.TeamForge
             // ancestor that is itself in the deletion and can be removed on its
             // own, normally the instance root. That ancestor's subtree is
             // checked when its own ID is validated.
-            if (HasPrefabDefinedPlacement(owner) && !HasDeletedRemovableAncestor(owner, ids))
+            if (!CanDeleteAlone(owner) && !HasDeletedRemovableAncestor(owner, ids))
             {
                 error = InnerPrefabDeletionRefusal;
                 return false;
@@ -1026,7 +1026,7 @@ namespace EunSung.TeamForge
         {
             for (var ancestor = target.transform.parent; ancestor != null; ancestor = ancestor.parent)
             {
-                if (!HasPrefabDefinedPlacement(ancestor.gameObject) &&
+                if (CanDeleteAlone(ancestor.gameObject) &&
                     TeamForgeObjectIdentity.TryGetCollaborativeObjectId(ancestor.gameObject, out var id) && ids.Contains(id))
                     return true;
             }

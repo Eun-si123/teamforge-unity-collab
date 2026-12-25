@@ -39,8 +39,8 @@ Do not copy each Issue's mutable state into this index. When behavior/evidence c
 
 These are product limitations rather than necessarily individual bugs:
 
-- general Component / Inspector / arbitrary `SerializedProperty` synchronization;
-- general Prefab / Asset collaboration;
+- Component values that name an object of another Scene, `[SerializeReference]` fields, lists longer than 1024 entries, the order of Components, and scripts a teammate's Project does not have (these stay local, with a notice; other Component values, additions and removals are shared in source, two-PC checks NOT RUN);
+- general Prefab / Asset collaboration beyond placing instances with their overrides;
 - persistent Server/Session restart recovery;
 - automatic Internet NAT traversal, relay, or peer discovery;
 - equivalent packaged macOS/Linux standalone launchers;

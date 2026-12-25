@@ -319,7 +319,7 @@ namespace EunSung.TeamForge
             return TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && TryRenameScope(out var scope) &&
                 TryRenameTarget(state, out var exact) && exact == target &&
                 RenameRecovery.TryGet(RenameKey(scope, state), out var row) && row.createdRevision == state.CreatedRevision &&
-                row.scenePath == target.scene.path && row.desiredName == target.name;
+                row.scenePath == target.scene.path && row.CoversSnapshotName(target.name, state.Name, state.HierarchyRevision);
         }
 
         private static bool PreserveRenameBeforeApply(TeamForgeHierarchyState state, GameObject target, out string error)
@@ -460,6 +460,7 @@ namespace EunSung.TeamForge
             };
             row.beforeName = shared.Name;
             row.operationId = command.operationId;
+            row.reviewedCommitRevision = command.baseRevision + 1;
             row.authorityEpoch = TeamForgeConnectionService.AuthorityEpoch;
             row.needsReview = true;
             if (!RenameRecovery.Put(row, out error)) return false;

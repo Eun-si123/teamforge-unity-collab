@@ -392,11 +392,14 @@ try {
     requestId: "chaos-c-stale-hierarchy",
     operationId: "chaos-c-stale-hierarchy-op",
     userId: c.userId,
-    kind: "rename_object",
+    // C has not seen where B just put the child, so its pose is out of date.
+    kind: "reparent_object",
     sceneId,
-    objectId: rootId,
+    objectId: childId,
     baseRevision: 1,
-    name: "Stale Rename",
+    parentObjectId: "",
+    siblingIndex: 0,
+    ...transformFields(0, 0, 0),
   });
   const staleHierarchy = await c.waitFor(
     (message) => message?.type === "hierarchy_conflict" && message.requestId === "chaos-c-stale-hierarchy",

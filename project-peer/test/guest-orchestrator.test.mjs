@@ -573,10 +573,26 @@ test("Guest cancels within a paced Chunk body and the same invite resumes verifi
     assert.equal(reads.get(prior.hash), 1);
     assert.equal(reads.get(interrupted.hash), 1);
 
+    const sizes = new Map(fixture.publication.manifest.files.flatMap(file => file.chunks.map(chunk => [chunk.hash, chunk.size])));
+    const totalUniqueBytes = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+    let reusedBytes = 0;
+    for (const [hash, size] of sizes) {
+      if (await cache.has(hash, size, true)) reusedBytes += size;
+    }
+    assert.ok(reusedBytes > 0 && reusedBytes < totalUniqueBytes);
+
     const events = [];
     approveTrust(resumed, events);
     const result = await resumed.start(request);
     assert.ok(events.some(event => event.event === "progress" && event.resumedChunks >= 1));
+    const verified = events.findLast(event => event.event === "progress" &&
+      event.state === "Verifying" && Number.isInteger(event.completedChunks));
+    assert.ok(verified, "must report the real completed chunk verification");
+    assert.equal(verified.totalBytes, totalUniqueBytes);
+    assert.equal(verified.completedBytes, totalUniqueBytes);
+    assert.equal(verified.resumedBytes, reusedBytes);
+    assert.equal(verified.transferredBytes, totalUniqueBytes - reusedBytes);
+    assert.equal(verified.remainingBytes, 0);
     assert.equal(reads.get(prior.hash), 1, "retry must reuse the previously verified Chunk");
     assert.equal(reads.get(interrupted.hash), 2, "retry must fetch the incomplete Chunk again");
     for (const file of assets) {
@@ -1287,6 +1303,13 @@ test("Guest emits each unchanged download display once without hiding progress a
     assert.ok(events.some(event => event.event === "progress" && event.state === "Verifying"));
     assert.ok(events.some(event => event.event === "progress" && event.state === "Materializing" &&
       event.completedFiles === event.totalFiles));
+    const estimates = events.filter(event => event.stagingSpace);
+    assert.ok(estimates.length > 1);
+    assert.equal(estimates[0].state, "Materializing");
+    assert.equal(estimates[0].completedFiles, 0);
+    assert.ok(estimates[0].stagingSpace.logicalFileBytes >= 65_536);
+    for (const estimate of estimates) assert.deepEqual(estimate.stagingSpace, estimates[0].stagingSpace);
+    assert.ok(["at_or_above_payload", "below_payload", "unknown"].includes(estimates[0].stagingSpace.comparison));
     assert.equal(events.at(-1).state, "Complete");
     for (let i = 1; i < events.length; i++) {
       const previous = events[i - 1], current = events[i];
