@@ -465,9 +465,18 @@ namespace EunSung.TeamForge
                 !(now.TryGetValue(value.path, out var own)
                     ? entry.Shared.TryGetValue(value.path, out var shared) && shared.Equals(own) : !entry.Shared.ContainsKey(value.path)) &&
                 (!snapshot || Has(entry.Shared, value));
+            TeamForgeComponentValueDto sortingLayers = null;
             var objects = TeamForgeManagedReferences.Plan.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null, value => IsSent(value) || IsLater(value));
             foreach (var value in values)
             {
+                if (isLayers && value.path == TeamForgeSortingLayers.Path && now.TryGetValue(value.path, out var mine))
+                {
+                    // What each of two people did to the list counts, whoever was later.
+                    sortingLayers = value;
+                    var both = TeamForgeSortingLayers.Merge(entry.Shared != null && entry.Shared.TryGetValue(value.path, out var had) ? had.Text : null, mine.Text, value.value);
+                    if (both != mine.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
+                    continue;
+                }
                 if (IsSent(value) || objects.IsKept(value.path))
                 {
                     // Of a new object, also what this Editor sent before.
@@ -481,6 +490,8 @@ namespace EunSung.TeamForge
             }
             objects.AddShared(write);
             if (write.Count != 0) Write(edit, entry, now, write);
+            // Where the list here has more than theirs, it goes out next.
+            if (sortingLayers != null && entry.Shared != null) Put(entry.Shared, sortingLayers);
             if (isLayers) TeamForgeLayerNames.NoteShared(values);
             if (!entry.Changed) entry.Shared ??= TeamForgeAssetEdits.Read(asset);
         }

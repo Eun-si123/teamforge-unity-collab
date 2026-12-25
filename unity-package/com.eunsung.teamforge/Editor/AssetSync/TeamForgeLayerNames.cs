@@ -7,7 +7,7 @@ using Object = UnityEngine.Object;
 
 namespace EunSung.TeamForge
 {
-    // The names of the user Layers. Objects have only the number of theirs, so
+    // The names of the user Layers, and with them the Sorting Layers. Objects have only the number of theirs, so
     // a teammate needs the name too (#1143). They are shared like the values of
     // an asset. No Project has an asset with this reference: an older Editor
     // takes it for one that is not there yet, and does nothing.
@@ -50,6 +50,8 @@ namespace EunSung.TeamForge
             for (var layer = 0; layer < 32; layer++)
                 if (IsUser(layer) && LayerMask.LayerToName(layer) is { Length: > 0 } name && TeamForgeTagManager.IsName(name))
                     values[PathOf(layer)] = new TeamForgePropertyValue(TeamForgeComponentEdits.Text, name);
+            if (Asset is { } tagManager)
+                using (var serialized = new SerializedObject(tagManager)) TeamForgeSortingLayers.Read(serialized, values);
             return values;
         }
 
@@ -61,6 +63,11 @@ namespace EunSung.TeamForge
             {
                 foreach (var value in values)
                 {
+                    if (value.path == TeamForgeSortingLayers.Path)
+                    {
+                        if (!TeamForgeSortingLayers.TryWrite(serialized, value)) refused[value.path] = "is not a list of Sorting Layers";
+                        continue;
+                    }
                     var layer = 31;
                     while (layer >= 0 && !(IsUser(layer) && PathOf(layer) == value.path)) layer--;
                     var property = layer < 0 ? null : serialized.FindProperty(value.path);

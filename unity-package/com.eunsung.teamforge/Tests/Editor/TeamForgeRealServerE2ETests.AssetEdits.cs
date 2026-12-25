@@ -274,6 +274,59 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(null, "0 Default\n5 Own", "0 Default\n7 Sky", ExpectedResult = "0 Default\n5 Own\n7 Sky")]
+        [TestCase("0 Default", "0 Default\n5 Own", "7 Sky\n0 Default\n8 Top", ExpectedResult = "7 Sky\n0 Default\n5 Own\n8 Top")]
+        [TestCase("0 Default\n5 A\n6 B", "0 Default\n5 A\n6 B", "6 B\n0 Default", ExpectedResult = "6 B\n0 Default")]
+        [TestCase("0 Default\n5 A\n6 B", "6 Mine\n0 Default", "0 Default\n6 Theirs\n5 A", ExpectedResult = "0 Default\n6 Mine")]
+        [TestCase("0 Default", "5 First\n0 Default", "0 Default", ExpectedResult = "5 First\n0 Default")]
+        [TestCase("0 Default\n5 A\n6 B", "6 B\n0 Default\n5 A", "0 Default\n5 A\n6 B\n7 New", ExpectedResult = "6 B\n7 New\n0 Default\n5 A")]
+        public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSortingLayers.Merge(before, mine, theirs);
+
+        [UnityTest]
+        public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()
+        {
+            var original = SortingLayersNow();
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Rock", typeof(SpriteRenderer)), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-sorting-layers");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody made one yet.");
+
+                    // Both make one before either has the other's.
+                    const string id = TeamForgeLayerNames.Reference;
+                    teammate.EditAsset(id, TeamForgeLayerNames.Asset.GetType(), (TeamForgeSortingLayers.Path, Text, original + "\n4000000001 TeamForge Sky"));
+                    SetSortingLayers(original + "\n77 TeamForge Player");
+                    bool HasBoth(string list) => list != null && list.Contains("\n4000000001 TeamForge Sky") && list.Contains("\n77 TeamForge Player");
+                    yield return Until(() => HasBoth(SortingLayersNow()) && teammate.AssetValue(id, TeamForgeSortingLayers.Path) == SortingLayersNow(), "both Sorting Layers");
+                    Assert.That(Array.ConvertAll(SortingLayer.layers, layer => layer.name), Has.Member("TeamForge Sky").And.Member("TeamForge Player"));
+                    GameObject.Find("Rock").GetComponent<SpriteRenderer>().sortingLayerName = "TeamForge Sky";
+                    Assert.That(unchecked((uint)GameObject.Find("Rock").GetComponent<SpriteRenderer>().sortingLayerID), Is.EqualTo(4000000001u));
+
+                    // Deleted by the teammate.
+                    teammate.EditAsset(id, TeamForgeLayerNames.Asset.GetType(), (TeamForgeSortingLayers.Path, Text, original));
+                    yield return Until(() => SortingLayersNow() == original, "the deletion");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally { SetSortingLayers(original); }
+        }
+
+        private static string SortingLayersNow() => TeamForgeLayerNames.Read()[TeamForgeSortingLayers.Path].Text;
+
+        private static void SetSortingLayers(string list)
+        {
+            using (var serialized = new SerializedObject(TeamForgeLayerNames.Asset))
+            {
+                Assert.That(TeamForgeSortingLayers.TryWrite(serialized, new TeamForgeComponentValueDto { path = TeamForgeSortingLayers.Path, kind = Text, value = list }), Is.True);
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+        }
+
         // Three user Layers without a name, which they have again afterwards.
         private sealed class EmptyLayers : IDisposable
         {
