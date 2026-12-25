@@ -9,7 +9,6 @@ namespace EunSung.TeamForge
 {
     public sealed class TeamForgeHomeWindow : EditorWindow
     {
-        private const string UiLanguagePreferenceKey = "EunSung.TeamForge.UiLanguage";
         private const string PendingJoinCodeKey = "EunSung.TeamForge.PendingJoin.Code";
         private const string PendingJoinProjectUuidKey = "EunSung.TeamForge.PendingJoin.ProjectUuid";
         private const string PendingJoinExpiryTicksKey = "EunSung.TeamForge.PendingJoin.ExpiryTicks";
@@ -707,28 +706,29 @@ namespace EunSung.TeamForge
             parent.Add(languageRow);
 
             var info = InfoLabel(T(
-                "Language affects the Collaboration home UI. Auto follows the operating-system language when Korean is detected; otherwise it uses English.",
-                "언어는 Collaboration 홈 UI에 적용됩니다. 자동은 운영체제가 한국어면 한국어를 사용하고, 그 외에는 영어를 사용합니다."));
+                "Language affects the Collaboration home and Scene view lock notices. Auto follows the operating-system language when Korean is detected; otherwise it uses English.",
+                "언어는 Collaboration 홈과 Scene 뷰 잠금 안내에 적용됩니다. 자동은 운영체제가 한국어면 한국어를 사용하고, 그 외에는 영어를 사용합니다."));
             info.style.marginRight = 6;
             languageRow.Add(info);
 
             var choices = new List<string> { "Auto", "English", "한국어" };
-            var saved = EditorPrefs.GetString(UiLanguagePreferenceKey, "Auto");
+            var saved = EditorPrefs.GetString(TeamForgeEditorLanguage.PreferenceKey, "Auto");
             var index = string.Equals(saved, "English", StringComparison.Ordinal) ? 1 :
                 string.Equals(saved, "Korean", StringComparison.Ordinal) ? 2 : 0;
             var language = new PopupField<string>(T("Language", "언어"))
             {
                 choices = choices,
                 tooltip = T(
-                    "Choose Auto, English, or Korean for this TeamForge home window.",
-                    "TeamForge 홈 창에서 사용할 언어를 자동, 영어, 한국어 중에서 선택합니다."),
+                    "Choose Auto, English, or Korean for the TeamForge home and Scene view lock notices.",
+                    "TeamForge 홈과 Scene 뷰 잠금 안내 언어를 자동, 영어, 한국어 중에서 선택합니다."),
             };
             language.SetValueWithoutNotify(choices[index]);
             language.style.minWidth = 170;
             language.RegisterValueChangedCallback(evt =>
             {
                 var preference = evt.newValue == "한국어" ? "Korean" : evt.newValue == "English" ? "English" : "Auto";
-                EditorPrefs.SetString(UiLanguagePreferenceKey, preference);
+                EditorPrefs.SetString(TeamForgeEditorLanguage.PreferenceKey, preference);
+                SceneView.RepaintAll();
                 EditorApplication.delayCall += RebuildLocalizedUi;
             });
             languageRow.Add(language);
@@ -1817,10 +1817,7 @@ namespace EunSung.TeamForge
 
         private static bool UseKorean()
         {
-            var preference = EditorPrefs.GetString(UiLanguagePreferenceKey, "Auto");
-            if (string.Equals(preference, "Korean", StringComparison.Ordinal)) return true;
-            if (string.Equals(preference, "English", StringComparison.Ordinal)) return false;
-            return Application.systemLanguage == SystemLanguage.Korean;
+            return TeamForgeEditorLanguage.UseKorean();
         }
 
         private static string T(string english, string korean)
