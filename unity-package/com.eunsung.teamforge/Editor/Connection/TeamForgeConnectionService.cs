@@ -202,6 +202,7 @@ namespace EunSung.TeamForge
         internal static bool AssetEditsAvailable { get; private set; }
         internal static bool AssetFilesAvailable { get; private set; }
         internal static bool AssetMediaAvailable { get; private set; }
+        internal static bool AssetMovesAvailable { get; private set; }
         internal static long MaxAssetMediaFileBytes { get; private set; }
         internal static int MaxAssetMediaChunkBytes { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
@@ -666,6 +667,8 @@ namespace EunSung.TeamForge
                         break;
                     case "asset_files_snapshot":
                     case "asset_file_applied":
+                    case "asset_moves_snapshot":
+                    case "asset_moves_applied":
                     case "asset_media_snapshot":
                     case "asset_media_applied":
                     case "asset_media_wanted":
@@ -859,6 +862,7 @@ namespace EunSung.TeamForge
             AssetEditsAvailable = acknowledgement.assetEditsEnabled;
             AssetFilesAvailable = AssetEditsAvailable && acknowledgement.assetFilesEnabled;
             AssetMediaAvailable = AssetFilesAvailable && acknowledgement.assetMediaEnabled && acknowledgement.maxAssetMediaChunkBytes > 0;
+            AssetMovesAvailable = AssetFilesAvailable && acknowledgement.assetMovesEnabled;
             MaxAssetMediaFileBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaFileBytes : 0;
             MaxAssetMediaChunkBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaChunkBytes : 0;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
@@ -1025,9 +1029,9 @@ namespace EunSung.TeamForge
                     "The authoritative deletion was kept and the stale edit was discarded.");
             }
             else if (protocolError != null && (protocolError.code == "asset_file_outdated" ||
-                (protocolError.code != null && protocolError.code.Contains("asset_media"))))
+                (protocolError.code != null && (protocolError.code.Contains("asset_media") || protocolError.code.Contains("asset_moves")))))
             {
-                // For a media file, TeamForgeMediaAssets says what it means.
+                // For a media file, TeamForgeMediaAssets says what it means, and TeamForgeAssetMoves for a move.
                 // Two people changed one file at once. The user hears of it
                 // with the teammate's file, which is on its way or here already.
                 TeamForgeDiagnostics.Info(protocolError.message);
@@ -1151,6 +1155,9 @@ namespace EunSung.TeamForge
         internal static bool SendAssetMedia(ProtocolEnvelope message) => State == TeamForgeConnectionState.Connected &&
             AssetMediaAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Media file");
 
+        internal static bool SendAssetMoves(AssetMovesMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetMovesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Moved assets");
+
         // A shared object can be an instance of a model, or of a Prefab with one
         // in it, that is still on its way here. What the Hierarchy does from
         // then on waits for it, in order. Moves of other objects go on.
@@ -1252,6 +1259,7 @@ namespace EunSung.TeamForge
             AssetEditsAvailable = false;
             AssetFilesAvailable = false;
             AssetMediaAvailable = false;
+            AssetMovesAvailable = false;
             MaxAssetMediaFileBytes = 0;
             MaxAssetMediaChunkBytes = 0;
             HeldForAssets.Messages.Clear();

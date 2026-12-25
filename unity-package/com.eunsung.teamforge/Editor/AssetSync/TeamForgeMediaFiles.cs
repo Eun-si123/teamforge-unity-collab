@@ -51,8 +51,10 @@ namespace EunSung.TeamForge
 
         internal static bool IsModel(string path) => Patterns.Model.IsMatch(path);
 
-        internal static bool IsMediaPath(string path) => IsMedia(path) && TeamForgeNewAssets.IsAssetPath(path) && !Patterns.PrivateFolder.IsMatch(path) &&
-            path.IsNormalized(NormalizationForm.FormC);
+        internal static bool IsMediaPath(string path) => IsMedia(path) && TeamForgeNewAssets.IsAssetPath(path) && IsPortablePath(path);
+
+        // The same on every computer, and one that the Project Baseline takes too.
+        internal static bool IsPortablePath(string path) => !Patterns.PrivateFolder.IsMatch(path) && path.IsNormalized(NormalizationForm.FormC);
 
         internal static bool IsGuid(string guid) => guid != null && Patterns.Guid.IsMatch(guid);
 
