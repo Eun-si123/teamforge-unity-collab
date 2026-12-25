@@ -665,6 +665,28 @@ test("any other command saves a waiting batch first, and its replies keep their 
   assert.deepEqual(stored.rows.map(row => row.operation_id), [move.operationId]);
 });
 
+test("a waiting batch goes out before a replacing connection takes its locks and before a Collider answer (#1143)", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const joined = await f.join(a, revision);
+  const b = await f.connect({ userId: "editor-b", durable: true, batch: true });
+  assert.equal((await f.join(b, revision)).type, "component_snapshot");
+  const seenByA = frameOrder(a), seenByB = frameOrder(b);
+  const batchOf = move => envelope("realtime_batch", { messages: [envelope("lock_request", { userId: a.userId, sceneId,
+    objectId: gid(10), authorityEpoch: a.ack.authorityEpoch }), move] });
+  const first = batchedMove(a, revision, gid(10), 1), second = batchedMove(a, revision + 1, gid(10), 2);
+  a.send(batchOf(first));
+  assert.equal((await f.snapshot(a, joined)).serverRevision, revision + 1);
+  assert.deepEqual(seenByA.map(frame => frame.type), ["lock_granted", "transform_applied", "component_snapshot"]);
+  a.send(batchOf(second));
+  await a.request(envelope("ping", { clientTimestampUnixMs: 1 }));
+  const replacement = await f.connect({ userId: "editor-a", durable: true, batch: true });
+  await b.request(envelope("ping", { clientTimestampUnixMs: 1 }));
+  assert.deepEqual(seenByB.filter(frame => /^lock_|^transform_|^presence_/u.test(frame.type)).map(frame => frame.type),
+    ["lock_state_changed", "transform_applied", "lock_state_changed", "transform_applied", "lock_released", "lock_released", "presence_updated"]);
+  assert.equal(replacement.ack.type, "hello_ack");
+});
+
 test("an edit of any size or text, and a batch longer than the remembered operations, is saved (#1143)", async t => {
   const f = await fixture(t, { durable: true, maxRecentOperations: 1 });
   const a = await f.connect({ userId: "editor-a", durable: true, batch: true, anyComponent: true });

@@ -970,6 +970,10 @@ export function createTeamForgeServer(options = {}) {
   }
 
   function registerPresence(_socket, state, helloRequestId) {
+    // A waiting batch goes first here too: the snapshots below hold its edits,
+    // and a replaced connection's lock must not be granted after its release.
+    flushDeferredGroup();
+    if (durableFaulted) return;
     const result = authority.dispatch({
       type: "register_presence",
       connection: state,
@@ -1082,6 +1086,8 @@ export function createTeamForgeServer(options = {}) {
       }
     }
     const deliverComponent = result => {
+      // The answer tells of the Session's current revision.
+      flushDeferredGroup();
       if (!isLiveRealtimeConnection(socket, state)) return;
       if (result.error) { rejectComponent(result); return; }
       if (message.type === "component_scene_join") {
