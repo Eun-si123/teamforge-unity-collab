@@ -90,7 +90,7 @@ namespace EunSung.TeamForge
         }
 
         // Also while the connection is gone, until this Editor joins something else.
-        private static bool TracksComponentEdits => !EditorApplication.isPlayingOrWillChangePlaymode &&
+        private static bool TracksComponentEdits => !IsPlayScene &&
             (_wasConnected ? TeamForgeConnectionService.ComponentEditsAvailable : ComponentEdits.Session.Length != 0);
 
         // What was not answered or not sent when the connection went is sent

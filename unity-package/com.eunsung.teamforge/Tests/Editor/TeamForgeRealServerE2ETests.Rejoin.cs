@@ -233,6 +233,64 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Without a domain reload the connection stays, but the Scene that is
+        // open meanwhile is thrown away.
+        [UnityTest]
+        public IEnumerator RealServer_WhatATeammateDoesDuringPlayModeIsThereAfterwards()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Shelf", "Crate", "Old", "Table" }) new GameObject(name);
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-play");
+                yield return Until(() => SharedRow(GameObject.Find("Table")) != null && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                string IdOf(string name) => SharedRow(GameObject.Find(name)).ObjectId;
+                teammate.SceneId = SharedRow(GameObject.Find("Shelf")).SceneId;
+                var shelf = IdOf("Shelf");
+                var crate = IdOf("Crate");
+                var old = IdOf("Old");
+                var table = IdOf("Table");
+                EditorSettings.enterPlayModeOptionsEnabled = true;
+                EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+
+                yield return new EnterPlayMode(false);
+                teammate.Rename(crate, "Big crate");
+                var theirs = teammate.Create("Theirs", shelf);
+                teammate.Delete(old);
+                yield return Until(() => teammate.IsAnswered, "the teammate's edits");
+                teammate.Reparent(table, shelf);
+                teammate.Rename(crate, "Bigger crate");
+                teammate.Move(crate, new Vector3(0f, 2f, 0f));
+                yield return Until(() => teammate.IsAnswered, "the teammate's later edits");
+                var played = Application.isPlaying && GameObject.Find("Old") != null && GameObject.Find("Crate") != null && GameObject.Find("Theirs") == null;
+                yield return new ExitPlayMode();
+                Assert.That(played, Is.True, "A running game is left alone.");
+                yield return Until(() => GameObject.Find("Shelf/Theirs") != null && GameObject.Find("Shelf/Table") != null &&
+                    GameObject.Find("Bigger crate") != null && GameObject.Find("Old") == null, "what the teammate did during Play Mode");
+                yield return live.UntilSameAsServer(GameObject.Find("Shelf").scene);
+                Assert.That(teammate.Rows.Keys, Is.EquivalentTo(new[] { shelf, crate, table, theirs }));
+
+                // Nobody does anything, and no file has these.
+                var mine = new GameObject("Mine");
+                Undo.RegisterCreatedObjectUndo(mine, "Create");
+                yield return Until(() => SharedRow(mine) != null, "a new object to be shared");
+                var ids = new[] { shelf, crate, table, theirs, IdOf("Mine") };
+                yield return new EnterPlayMode(false);
+                GameObject.Find("Mine").name = "Only in Play Mode";
+                yield return null;
+                yield return new ExitPlayMode();
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Mine") != null, "the Scene to be back");
+                GameObject.Find("Mine").name = "Mine after";
+                yield return Until(() => teammate.Rows.TryGetValue(ids[4], out var row) && row.name == "Mine after", "an edit after Play Mode");
+                yield return live.UntilSameAsServer(GameObject.Find("Shelf").scene);
+                Assert.That(teammate.Rows.Keys, Is.EquivalentTo(ids), "They are still the same objects.");
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
         {

@@ -23,7 +23,14 @@ namespace EunSung.TeamForge
             internal static KeptLastShared Kept;
             // The rest of what was known here is gone too.
             internal static bool Compiled;
+            // The connection can outlive Play Mode, but not everything that
+            // happened meanwhile can be put into the Scene that comes back.
+            // Joining again merges it, as it does after compiling.
+            internal static bool RejoinsAfterPlay;
         }
+
+        // The open Scene is, or is about to be, the one that Play Mode throws away.
+        private static bool IsPlayScene => EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode;
 
         [Serializable]
         private sealed class KeptLastShared
@@ -107,8 +114,22 @@ namespace EunSung.TeamForge
 
         private static void KeepScenesForPlayMode(PlayModeStateChange state)
         {
-            if (state == PlayModeStateChange.ExitingEditMode) KeptScenes.Kept = CaptureKeptScenes();
+            if (state == PlayModeStateChange.ExitingEditMode)
+            {
+                KeptScenes.Kept = CaptureKeptScenes();
+                // An object that no file has is another one afterwards, and
+                // only its place tells whose identity it had.
+                KeptScenes.RejoinsAfterPlay = KeptScenes.Kept != null && KeptScenes.Kept.scenes.Exists(scene =>
+                    TryFindLoadedScene(scene.sceneId, out var open) && open.isDirty && scene.ids.Exists(TeamForgeHierarchyIdentityRegistry.IsLogicalId));
+            }
             else if (state == PlayModeStateChange.EnteredEditMode) RestoreKeptScenes();
+        }
+
+        private static void RejoinAfterPlay()
+        {
+            if (!KeptScenes.RejoinsAfterPlay) return;
+            TeamForgeConnectionService.Reconnect("Play Mode ended. The shared Scene is brought up to date.");
+            KeptScenes.RejoinsAfterPlay = false;
         }
 
         private static KeptLastShared CaptureKeptScenes()

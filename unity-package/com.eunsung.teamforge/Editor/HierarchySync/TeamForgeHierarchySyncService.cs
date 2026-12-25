@@ -364,6 +364,8 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             TeamForgeAnimationPreview.Follow();
+            // Play Mode was called off before it began.
+            if (!IsPlayScene) RejoinAfterPlay();
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
@@ -428,7 +430,7 @@ namespace EunSung.TeamForge
         {
             // Preserve unresolved local data until the user reviews it and
             // reconnects; a later snapshot must not bypass a recovery refusal.
-            if (_recoveryBlocked) return;
+            if (_recoveryBlocked || KeptScenes.RejoinsAfterPlay) return;
             switch (messageType)
             {
                 case "hierarchy_snapshot":
@@ -451,6 +453,11 @@ namespace EunSung.TeamForge
             if (snapshot == null || snapshot.serverRevision < 0 || snapshot.objects == null || snapshot.tombstones == null)
             {
                 RejectSnapshot("Hierarchy snapshot envelope is invalid.");
+                return;
+            }
+            if (IsPlayScene)
+            {
+                KeptScenes.RejoinsAfterPlay = true;
                 return;
             }
 
@@ -692,6 +699,15 @@ namespace EunSung.TeamForge
                 changed.Add(state);
             }
 
+            var playEdit = !ownPending && DeferPlayEdit(message, changed);
+            if (!playEdit && IsPlayScene && (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
+            {
+                PlayEdits.Clear();
+                KeptScenes.RejoinsAfterPlay = true;
+                SetStatus("A teammate changed the Scene. It is brought up to date when you leave Play Mode.");
+                return;
+            }
+
             if (message.kind == "create_object" && changed.Exists(row => row.PrefabChildScale || row.PrefabChildActive) &&
                 message.serverRevision <= _appliedHierarchyRevision)
             {
@@ -726,7 +742,6 @@ namespace EunSung.TeamForge
                 IsAuthoritativelyApplied(message.sceneId, message.serverRevision);
             // Keep recording remote authority while the Scene is closed or
             // the deferred reopen still owns this native write.
-            var playEdit = !ownPending && DeferPlayEdit(message, changed);
             // A different kind of commit can carry the same values in a
             // complete row. Do not replay that row onto the private copy.
             if (!playEdit && PlayEdits.Count > 0 &&
@@ -1005,7 +1020,7 @@ namespace EunSung.TeamForge
         // With `goesOn`, by what the last look at the Scenes found.
         private static void ProcessOneLocalDifference(bool goesOn)
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            if (IsPlayScene)
             {
                 SetStatus("Hierarchy Sync is disabled in Play Mode.");
                 return;
@@ -2068,6 +2083,8 @@ namespace EunSung.TeamForge
         private static void ResumeSeedScanInEditMode(PlayModeStateChange state)
         {
             if (state != PlayModeStateChange.EnteredEditMode) return;
+            // Before RestoreKeptScenes, which leaves a connection alone.
+            RejoinAfterPlay();
             RestorePlayEdits();
             ObserveSelectedComponents();
             if (!_retrySeedScanInEditMode) return;
@@ -2084,7 +2101,7 @@ namespace EunSung.TeamForge
             // A reconnect snapshot, an opened Scene or a seed ACK can reach
             // this path without ProcessOneLocalDifference's Play Mode guard.
             // Remember only the need to scan, never the runtime GameObjects.
-            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            if (IsPlayScene)
             {
                 _retrySeedScanInEditMode = true;
                 return;
