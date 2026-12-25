@@ -83,7 +83,7 @@ namespace EunSung.TeamForge
                 RecordPrefabOverride(target, target);
                 EditorSceneManager.MarkSceneDirty(target.scene);
             }
-            ApplySharedComponentValues(row, target, true, before, false);
+            ApplySharedValuesOver(before, row, target, true, false);
             var pose = TeamForgeTransformState.Capture(target.transform);
             if (row.Transform == null || pose == null || pose.ApproximatelyEquals(row.Transform) ||
                 (before?.Transform != null && !pose.ApproximatelyEquals(before.Transform)) ||

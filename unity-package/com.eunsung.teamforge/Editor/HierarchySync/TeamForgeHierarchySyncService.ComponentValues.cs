@@ -182,11 +182,12 @@ namespace EunSung.TeamForge
             var key = Key(state.SceneId, state.ObjectId);
             var prior = exists && !_reconcilingCleanReopenedScene &&
                 (Authoritative.TryPeekByKey(key, out var known) || LastShared.Rows.TryGetValue(key, out known)) ? known : null;
-            ApplySharedComponentValues(state, target, exists, prior, true);
+            ApplySharedValuesOver(prior, state, target, exists, true);
         }
 
-        private static void ApplySharedComponentValues(TeamForgeHierarchyState state, GameObject target, bool exists,
-            TeamForgeHierarchyState prior, bool lookBeforeReload)
+        // `prior` is the row this object showed before, or null.
+        private static void ApplySharedValuesOver(TeamForgeHierarchyState prior, TeamForgeHierarchyState state, GameObject target,
+            bool exists, bool lookBeforeReload)
         {
             var key = Key(state.SceneId, state.ObjectId);
             foreach (var type in ComponentValueTypes.All)
