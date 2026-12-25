@@ -422,8 +422,8 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
   tx.committed.set(operationId, applied);
   if (tx.continuous) {
     // Like Transform/Hierarchy, retain a bounded shared idempotency window.
-    // An evicted request still cannot replay as a new edit: its old revision
-    // no longer matches current authority.
+    // An evicted request still cannot replay as a new edit: the property or
+    // Component it expects has a newer revision.
     while (session.operations.size > tx.maxOperations)
       session.operations.delete(session.operations.keys().next().value);
     for (const id of tx.committed.keys())
@@ -481,7 +481,9 @@ function runtimeAuthority(session, tx, intent, operationId, connection, now, fin
   }
   const retained = inspectDurableOperation?.(connection, session, operationId, fingerprint);
   if (retained) return rejected(retained.error, retained.reason, session, "resnapshot_required");
-  if (intent.baseRevision !== session.revision)
+  // Callers compare the exact property or Component revision. The Session
+  // revision also counts what teammates did to anything else.
+  if (intent.baseRevision > session.revision)
     return rejected("component_property_stale_revision","Observe the latest shared Session revision.",session,"resnapshot_required");
   if (intent.sceneId !== tx.sceneId || !session.hierarchySceneIds.has(intent.sceneId) ||
       !session.hierarchyObjects.has(JSON.stringify([intent.sceneId,intent.objectId])))
@@ -520,7 +522,7 @@ function commitRuntimeProperty(session, tx, intent, operationId, connection, now
       !colliderValueInRange(intent.typeName, intent.propertyPath, intent.valueKind, intent.value))
     return rejected("component_property_range_exceeded","Collider value is outside its exact runtime range.",session);
   const applied = Object.freeze({type:"component_property_applied",operationId,userId:connection.userId,...intent,
-    value:safeValue(intent.valueKind,intent.value),serverRevision:session.revision+1});
+    value:safeValue(intent.valueKind,intent.value),baseRevision:session.revision,serverRevision:session.revision+1});
   const next = new Map(tx.ledger); next.set(keyFor(intent),ledgerRecord(intent,applied.serverRevision));
   if (snapshotSize(snapshotRows(next))>MAX_LEDGER_BYTES) return rejected("component_snapshot_size_limit","Runtime property ledger exceeds its bounded budget.",session);
   publishRuntime(session,tx,next,applied,fp);
@@ -591,7 +593,7 @@ export function commitComponentStructureTransaction(session, intent, operationId
   try { projectionError = inspectProjection(projected); }
   catch { return rejected("component_snapshot_size_limit","Structural projection could not be safely encoded.",session); }
   if (projectionError?.error) return projectionError;
-  const applied = Object.freeze({type:"component_structure_applied",operationId,userId:connection.userId,...intent,serverRevision:revision});
+  const applied = Object.freeze({type:"component_structure_applied",operationId,userId:connection.userId,...intent,baseRevision:session.revision,serverRevision:revision});
   tx.catalog=catalog; tx.tombstones=tombstones; tx.structureRevision=revision; tx.seenIds.add(intent.componentId);
   publishRuntime(session,tx,ledger,applied,fp);
   tx.structureReceipts.set(operationId,{applied,beforeProperties:Object.freeze(beforeProperties)});
