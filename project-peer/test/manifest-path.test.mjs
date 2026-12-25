@@ -11,7 +11,7 @@ import {
   uniqueManifestChunks,
   validateManifest,
 } from "../src/manifest.mjs";
-import { discoverProjectContent, discoverProjectFiles, normalizeRelativePath } from "../src/path-policy.mjs";
+import { assertProjectContentUnchanged, discoverProjectContent, discoverProjectFiles, normalizeRelativePath } from "../src/path-policy.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 test("manifest is deterministic, sorted, hash-sensitive, and reassembles 1 MiB chunks", async () => {
@@ -681,4 +681,34 @@ test("embedded package totals isolate siblings with the same name prefix", async
   } finally {
     await cleanup(root);
   }
+});
+
+test("discovery distinguishes neighboring Asset and local package folders on both scan passes", async t => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const packageDir = "Assets/Art/Kit";
+  const expected = {
+    "Assets/Art/A.txt": "asset",
+    "Assets/Art/Kit.meta": "asset",
+    "Assets/Art/Kit/Textures/A.txt": "package",
+    "Assets/Art/Kit/Textures/B.txt": "package",
+    "Assets/Art/Kit/Z.txt": "package",
+    "Assets/Art/Kit2/A.txt": "asset",
+    "Assets/Art/Kit2/B.txt": "asset",
+    "Assets/Art/Z.txt": "asset",
+  };
+  await createUnityProject(root, {
+    dependencies: { "com.example.kit": "file:../" + packageDir },
+    assetFiles: {
+      ...Object.fromEntries(Object.keys(expected).map(key => [key, "fixture"])),
+      [packageDir + "/package.json"]: JSON.stringify({ name: "com.example.kit", version: "1.0.0" }),
+    },
+  });
+  const first = await discoverProjectContent(root);
+  const observed = new Map(first.files.map(file => [file.path, file.kind]));
+  for (const [key, kind] of Object.entries(expected)) assert.equal(observed.get(key), kind, key);
+  await assertProjectContentUnchanged(root, first);
+  await writeFile(path.join(root, "Packages/manifest.json"), JSON.stringify({ dependencies: {} }));
+  const second = await discoverProjectContent(root);
+  assert.equal(second.files.find(file => file.path === packageDir + "/Z.txt").kind, "asset");
 });
