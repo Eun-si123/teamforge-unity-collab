@@ -2467,21 +2467,14 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeHierarchySyncService.SnapshotReady, 30, "Restore the previous root order before applying Node's deletion");
             Assert.That(appliedPlacements, Has.Count.EqualTo(committedCount));
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(before.deletedObjectId, out _), Is.False);
-            var archived = TeamForgeHierarchySyncService.RecoverySiblingRows().Single(
-                row => row.sceneId == sceneId && row.objectId == movedId);
-            Assert.That(archived.needsReview, Is.True);
-            CollectionAssert.AreEqual(before.beforeOrder, archived.beforeOrder.Select(member => member.objectId));
-            CollectionAssert.AreEqual(before.draftOrder, archived.desiredOrder.Select(member => member.objectId));
+            Assert.That(TeamForgeHierarchySyncService.RecoverySiblingRows().Any(row => row.sceneId == sceneId && row.objectId == movedId), Is.False,
+                "A move that a teammate's selection blocks leaves nothing to review.");
             var result = JsonUtility.FromJson<DurableSiblingConcurrentResult>(File.ReadAllText(resultPath));
             Assert.That(result.sourceSha, Is.EqualTo(_sourceSha));
             Assert.That(result.authorityEpoch, Is.EqualTo(restart.newEpoch));
             Assert.That(result.durableSessionId, Is.EqualTo(restart.durableSessionId));
             Assert.That(result.serverRevision, Is.EqualTo(before.serverRevision + 1));
             CollectionAssert.AreEqual(sharedOrder, result.finalOrder);
-            Assert.That(TeamForgeHierarchySyncService.TryRecoverySiblingShared(archived.Key, out var shared, out var revision), Is.True);
-            Assert.That(TeamForgeHierarchySyncService.ResubmitRecoverySibling(archived.Key, revision, shared.HierarchyRevision, out _), Is.False,
-                "The draft's roster has changed and its old destination index cannot be reused.");
-            Assert.That(TeamForgeHierarchySyncService.DiscardRecoverySibling(archived.Key, out var error), Is.True, error);
         }
 
         private IEnumerator ExerciseRecoveredPrimitiveDelete(Scene scene, string sceneId, GameObject cube, string cubeId,

@@ -1489,6 +1489,7 @@ namespace EunSung.TeamForge
                             index = end - 1;
                             continue;
                         }
+                        FindMovedDown(previous, current, previousById, currentObjects, ref currentState, ref previousState);
                         MoveBehindPart(previous, currentObjects, ref currentState, ref previousState);
                         if (RejectUnsafeParentEdit(currentObjects, currentState,
                             "Sibling reorder was blocked by another editor's parent lock. Wait for the lock to be released."))
@@ -1508,6 +1509,31 @@ namespace EunSung.TeamForge
                     deletion.componentEpoch = ColliderEpochOf(pendingDelete.SceneId);
                 SendOperation(deletion);
             }
+        }
+
+        // Dragging an object down the list moves everything it passes up by one.
+        // It is sent once, instead of each of those.
+        private static void FindMovedDown(List<TeamForgeHierarchyState> previous, List<TeamForgeHierarchyState> current,
+            Dictionary<string, TeamForgeHierarchyState> previousById, Dictionary<string, GameObject> currentObjects,
+            ref TeamForgeHierarchyState currentState, ref TeamForgeHierarchyState previousState)
+        {
+            var (parentId, slot, objectId) = (currentState.ParentObjectId, currentState.SiblingIndex, currentState.ObjectId);
+            var first = previous.FindIndex(row => row.ParentObjectId == parentId && row.SiblingIndex == slot);
+            if (first < 0 || first + 1 >= previous.Count || previous[first + 1].ObjectId != objectId) return;
+            var moved = previous[first];
+            var count = 0;
+            var place = -1;
+            foreach (var row in current)
+            {
+                if (row.ParentObjectId != parentId || !previousById.TryGetValue(row.ObjectId, out var shared) || shared.ParentObjectId != parentId) continue;
+                if (row.ObjectId == moved.ObjectId) place = count;
+                count++;
+            }
+            if (place <= slot + 1 || IsHeld(moved) || !currentObjects.TryGetValue(Key(moved.SceneId, moved.ObjectId), out var target) ||
+                HasPrefabDefinedPlacement(target)) return;
+            currentState = moved.Clone();
+            currentState.SiblingIndex = place;
+            previousState = moved;
         }
 
         // Empty where the Scene has no Collider collaboration.

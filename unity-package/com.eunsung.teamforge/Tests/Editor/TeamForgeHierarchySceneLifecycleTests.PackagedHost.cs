@@ -29,6 +29,28 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AnObjectMovedDownTheListIsSentOnce(bool selected)
+        {
+            using (new PackagedHostSession())
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                AddCrates(scenario);
+                var crate = Named(scenario, "A");
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(crate, out var crateId), Is.True);
+                if (selected) TeammateSelects(scenario.FirstSceneId, crateId);
+                crate.transform.SetAsLastSibling();
+                ScanLocalChanges(scenario);
+                AcceptAll(scenario);
+                Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo(selected ? "First Scene Child, A, B, C, D" : "First Scene Child, B, C, D, A"));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(selected ? 0 : 1), Kinds(scenario));
+                if (!selected) Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(crateId));
+                AssertSharedOrder(scenario, scenario.FirstRootId, scenario.FirstRoot.transform);
+                AssertNothingToReview();
+            }
+        }
+
         [Test]
         public void AnOrderChangedAgainBeforeTheAnswerIsSharedToo()
         {
