@@ -277,23 +277,16 @@ namespace EunSung.TeamForge
             _nativePrimitiveOrigin is { Accepted: true } origin && origin.Owner == target &&
             origin.SceneId == sceneId && origin.ObjectId == objectId;
 
-        // The same object with the same built-in Mesh, material and Collider.
-        // Its name, place, pose, checkbox and settings are ordinary edits: what
-        // was changed since it was sent stays, and is shared next.
+        // The same object with the same Collider. Everything else about it is
+        // an ordinary edit: what was changed since it was sent stays, and is
+        // shared next.
         private static bool NativeOriginMatches(NativePrimitiveOrigin origin, bool catalogApplied = false)
         {
             if (origin?.Owner == null || origin.Before == null ||
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(origin.Owner, out var objectId) || objectId != origin.ObjectId ||
                 !TryGetSceneId(origin.Owner.scene, out var sceneId) || sceneId != origin.SceneId) return false;
-            var expected = origin.Before;
-            if (expected.ObjectSettingsDiffer(origin.Owner))
-            {
-                expected = expected.Clone();
-                expected.CaptureObjectSettings(origin.Owner);
-            }
-            var active = string.IsNullOrEmpty(expected.ActiveState) ? expected.ActiveState : TeamForgeHierarchyState.ActiveStateOf(origin.Owner);
             if (!TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                origin.Owner, origin.Template, origin.NativeCollider, active, expected)) return false;
+                origin.Owner, origin.Template, origin.NativeCollider)) return false;
             // A switch between two valid Cylinder fits is still a local edit.
             // Only the committed catalog can normalize the original fit.
             return origin.Template != TeamForgePrimitiveTemplateRuntime.Cylinder ||

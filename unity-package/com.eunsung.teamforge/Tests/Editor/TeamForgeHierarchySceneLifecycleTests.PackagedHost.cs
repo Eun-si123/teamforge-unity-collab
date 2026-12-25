@@ -287,6 +287,43 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Duplicate many and change them all, while one is still being created.
+        [Test]
+        public void ANewPrimitiveChangedBeforeTheAnswerIsStillShared()
+        {
+            using var scenario = new SceneLifecycleScenario(activeSceneOnly: true);
+            using var project = new InspectorRenameReviewScope(false);
+            project.PrepareNativeInsert(scenario.FirstRoot.scene, scenario.FirstSceneId, false);
+            using var packaged = new PackagedHostSession();
+            var mesh = new Mesh { name = "Crate" };
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cube.transform.SetParent(scenario.FirstRoot.transform, false);
+            ScanLocalChanges(scenario);
+            Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+            var sent = scenario.SentOperations[0];
+            try
+            {
+                cube.GetComponent<MeshFilter>().sharedMesh = mesh;
+                cube.GetComponent<MeshRenderer>().enabled = false;
+                cube.GetComponent<MeshRenderer>().sharedMaterial = null;
+                cube.AddComponent<Rigidbody>();
+                Accept(scenario, sent);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                AdoptCollider(scenario, sent, new List<GameObject> { cube });
+                scenario.Update();
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False, Kinds(scenario));
+                Assert.That(cube.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(mesh));
+                Assert.That(cube.GetComponent<MeshRenderer>().enabled, Is.False);
+                Assert.That(cube.GetComponent<Rigidbody>(), Is.Not.Null);
+                AssertNothingToReview();
+            }
+            finally
+            {
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(sent.objectId);
+                Object.DestroyImmediate(mesh);
+            }
+        }
+
         [Test]
         public void APrimitiveUndoneBeforeTheAnswerIsBackForEveryone()
         {
