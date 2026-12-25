@@ -1,4 +1,5 @@
-import { assetEditLists, commitAssetEdit, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
+import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
+import { commitAssetFile, restoreAssetFiles, validateAssetFile } from "./asset-files.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
 import { CAMERA } from "./camera-settings.mjs";
@@ -75,6 +76,8 @@ export function createSessionState() {
     // Project assets have no place in a Scene, so no revision either.
     assetEdits: new Map(),
     assetEditBytes: 0,
+    assetFiles: new Map(),
+    assetFileBytes: 0,
     revision: 0,
   };
 }
@@ -99,6 +102,7 @@ export function captureRealtimeCheckpoint(session) {
       ...rectLayoutFieldOf(row),
     })),
     ...(session.assetEdits.size ? { assetEdits: [...session.assetEdits.values()] } : {}),
+    ...(session.assetFiles.size ? { assetFiles: [...session.assetFiles.values()] } : {}),
   };
 }
 
@@ -121,6 +125,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
     ...(checkpoint.version >= 3 ? {prefabChildActiveUsed:true} : {}),
     ...(checkpoint.version === 4 ? {prefabOverridesUsed:true} : {})};
   restoreAssetEdits(session, checkpoint.assetEdits);
+  restoreAssetFiles(session, checkpoint.assetFiles);
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -298,6 +303,9 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
       continue;
     }
     if (channel === "assets" && !member.supportsAssetEdits) {
+      continue;
+    }
+    if (channel === "asset files" && !member.supportsAssetFiles) {
       continue;
     }
     connectionIds.push(member.connectionId);
@@ -650,6 +658,8 @@ export class SessionAuthority {
         return this.#handleHierarchyOperation(command.connection, command.message, command.nowUnixMs);
       case "asset_edit":
         return this.#handleAssetEdit(command.connection, command.message);
+      case "asset_file":
+        return this.#handleAssetFile(command.connection, command.message);
       case "lock_request":
         return this.#handleLockRequest(command.connection, command.message, command.nowUnixMs);
       case "lock_release":
@@ -771,6 +781,7 @@ export class SessionAuthority {
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
       supportsPrefabOverrides: connection.supportsPrefabOverrides === true,
       supportsAssetEdits: connection.supportsAssetEdits === true,
+      supportsAssetFiles: connection.supportsAssetFiles === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -832,6 +843,9 @@ export class SessionAuthority {
           : "This Session has more moved objects than fit one message. Update TeamForge to join it.",
       ));
     }
+    if (connection.supportsAssetFiles)
+      for (const files of listsOf(session.assetFiles.values()))
+        effects.push(send(connection.connectionId, { type: "asset_files_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, files }));
     if (connection.supportsAssetEdits) {
       const lists = assetEditLists(session);
       for (const [index, assets] of (lists.length ? lists : [[]]).entries())
@@ -952,6 +966,22 @@ export class SessionAuthority {
     const { asset, assetType, values } = message;
     return { effects: [broadcast(active.session, "assets", { type: "asset_edit_applied", protocolVersion: PROTOCOL_VERSION,
       requestId: message.requestId, userId: connection.userId, connectionId: connection.connectionId, asset, assetType, values })] };
+  }
+
+  #handleAssetFile(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetFiles) return refuse("asset_files_not_negotiated", "New asset files must be enabled in the Hello message.");
+    const invalid = validateAssetFile(message);
+    if (invalid) return refuse("invalid_asset_file", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_file_identity_mismatch", "Asset files can only be sent with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const outcome = commitAssetFile(active.session, message);
+    if (outcome === "asset_files_limit") return refuse(outcome, "This Session cannot hold more new asset files.");
+    const { asset, path, text } = message;
+    const answer = { type: "asset_file_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
+      connectionId: connection.connectionId, asset, path: text === "" ? "" : path, text, outcome };
+    return { effects: [outcome === "added" ? broadcast(active.session, "asset files", answer) : send(connection.connectionId, answer)] };
   }
 
   #handleHierarchySeed(connection, message, timestamp) {

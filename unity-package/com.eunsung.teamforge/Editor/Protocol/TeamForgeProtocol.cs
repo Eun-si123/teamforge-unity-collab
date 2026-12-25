@@ -103,6 +103,7 @@ namespace EunSung.TeamForge
         public bool supportsPrefabOverrides = true;
         // Inspector values of Materials and other Project assets (#1143).
         public bool supportsAssetEdits = true;
+        public bool supportsAssetFiles = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -172,6 +173,7 @@ namespace EunSung.TeamForge
         public bool prefabChildActiveEnabled;
         public bool prefabOverridesEnabled;
         public bool assetEditsEnabled;
+        public bool assetFilesEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -844,6 +846,38 @@ namespace EunSung.TeamForge
     {
         public TeamForgeAssetEditDto[] assets;
         public bool more;
+    }
+
+    // A small text asset someone made during the Session (#1143).
+    [Serializable]
+    public sealed class TeamForgeAssetFileDto
+    {
+        public string asset;
+        public string path;
+        public string text;
+    }
+
+    // An empty text takes the file back.
+    [Serializable]
+    public class AssetFileMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public string asset;
+        public string path;
+        public string text;
+    }
+
+    [Serializable]
+    public sealed class AssetFileAppliedMessage : AssetFileMessage
+    {
+        public string connectionId;
+        public string outcome;
+    }
+
+    [Serializable]
+    public sealed class AssetFilesSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetFileDto[] files;
     }
 
     // Project Coordinator messages contain discovery and trust metadata only.

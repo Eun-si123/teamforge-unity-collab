@@ -48,10 +48,13 @@ export function commitAssetEdit(session, { asset, assetType, values }) {
 }
 
 /** What a joining Editor needs, in lists that each fit a message. */
-export function assetEditLists(session) {
+export const assetEditLists = session => listsOf(session.assetEdits.values());
+
+/** Splits entries into lists that each fit a message. */
+export function listsOf(entries) {
   const lists = [];
   let room = 0;
-  for (const entry of session.assetEdits.values()) {
+  for (const entry of entries) {
     const bytes = bytesOf(entry);
     if (lists.length === 0 || bytes > room) {
       lists.push([]);

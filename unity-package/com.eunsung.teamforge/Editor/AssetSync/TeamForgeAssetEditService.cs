@@ -80,6 +80,7 @@ namespace EunSung.TeamForge
             // Whether it arrived shows in the snapshot of the next connection.
             if (_inFlight != null) MarkChanged(_inFlight.Reference);
             _inFlight = null;
+            TeamForgeNewAssets.Lost();
             if (connection.Length == 0) return;
             var settings = TeamForgeConnectionService.Settings;
             var session = settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
@@ -89,6 +90,7 @@ namespace EunSung.TeamForge
             Environments.Clear();
             Notices.Clear();
             _environment = null;
+            TeamForgeNewAssets.Clear();
             _anyChanged = false;
             _session = session;
         }
@@ -175,6 +177,7 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            if (_ready && !IsPlaying) TeamForgeNewAssets.Update();
             if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
@@ -246,12 +249,18 @@ namespace EunSung.TeamForge
         private static void OnMessage(string type, string json)
         {
             FollowConnection();
+            if (type.StartsWith("asset_file", StringComparison.Ordinal))
+            {
+                TeamForgeNewAssets.OnMessage(type, json, _connection);
+                return;
+            }
             if (type == "asset_edits_snapshot")
             {
                 var snapshot = TeamForgeProtocol.Deserialize<AssetEditsSnapshotMessage>(json);
                 foreach (var edit in snapshot?.assets ?? Array.Empty<TeamForgeAssetEditDto>()) Apply(edit, true);
                 if (snapshot == null || snapshot.more) return;
                 _ready = true;
+                if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start();
                 ObserveSelected();
                 return;
             }
@@ -264,6 +273,7 @@ namespace EunSung.TeamForge
 
         private static void OnRefused(ProtocolErrorMessage error)
         {
+            TeamForgeNewAssets.OnRefused(error);
             // The edit stays in this Project; it is not sent again by itself.
             if (_inFlight != null && error != null && error.requestId == _inFlight.RequestId) Settle();
         }

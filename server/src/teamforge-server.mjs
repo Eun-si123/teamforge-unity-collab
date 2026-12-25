@@ -65,14 +65,14 @@ const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 // complete message that may reach it as several frames (#1143).
 const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
-const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit"]);
+const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file"]);
 // Requests that would change shared realtime state, acquire edit authority or
 // seed a signed Scene into the local ledger. A connection whose announced
 // signed Project Baseline is not the published one is refused these while it
 // still keeps its local work (#652). lock_release, snapshots, reports and
 // presence stay allowed so an outdated Editor can always let go of its locks
 // and see how to recover.
-const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "lock_request",
+const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "lock_request",
   "component_scene_join", "component_property_set", "component_structure_set"]);
 const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
 const CLIENT_ROLE = Object.freeze({
@@ -736,6 +736,7 @@ export function createTeamForgeServer(options = {}) {
     const group = durableGroup;
     if (session && (session.revision !== revisionBefore || result.effects.some(effect =>
         effect.message?.type === "asset_edit_applied" ||
+        (effect.message?.type === "asset_file_applied" && effect.message.outcome !== "kept") ||
         (effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent)))) {
       const operationId = session.revision !== revisionBefore ? command.message.operationId.trim() : null;
       if (group && operationId !== null && (group.session ?? session) === session) {
@@ -948,9 +949,10 @@ export function createTeamForgeServer(options = {}) {
     }));
   }
 
-  function handleAssetEdit(socket, state, message) {
+  // "asset_edit" and "asset_file"
+  function handleAsset(socket, state, message) {
     withDurableSource(socket, state, message, () => executeAuthorityCommand({
-      type: "asset_edit", connection: state, message, nowUnixMs: Date.now(),
+      type: message.type, connection: state, message, nowUnixMs: Date.now(),
     }));
   }
 
@@ -1250,7 +1252,8 @@ export function createTeamForgeServer(options = {}) {
     ["presence_update", handlePresenceUpdate],
     ["hierarchy_seed", handleHierarchySeed],
     ["hierarchy_operation", handleHierarchyOperation],
-    ["asset_edit", handleAssetEdit],
+    ["asset_edit", handleAsset],
+    ["asset_file", handleAsset],
     ["lock_request", handleLockRequest],
     ["lock_release", handleLockRelease],
     ["transform_update", handleTransformUpdate],
@@ -1447,6 +1450,7 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
     state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
     state.supportsAssetEdits = wants.supportsPresence && wants.supportsAssetEdits;
+    state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1551,6 +1555,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsPrefabChildActive ? { prefabChildActiveEnabled: true } : {}),
       ...(state.supportsPrefabOverrides ? { prefabOverridesEnabled: true } : {}),
       ...(state.supportsAssetEdits ? { assetEditsEnabled: true } : {}),
+      ...(state.supportsAssetFiles ? { assetFilesEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1693,6 +1698,7 @@ export function createTeamForgeServer(options = {}) {
       supportsPrefabChildActive: false,
       supportsPrefabOverrides: false,
       supportsAssetEdits: false,
+      supportsAssetFiles: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,

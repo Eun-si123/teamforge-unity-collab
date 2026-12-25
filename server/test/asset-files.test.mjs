@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { WebSocket } from "ws";
+import { commitAssetFile, isNewAssetPath, validateAssetFile } from "../src/asset-files.mjs";
+import { DEFAULTS } from "../src/config.mjs";
+import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
+import { createTeamForgeServer } from "../src/teamforge-server.mjs";
+
+const guid = index => index.toString(16).padStart(32, "0");
+const header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+const material = name => `${header}--- !u!21 &2100000\nMaterial:\n  m_Name: ${name}\n`;
+const file = (index, changes = {}) => ({ type: "asset_file", protocolVersion: 1, requestId: "r", userId: "a",
+  asset: `${guid(index)}:2100000`, path: `Assets/Paint/Red ${index}.mat`, text: material("Red"), ...changes });
+
+test("a new asset file is a small data asset of Unity's own, at a path every computer takes (#1143)", () => {
+  assert.equal(validateAssetFile(file(1)), null);
+  assert.equal(validateAssetFile(file(1, { path: "", text: "" })), null, "taking it back needs no path");
+  for (const path of ["Assets/A.mat", "Assets/재질/빨강 (1).mat", "Assets/_x/y.z.asset", "Assets/a/b.physicsMaterial2D", "Assets/a-1/b.terrainlayer"])
+    assert.equal(isNewAssetPath(path), true, path);
+  for (const path of ["A.mat", "Assets/../A.mat", "Assets//A.mat", "Assets/.git/A.mat", "Assets/A.cs", "Assets/A.mat.meta", "Assets/Hidden~/A.mat",
+    "Assets/A\\..\\B.mat", "Assets/C:/A.mat", "Assets/CON/A.mat", "Assets/nul.mat", "Assets/dir /A.mat", "Assets/dir./A.mat", "/Assets/A.mat",
+    "Packages/x/A.mat", "assets/A.mat", "Assets/A\u0000.mat", `Assets/${"x".repeat(200)}.mat`, "Assets/.mat"])
+    assert.equal(isNewAssetPath(path), false, path);
+  for (const [changes, expected] of [[{ asset: "x" }, /GUID/], [{ text: "binary" }, /text asset/], [{ text: `${header}--- !u!1 &1\nGameObject:\n` }, /type/],
+    [{ text: `${material("Red")}--- !u!115 &2\nMonoScript:\n` }, /type/], [{ text: material("x".repeat(50_000)) }, /49152/]])
+    assert.match(validateAssetFile(file(1, changes)), expected);
+});
+
+test("a Session keeps the first file of a GUID, forgets one taken back and survives a restart", () => {
+  const session = createSessionState();
+  assert.equal(commitAssetFile(session, file(1)), "added");
+  assert.equal(commitAssetFile(session, file(1, { path: "Assets/Other.mat" })), "kept");
+  assert.equal(commitAssetFile(session, file(2)), "added");
+  assert.equal(commitAssetFile(session, file(1, { path: "", text: "" })), "removed");
+  assert.equal(commitAssetFile(session, file(1, { path: "", text: "" })), "kept");
+  const { asset, path, text } = file(2);
+  assert.deepEqual([...session.assetFiles.values()], [{ asset, path, text }]);
+  const stored = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  const restored = restoreRealtimeCheckpoint(stored, DEFAULTS);
+  assert.deepEqual([...restored.assetFiles], [...session.assetFiles]);
+  assert.equal(restored.assetFileBytes, session.assetFileBytes);
+  assert.throws(() => restoreRealtimeCheckpoint({ ...stored, assetFiles: [{ asset, path: "Assets/A.cs", text }] }, DEFAULTS), /asset files/);
+  let count = 1;
+  while (commitAssetFile(session, file(count + 10, { text: material("x".repeat(40_000)) })) === "added") count++;
+  assert.ok(count > 95 && count < 110, String(count));
+});
+
+test("everyone gets a new file once, and who joins later before its values", async t => {
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const endpoint = await server.start();
+  t.after(() => server.stop());
+  const connect = async (userId, supportsAssetFiles = true) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+    const received = [];
+    socket.on("message", data => received.push(JSON.parse(data)));
+    t.after(() => socket.terminate());
+    await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+    const send = message => socket.send(JSON.stringify({ ...message, userId }));
+    // Whatever was sent before a pong has arrived with it.
+    const settle = async () => {
+      const requestId = `ping-${received.length}`;
+      send({ type: "ping", protocolVersion: 1, requestId, clientTimestampUnixMs: 1 });
+      for (let tries = 0; !received.some(message => message.type === "pong" && message.requestId === requestId); tries++) {
+        assert.ok(tries < 500, JSON.stringify(received));
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return received.splice(0).filter(message => message.type.startsWith("asset_") || message.type === "error");
+    };
+    send({ type: "hello", protocolVersion: 1, requestId: "hello", userName: userId, userColor: "#12ABEF", projectId: "p", sessionId: "s",
+      supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles });
+    await settle();
+    return { send, settle };
+  };
+  const a = await connect("a");
+  const b = await connect("b");
+  const older = await connect("older", false);
+  a.send(file(1, { text: material("x".repeat(40_000)) }));
+  assert.deepEqual((await a.settle()).map(message => message.outcome), ["added"]);
+  a.send(file(1));
+  assert.deepEqual((await a.settle()).map(message => message.outcome), ["kept"]);
+  const heard = await b.settle();
+  assert.deepEqual(heard.map(message => [message.type, message.asset, message.path, message.connectionId.length > 0]),
+    [["asset_file_applied", file(1).asset, file(1).path, true]]);
+  assert.deepEqual(await older.settle(), []);
+  older.send(file(3));
+  assert.equal((await older.settle())[0].code, "asset_files_not_negotiated");
+  a.send(file(4, { path: "Assets/Run.cs" }));
+  assert.equal((await a.settle())[0].code, "invalid_asset_file");
+
+  a.send(file(2));
+  await a.settle();
+  a.send(file(1, { path: "", text: "" }));
+  assert.deepEqual((await a.settle()).map(message => message.outcome), ["removed"]);
+  const socket = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+  t.after(() => socket.terminate());
+  await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+  const joined = new Promise(resolve => {
+    const types = [];
+    socket.on("message", data => {
+      const message = JSON.parse(data);
+      if (message.type.startsWith("asset_")) types.push(message);
+      if (message.type === "asset_edits_snapshot") resolve(types);
+    });
+  });
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 1, requestId: "hello", userName: "late", userId: "late", userColor: "#12ABEF", projectId: "p",
+    sessionId: "s", supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles: true }));
+  const [files, edits] = await joined;
+  const { asset, path, text } = file(2);
+  assert.deepEqual([files.type, files.files, edits.type], ["asset_files_snapshot", [{ asset, path, text }], "asset_edits_snapshot"]);
+});

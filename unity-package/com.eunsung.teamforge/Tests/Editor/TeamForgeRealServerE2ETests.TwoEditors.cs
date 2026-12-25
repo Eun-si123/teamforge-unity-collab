@@ -177,6 +177,7 @@ namespace EunSung.TeamForge.Tests
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
             // By asset and then property, as the Coordinator put them in order.
             internal readonly Dictionary<string, Dictionary<string, string>> Assets = new Dictionary<string, Dictionary<string, string>>();
+            internal readonly List<TeamForgeAssetFileDto> Files = new List<TeamForgeAssetFileDto>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
             internal string SceneId;
@@ -320,6 +321,14 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(JsonUtility.ToJson(message));
             }
 
+            internal void MakeAsset(string asset, string path, string text)
+            {
+                var message = new AssetFileMessage { type = "asset_file", protocolVersion = TeamForgeProtocol.Version,
+                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, asset = asset, path = path, text = text };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
             internal string AssetValue(string asset, string path) =>
                 Assets.TryGetValue(asset, out var values) && values.TryGetValue(path, out var value) ? value : null;
 
@@ -410,6 +419,10 @@ namespace EunSung.TeamForge.Tests
                         foreach (var row in applied.changedObjects) Rows[row.objectId] = row;
                         Revision = applied.serverRevision;
                         _unanswered.Remove(applied.requestId ?? string.Empty);
+                        break;
+                    case "asset_file_applied":
+                        var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
+                        if (!_unanswered.Remove(made.requestId)) Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, text = made.text });
                         break;
                     case "asset_edit_applied":
                         var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);

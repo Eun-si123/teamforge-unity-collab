@@ -146,6 +146,73 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator RealServer_AnAssetMadeInTheSessionIsMadeForEveryone()
+        {
+            TeamForgeAssetEditProbe template = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                template = NewAsset(ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(), "Template.asset");
+                new GameObject("Wall", typeof(MeshRenderer));
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-new-assets");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+
+                var fresh = NewAsset(new Material(Shader.Find("Standard")), "Fresh.mat");
+                var freshPath = AssetDatabase.GetAssetPath(fresh);
+                var freshId = TeamForgeAssetReference.Of(fresh);
+                yield return Until(() => teammate.Files.Count == 1, "the new Material to be shared");
+                Assert.That(teammate.Files[0].asset, Is.EqualTo(freshId));
+                Assert.That(teammate.Files[0].path, Is.EqualTo(freshPath));
+                Assert.That(teammate.Files[0].text, Is.EqualTo(File.ReadAllText(freshPath)));
+
+                var guid = Guid.NewGuid().ToString("N");
+                var path = $"{live.Folder}/Team {guid.Substring(0, 6)}/Theirs.asset";
+                var id = guid + TeamForgeAssetReference.Of(template).Substring(32);
+                // Its values can be here first.
+                teammate.EditAsset(id, typeof(TeamForgeAssetEditProbe), ("speed", Number, "5"), ("material", TeamForgeComponentEdits.Reference, "asset:" + freshId));
+                teammate.MakeAsset(id, path, File.ReadAllText(AssetDatabase.GetAssetPath(template)).Replace("m_Name: Template", "m_Name: Theirs"));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(path) is { } made && made.speed == 5f, "the teammate's asset");
+                Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(guid));
+                Assert.That(AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(path).material, Is.EqualTo(fresh));
+                Assert.That(teammate.Files, Has.Count.EqualTo(1), "What a teammate made is not sent back.");
+
+                // One I delete does not come back when I join again.
+                AssetDatabase.SaveAssets();
+                AssetDatabase.DeleteAsset(freshPath);
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-new-assets");
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the Session again");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(File.Exists(freshPath), Is.False);
+                Assert.That(AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(path), Is.Not.Null);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(Path.GetDirectoryName(path).Replace('\\', '/'));
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(template));
+            }
+        }
+
+        // The Coordinator checks the same.
+        [TestCase("Assets/A.mat", ExpectedResult = true)]
+        [TestCase("Assets/\uC7AC\uC9C8/Red (1).mat", ExpectedResult = true)]
+        [TestCase("Assets/_x/y.z.asset", ExpectedResult = true)]
+        [TestCase("Assets/../A.mat", ExpectedResult = false)]
+        [TestCase("Assets//A.mat", ExpectedResult = false)]
+        [TestCase("Assets/.git/A.mat", ExpectedResult = false)]
+        [TestCase("Assets/A.cs", ExpectedResult = false)]
+        [TestCase("Assets/A.mat.meta", ExpectedResult = false)]
+        [TestCase("Assets/Hidden~/A.mat", ExpectedResult = false)]
+        [TestCase("Assets/C:/A.mat", ExpectedResult = false)]
+        [TestCase("Assets/A\\..\\B.mat", ExpectedResult = false)]
+        [TestCase("Assets/nul.mat", ExpectedResult = false)]
+        [TestCase("Assets/dir /A.mat", ExpectedResult = false)]
+        [TestCase("Packages/x/A.mat", ExpectedResult = false)]
+        public bool ANewAssetGoesOnlyWhereOneCanBe(string path) => TeamForgeNewAssets.IsNewAssetPath(path);
+
         // An Inspector shows it a moment before anyone can edit it.
         private static IEnumerator Select(UnityEngine.Object target)
         {
