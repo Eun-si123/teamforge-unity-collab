@@ -11,6 +11,7 @@ test("an edit names a Component and serialized values, never code (#1143)", () =
   assert.equal(errorOf({}), null);
   assert.equal(errorOf({ type: "UnityEngine.UI.Image, UnityEngine.UI", index: 1, count: 2 }), null);
   assert.equal(errorOf({ type: "Game.Outer+Inner`1[System.Int32], My.Assembly" }), null);
+  assert.equal(errorOf({}, value("<Health>k__BackingField", "80", "integer")), null, "[field: SerializeField] on a property");
   for (const [changes, expected] of [[{ type: "Player" }, /type/], [{ type: "Game.Player, Assembly-CSharp, Version=1" }, /type/],
     [{ index: 1 }, /index/], [{ count: 0 }, /index/], [{ values: [] }, /values/], [{ source: "class Player {}" }, /must hold/]])
     assert.match(errorOf(changes), expected);

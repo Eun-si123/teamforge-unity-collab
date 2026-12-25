@@ -275,9 +275,14 @@ namespace EunSung.TeamForge.Tests
             // As a drag does: with a lock, and released afterwards.
             internal void Move(string id, Vector3 position)
             {
+                _moves[id] = position;
+                Select(id);
+            }
+
+            internal void Select(string id)
+            {
                 var request = new LockRequestMessage { type = "lock_request", protocolVersion = TeamForgeProtocol.Version,
                     requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id };
-                _moves[id] = position;
                 _unanswered[id] = () => { };
                 _ = SendText(JsonUtility.ToJson(request));
             }
@@ -293,9 +298,12 @@ namespace EunSung.TeamForge.Tests
                     localRotation = row.localRotation, localScale = row.localScale,
                 }));
                 _moves.Remove(id);
+                Deselect(id);
+            }
+
+            internal void Deselect(string id) =>
                 _ = SendText(JsonUtility.ToJson(new LockReleaseMessage { type = "lock_release", protocolVersion = TeamForgeProtocol.Version,
                     requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id }));
-            }
 
             internal void Delete(string id) => Operate("delete_object", id, _ => { });
 
@@ -411,7 +419,9 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "lock_granted":
                         var granted = TeamForgeProtocol.Deserialize<LockStateMessage>(json).lockState;
-                        if (granted.ownerUserId == _userId && _moves.ContainsKey(granted.objectId)) MoveLocked(granted.objectId);
+                        if (granted.ownerUserId != _userId) break;
+                        if (_moves.ContainsKey(granted.objectId)) MoveLocked(granted.objectId);
+                        else _unanswered.Remove(granted.objectId);
                         break;
                     case "lock_denied":
                         Refusals.Add("lock_denied");

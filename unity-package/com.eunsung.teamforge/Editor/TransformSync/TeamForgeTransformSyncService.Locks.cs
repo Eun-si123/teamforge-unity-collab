@@ -322,6 +322,11 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (ReferenceEquals(_focus, KeptPoses.Sending))
+            {
+                WaitWithKeptPose();
+                return;
+            }
             _focus.InitialAdmissionConnection = null;
             _pendingLockRequestId = string.Empty;
             _selectedLockGranted = false;

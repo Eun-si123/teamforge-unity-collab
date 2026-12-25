@@ -53,10 +53,24 @@ namespace EunSung.TeamForge
                 ComponentEdits.NotBefore[sent.Key] = EditorApplication.timeSinceStartup + RetrySeconds;
                 return true;
             }
-            if (sent.Before != null) ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
-            NoticeComponentEdit("refused:" + reason, true,
-                $"Your change to '{state.Name}' stays in this Scene and is not shared: {(string.IsNullOrEmpty(detail) ? reason : detail)}");
+            KeepRefusedComponentEdits(sent, state, reason, string.IsNullOrEmpty(detail) ? reason : detail);
             return true;
+        }
+
+        private static void KeepRefusedComponentEdits(SentComponentEdits sent, TeamForgeHierarchyState state, string reason, string detail)
+        {
+            if (sent.Before != null) ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
+            else if (sent.Edits.Count > 1)
+            {
+                PutBackComponentEdits(sent);
+                ComponentEdits.OneByOne.Add(sent.Key);
+                return;
+            }
+            else
+                foreach (var edit in sent.Edits)
+                    ComponentEdits.Tracker.Refuse(edit, Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(),
+                        shared => shared.type == edit.Values.type && shared.index == edit.Values.index));
+            NoticeComponentEdit("refused:" + reason + sent.Key, true, $"Your change to '{state.Name}' stays in this Scene and is not shared: {detail}");
         }
 
         private static void ApplySharedComponentEdits(string key)

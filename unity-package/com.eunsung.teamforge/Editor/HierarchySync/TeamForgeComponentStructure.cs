@@ -12,7 +12,37 @@ namespace EunSung.TeamForge
         private readonly Dictionary<string, (GameObject Target, Component[] Components)> _shared =
             new Dictionary<string, (GameObject, Component[])>(StringComparer.Ordinal);
 
-        internal void Clear() => _shared.Clear();
+        // Types known to differ from what others have, though the Components
+        // they had are not here to be compared with.
+        private readonly Dictionary<string, HashSet<string>> _differing = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        internal void Clear()
+        {
+            _shared.Clear();
+            _differing.Clear();
+        }
+
+        // How many of each type others have, for after scripts have compiled.
+        internal Dictionary<string, int> Counts(string key)
+        {
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (_shared.TryGetValue(key, out var record))
+                foreach (var pair in ByType(record.Components)) counts[pair.Key] = pair.Value.Count;
+            return counts;
+        }
+
+        // Records the object, with what others had of it then.
+        internal void Record(string key, GameObject target, Dictionary<string, int> counts)
+        {
+            Record(key, target);
+            var differing = new HashSet<string>(StringComparer.Ordinal);
+            var now = Counts(key);
+            foreach (var pair in counts)
+                if (!now.TryGetValue(pair.Key, out var count) || count != pair.Value) differing.Add(pair.Key);
+            foreach (var type in now.Keys)
+                if (!counts.ContainsKey(type)) differing.Add(type);
+            _differing[key] = differing;
+        }
 
         // False too when the object was built again, as in a reopened Scene.
         internal bool IsRecorded(string key, GameObject target) => _shared.TryGetValue(key, out var record) && record.Target == target;
@@ -23,6 +53,7 @@ namespace EunSung.TeamForge
             var components = new List<Component>(Array.FindAll(KnownOn(target), isShared ?? (_ => true)));
             if (removed != null) components.AddRange(removed);
             _shared[key] = (target, components.ToArray());
+            _differing.Remove(key);
         }
 
         internal bool Contains(string key, Component component) =>
@@ -36,7 +67,7 @@ namespace EunSung.TeamForge
             var before = ByType(IsRecorded(key, target) ? Array.FindAll(_shared[key].Components,
                 component => component == null || IsKnown(component)) : Array.Empty<Component>());
             var now = ByType(KnownOn(target));
-            var changed = new HashSet<string>(StringComparer.Ordinal);
+            var changed = _differing.TryGetValue(key, out var differing) ? new HashSet<string>(differing) : new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in before)
                 // A Light or Camera put in the place of another is a change of values.
                 if (!now.TryGetValue(pair.Key, out var current) ||
@@ -58,6 +89,24 @@ namespace EunSung.TeamForge
         }
 
         internal void Restore(string key, GameObject target, Component[] before) => _shared[key] = (target, before);
+
+        // Those of these types that Restore does not bring back.
+        internal HashSet<string> TakeDiffering(string key, ICollection<string> types)
+        {
+            if (!_differing.TryGetValue(key, out var differing)) return null;
+            var taken = new HashSet<string>(differing, StringComparer.Ordinal);
+            taken.IntersectWith(types);
+            differing.ExceptWith(taken);
+            if (differing.Count == 0) _differing.Remove(key);
+            return taken;
+        }
+
+        internal void Differ(string key, HashSet<string> types)
+        {
+            if (types == null || types.Count == 0) return;
+            if (!_differing.TryGetValue(key, out var differing)) _differing[key] = differing = new HashSet<string>(StringComparer.Ordinal);
+            differing.UnionWith(types);
+        }
 
         private static Component[] ShareableOn(GameObject target) =>
             Array.FindAll(target.GetComponents<Component>(), TeamForgeComponentProperties.IsShareable);

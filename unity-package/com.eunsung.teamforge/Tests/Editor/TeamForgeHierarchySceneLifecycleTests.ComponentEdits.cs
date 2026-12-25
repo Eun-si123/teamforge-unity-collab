@@ -108,6 +108,7 @@ namespace EunSung.TeamForge.Tests
                 source.target = second;
                 source.anchor = second.transform;
                 source.hidden = 5;
+                source.Health = 80;
                 source.enabled = false;
                 UnityEventTools.AddPersistentListener(source.onHit, new UnityEngine.Events.UnityAction(source.CancelInvoke));
 
@@ -134,6 +135,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(copy.items[1].name, Is.EqualTo("b"));
                 Assert.That(copy.curve.Evaluate(1.3f), Is.EqualTo(source.curve.Evaluate(1.3f)));
                 Assert.That(copy.material, Is.EqualTo(source.material));
+                Assert.That(copy.Health, Is.EqualTo(80));
                 Assert.That(copy.anchor, Is.EqualTo(second.transform));
                 var after = TeamForgeComponentProperties.Read(copy, IdOf);
                 foreach (var pair in values)
@@ -324,6 +326,158 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(probe.speed, Is.EqualTo(2f), "nothing the user typed is undone");
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), "nor sent again and again");
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, "and nothing pauses");
+            }
+        }
+
+        private static HierarchyConflictMessage Refused(HierarchyOperationMessage sent) => new HierarchyConflictMessage
+            { requestId = sent.requestId, sceneId = sent.sceneId, objectId = sent.objectId, reason = "refused" };
+
+        [Test]
+        public void ARefusedValueStaysHereUntilATeammateChangesTheSameOne()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                ReceiveComponentEdits(scenario, Value("speed", "number", "3"));
+                probe.speed = 2f;
+                EditTracker.NoteChanged(probe);
+                Settle(scenario);
+                InvokeHierarchy("HandleHierarchyConflict", Refused(scenario.SentOperations.Single()));
+
+                ComponentEditScope.Wait();
+                ReceiveComponentEdits(scenario, Value("speed", "number", "3"), Value("title", "text", "theirs"));
+                Assert.That(probe.title, Is.EqualTo("theirs"));
+                Assert.That(probe.speed, Is.EqualTo(2f), "what the user typed is still here");
+                ReceiveComponentEdits(scenario, Value("speed", "number", "4"), Value("title", "text", "theirs"));
+                Assert.That(probe.speed, Is.EqualTo(4f));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+            }
+        }
+
+        [Test]
+        public void WhenSeveralComponentsAreRefusedTogetherEachIsTriedAlone()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                var other = scenario.FirstRoot.AddComponent<TeamForgeComponentEditOther>();
+                RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                EditTracker.Observe(probe);
+                EditTracker.Observe(other);
+                probe.speed = 2f;
+                other.enabled = false;
+                EditTracker.NoteChanged(probe);
+                EditTracker.NoteChanged(other);
+                Settle(scenario);
+                Assert.That(scenario.SentOperations.Single().componentEdits, Has.Length.EqualTo(2));
+                InvokeHierarchy("HandleHierarchyConflict", Refused(scenario.SentOperations[0]));
+                for (var sent = 1; sent <= 2; sent++)
+                {
+                    ComponentEditScope.Wait();
+                    Settle(scenario);
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(sent + 1));
+                    Assert.That(scenario.SentOperations[sent].componentEdits, Has.Length.EqualTo(1));
+                    InvokeHierarchy("HandleHierarchyConflict", Refused(scenario.SentOperations[sent]));
+                }
+                Assert.That(scenario.SentOperations.Skip(1).SelectMany(sent => sent.componentEdits).Select(edit => edit.type).Distinct().Count(), Is.EqualTo(2));
+                ComponentEditScope.Wait();
+                Settle(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(3), "neither goes a third time");
+            }
+        }
+
+        [Test]
+        public void AListChangedByBothEndsUpTheSameForEveryone()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                foreach (var name in new[] { "a", "b", "c" }) probe.items.Add(new TeamForgeComponentEditProbe.Item { name = name });
+                EditTracker.Observe(probe);
+                probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "d" });
+                EditTracker.NoteChanged(probe);
+                // A teammate removed the last two meanwhile. The longer list goes
+                // out next, and nobody else has its third element any more.
+                ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "1"));
+                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "b", "c", "d" }));
+                Assert.That(new[] { "items.Array.size=4", "items.Array.data[1].name=b", "items.Array.data[2].name=c", "items.Array.data[3].name=d" },
+                    Is.SubsetOf(Sent(scenario.SentOperations.Single())));
+            }
+        }
+
+        [Test]
+        public void AnUnsentListElementIsSentAfterATeammatesOtherValueArrives()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                EditTracker.Observe(probe);
+                probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "mine" });
+                EditTracker.NoteChanged(probe);
+                ReceiveComponentEdits(scenario, Value("speed", "number", "3"));
+                Assert.That(probe.speed, Is.EqualTo(3f));
+                Assert.That(new[] { "items.Array.size=1", "items.Array.data[0].name=mine" }, Is.SubsetOf(Sent(scenario.SentOperations.Single())));
+            }
+        }
+
+        // What an Editor that compiled a script knows is what it wrote down.
+        [Test]
+        public void ChangesNotSentBeforeScriptsCompiledAreSentAfterwards()
+        {
+            const string saved = "TeamForge.ComponentEdits.Kept";
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            using (new NegotiatedCapability("RigidbodyAvailable"))
+            {
+                var root = scenario.FirstRoot;
+                var key = (string)InvokeHierarchy("Key", scenario.FirstSceneId, scenario.FirstRootId);
+                var probe = root.AddComponent<TeamForgeComponentEditProbe>();
+                var body = root.AddComponent<Rigidbody>();
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var row), Is.True);
+                row.Rigidbody = TeamForgeRigidbodyValues.Read(root);
+                scenario.Registry.Upsert(row);
+                RecordStructure(root, scenario, scenario.FirstRootId);
+                EditTracker.Observe(probe);
+                probe.speed = 2f;
+                EditTracker.NoteChanged(probe);
+                root.AddComponent<TeamForgeComponentEditOther>();
+                NoteStructure(root);
+                body.mass = 7f;
+                Field(EditState, "Session").SetValue(null, "session");
+                try
+                {
+                    InvokeHierarchy("KeepComponentEditsForReload");
+                    using (new ComponentEditScope())
+                    {
+                        var kept = Field(EditState, "Kept");
+                        kept.SetValue(null, JsonUtility.FromJson(SessionState.GetString(saved, string.Empty), kept.FieldType));
+                        ((System.Collections.IDictionary)Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(scenario.Registry)).Clear();
+                        var arrived = row.Clone();
+                        InvokeHierarchy("ApplySharedComponentValues", arrived, root, true);
+                        Assert.That(body.mass, Is.EqualTo(7f), "an unsent value is not put back");
+                        scenario.Registry.Upsert(arrived);
+                        InvokeHierarchy("RestoreKeptComponentEdits", key, root);
+                        kept.SetValue(null, null);
+                        for (var tick = 0; tick < 2; tick++)
+                        {
+                            ComponentEditScope.Wait();
+                            InvokeHierarchy("TickComponentEdits");
+                            if (tick == 0) ((System.Collections.IDictionary)Field(EditState, "InFlight").GetValue(null)).Clear();
+                        }
+                        Assert.That(scenario.SentOperations.Select(sent => string.Join(" ", sent.componentEdits.Select(edit => edit.type.Split(',')[0].Split('.').Last() + edit.whole))),
+                            Is.EqualTo(new[] { "TeamForgeComponentEditOtherTrue", "TeamForgeComponentEditProbeFalse" }));
+                        Assert.That(Sent(scenario.SentOperations[1]), Is.EqualTo(new[] { "speed=2" }));
+                    }
+                }
+                finally
+                {
+                    SessionState.EraseString(saved);
+                    Field(EditState, "Kept").SetValue(null, null);
+                }
             }
         }
 

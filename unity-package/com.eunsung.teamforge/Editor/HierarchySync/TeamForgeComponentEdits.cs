@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
+using UnityEngine;
 
 namespace EunSung.TeamForge
 {
@@ -45,6 +47,13 @@ namespace EunSung.TeamForge
                         value.value.Length > MaximumValueLength || !IsKind(value.kind) || !paths.Add(value.path)) return false;
             }
             return true;
+        }
+
+        internal static int SizeOf(TeamForgeComponentEditDto[] edits)
+        {
+            var size = 0;
+            foreach (var edit in edits) size += Encoding.UTF8.GetByteCount(JsonUtility.ToJson(edit)) + 1;
+            return size;
         }
 
         // The object has none of this type any more.

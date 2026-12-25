@@ -90,6 +90,22 @@ namespace EunSung.TeamForge
             if (shared != null) KeptPoses.Waiting[key] = (selected, shared);
         }
 
+        private static bool IsLockedByOther(string key)
+        {
+            var end = key.IndexOf('\n');
+            return Authority.Locks.TryGet(key.Substring(0, end), key.Substring(end + 1), out var held) && held.ownerConnectionId != Authority.ConnectionId;
+        }
+
+        private static void WaitWithKeptPose()
+        {
+            using (FocusOn(KeptPoses.Sending))
+            {
+                var (target, shared, key) = (_selectedObject, _lastConfirmedState ?? _lastObservedState, ObjectKey(_selectedSceneId, _selectedObjectId));
+                ResetSelectionTracking();
+                if (target != null && shared != null) KeptPoses.Waiting[key] = (target, shared.Clone());
+            }
+        }
+
         private static void SendKeptPoses()
         {
             if (!_recoverySnapshotReady || PlayModeActive || TeamForgeRemoteApplyScope.IsActive) return;
@@ -98,7 +114,14 @@ namespace EunSung.TeamForge
             {
                 if (KeptPoses.Waiting.Count == 0) return;
                 var next = default(KeyValuePair<string, (GameObject Target, TeamForgeTransformState Shared)>);
-                foreach (var pair in KeptPoses.Waiting) { next = pair; break; }
+                foreach (var pair in KeptPoses.Waiting)
+                {
+                    // It goes out when that teammate is done.
+                    if (IsLockedByOther(pair.Key)) continue;
+                    next = pair;
+                    break;
+                }
+                if (next.Key == null) return;
                 if (next.Value.Target == null || TargetFor(next.Value.Target) != null)
                 {
                     KeptPoses.Waiting.Remove(next.Key);
@@ -107,6 +130,13 @@ namespace EunSung.TeamForge
                 using (FocusOn(sending)) BeginTrackingTarget(next.Value.Target, true);
                 if (KeptPoses.Waiting.Remove(next.Key)) // Refused, so not taken.
                     TeamForgeDiagnostics.Warning($"The move of '{next.Value.Target.name}' made while disconnected was not shared: {sending.Status}");
+                return;
+            }
+
+            // A teammate selected it first. The move stays until they are done.
+            if (IsLockedByOther(ObjectKey(sending.SceneId, sending.ObjectId)))
+            {
+                WaitWithKeptPose();
                 return;
             }
 

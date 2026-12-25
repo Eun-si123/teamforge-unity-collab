@@ -38,6 +38,8 @@ namespace EunSung.TeamForge.Tests
         public GameObject target;
         public Transform anchor;
         [HideInInspector] public int hidden;
+        // Saved as "<Health>k__BackingField".
+        [field: SerializeField] public int Health { get; set; }
         [Range(0, 10)] public int limited;
         [SerializeReference] private object _managed = new Managed();
 

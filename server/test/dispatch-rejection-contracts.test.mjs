@@ -184,7 +184,7 @@ async function fixture(t, { durable = false, componentSync = true, coalescing = 
   return {
     server, publication, baselineFields, databasePath,
     async stop() { await Promise.all(clients.map(client => client.close())); await server.stop(); },
-    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId, batch = false } = {}) {
+    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId, batch = false, assets = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -194,6 +194,7 @@ async function fixture(t, { durable = false, componentSync = true, coalescing = 
         supportsProjectTransfer: true, supportsComponentPropertySync: capability,
         ...(durableCapability ? { supportsDurableSessionRecovery: true } : {}),
         ...(batch ? { supportsRealtimeBatch: true } : {}),
+        ...(assets ? { supportsAssetEdits: true } : {}),
       }));
       assert.equal(client.ack.type, "hello_ack", JSON.stringify(client.ack));
       return client;
@@ -615,6 +616,34 @@ test("a slow durable Session saves the same Editor's next batches with one write
   assert.deepEqual(stored.rows.map(row => [row.operation_id, row.checkpoint_checksum]),
     [[first.operationId, stored.checkpoint.checksum], [second.operationId, stored.checkpoint.checksum]],
     "both batches were written in the same checkpoint");
+});
+
+test("a dragged Material value waits for the shared write like a move, and is saved without one (#1143)", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true, assets: true });
+  const revision = await f.bootstrap(a);
+  assert.equal((await a.request(envelope("lock_request", { userId: a.userId, sceneId, objectId: gid(10),
+    authorityEpoch: a.ack.authorityEpoch }))).type, "lock_granted");
+  const drag = value => envelope("asset_edit", { userId: a.userId, asset: `${"a".repeat(32)}:2100000`, assetType: "UnityEngine.Material, UnityEngine.CoreModule",
+    values: [{ path: "float:_Metallic", kind: "number", value }], authorityEpoch: a.ack.authorityEpoch });
+  const edits = [drag("0.1"), drag("0.2")], move = batchedMove(a, revision, gid(10), 1);
+  const sentAt = performance.now();
+  a.send(edits[0]);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  a.send(edits[1]);
+  const replies = [];
+  for (const { requestId } of [edits[0], move, edits[1]]) replies.push((await a.next(reply => reply.requestId === requestId)).type);
+  assert.deepEqual(replies, ["asset_edit_applied", "transform_applied", "asset_edit_applied"]);
+  assert.ok(performance.now() - sentAt >= 250, "the replies waited for the shared write");
+  await f.stop();
+  const store = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const { checkpoint, revision: saved } = store.load({ projectId, sessionId, projectUuid });
+    assert.equal(saved, revision + 1);
+    assert.match(JSON.stringify(checkpoint), /"value":"0\.2"/);
+  } finally {
+    store.close();
+  }
 });
 
 test("any other command saves a waiting batch first, and its replies keep their order", async t => {

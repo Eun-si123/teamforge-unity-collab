@@ -558,6 +558,7 @@ namespace EunSung.TeamForge
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);
             if (firstSnapshot) FinishRejoin();
             ConfirmPrimitiveDeletes();
+            ComponentEdits.Kept = null;
             ObserveSelectedComponents();
             RecordAllComponents();
             SetStatus(

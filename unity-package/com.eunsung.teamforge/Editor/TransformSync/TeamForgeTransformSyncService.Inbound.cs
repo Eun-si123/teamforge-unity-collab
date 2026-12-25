@@ -329,6 +329,8 @@ namespace EunSung.TeamForge
                 message.sceneId, message.objectId, state, message.serverRevision);
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             var ownPending = RemovePendingOperation(message.operationId, message.requestId);
+            // A teammate moved it after all.
+            if (!ownPending) KeptPoses.Waiting.Remove(objectKey);
             if (ownPending &&
                 message.sceneId == _selectedSceneId &&
                 message.objectId == _selectedObjectId)

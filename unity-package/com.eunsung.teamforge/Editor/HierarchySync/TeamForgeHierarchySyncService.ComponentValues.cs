@@ -177,7 +177,7 @@ namespace EunSung.TeamForge
         {
             var key = Key(state.SceneId, state.ObjectId);
             var prior = exists && !_reconcilingCleanReopenedScene &&
-                (Authoritative.TryPeekByKey(key, out var known) || LastShared.Rows.TryGetValue(key, out known)) ? known : null;
+                (Authoritative.TryPeekByKey(key, out var known) || LastShared.Rows.TryGetValue(key, out known) || TryFindRowBeforeReload(key, out known)) ? known : null;
             foreach (var type in ComponentValueTypes.All)
             {
                 if (!type.EditAvailable()) continue;

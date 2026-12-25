@@ -24,7 +24,8 @@ const MAXIMUM_VALUE_LENGTH = 16_384;
 
 // "<namespace>.<type>, <assembly>"
 export const TYPE_NAME = /^[^\s,|:][^,|\p{Cc}]{0,383}, [^\s,|][^,|\p{Cc}]{0,126}$/u;
-const PROPERTY_PATH = /^[\p{L}_][^\p{Cc}]{0,255}$/u;
+// "<Health>k__BackingField" is how Unity names [field: SerializeField].
+const PROPERTY_PATH = /^[\p{L}_<][^\p{Cc}]{0,255}$/u;
 const NUMBER = /^(?:-?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]{1,3})?|-?Infinity|NaN)$/;
 const OBJECT = "[^|\\p{Cc}]{1,512}";
 const REFERENCES = [/^$/, new RegExp(`^object:${OBJECT}$`, "u"), new RegExp(`^component:${OBJECT}\\|[0-9]{1,2}\\|[^|\\p{Cc}]{3,512}$`, "u")];
