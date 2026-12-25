@@ -6,6 +6,8 @@
 
 2026-12-25 이후 [#1598](https://github.com/Eun-si123/teamforge-unity-collab/pull/1598)·[#1602](https://github.com/Eun-si123/teamforge-unity-collab/pull/1602)가 main에 병합됐습니다. 기능 협상이 된 연결에서 지원되는 Material·설정 에셋 값과 Scene Environment, 지원 Unity YAML 에셋 생성, Prefab·애니메이션 관련 파일 저장 변경을 공유합니다. 에셋 파일 메시지는 인코딩된 크기 49,152바이트 제한이 있고, 더 크거나 지원하지 않는 파일은 Project Baseline을 기다립니다. 정확한 PR 소스의 [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51773504411) 세 실시간 Editor 검사에서 에셋 공유 5건, 컴파일 후 에셋 상태 보존 검사, 동시 작업 검사가 각각 통과했습니다(21/21). 모든 에셋 지원, 실제 스크립트 재컴파일 검증, 새 ZIP 또는 물리 PC 두 대의 검증을 뜻하지 않습니다.
 
+이후 [#1607](https://github.com/Eun-si123/teamforge-unity-collab/pull/1607)가 main에 병합됐습니다. 지원되는 이미지·오디오·모델·글꼴과 대상 에셋의 이동·이름 변경을 실시간 공유하며, 일반 Hierarchy 편집과 Play Mode·컴파일 후 재접속 범위가 확대됐습니다. 미디어 기본 상한은 파일당 64 MiB, Session당 512 MiB입니다. 새 스크립트·Scene 및 팀원 파일의 삭제는 이 체크포인트의 지원 대상이 아닙니다. 동시 이름 변경·이동 충돌에서 패한 편집은 유실될 수 있으며, 복구 기록 쓰기 실패와 대형 프로젝트 복구는 추가 검증이 필요합니다. [main Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51793479092) 8개 검사 모두 통과했지만 새 배포판이나 물리 PC 두 대의 검증은 아닙니다.
+
 _게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 r11이 게시되었고 정확한 ZIP 자동 검증을 통과했습니다. 과거 r9/r10 두 PC 보고는 그대로 유지되지만 신규 M1–M4 기능을 두 물리 Editor에서 검증한 결과는 아닙니다. 전체 Readiness는 FIELD BLOCKED입니다._
 
 > [!WARNING]
