@@ -56,7 +56,14 @@ namespace EunSung.TeamForge.Tests
                 ground.name = "Soil";
                 yield return Until(() => rock.name == "Boulder" && teammate.Rows[mossId].name == "Fern" && teammate.Rows[groundId].name == "Soil", "what each did");
 
-                // The packaged Host has the Colliders of the first Scene apart, and those here go with the other Components.
+                // The Colliders of every Scene, with all their values, and also when they are new.
+                Selection.activeGameObject = ground;
+                yield return Until(() => IsLocked(ground), "the lock on it");
+                var ball = Undo.AddComponent<SphereCollider>(ground);
+                Edit(ball, "m_Enabled", property => property.boolValue = false);
+                yield return Until(() => HasShared(SharedRow(ground).SceneId, groundId, "m_Enabled", "0"), "a Collider added in the first Scene");
+                Undo.DestroyObjectImmediate(ball);
+                yield return Until(() => !HasShared(SharedRow(ground).SceneId, groundId, "m_Enabled", "0"), "that it was removed");
                 Selection.activeGameObject = rock;
                 for (var frame = 0; frame < 10; frame++) yield return null;
                 var box = rock.GetComponent<BoxCollider>();
@@ -89,7 +96,6 @@ namespace EunSung.TeamForge.Tests
                     ground.name = name;
                     yield return Until(() => teammate.Rows[groundId].name == name, "an edit in the first Scene again");
                 }
-                if (IsPackagedHost) yield return Until(() => TeamForgeColliderSyncService.Ready, "its Colliders");
 
                 // Who joins later has neither file.
                 yield return live.LeaveAndReopen();

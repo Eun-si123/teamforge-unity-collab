@@ -159,8 +159,8 @@ namespace EunSung.TeamForge.Tests
 
         // Delete and then Undo, as everyone does. The objects are saved in the
         // Scene, which still knows them by the identity that was deleted.
-        // Someone looks into another Scene for a while. The first one has the
-        // Colliders of the Session, which the packaged Host shares apart.
+        // Someone looks into another Scene for a while. With the packaged Host,
+        // the first one has the Colliders that a Session can share apart.
         [UnityTest]
         public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
         {
@@ -169,6 +169,7 @@ namespace EunSung.TeamForge.Tests
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-reopen");
+                if (IsPackagedHost) yield return PackagedProject.JoinColliders();
                 GameObject Crate() => SceneManager.GetActiveScene().GetRootGameObjects()[0];
                 var path = Crate().scene.path;
                 yield return Until(() => SharedRow(Crate()) != null, "the saved Scene to be shared");

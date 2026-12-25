@@ -52,8 +52,6 @@ namespace EunSung.TeamForge
             internal static KeptEdits Kept;
             // The Session these edits belong to, also while the connection is gone.
             internal static string Session = string.Empty;
-            // The one that Collider collaboration was for at the last look.
-            internal static string ColliderScene;
 
             internal static void Refuse(string key, string type, int count)
             {
@@ -77,7 +75,6 @@ namespace EunSung.TeamForge
                 Refused.Clear();
                 NextSend = 0;
                 Session = string.Empty;
-                ColliderScene = null;
             }
         }
 
@@ -218,31 +215,17 @@ namespace EunSung.TeamForge
         // True for a Light or Camera whose values are in the row's own field, and
         // for Colliders of Collider collaboration, which gives each its own
         // identity: those of a shared primitive, and Box, Sphere and Capsule
-        // Colliders saved in the one Scene that a Session has it for. Before a
-        // Scene was joined, it can still be any. Every Editor can tell this alone.
+        // Colliders saved in the one Scene that a Session can have it for. Every
+        // Editor can tell this alone.
         internal static bool IsSharedApart(GameObject target, Type type)
         {
             var isCollider = typeof(Collider).IsAssignableFrom(type);
             if ((!isCollider && type != typeof(Light) && type != typeof(Camera)) || !TryFindSharedRow(target, out var row)) return false;
             if (!isCollider) return type == typeof(Light) ? row.Light != null : row.Camera != null;
             if (!string.IsNullOrEmpty(row.PrimitiveTemplate)) return true;
-            var colliderScene = TeamForgeConnectionService.RequiredComponentSceneId;
             return TeamForgeConnectionService.ComponentPropertySyncAvailable && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) &&
-                IsSavedApart(type) && (colliderScene.Length == 0 || colliderScene == row.SceneId);
-        }
-
-        private static bool IsSavedApart(Type type) => type == typeof(BoxCollider) || type == typeof(SphereCollider) || type == typeof(CapsuleCollider);
-
-        // Colliders of every other Scene are shared as other Components are from
-        // now on. They did not just get there.
-        private static void FollowColliderScene()
-        {
-            if (!_wasConnected || ComponentEdits.ColliderScene == TeamForgeConnectionService.RequiredComponentSceneId) return;
-            ComponentEdits.ColliderScene = TeamForgeConnectionService.RequiredComponentSceneId;
-            foreach (var pair in LocalObjectByKey)
-                if (pair.Value != null && pair.Value.TryGetComponent<Collider>(out _))
-                    ComponentEdits.Structure.Include(pair.Key, pair.Value, component => IsSavedApart(component.GetType()));
-            ObserveSelectedComponents();
+                TeamForgeConnectionService.RequiredComponentSceneId == row.SceneId &&
+                (type == typeof(BoxCollider) || type == typeof(SphereCollider) || type == typeof(CapsuleCollider));
         }
 
         // A row that has Materials of its own keeps them out of the Renderer's values.
@@ -271,7 +254,6 @@ namespace EunSung.TeamForge
         {
             // An animation preview is not an edit; it is put back when it ends.
             if (!TracksComponentEdits || TeamForgeAnimationPreview.IsOn) return;
-            FollowColliderScene();
             var now = EditorApplication.timeSinceStartup;
             var end = now + TickBudgetSeconds;
             // Some each time, or a slow Editor would not know what was removed.

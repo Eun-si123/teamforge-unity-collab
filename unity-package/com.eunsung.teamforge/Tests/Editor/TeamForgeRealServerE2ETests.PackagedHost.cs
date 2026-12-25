@@ -49,17 +49,18 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeProjectService.ReloadDescriptor();
             }
 
-            // On its own, as for everyone who opens the Scene and connects. One
-            // with something else than TeamForge's Colliders goes on without.
-            internal static IEnumerator JoinColliders()
-            {
-                bool IsDecided() => TeamForgeColliderSyncService.Ready || TeamForgeColliderSyncService.Status.StartsWith("Collider collaboration ");
-                var deadline = EditorApplication.timeSinceStartup + 20.0;
-                while (!IsDecided() && EditorApplication.timeSinceStartup < deadline) yield return null;
-                Assert.That(IsDecided(), Is.True, "Waited 20 seconds for the Scene's Colliders to be shared. " + TeamForgeColliderSyncService.Status);
+            internal static void Confirm() =>
                 Assert.That(TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && TeamForgeConnectionService.PrimitiveTemplateSyncAvailable, Is.True,
                     "This has to be a Session of the packaged Host.");
-                Debug.Log("Packaged Host E2E: " + TeamForgeColliderSyncService.Status);
+
+            // As in a Session that an earlier version began, which has the
+            // Colliders of this Scene apart from the other Components.
+            internal static IEnumerator JoinColliders()
+            {
+                Assert.That(TeamForgeColliderSyncService.SharesWithOtherComponents, Is.True);
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeColliderSyncService.JoinActiveScene(out _), "a join to begin");
+                yield return Until(() => TeamForgeColliderSyncService.Ready, "the Scene's Colliders");
+                Assert.That(TeamForgeColliderSyncService.SharesWithOtherComponents, Is.False);
             }
 
             public void Dispose() => Restore(Previous);

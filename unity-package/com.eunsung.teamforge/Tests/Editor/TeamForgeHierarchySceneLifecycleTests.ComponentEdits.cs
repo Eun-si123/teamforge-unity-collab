@@ -1034,17 +1034,20 @@ namespace EunSung.TeamForge.Tests
                 var mesh = scenario.FirstRoot.AddComponent<MeshCollider>();
                 using (new NegotiatedCapability("ComponentPropertySyncAvailable"))
                 {
-                    Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "saved in the Scene");
+                    Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.True, "no Scene has them apart");
                     Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.True);
                     RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
                     using (new NegotiatedCapability("RequiredComponentSceneId", scenario.FirstSceneId))
+                    {
                         Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "the Scene that has them apart");
+                        Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.True);
+                        NoteStructure(scenario.FirstRoot);
+                        InvokeHierarchy("TickComponentEdits");
+                        Assert.That(scenario.SentOperations, Is.Empty, "It was not removed when that began.");
+                    }
                     using (new NegotiatedCapability("RequiredComponentSceneId", scenario.SecondSceneId))
                     {
                         Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.True, "any other Scene");
-                        NoteStructure(scenario.FirstRoot);
-                        InvokeHierarchy("TickComponentEdits");
-                        Assert.That(scenario.SentOperations, Is.Empty, "Nobody added it just now.");
                         Selection.activeGameObject = scenario.FirstRoot;
                         InvokeHierarchy("ObserveSelectedComponents");
                         InvokeHierarchy("TickComponentEdits");

@@ -111,6 +111,12 @@ namespace EunSung.TeamForge
         // joins its clean saved active Scene by itself. Each connection, Scene
         // and save/open is tried once; only admission races are retried.
         internal static bool AutomaticAdmission = true;
+        // Every Collider goes with the other Components: in every Scene, with all
+        // of its values, and however it was added or removed. Only a Session that
+        // an earlier version began, or someone in the Collider window, has those
+        // of one Scene apart from them.
+        internal static bool SharesWithOtherComponents =>
+            TeamForgeConnectionService.ComponentEditsAvailable && string.IsNullOrEmpty(TeamForgeConnectionService.RequiredComponentSceneId);
         private const int MaximumJoinRetries = 5;
         private static string _automaticAdmissionKey = string.Empty;
         // The admission key of the Scene the in-flight join was sent for. A
@@ -908,9 +914,9 @@ namespace EunSung.TeamForge
                 !TeamForgeConnectionService.ComponentPropertySyncAvailable || !TeamForgeHierarchySyncService.SnapshotReady) return;
             var scene = SceneManager.GetActiveScene();
             if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
-            // The Session has this for another Scene. Colliders here are shared as other Components are.
+            // The Session has this for another Scene, or for none.
             var required = TeamForgeConnectionService.RequiredComponentSceneId;
-            if (!string.IsNullOrEmpty(required) && required != AssetDatabase.AssetPathToGUID(scene.path)) return;
+            if (string.IsNullOrEmpty(required) ? SharesWithOtherComponents : required != AssetDatabase.AssetPathToGUID(scene.path)) return;
             var key = AdmissionKey(scene);
             if (key == _automaticAdmissionKey) return;
             _nextJoinAttempt = now + 1;
