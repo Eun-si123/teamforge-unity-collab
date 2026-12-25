@@ -265,7 +265,7 @@ namespace EunSung.TeamForge.Tests
 
             internal ProtocolTeammate(string userId) => _userId = userId;
 
-            internal IEnumerator Join(string sessionId)
+            internal IEnumerator Join(string projectId, string sessionId)
             {
                 var joined = Connect();
                 yield return Until(() => joined.IsCompleted && (HasSnapshot || joined.IsFaulted), _userId + " to join");
@@ -273,12 +273,12 @@ namespace EunSung.TeamForge.Tests
 
                 async Task Connect()
                 {
-                    await _socket.ConnectAsync(new Uri("ws://127.0.0.1:5080/ws"), _stop.Token);
+                    await _socket.ConnectAsync(new Uri($"ws://127.0.0.1:{TeammatePort}/ws"), _stop.Token);
                     _ = Listen();
                     await SendText(JsonUtility.ToJson(new HelloMessage
                     {
                         type = "hello", protocolVersion = TeamForgeProtocol.Version, requestId = _userId, userName = _userId, userId = _userId,
-                        userColor = "#64B5F6", projectId = "ci-e2e-project", sessionId = sessionId,
+                        userColor = "#64B5F6", projectId = projectId, sessionId = sessionId,
                         supportsPresence = true, supportsTransformSync = true, supportsHierarchySync = true,
                         supportsMessageParts = false, supportsRealtimeBatch = false,
                     }));
@@ -615,7 +615,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         var near = await _listener.AcceptTcpClientAsync();
                         var far = new TcpClient();
-                        await far.ConnectAsync(IPAddress.Loopback, 5080);
+                        await far.ConnectAsync(IPAddress.Loopback, EditorPort);
                         near.NoDelay = far.NoDelay = true;
                         lock (_ends) _ends.AddRange(new[] { near, far });
                         _ = Pass(near, far);
