@@ -48,6 +48,7 @@ namespace EunSung.TeamForge
         private static string _connection = string.Empty;
         private static bool _ready;
         private static bool _anyChanged;
+        private static double _nextSettingsCheck;
         // Since the settings were last looked at.
         private static bool _hasPlayed;
         private static Sent _inFlight;
@@ -261,11 +262,14 @@ namespace EunSung.TeamForge
             // It is typed letter by letter.
             if (EditorGUIUtility.editingTextField) return;
             NoteSettings(TeamForgeLayerNames.Reference, TeamForgeLayerNames.Asset);
+            var isDue = EditorApplication.timeSinceStartup >= _nextSettingsCheck;
+            if (isDue) _nextSettingsCheck = EditorApplication.timeSinceStartup + 1.0;
             foreach (var reference in TeamForgeProjectSettings.References)
             {
+                Entries.TryGetValue(reference, out var known);
                 // What a running game did to them is nobody's edit.
-                if (_hasPlayed && Entries.TryGetValue(reference, out var known) && !known.Changed) known.Shared = null;
-                NoteSettings(reference, TeamForgeProjectSettings.Of(reference));
+                if (_hasPlayed && known?.Changed == false) known.Shared = null;
+                if (isDue || known?.Shared == null) NoteSettings(reference, TeamForgeProjectSettings.Of(reference));
             }
             _hasPlayed = false;
         }
