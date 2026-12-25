@@ -146,7 +146,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/tokens.json", ExpectedResult = true)]
         [TestCase("Assets/Credentials.json", ExpectedResult = false)]
         [TestCase("Assets/server-token.txt", ExpectedResult = false)]
-        [TestCase("Assets/a\0<|.json", ExpectedResult = false)]
+        [TestCase("Assets/a<|.json", ExpectedResult = false)]
         public bool AMediaFileGoesOnlyWhereOneCanBe(string path) => TeamForgeMediaFiles.IsMediaPath(path);
 
         [Test]
