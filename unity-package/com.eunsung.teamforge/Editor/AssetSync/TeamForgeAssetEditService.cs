@@ -9,7 +9,7 @@ using Values = System.Collections.Generic.Dictionary<string, EunSung.TeamForge.T
 namespace EunSung.TeamForge
 {
     // Shares Inspector values of Materials, ScriptableObjects and a few other
-    // assets, and a Scene's Environment, while they are edited (#1143). Unity says which asset changed
+    // assets, a Scene's Environment and the names of Layers, while they are edited (#1143). Unity says which asset changed
     // and only its changed values are sent. The last value of each property
     // that reaches the Coordinator counts, and everyone applies them in that
     // order. A teammate's value is not part of this user's Undo, and the file
@@ -145,6 +145,7 @@ namespace EunSung.TeamForge
             Waiting.Clear();
             Environments.Clear();
             Notices.Clear();
+            TeamForgeLayerNames.Clear();
             _environment = null;
             TeamForgeNewAssets.Clear();
             _anyChanged = false;
@@ -225,7 +226,23 @@ namespace EunSung.TeamForge
             }
             if (environment == null || !Entries.TryGetValue(reference, out var entry) || entry.Changed || entry.Shared == null ||
                 _inFlight?.Reference == reference) return;
-            foreach (var pair in TeamForgeAssetEdits.Read(environment))
+            NoteDifference(reference, entry);
+        }
+
+        // Nor that a Layer got a name.
+        private static void NoteLayers()
+        {
+            // It is typed letter by letter.
+            if (IsPlaying || EditorGUIUtility.editingTextField || !(TeamForgeLayerNames.Asset is { } layers)) return;
+            const string reference = TeamForgeLayerNames.Reference;
+            var entry = EntryOf(reference, layers);
+            entry.Shared ??= TeamForgeAssetEdits.Read(layers);
+            if (!entry.Changed && _inFlight?.Reference != reference) NoteDifference(reference, entry);
+        }
+
+        private static void NoteDifference(string reference, Entry entry)
+        {
+            foreach (var pair in TeamForgeAssetEdits.Read(entry.Asset))
                 if (!entry.Shared.TryGetValue(pair.Key, out var shared) || !shared.Equals(pair.Value))
                 {
                     MarkChanged(reference);
@@ -240,6 +257,7 @@ namespace EunSung.TeamForge
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
                 NoteEnvironment();
+                NoteLayers();
             }
             if (!_anyChanged || !_ready || _inFlight != null || IsPlaying || EditorApplication.timeSinceStartup < _notBefore) return;
             foreach (var pair in Entries)
@@ -254,7 +272,7 @@ namespace EunSung.TeamForge
         // False when there is nothing to send.
         private static bool TrySend(string reference, Entry entry)
         {
-            if (entry.Asset is null && TeamForgeAssetReference.TryLoad(reference, out Object asset)) entry.Asset = asset;
+            if (entry.Asset is null && TryLoad(reference, out Object asset)) entry.Asset = asset;
             if (entry.Asset == null) return false;
             var now = TeamForgeAssetEdits.Read(entry.Asset);
             var values = now == null ? null : ChangedValues(entry, now);
@@ -286,6 +304,9 @@ namespace EunSung.TeamForge
             _notBefore = EditorApplication.timeSinceStartup + IntervalSeconds;
             return true;
         }
+
+        private static bool TryLoad(string reference, out Object asset) => reference == TeamForgeLayerNames.Reference
+            ? (asset = TeamForgeLayerNames.Asset) != null : TeamForgeAssetReference.TryLoad(reference, out asset);
 
         private static List<TeamForgeComponentValueDto> ChangedValues(Entry entry, Values now)
         {
@@ -345,6 +366,7 @@ namespace EunSung.TeamForge
                 if (entry.Asset is RenderSettings)
                     Merge(Environments, _inFlight.Reference, TeamForgeComponentProperties.TypeNameOf(typeof(RenderSettings)), _inFlight.Values.Values);
             }
+            if (_inFlight.Reference == TeamForgeLayerNames.Reference) TeamForgeLayerNames.NoteShared(_inFlight.Values.Values);
             _inFlight = null;
         }
 
@@ -376,12 +398,13 @@ namespace EunSung.TeamForge
                 if (edit.asset != _environmentReference || _environment == null) return;
                 asset = _environment;
             }
-            else if (IsPlaying || !TeamForgeAssetReference.TryLoad(edit.asset, out asset) || asset == null)
+            else if (IsPlaying || !TryLoad(edit.asset, out asset) || asset == null)
             {
                 Merge(Waiting, edit.asset, edit.assetType, values);
                 return;
             }
-            var now = TeamForgeAssetEdits.IsShareable(asset) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == edit.assetType
+            var isLayers = edit.asset == TeamForgeLayerNames.Reference;
+            var now = (isLayers || TeamForgeAssetEdits.IsShareable(asset)) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == edit.assetType
                 ? TeamForgeAssetEdits.Read(asset) : null;
             if (now == null)
             {
@@ -405,6 +428,7 @@ namespace EunSung.TeamForge
                 if (!Has(now, value) && !(changedHere && (!snapshot || !isNews))) write.Add(value);
             }
             if (write.Count != 0) Write(edit, entry, now, write);
+            if (isLayers) TeamForgeLayerNames.NoteShared(values);
             if (!entry.Changed) entry.Shared ??= TeamForgeAssetEdits.Read(asset);
         }
 
@@ -425,7 +449,8 @@ namespace EunSung.TeamForge
             if (refused.Count != 0)
             {
                 Merge(Waiting, edit.asset, edit.assetType, values.FindAll(value => refused.ContainsKey(value.path)));
-                foreach (var pair in refused)
+                // Those have a notice of their own.
+                if (!TeamForgeLayerNames.Is(entry.Asset)) foreach (var pair in refused)
                 {
                     Notice(edit.asset, $"A teammate's change of '{entry.Asset.name}' could not be applied: {pair.Key} {pair.Value}.");
                     break;

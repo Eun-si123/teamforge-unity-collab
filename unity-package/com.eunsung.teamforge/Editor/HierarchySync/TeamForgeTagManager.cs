@@ -7,7 +7,7 @@ namespace EunSung.TeamForge
     // The Tags of this Project, where a teammate's new one is added (#1143).
     internal static class TeamForgeTagManager
     {
-        private const string AssetPath = "ProjectSettings/TagManager.asset";
+        internal const string AssetPath = "ProjectSettings/TagManager.asset";
         private const int MaximumNameLength = 128;
         // Far more than a Project uses; a broken Session cannot fill the list.
         private const int MaximumTags = 1000;
@@ -53,13 +53,13 @@ namespace EunSung.TeamForge
                 error = $"Tag '{tag}' is not defined in this Project, and Unity did not add it. Add it in Project Settings > Tags and Layers, then reconnect.";
                 return false;
             }
-            TellAdded($"Tag '{tag}' was added to this Project, because a teammate uses it.");
+            TellChanged($"Tag '{tag}' was added to this Project, because a teammate uses it.");
             return true;
         }
 
         // Unity has the change at once and writes it when the Project is saved,
         // which version control can prevent.
-        private static void TellAdded(string message)
+        internal static void TellChanged(string message)
         {
             if (AssetDatabase.IsOpenForEdit(AssetPath) && !(File.Exists(AssetPath) && new FileInfo(AssetPath).IsReadOnly))
                 TeamForgeDiagnostics.Info(message);
