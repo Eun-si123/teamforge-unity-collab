@@ -1,0 +1,220 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    // Images, sounds, models and fonts put into the Project during a Session (#1143).
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        private const string MediaGuid = "0123456789abcdef0123456789abcdef";
+        private const string MediaMeta = "fileFormatVersion: 2\nguid: " + MediaGuid + "\nTextureImporter:\n  maxTextureSize: 64\n";
+
+        [UnityTest]
+        public IEnumerator RealServer_AnImagePutIntoTheProjectComesToEveryone()
+        {
+            Material paint = null;
+            string oldPath = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                oldPath = NewFile("Old.tga", Image(8, 10));
+                paint = NewAsset(new Material(Shader.Find("Standard")), "Paint.mat");
+                new GameObject("Wall", typeof(MeshRenderer)).GetComponent<MeshRenderer>().sharedMaterial = paint;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-media");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+
+                // One made here, and then only its import settings.
+                var bytes = Image(300, 50);
+                var freshPath = NewFile("Fresh.tga", bytes);
+                var freshGuid = AssetDatabase.AssetPathToGUID(freshPath);
+                string Settings(string id) => teammate.Media.TryGetValue(id, out var file) ? TeamForgeNewAssets.Unpack(file.meta) : string.Empty;
+                yield return Until(() => teammate.ContentsOf(freshGuid) != null, "the new image to be shared");
+                Assert.That(teammate.ContentsOf(freshGuid), Is.EqualTo(bytes));
+                Assert.That(teammate.Media[freshGuid].path, Is.EqualTo(freshPath));
+                Assert.That(Settings(freshGuid), Is.EqualTo(TeamForgeMediaFiles.ReadMeta(freshPath)));
+                var importer = (TextureImporter)AssetImporter.GetAtPath(freshPath);
+                importer.maxTextureSize = 64;
+                importer.SaveAndReimport();
+                yield return Until(() => Settings(freshGuid).Contains("maxTextureSize: 64"), "the new import settings");
+                Assert.That(teammate.ContentsOf(freshGuid), Is.EqualTo(bytes));
+
+                // A teammate uses one of theirs before it is here.
+                var guid = Guid.NewGuid().ToString("N");
+                var path = $"{live.Folder}/Team {guid.Substring(0, 6)}/Theirs.tga";
+                var theirs = Image(200, 70);
+                teammate.EditAsset(TeamForgeAssetReference.Of(paint), typeof(Material), ("texture:_MainTex", TeamForgeComponentEdits.Reference, $"asset:{guid}:2800000"));
+                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+                teammate.MakeMedia(guid, path, theirs, TeamForgeMediaFiles.ReadMeta(freshPath).Replace(freshGuid, guid));
+                yield return Until(() => paint.mainTexture != null && AssetDatabase.GetAssetPath(paint.mainTexture) == path, "the teammate's image to be used");
+                Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(guid));
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(theirs));
+                Assert.That(((TextureImporter)AssetImporter.GetAtPath(path)).maxTextureSize, Is.EqualTo(64));
+
+                // They replace one that everyone had from the start.
+                var oldGuid = AssetDatabase.AssetPathToGUID(oldPath);
+                var oldMeta = TeamForgeMediaFiles.ReadMeta(oldPath);
+                var first = Image(16, 90);
+                teammate.MakeMedia(oldGuid, oldPath, first, oldMeta, TeamForgeMediaFiles.Read(oldPath).Hash);
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<Texture2D>(oldPath).width == 16, "the teammate's version");
+                var copyPath = oldPath.Insert(oldPath.LastIndexOf('.'), " (mine)");
+                Assert.That(File.Exists(copyPath), Is.False);
+
+                // And once more, while it was changed here as well.
+                var mine = Image(4, 1);
+                var second = Image(32, 91);
+                File.WriteAllBytes(oldPath, mine);
+                teammate.MakeMedia(oldGuid, oldPath, second, oldMeta, TeamForgeMediaFiles.HashOf(TeamForgeMediaFiles.Sha256Of(new MemoryStream(first)), oldMeta));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<Texture2D>(oldPath).width == 32, "the teammate's next version");
+                Assert.That(File.ReadAllBytes(oldPath), Is.EqualTo(second));
+                Assert.That(File.ReadAllBytes(copyPath), Is.EqualTo(mine), "Nothing is lost.");
+                Assert.That(AssetDatabase.AssetPathToGUID(copyPath), Is.Not.EqualTo(oldGuid));
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Media.Keys, Is.EqualTo(new[] { freshGuid }), "What a teammate made is not sent back, and the copy stays here.");
+
+                // Someone else joins later, without any of them.
+                AssetDatabase.SaveAssets();
+                yield return live.LeaveAndReopen();
+                foreach (var gone in new[] { freshPath, path, oldPath, copyPath }) AssetDatabase.DeleteAsset(gone);
+                TeamForgeNewAssets.Clear();
+                yield return live.Connect("ci-media-late");
+                yield return Until(() => AssetDatabase.AssetPathToGUID(freshPath) == freshGuid && AssetDatabase.AssetPathToGUID(path) == guid &&
+                    AssetDatabase.AssetPathToGUID(oldPath) == oldGuid && File.Exists(freshPath) && File.Exists(path) && File.Exists(oldPath), "all images again");
+                Assert.That(File.ReadAllBytes(freshPath), Is.EqualTo(bytes));
+                Assert.That(File.ReadAllBytes(oldPath), Is.EqualTo(second));
+                Assert.That(((TextureImporter)AssetImporter.GetAtPath(freshPath)).maxTextureSize, Is.EqualTo(64));
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var made in new[] { Path.GetDirectoryName(path).Replace('\\', '/'), freshPath, oldPath, AssetDatabase.GetAssetPath(paint) }) AssetDatabase.DeleteAsset(made);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_ANewModelIsThereBeforeItsInstances()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-model");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var path = NewFile("Rock.obj", Encoding.ASCII.GetBytes("o Rock\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"));
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                var placed = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(path));
+                placed.name = "Mine";
+                Undo.RegisterCreatedObjectUndo(placed, "Place");
+                yield return Until(() => SharedRow(placed)?.PrefabAssetGuid == guid && teammate.Prefabs.Count == 2, "the instance of the new model");
+                Assert.That(teammate.Prefabs, Is.EqualTo(new[] { "model " + guid, "instance " + guid }));
+
+                yield return live.LeaveAndReopen();
+                AssetDatabase.DeleteAsset(path);
+                TeamForgeNewAssets.Clear();
+                yield return live.Connect("ci-model-late");
+                yield return Until(() => GameObject.Find("Mine") != null, "the instance");
+                Assert.That(AssetDatabase.AssetPathToGUID(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(GameObject.Find("Mine"))), Is.EqualTo(guid));
+                yield return live.UntilSameAsServer(GameObject.Find("Ground").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        // The Coordinator checks the same.
+        [TestCase("Assets/A.PNG", ExpectedResult = true)]
+        [TestCase("Assets/\uC18C\uB9AC/step 1.wav", ExpectedResult = true)]
+        [TestCase("Assets/a.fbx", ExpectedResult = true)]
+        [TestCase("Assets/a.otf", ExpectedResult = true)]
+        [TestCase("Assets/a.blend", ExpectedResult = false)]
+        [TestCase("Assets/a.png.meta", ExpectedResult = false)]
+        [TestCase("Assets/a.cs", ExpectedResult = false)]
+        [TestCase("Packages/a.png", ExpectedResult = false)]
+        [TestCase("Assets/../a.png", ExpectedResult = false)]
+        [TestCase("Assets/.git/a.png", ExpectedResult = false)]
+        [TestCase("Assets/secrets/a.png", ExpectedResult = false)]
+        [TestCase("Assets/e\u0301.png", ExpectedResult = false)]
+        [TestCase("Assets/con/a.png", ExpectedResult = false)]
+        public bool AMediaFileGoesOnlyWhereOneCanBe(string path) => TeamForgeMediaFiles.IsMediaPath(path);
+
+        [Test]
+        public void AMediaFileHasTheSettingsOfItsOwnImporterOnly()
+        {
+            var sha256 = string.Concat(System.Linq.Enumerable.Repeat("ab", 32));
+            var file = new TeamForgeAssetMediaDto { asset = MediaGuid, path = "Assets/a.png", sha256 = sha256, size = 1, meta = TeamForgeNewAssets.Pack(MediaMeta.Replace("\n", "\r\n")) };
+            Assert.That(TeamForgeMediaAssets.TryRead(file, out var meta, out var hash), Is.True);
+            Assert.That(meta, Is.EqualTo(MediaMeta));
+            Assert.That(hash, Is.EqualTo("2ae2ad63a0dca1fcd8af34ce20819c6c"), "As the Coordinator names this version.");
+            foreach (var other in new[] { MediaMeta.Replace("TextureImporter", "MonoImporter"), MediaMeta.Replace("TextureImporter", "ModelImporter"), MediaMeta + "MonoImporter:\n",
+                MediaMeta.Replace("TextureImporter:", "MonoImporter:\nTextureImporter:"), MediaMeta.Replace("0123", "3210"), MediaMeta + "--- !u!115 &1\n", MediaMeta + "\t", string.Empty })
+            {
+                file.meta = TeamForgeNewAssets.Pack(other);
+                Assert.That(TeamForgeMediaAssets.TryRead(file, out _, out _), Is.False, other);
+            }
+            file.meta = "?";
+            Assert.That(TeamForgeMediaAssets.TryRead(file, out _, out _), Is.False);
+        }
+
+        [Test]
+        public void WhatAFileBeginsWithFitsItsName()
+        {
+            bool Fits(string path, string head) => TeamForgeMediaFiles.IsKind(path, Array.ConvertAll(head.ToCharArray(), letter => (byte)letter));
+            foreach (var (path, head) in new[] { ("a.png", "\u0089PNG\r\n\u001a\n"), ("a.png", "\u00ff\u00d8\u00ff"), ("a.tif", "II*\0"), ("a.wav", "RIFF1234WAVE"),
+                ("a.aif", "FORM1234AIFF"), ("a.mp3", "ID3"), ("a.mp3", "\0\u00ff\u00fb"), ("a.fbx", "Kaydara FBX Binary"), ("a.obj", "v 0 0 0"), ("a.ttf", "\0\u0001\0\0") })
+                Assert.That(Fits(path, head), Is.True, path);
+            foreach (var (path, head) in new[] { ("a.png", "MZ"), ("a.wav", "RIFF1234AVI "), ("a.fbx", "BLENDER"), ("a.obj", "MZ\0"), ("a.ttf", "PK"), ("a.tga", "MZ") })
+                Assert.That(Fits(path, head), Is.False, path);
+        }
+
+        [Test]
+        public void AFileThatIsReadHasItsContentsAndSettings()
+        {
+            string path = null;
+            try
+            {
+                EnsureTemporaryFolder();
+                var bytes = Image(8, 3);
+                path = NewFile("Read.tga", bytes);
+                var version = TeamForgeMediaFiles.Read(path);
+                Assert.That(version.IsKind, Is.True);
+                Assert.That(version.Size, Is.EqualTo(bytes.Length));
+                Assert.That(TeamForgeMediaFiles.ReadPart(path, 18, 5), Is.EqualTo(new List<byte>(bytes).GetRange(18, 5)));
+                Assert.That(TeamForgeMediaFiles.IsValidMeta(version.Meta, AssetDatabase.AssetPathToGUID(path), path), Is.True, "What Unity writes: " + version.Meta);
+                Assert.That(TeamForgeMediaFiles.IsComplete(path, version.Sha256, path), Is.True);
+                Assert.That(TeamForgeMediaFiles.IsBehindLink(path), Is.False);
+                Assert.That(TeamForgeMediaFiles.Read(path + "x"), Is.Null);
+            }
+            finally
+            {
+                if (path != null) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        private static string NewFile(string name, byte[] bytes)
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath($"{TemporaryFolder}/{name}");
+            File.WriteAllBytes(path, bytes);
+            AssetDatabase.ImportAsset(path);
+            return path;
+        }
+
+        // An uncompressed TGA, which needs no encoder.
+        private static byte[] Image(int size, int seed)
+        {
+            var bytes = new byte[18 + size * size * 3];
+            new System.Random(seed).NextBytes(bytes);
+            Array.Clear(bytes, 0, 18);
+            bytes[2] = 2;
+            bytes[12] = bytes[14] = (byte)size;
+            bytes[13] = bytes[15] = (byte)(size >> 8);
+            bytes[16] = 24;
+            return bytes;
+        }
+    }
+}
