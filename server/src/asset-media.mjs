@@ -19,7 +19,7 @@ const MINIMUM_CHUNK_BYTES = 16_384;
 const CHUNK_ENVELOPE_BYTES = 2_048;
 /** As much of a file's start as its type is told from. */
 export const HEAD_BYTES = 4_096;
-const GUID = /^(?!0{32}$)[0-9a-f]{32}$/;
+export const ASSET_GUID = /^(?!0{32}$)[0-9a-f]{32}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 // The Project Baseline leaves these folders out.
 const PRIVATE_FOLDER = /(?:^|\/)(?:secrets|node_modules)\//i;
@@ -47,7 +47,10 @@ const KINDS = [
 ];
 const kindOf = path => KINDS.find(kind => kind.path.test(path));
 
-export const isMediaPath = path => isAssetPath(path) && path.normalize("NFC") === path && !PRIVATE_FOLDER.test(path) && kindOf(path) !== undefined;
+/** One that is the same on every computer and that the Project Baseline takes too. */
+export const isPortablePath = path => path.normalize("NFC") === path && !PRIVATE_FOLDER.test(path);
+
+export const isMediaPath = path => isAssetPath(path) && isPortablePath(path) && kindOf(path) !== undefined;
 
 /** Whether a file that begins like this is what its extension says. */
 export const isMediaContent = (path, head) => kindOf(path).isKind(head);
@@ -78,7 +81,7 @@ const copyOf = ({ asset, path, sha256, size, meta, replaces }) =>
   Object.freeze({ asset, path, sha256, size, meta, ...(replaces === undefined ? {} : { replaces }) });
 
 function mediaError(file) {
-  if (typeof file.asset !== "string" || !GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
+  if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
   if (!isMediaPath(file.path)) return "path must be an image, sound, model or font file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
@@ -94,7 +97,7 @@ const isRemoval = message => message.sha256 === "";
 export function validateAssetMedia(message) {
   return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ?? validateText(message.userId, "userId", 128) ??
     (message.replaces === undefined ? null : "replaces is the Coordinator's to say.") ??
-    (isRemoval(message) && typeof message.asset === "string" && GUID.test(message.asset) ? null
+    (isRemoval(message) && typeof message.asset === "string" && ASSET_GUID.test(message.asset) ? null
       : mediaError({ ...copyOf(message), replaces: message.changedFrom ? [message.changedFrom] : undefined }));
 }
 
