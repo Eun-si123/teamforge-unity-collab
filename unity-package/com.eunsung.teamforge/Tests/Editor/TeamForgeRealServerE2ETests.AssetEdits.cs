@@ -5,6 +5,7 @@ using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
@@ -106,6 +107,42 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Refusals, Is.Empty);
                 Selection.activeObject = null;
                 foreach (var path in new[] { late, source, AssetDatabase.GetAssetPath(tuning) }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_TheEnvironmentOfASceneIsSharedAndStaysWhenItIsOpenedAgain()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-environment");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                var id = AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path) + ":2";
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                RenderSettings.fog = true;
+                RenderSettings.fogColor = new Color(0.5f, RenderSettings.fogColor.g, RenderSettings.fogColor.b);
+                yield return Until(() => teammate.AssetValue(id, "m_Fog") == "1" && teammate.AssetValue(id, "m_FogColor.r") == "0.5", "the fog to be shared");
+                teammate.EditAsset(id, typeof(RenderSettings), ("m_FogDensity", Number, "0.25"), ("m_AmbientMode", Integer, "3"));
+                yield return Until(() => RenderSettings.fogDensity == 0.25f, "the teammate's fog");
+                Assert.That(RenderSettings.ambientMode, Is.EqualTo(UnityEngine.Rendering.AmbientMode.Flat));
+                Assert.That(SceneManager.GetActiveScene().isDirty, Is.True);
+
+                // The file still has what it had at first.
+                yield return live.LeaveAndReopen();
+                Assert.That(RenderSettings.fog, Is.False);
+                teammate.EditAsset(id, typeof(RenderSettings), ("m_FogDensity", Number, "0.75"));
+                yield return Until(() => teammate.IsAnswered, "the teammate's change");
+                yield return live.Connect("ci-environment");
+                yield return Until(() => RenderSettings.fog && RenderSettings.fogDensity == 0.75f, "the shared Environment");
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.AssetValue(id, "m_Fog"), Is.EqualTo("1"), "Opening the Scene again undoes nothing.");
+                Assert.That(teammate.AssetValue(id, "m_FogDensity"), Is.EqualTo("0.75"));
+                Assert.That(SharedRow(GameObject.Find("Rock")), Is.Not.Null);
+                Assert.That(teammate.Refusals, Is.Empty);
             }
         }
 

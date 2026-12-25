@@ -14,23 +14,29 @@ namespace EunSung.TeamForge
         internal const string Gone = "gone";
         internal const int MaximumAssetBytes = 49152;
 
+        private static readonly HashSet<string> OtherTypes = new HashSet<string>(StringComparer.Ordinal)
+            { "UnityEngine.PhysicsMaterial", "UnityEngine.PhysicsMaterial2D", "UnityEngine.TerrainLayer", "UnityEngine.LightingSettings" };
+
         // Made and edited in Unity itself. What an importer builds changes with its source file.
         internal static bool IsShareable(Object asset) =>
-            asset != null && (asset is Material || asset is ScriptableObject || asset is PhysicsMaterial ||
-             asset.GetType().FullName == "UnityEngine.PhysicsMaterial2D") &&
+            asset is RenderSettings ||
+            asset != null && (asset is Material || asset is ScriptableObject || OtherTypes.Contains(asset.GetType().FullName)) &&
             EditorUtility.IsPersistent(asset) && (asset.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) == 0 &&
             AssetDatabase.GetAssetPath(asset).StartsWith("Assets/", StringComparison.Ordinal) && !AssetDatabase.IsForeignAsset(asset);
 
         // Null when it has more values than can be shared.
         internal static Dictionary<string, TeamForgePropertyValue> Read(Object asset) =>
-            asset is Material material ? TeamForgeMaterialValues.Read(material) : TeamForgeComponentProperties.ReadAsset(asset);
+            asset is Material material ? TeamForgeMaterialValues.Read(material)
+            : asset is RenderSettings ? TeamForgeSceneEnvironment.Read(asset) : TeamForgeComponentProperties.ReadAsset(asset);
 
         // What cannot be written here stays as it is and is returned by path with the reason.
         internal static Dictionary<string, string> Write(Object asset, IReadOnlyList<TeamForgeComponentValueDto> values)
         {
             var refused = asset is Material material
                 ? TeamForgeMaterialValues.Write(material, values) : TeamForgeComponentProperties.Write(asset, values, null);
-            EditorUtility.SetDirty(asset);
+            if (refused.Count == values.Count) return refused;
+            if (asset is RenderSettings) TeamForgeSceneEnvironment.AfterWrite();
+            else EditorUtility.SetDirty(asset);
             return refused;
         }
 

@@ -8,8 +8,8 @@ using Values = System.Collections.Generic.Dictionary<string, EunSung.TeamForge.T
 
 namespace EunSung.TeamForge
 {
-    // Shares Inspector values of Materials, ScriptableObjects and physics
-    // materials while they are edited (#1143). Unity says which asset changed
+    // Shares Inspector values of Materials, ScriptableObjects and a few other
+    // assets, and a Scene's Environment, while they are edited (#1143). Unity says which asset changed
     // and only its changed values are sent. The last value of each property
     // that reaches the Coordinator counts, and everyone applies them in that
     // order. A teammate's value is not part of this user's Undo, and the file
@@ -18,6 +18,7 @@ namespace EunSung.TeamForge
     internal static class TeamForgeAssetEditService
     {
         private const double IntervalSeconds = 0.1;
+        private const double EnvironmentIntervalSeconds = 0.25;
         private const int MaximumObserved = 64;
 
         private sealed class Entry
@@ -38,6 +39,8 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
         // Teammates' values for an asset, or with a reference to one, that is not here yet.
         private static readonly Dictionary<string, TeamForgeAssetEditDto> Waiting = new Dictionary<string, TeamForgeAssetEditDto>(StringComparer.Ordinal);
+        // What was changed in each Scene's Environment. One opened again has what its file says.
+        private static readonly Dictionary<string, TeamForgeAssetEditDto> Environments = new Dictionary<string, TeamForgeAssetEditDto>(StringComparer.Ordinal);
         private static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
         // The Session these belong to, also while the connection is gone.
         private static string _session = string.Empty;
@@ -46,6 +49,9 @@ namespace EunSung.TeamForge
         private static bool _anyChanged;
         private static Sent _inFlight;
         private static double _notBefore;
+        private static double _nextEnvironmentCheck;
+        private static Object _environment;
+        private static string _environmentReference;
 
         static TeamForgeAssetEditService()
         {
@@ -80,7 +86,9 @@ namespace EunSung.TeamForge
             if (session == _session) return;
             Entries.Clear();
             Waiting.Clear();
+            Environments.Clear();
             Notices.Clear();
+            _environment = null;
             _anyChanged = false;
             _session = session;
         }
@@ -141,8 +149,37 @@ namespace EunSung.TeamForge
             if (!entry.Changed && _inFlight?.Reference != reference) entry.Shared = TeamForgeAssetEdits.Read(asset);
         }
 
+        // Unity does not say that an Environment changed, so it is compared.
+        private static void NoteEnvironment()
+        {
+            string reference = null;
+            var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(out reference);
+            if (environment != _environment || reference != _environmentReference)
+            {
+                _environment = environment;
+                _environmentReference = reference;
+                if (environment == null) return;
+                if (!Entries.TryGetValue(reference, out var known) || known.Asset != environment)
+                    Entries[reference] = new Entry { Asset = environment, Shared = TeamForgeAssetEdits.Read(environment) };
+                if (Environments.TryGetValue(reference, out var changed)) Apply(changed, false);
+            }
+            if (environment == null || !Entries.TryGetValue(reference, out var entry) || entry.Changed || entry.Shared == null ||
+                _inFlight?.Reference == reference) return;
+            foreach (var pair in TeamForgeAssetEdits.Read(environment))
+                if (!entry.Shared.TryGetValue(pair.Key, out var shared) || !shared.Equals(pair.Value))
+                {
+                    MarkChanged(reference);
+                    return;
+                }
+        }
+
         private static void Update()
         {
+            if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
+            {
+                _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
+                NoteEnvironment();
+            }
             if (!_anyChanged || !_ready || _inFlight != null || IsPlaying || EditorApplication.timeSinceStartup < _notBefore) return;
             foreach (var pair in Entries)
             {
@@ -234,7 +271,11 @@ namespace EunSung.TeamForge
         private static void Settle()
         {
             if (Entries.TryGetValue(_inFlight.Reference, out var entry) && entry.Shared != null)
+            {
                 foreach (var value in _inFlight.Values.Values) Put(entry.Shared, value);
+                if (entry.Asset is RenderSettings)
+                    Merge(Environments, _inFlight.Reference, TeamForgeComponentProperties.TypeNameOf(typeof(RenderSettings)), _inFlight.Values.Values);
+            }
             _inFlight = null;
         }
 
@@ -256,9 +297,19 @@ namespace EunSung.TeamForge
             }
             var values = edit.values;
             Forget(edit.asset, ByPath(values));
-            if (IsPlaying || !TeamForgeAssetReference.TryLoad<Object>(edit.asset, out var asset) || asset == null)
+            Object asset;
+            if (TeamForgeSceneEnvironment.IsReference(edit.asset))
             {
-                Wait(edit, values);
+                Merge(Environments, edit.asset, edit.assetType, values);
+                // What was changed here since the last look is an edit as well.
+                NoteEnvironment();
+                // Applied once its Scene is the active one.
+                if (edit.asset != _environmentReference || _environment == null) return;
+                asset = _environment;
+            }
+            else if (IsPlaying || !TeamForgeAssetReference.TryLoad(edit.asset, out asset) || asset == null)
+            {
+                Merge(Waiting, edit.asset, edit.assetType, values);
                 return;
             }
             var now = TeamForgeAssetEdits.IsShareable(asset) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == edit.assetType
@@ -304,7 +355,7 @@ namespace EunSung.TeamForge
             }
             if (refused.Count != 0)
             {
-                Wait(edit, values.FindAll(value => refused.ContainsKey(value.path)));
+                Merge(Waiting, edit.asset, edit.assetType, values.FindAll(value => refused.ContainsKey(value.path)));
                 foreach (var pair in refused)
                 {
                     Notice(edit.asset, $"A teammate's change of '{entry.Asset.name}' could not be applied: {pair.Key} {pair.Value}.");
@@ -314,12 +365,12 @@ namespace EunSung.TeamForge
             SceneView.RepaintAll();
         }
 
-        private static void Wait(TeamForgeAssetEditDto edit, IEnumerable<TeamForgeComponentValueDto> values)
+        private static void Merge(Dictionary<string, TeamForgeAssetEditDto> into, string reference, string type, IEnumerable<TeamForgeComponentValueDto> values)
         {
-            var all = Waiting.TryGetValue(edit.asset, out var waiting) && waiting.assetType == edit.assetType
-                ? ByPath(waiting.values) : new Dictionary<string, TeamForgeComponentValueDto>(StringComparer.Ordinal);
+            var all = into.TryGetValue(reference, out var held) && held.assetType == type
+                ? ByPath(held.values) : new Dictionary<string, TeamForgeComponentValueDto>(StringComparer.Ordinal);
             foreach (var value in values) all[value.path] = value;
-            Waiting[edit.asset] = new TeamForgeAssetEditDto { asset = edit.asset, assetType = edit.assetType, values = ToArray(all) };
+            into[reference] = new TeamForgeAssetEditDto { asset = reference, assetType = type, values = ToArray(all) };
         }
 
         private static void Forget(string reference, Dictionary<string, TeamForgeComponentValueDto> newer)
