@@ -36,7 +36,8 @@ namespace EunSung.TeamForge.Tests
                 moss.transform.SetParent(rock.transform, false);
                 var placed = (GameObject)PrefabUtility.InstantiatePrefab(hut, cave);
                 // As many as a level can have.
-                for (var index = 0; index < 600; index++)
+                const int pebbles = 600;
+                for (var index = 0; index < pebbles; index++)
                 {
                     var pebble = new GameObject($"Pebble {index}", typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
                     SceneManager.MoveGameObjectToScene(pebble, cave);
@@ -117,7 +118,7 @@ namespace EunSung.TeamForge.Tests
                 cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
                 yield return Until(() => GameObject.Find("Boulder") != null && GameObject.Find("Boulder/Fern") != null, "the Scene as it is now");
                 yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation, "nothing more to send");
-                Assert.That(cave.rootCount, Is.EqualTo(2));
+                Assert.That(cave.rootCount, Is.EqualTo(2 + pebbles));
                 box = GameObject.Find("Boulder").GetComponent<BoxCollider>();
                 // Component values come after everything else of the Hierarchy.
                 yield return Until(() => box.size.x == 2.5f && box.isTrigger, "the values of its Collider");

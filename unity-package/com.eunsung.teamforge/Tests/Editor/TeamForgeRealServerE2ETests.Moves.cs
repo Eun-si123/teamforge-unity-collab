@@ -43,7 +43,15 @@ namespace EunSung.TeamForge.Tests
                 yield return null;
                 Undo.RecordObjects(Array.ConvertAll(stones, stone => (UnityEngine.Object)stone.transform), "Move");
                 foreach (var stone in stones) stone.transform.localPosition += Vector3.up * 2f;
-                yield return Until(() => Array.TrueForAll(ids, id => teammate.Rows[id].localPosition.y == 2f), "what moved with a large selection");
+                int Shared() => Array.FindAll(stones, stone => SharedRow(stone).Transform.LocalPosition.y == 2f).Length;
+                int Arrived() => Array.FindAll(ids, id => teammate.Rows[id].localPosition.y == 2f).Length;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while (Shared() < count && watch.Elapsed.TotalSeconds < 60.0) yield return null;
+                Debug.Log($"[Measured] {Shared()} of {count} objects of a large selection were shared after {watch.Elapsed.TotalSeconds:F1} s.");
+                Assert.That(Shared(), Is.EqualTo(count));
+                // Not timed: this teammate reads one message at a time.
+                while (Arrived() < count && watch.Elapsed.TotalSeconds < 180.0) yield return null;
+                Assert.That(Arrived(), Is.EqualTo(count));
                 Assert.That(teammate.Rows[ids[3]].localPosition.x, Is.EqualTo(3f));
 
                 // Nothing stays locked, and what the teammate moves then is not put back.
