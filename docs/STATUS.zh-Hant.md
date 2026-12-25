@@ -1,5 +1,7 @@
 # TeamForge 目前狀態
 
+**2026-12-25 UTC:** 原始碼更新（不是新發行版）：#1615 已合併，本機刪除但仍在共享 Hierarchy 的 Scene 原始檔可供稍後加入者取得。 #1569 保留加入後建立並儲存的物件在個人 Play Mode 期間收到的隊友編輯，返回後套用至正確物件。 並非新安裝包或兩台實體 PC 驗證。詳情及限制見 [STATUS](STATUS.md)。FIELD BLOCKED。
+
 **2026-12-25 UTC 原始碼檢查點（非新版發行）：** M5 復原、版本切換實作及 Guest 交接（[#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)、[#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)）已合併至 main，相關 Unity 與 Windows 原始碼 CI 通過。原生 Prefab 配置、Component 新增移除及實例內變更亦有合併實作。任意元件及資產相容性、兩台實體 PC 的完整 Unity 切換尚未驗證。以下舊日期為歷史記錄；r11 未改變，仍為 **FIELD BLOCKED**。最新證據見 [STATUS.md](STATUS.md)。
 
 2026-12-25 後續更新：#1598 和 #1602 已合入 main。協商支援此功能的連線可共享受支援的 Material/設定資產值、Scene Environment、Unity YAML 資產的建立，以及 Prefab/動畫相關檔案儲存後的變更。編碼後的資產檔案訊息仍限 49,152 位元組；較大或不支援的檔案須等待 Project Baseline。三個即時 Editor CI 均通過七項指定測試（21/21）。這不代表任意資產、實際指令碼重新編譯、新 ZIP 或兩台實體 PC 的驗證。 [#1598](https://github.com/Eun-si123/teamforge-unity-collab/pull/1598) · [#1602](https://github.com/Eun-si123/teamforge-unity-collab/pull/1602) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51773504411).
