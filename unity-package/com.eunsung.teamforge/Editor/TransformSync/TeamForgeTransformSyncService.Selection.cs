@@ -841,6 +841,7 @@ namespace EunSung.TeamForge
                     LastObserved = LastObserved?.Clone(),
                     LastConfirmed = LastConfirmed?.Clone(),
                     StateAtLockRequest = StateAtLockRequest?.Clone(),
+                    KeptPose = KeptPose,
                 };
             }
         }

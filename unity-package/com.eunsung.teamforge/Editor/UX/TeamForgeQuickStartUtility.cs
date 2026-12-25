@@ -96,7 +96,11 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        public static bool EnsureSavedActiveSceneInteractive(out string error)
+        public static bool EnsureSavedActiveSceneInteractive(out string error) =>
+            EnsureSavedActiveSceneInteractive(out error, includeOtherLoadedScenes: false);
+
+        internal static bool EnsureSavedActiveSceneInteractive(out string error, bool includeOtherLoadedScenes,
+            Func<bool> confirmSave = null)
         {
             var scene = SceneManager.GetActiveScene();
             if (!scene.IsValid())
@@ -105,9 +109,10 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            if (string.IsNullOrWhiteSpace(scene.path) || scene.isDirty)
+            if (string.IsNullOrWhiteSpace(scene.path) || scene.isDirty ||
+                (includeOtherLoadedScenes && TeamForgeBaselineFingerprint.HasDirtyLoadedProjectScenes()))
             {
-                if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+                if (!(confirmSave ?? EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo)())
                 {
                     error = "TeamForge needs a saved Scene baseline. Setup was cancelled.";
                     return false;

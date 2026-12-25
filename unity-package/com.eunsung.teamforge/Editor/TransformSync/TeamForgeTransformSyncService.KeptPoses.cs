@@ -23,12 +23,15 @@ namespace EunSung.TeamForge
             internal static readonly Dictionary<string, List<TeamForgeTransformState>> Unanswered =
                 new Dictionary<string, List<TeamForgeTransformState>>(StringComparer.Ordinal);
             internal static readonly HashSet<string> Undecided = new HashSet<string>(StringComparer.Ordinal);
+            // The server grants no more locks for now.
+            internal static double NotBefore;
         }
 
         private static void EndKeptPoses()
         {
             using (FocusOn(KeptPoses.Sending)) ResetSelectionTracking();
             KeptPoses.Waiting.Clear();
+            KeptPoses.NotBefore = 0;
             foreach (var target in TrackedTargetSnapshot()) target.KeptPose = false;
             if (!_recoverySnapshotReady) return; // Nothing newer than at the last end.
             KeptPoses.Unanswered.Clear();
@@ -132,7 +135,8 @@ namespace EunSung.TeamForge
             var sending = KeptPoses.Sending;
             if (sending.Object == null)
             {
-                if (KeptPoses.Waiting.Count == 0) return;
+                if (KeptPoses.Waiting.Count == 0 || EditorApplication.timeSinceStartup < KeptPoses.NotBefore ||
+                    Selection.gameObjects.Length > MaximumTrackedSelection) return;
                 var next = default(KeyValuePair<string, (GameObject Target, TeamForgeTransformState Shared)>);
                 foreach (var pair in KeptPoses.Waiting)
                 {
@@ -164,10 +168,16 @@ namespace EunSung.TeamForge
             {
                 UpdateTrackedTarget();
                 if (_selectedObject == null) return;
+                if (_lockLimitRefused)
+                {
+                    WaitWithKeptPose();
+                    KeptPoses.NotBefore = EditorApplication.timeSinceStartup + 5;
+                    return;
+                }
                 var settled = !_dirty && string.IsNullOrEmpty(_pendingLockRequestId) && !_awaitingColliderScene &&
                     !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) && _lastObservedState != null &&
                     _lastObservedState.ApproximatelyEquals(TeamForgeTransformState.Capture(_selectedObject.transform));
-                if (settled || _syncBlocked || _lockLimitRefused) FinishTrackingTarget(false);
+                if (settled || _syncBlocked) FinishTrackingTarget(false);
             }
         }
     }

@@ -55,3 +55,50 @@ export function instanceScene(rows,{id="100",guid=prefabGuid,tail=null,parent="0
     "  - {fileID: "+(stripped?"101":id)+"}","",
   ].join("\n");
 }
+
+// An ordinary saved GameObject with a native (not Prefab-owned) Collider.
+export function colliderScene(type="Box", center="0", extent="1") {
+  const binding=["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"]
+    .map(key=>"  "+key+": {fileID: 0}\n").join("");
+  const actor=objectText("10","11","Hitbox",{components:["12"]})
+    .replace("GameObject:\n","GameObject:\n"+binding).replace("Transform:\n","Transform:\n"+binding);
+  const collider="--- !u!"+(type==="Box"?"65":"135")+" &12\n"+type+"Collider:\n"+binding+
+    "  m_GameObject: {fileID: 10}\n  m_IsTrigger: 0\n  m_Enabled: 1\n  serializedVersion: 3\n"+
+    "  m_Center: {x: "+center+", y: 0, z: 0}\n"+
+    (type==="Box"?"  m_Size: {x: "+extent+", y: 2, z: 3}":"  m_Radius: "+extent)+"\n";
+  return sceneGraphText([actor,collider],["11"]);
+}
+
+// Direct native Prefab source; a SceneRoots document is not part of the asset.
+export const colliderPrefab = type => colliderScene(type).split("--- !u!1660057539")[0];
+
+export function pointLightScene(enabled="1", intensity="1.5") {
+  const binding=["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"]
+    .map(key=>"  "+key+": {fileID: 0}\n").join("");
+  const actor=objectText("10","11","Lamp",{components:["12"]})
+    .replace("GameObject:\n","GameObject:\n"+binding);
+  const light="--- !u!108 &12\nLight:\n"+binding+
+    "  m_GameObject: {fileID: 10}\n  m_Enabled: "+enabled+"\n  serializedVersion: 11\n"+
+    "  m_Type: 2\n  m_Intensity: "+intensity+"\n  m_Range: 10\n";
+  return sceneGraphText([actor,light],["11"]);
+}
+
+// Native Camera serializes projection settings with legacy spaced root keys.
+export function withSpectatorCamera(scene) {
+  const actor=objectText("20","21","Main Camera",{components:["22"]});
+  const camera="--- !u!20 &22\nCamera:\n  m_GameObject: {fileID: 20}\n  near clip plane: 0.3\n  far clip plane: 1000\n  field of view: 60\n  orthographic size: 5\n";
+  return scene.replace("--- !u!1660057539",actor+camera+"--- !u!1660057539")
+    .replace("  m_Roots:\n","  m_Roots:\n  - {fileID: 21}\n");
+}
+
+// Same-name ordinary scene cameras with different stable component IDs.
+export function orthoCameraScene(enabled="1",size="5") {
+  const binding=["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"]
+    .map(k=>"  "+k+": {fileID: 0}\n").join("");
+  const camera=(go,tr,id,on,zoom)=>objectText(go,tr,"View",{components:[id]})
+    .replace("GameObject:\n","GameObject:\n"+binding)+
+    "--- !u!20 &"+id+"\nCamera:\n"+binding+"  m_GameObject: {fileID: "+go+"}\n"+
+    "  m_Enabled: "+on+"\n  serializedVersion: 2\n  near clip plane: 0.3\n  far clip plane: 1000\n"+
+    "  field of view: 60\n  orthographic: 1\n  orthographic size: "+zoom+"\n";
+  return sceneGraphText([camera("20","21","22",enabled,size),camera("30","31","32","1","5")],["21","31"]);
+}

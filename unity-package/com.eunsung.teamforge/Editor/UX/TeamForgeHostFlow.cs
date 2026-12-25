@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -66,6 +65,7 @@ namespace EunSung.TeamForge
         internal sealed class Review
         {
             public bool firstPublish;
+            public bool requiresCompactGuest;
             public bool reuseExistingBaseline;
             public int added;
             public int changed;
@@ -267,6 +267,17 @@ namespace EunSung.TeamForge
             State == TeamForgeHostFlowState.NeedsAction && _errorCode == HostCommitReplyTimeout &&
             _bridgeMayOwnChildren && _bridge is Process waitingBridge && !waitingBridge.HasExited;
 
+        internal static bool TryCheckSavedScenesForPublish(out string error)
+        {
+            if (TeamForgeBaselineFingerprint.HasDirtyLoadedProjectScenes())
+            {
+                error = "An open Scene has unsaved changes. Save the modified Scenes and review the Project again. Nothing was published.";
+                return false;
+            }
+            error = string.Empty;
+            return true;
+        }
+
         public static async void StartCollaboration()
         {
             if (_workflowRunning || State == TeamForgeHostFlowState.Ready || MustConfirmTimedOutStart)
@@ -303,15 +314,15 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                if (!TeamForgeQuickStartUtility.EnsureSavedActiveSceneInteractive(out var saveError))
+                if (!TeamForgeQuickStartUtility.EnsureSavedActiveSceneInteractive(out var saveError, includeOtherLoadedScenes: true))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction, saveError);
                     return;
                 }
                 AssetDatabase.SaveAssets();
-                if (SceneManager.GetActiveScene().isDirty)
+                if (!TryCheckSavedScenesForPublish(out saveError))
                 {
-                    SetState(TeamForgeHostFlowState.NeedsAction, "Save all Scene changes before Publish review.");
+                    SetState(TeamForgeHostFlowState.NeedsAction, saveError);
                     return;
                 }
                 if (!TeamForgeQuickStartUtility.TryEnsureProjectSetup(true, out var setupError))
@@ -400,6 +411,13 @@ namespace EunSung.TeamForge
                 // so it never refuses the Host's own connection.
                 TeamForgeConnectionService.ResolveComponentOffers(
                     out var componentPropertySync, out var componentStructureSync, out var primitiveTemplateSync);
+                // The plan reads files on disk. A Scene can become dirty during
+                // the asynchronous inspection/review without changing that fingerprint.
+                if (!TryCheckSavedScenesForPublish(out saveError))
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction, saveError);
+                    return;
+                }
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
@@ -1594,12 +1612,13 @@ namespace EunSung.TeamForge
 
         internal static string PublishReviewText(Review review)
         {
+            var guestNotice = review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty;
             if (review.reuseExistingBaseline)
             {
                 return "Existing Approved Baseline\n\nNo saved source content changes were detected. " +
                        "TeamForge will verify the local approved metadata, start its existing Seed through the " +
                        "owned lifecycle manager, and rebuild an empty Coordinator registry only through the " +
-                       "signed Project Peer announcement path. No new revision will be published.";
+                       "signed Project Peer announcement path. No new revision will be published." + guestNotice;
             }
             var mode = review.firstPublish ? "First Baseline" : "Next Baseline";
             var text = mode;
@@ -1610,12 +1629,15 @@ namespace EunSung.TeamForge
                         "If any of those edits are unsaved, cancel and save the affected Scenes before continuing.";
             text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
                     $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
+            text += guestNotice;
             var preview = Preview("Added", review.addedPreview) + Preview("Changed", review.changedPreview) +
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;
             if (review.previewTruncated) text += "\n…preview truncated; the confirmation remains bound to the full review.";
             return text + "\n\nPublish & Start is an explicit approval of this exact saved-source fingerprint.";
         }
+
+        internal const string CompactGuestNotice = "Older Guests may report that this revision’s file list is too large. Use a Guest version that supports compact file lists; no project files need to be removed.";
 
         private static string Preview(string label, string[] values)
         {

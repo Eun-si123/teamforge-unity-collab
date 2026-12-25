@@ -1048,8 +1048,8 @@ namespace EunSung.TeamForge
                         "승인 리비전이 변경되었습니다. 호스트 상태를 확인한 뒤 다시 검토하세요."),
                     TeamForgeCheckpointPreviewState.CaseCollision => T("Two paths conflict on Windows. Rename one of the files or folders that differ only by case, then review again.",
                         "Windows에서 경로가 겹칩니다. 대소문자만 다른 파일이나 폴더 중 하나의 이름을 바꾼 뒤 다시 검토하세요."),
-                    TeamForgeCheckpointPreviewState.FileListTooLarge => T("The saved project file list is too large to publish. Remove unnecessary included files and review again.",
-                        "저장된 프로젝트의 파일 목록이 너무 커서 게시할 수 없습니다. 포함된 불필요한 파일을 정리한 뒤 다시 검토하세요."),
+                    TeamForgeCheckpointPreviewState.FileListTooLarge => T("The saved project file list is too large to publish. Keep your project files and copy diagnostics to report the limit.",
+                        "저장된 프로젝트의 파일 목록이 너무 커서 게시할 수 없습니다. 프로젝트 파일은 그대로 두고 진단 정보를 복사해 한도 문제를 알려주세요."),
                     TeamForgeCheckpointPreviewState.MissingPackageManifest => T("Check that Packages/manifest.json exists as a regular file, then try again.",
                         "Packages/manifest.json이 일반 파일로 있는지 확인한 뒤 다시 시도하세요."),
                     TeamForgeCheckpointPreviewState.MissingPackageLock => T("Check that Packages/packages-lock.json exists as a regular file, then try again.",
@@ -1076,6 +1076,9 @@ namespace EunSung.TeamForge
                     ? T($"No saved changes since approved revision {revision}.", $"승인 리비전 {revision} 이후 저장된 변경이 없습니다.")
                     : T($"Since approved revision {revision} · {review.added} added · {review.changed} changed · {review.deleted} deleted",
                         $"승인 리비전 {revision} 이후 · 추가 {review.added} · 변경 {review.changed} · 삭제 {review.deleted}");
+                if (review.requiresCompactGuest)
+                    _checkpointPreviewSummary.text += "\n" + T(TeamForgeHostFlow.CompactGuestNotice,
+                        "이전 게스트는 이 리비전의 파일 목록이 너무 크다고 표시할 수 있습니다. 간결한 파일 목록 형식을 지원하는 게스트 버전을 사용하세요. 프로젝트 파일을 지울 필요는 없습니다.");
             }
             _checkpointPreviewSummary.style.display = string.IsNullOrEmpty(_checkpointPreviewSummary.text) ? DisplayStyle.None : DisplayStyle.Flex;
 

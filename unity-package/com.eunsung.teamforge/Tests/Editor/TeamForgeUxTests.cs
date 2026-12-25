@@ -9,6 +9,22 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeUxTests
     {
+        [TestCase(true, false, true)]
+        [TestCase(false, false, true)]
+        [TestCase(false, true, true)]
+        [TestCase(true, false, false)]
+        [TestCase(false, true, false)]
+        public void PublishReviewShowsVersionGuidanceOnlyForCompactOnlyFileLists(bool first, bool reuse, bool compact)
+        {
+            var text = TeamForgeHostFlow.PublishReviewText(new TeamForgeHostFlow.Review {
+                firstPublish = first, reuseExistingBaseline = reuse, requiresCompactGuest = compact
+            });
+            Assert.That(text.Contains("Guest version"), Is.EqualTo(compact));
+            Assert.That(text.Contains("no project files need to be removed"), Is.EqualTo(compact));
+            if (reuse) StringAssert.Contains("No new revision", text);
+            else StringAssert.Contains("explicit approval", text);
+        }
+
         [TestCase(false, false, true)]
         [TestCase(true, false, false)]
         [TestCase(false, true, false)]
