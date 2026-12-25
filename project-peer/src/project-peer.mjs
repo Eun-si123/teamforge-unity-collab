@@ -844,7 +844,7 @@ export class ProjectPeerEngine {
       ownerIdentity,
       publisherIdentity,
     });
-    assertPublicationMetadataFits({ manifest, descriptor });
+    const requiresCompactGuest = assertPublicationMetadataFits({ manifest, descriptor });
     const repairDraft = (repair) => this.#withPublishedLock(project.projectUuid, () => {
       const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid: project.projectUuid, chunkStore: store });
       return withProcessBoundLock(managed.activationLockPath, async () => {
@@ -859,13 +859,14 @@ export class ProjectPeerEngine {
         await repair();
       }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
     });
-    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft });
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft, isManifest: true });
     await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, { repairDraft });
     return {
       project,
       ownerIdentity,
       publisherIdentity,
       manifest,
+      requiresCompactGuest,
       embeddedPackages,
       descriptor,
       store,
@@ -1356,7 +1357,7 @@ export class ProjectPeerEngine {
       throwIfDownloadCancelled(signal);
       verifyActivationPublication();
     }
-    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest, { isManifest: true });
     await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor);
     await this.#markPublished({ project, descriptor, manifest, store }, { allowForwardJump: true });
 

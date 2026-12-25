@@ -116,7 +116,7 @@ export async function stageExactManagedDraftContent({managedRoot,pin,descriptor,
       await recheck();
       const existing=await missing(filename);
       if(existing&&(!existing.isFile()||existing.isSymbolicLink()||existing.ino<=0n||existing.nlink!==1n))reject();
-      if(!verifyOnly)await writePublicationMetadata(filename,value); // no repair callback
+      if(!verifyOnly)await writePublicationMetadata(filename,value,{isManifest:folder==="manifests"}); // no repair callback
       else if(!existing)reject();
       const exact=await readPublicationMetadata(filename,16*1024*1024);
       if(exact.malformed||!isDeepStrictEqual(exact.value,value)||exact.information.ino<=0n||exact.information.nlink!==1n)reject();
