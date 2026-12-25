@@ -432,32 +432,6 @@ namespace EunSung.TeamForge
             return untracked;
         }
 
-        internal static bool CanTrackFreshNativePose(GameObject owner, string sceneId, string objectId) =>
-            owner != null && _wasConnected && Authority.IsConnected && Authority.TransformSyncAvailable &&
-            !_awaitingInitialTransformSnapshot && !PlayModeActive && !TeamForgeRemoteApplyScope.IsActive &&
-            IsExactSingleSelection(owner) && TargetFor(owner) == null && TargetFor(sceneId, objectId) == null &&
-            !Baseline.Contains(sceneId, objectId) && !HasPendingTransformForObject(sceneId, objectId) &&
-            !ProtectedConflictKeys.Contains(ObjectKey(sceneId, objectId)) && !HasRecoveryReview(sceneId, objectId);
-
-        internal static TeamForgeTransformState CaptureNativePoseBaseline(GameObject owner, string sceneId,
-            string objectId, TeamForgeTransformState signed)
-        {
-            if (owner == null || !IsExactSingleSelection(owner) || TargetFor(sceneId, objectId) is not { } target ||
-                target.Object != owner || target.SyncBlocked || target.LockGranted ||
-                !string.IsNullOrEmpty(target.PendingLockRequestId) ||
-                !signed.ApproximatelyEquals(target.LastConfirmed) ||
-                !signed.ApproximatelyEquals(target.LastObserved) ||
-                !signed.ApproximatelyEquals(target.StateAtLockRequest))
-                return null;
-            return target.LastConfirmed;
-        }
-
-        // A deselection or rebind cannot borrow confirmation from the prior
-        // tracker or replace its signed cursor with the live displaced pose.
-        internal static bool HasNativePoseBaseline(GameObject owner, string sceneId, string objectId,
-            TeamForgeTransformState baseline) =>
-            baseline != null && ReferenceEquals(baseline, CaptureNativePoseBaseline(owner, sceneId, objectId, baseline));
-
         // Tracks the selected objects that Hierarchy authority has just
         // accepted, without restarting objects that are already tracked, so
         // their locks and pending moves are kept.

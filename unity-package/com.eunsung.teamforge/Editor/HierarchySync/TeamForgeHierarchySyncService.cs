@@ -727,18 +727,13 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning(prefabError);
                 return;
             }
-            if (!duplicatePrimitive && !deferWrite && (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
+            // A primitive made with Unity's own menu, or copied, is in the Scene
+            // already, among whatever else was made there since. As after any
+            // other edit made here, the next scan shares what still differs.
+            if (!duplicatePrimitive && !deferWrite && !IsPendingNativeCreationReceipt(message) &&
+                (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
             {
-                // A locally created native primitive is already present when
-                // its server-side create is approved.
-                var nativeChanges = WithoutChangedInstance(message, changed);
-                if (IsPendingNativeCreationReceipt(message) &&
-                    !ValidateNativeCreationSiblingReceipt(message, changed, out nativeChanges, out var creationError))
-                {
-                    PauseHierarchyRecovery(creationError);
-                    return;
-                }
-                if (!ApplyRemoteAppliedMessage(message, nativeChanges, out var applyError))
+                if (!ApplyRemoteAppliedMessage(message, WithoutChangedInstance(message, changed), out var applyError))
                 {
                     _conflictCount += 1;
                     if (message.componentTopologyChanged || remotePrefabCreate) PauseHierarchyRecovery(applyError);
@@ -789,14 +784,6 @@ namespace EunSung.TeamForge
 
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(changed, message.sceneId, message.deletedObjectIds);
-            if (_nativePrimitiveOrigin is { Accepted: true, ProjectedPendingPose: true } nativePose &&
-                nativePose.OperationId == message.operationId)
-            {
-                nativePose.AcceptedTransformBaseline = TeamForgeTransformSyncService.CaptureNativePoseBaseline(
-                    nativePose.Owner, nativePose.SceneId, nativePose.ObjectId, nativePose.Before.Transform);
-                if (nativePose.AcceptedTransformBaseline == null)
-                    PauseHierarchyRecovery("The native pose did not obtain its signed Transform baseline.");
-            }
             ConfirmPrimitiveDeletes();
             _appliedHierarchyRevision = Math.Max(_appliedHierarchyRevision, message.serverRevision);
             if (message.componentTopologyChanged)
@@ -1030,10 +1017,9 @@ namespace EunSung.TeamForge
                 TeamForgeHierarchyState firstMissingRoot = null;
                 HashSet<string> missingRootIds = null;
                 HashSet<string> incompleteSiblingGroups = null;
-                // A scan can fall between the Hierarchy and Collider frames.
-                // The reserved local slots are not sibling reorder gestures.
-                if (_nativePrimitiveOrigin is { Accepted: true, Following: not null } awaiting &&
-                    awaiting.SceneId == sceneId && awaiting.Before.SiblingIndex < awaiting.SharedSiblings.Length)
+                // A scan can fall between the Hierarchy and Collider frames of a
+                // new primitive. Those beside it come after.
+                if (_nativePrimitiveOrigin is { Accepted: true } awaiting && awaiting.SceneId == sceneId)
                     incompleteSiblingGroups = new HashSet<string> { awaiting.Before.ParentObjectId };
                 Dictionary<string, bool> localTrees = null;
                 TeamForgeHierarchyState departing = null, movingPlacement = null;
@@ -1309,7 +1295,8 @@ namespace EunSung.TeamForge
                         // A plain earlier insert keeps its true index. A native
                         // M3 receipt still requires complete sibling membership.
                         if (prefabSlots?.ContainsKey(state.ParentObjectId) == true) continue;
-                        if (IsHeldGroup(sceneId, state.ParentObjectId))
+                        // One at a time: each needs its own Collider identity.
+                        if (IsHeldGroup(sceneId, state.ParentObjectId) || _nativePrimitiveOrigin != null)
                         {
                             (groupsWithUnsharedComponentSlots ??= new HashSet<string>(StringComparer.Ordinal)).Add(state.ParentObjectId);
                             continue;

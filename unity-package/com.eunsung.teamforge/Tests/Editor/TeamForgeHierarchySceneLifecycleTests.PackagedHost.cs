@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -145,6 +147,161 @@ namespace EunSung.TeamForge.Tests
                 AssertSharedOrder(scenario, scenario.FirstRootId, scenario.FirstRoot.transform);
                 AssertNothingToReview();
             }
+        }
+
+        // Copies, quick Ctrl+D and a pasted mix of a Cube and other objects.
+        [TestCase(false)]
+        [TestCase(true)]
+        public void WhatIsMadeBesideANewPrimitiveIsSharedToo(bool beforeTheAnswer)
+        {
+            using var scenario = new SceneLifecycleScenario(activeSceneOnly: true);
+            using var project = new InspectorRenameReviewScope(false);
+            project.PrepareNativeInsert(scenario.FirstRoot.scene, scenario.FirstSceneId, false);
+            using var packaged = new PackagedHostSession();
+            var parent = scenario.FirstRoot.transform;
+            var made = new List<GameObject>();
+            GameObject Add(GameObject item, string name, int index)
+            {
+                item.name = name;
+                item.transform.SetParent(parent, false);
+                item.transform.SetSiblingIndex(index);
+                made.Add(item);
+                return item;
+            }
+            try
+            {
+                var cube = Add(GameObject.CreatePrimitive(PrimitiveType.Cube), "Cube", 0);
+                if (beforeTheAnswer)
+                {
+                    ScanLocalChanges(scenario);
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+                }
+                Add(Object.Instantiate(cube), "Copy", 1);
+                Add(new GameObject(), "Empty", 0);
+                Add(GameObject.CreatePrimitive(PrimitiveType.Sphere), "Sphere", 4);
+                if (beforeTheAnswer)
+                {
+                    cube.name = "Renamed";
+                    cube.transform.localPosition = Vector3.up;
+                }
+                ScanLocalChanges(scenario);
+                for (var steps = 0; steps < 10 && TeamForgeHierarchySyncService.HasPendingOperation; steps++)
+                {
+                    var sent = scenario.SentOperations[scenario.SentOperations.Count - 1];
+                    Accept(scenario, sent);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    if (!string.IsNullOrEmpty(sent.primitiveTemplate)) AdoptCollider(scenario, sent, made);
+                    scenario.Update();
+                }
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False, Kinds(scenario));
+                Assert.That(ChildNames(parent), Is.EqualTo("Empty, " + cube.name + ", Copy, First Scene Child, Sphere"));
+                Assert.That(Kinds(scenario), Is.EqualTo("create_object create_object create_object create_object" + (beforeTheAnswer ? " rename_object" : "")));
+                AssertSharedOrder(scenario, scenario.FirstRootId, parent);
+                if (beforeTheAnswer) Assert.That(cube.transform.localPosition, Is.EqualTo(Vector3.up));
+                AssertNothingToReview();
+            }
+            finally
+            {
+                foreach (var item in made)
+                    if (item != null && TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(item, out var id)) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(id);
+            }
+        }
+
+        [Test]
+        public void APrimitiveUndoneBeforeTheAnswerIsBackForEveryone()
+        {
+            using var scenario = new SceneLifecycleScenario(activeSceneOnly: true);
+            using var project = new InspectorRenameReviewScope(false);
+            project.PrepareNativeInsert(scenario.FirstRoot.scene, scenario.FirstSceneId, false);
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cube.transform.SetParent(scenario.FirstRoot.transform, false);
+            ScanLocalChanges(scenario);
+            Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+            var sent = scenario.SentOperations[0];
+            try
+            {
+                Object.DestroyImmediate(cube);
+                Accept(scenario, sent);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("First Scene Child, Cube"));
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(sent.objectId, out _), Is.True);
+            }
+            finally
+            {
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(sent.objectId);
+            }
+        }
+
+        [Test]
+        public void AShapeWithAnotherMeshIsRenamedAndToggledLikeAnyOther()
+        {
+            using (new PackagedHostSession())
+            using (new NegotiatedCapability("PrimitiveTemplateSyncAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var mesh = new Mesh { name = "Crate" };
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                cube.transform.SetParent(scenario.FirstRoot.transform, false);
+                var id = "tf:" + Guid.NewGuid().ToString("N");
+                try
+                {
+                    Assert.That(TeamForgeHierarchyIdentityRegistry.BindLogical(id, cube), Is.True);
+                    var row = new TeamForgeHierarchyState
+                    {
+                        SceneId = scenario.FirstSceneId, ObjectId = id, Name = cube.name, ParentObjectId = scenario.FirstRootId, SiblingIndex = 1,
+                        PrimitiveTemplate = TeamForgePrimitiveTemplateRuntime.Cube, Transform = new TeamForgeTransformState(),
+                        ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                    };
+                    scenario.Registry.Upsert(row);
+                    ((Dictionary<string, GameObject>)Field(typeof(TeamForgeHierarchySyncService), "LocalObjectByKey").GetValue(null))
+                        [scenario.FirstSceneId + "\n" + id] = cube;
+                    cube.GetComponent<MeshFilter>().sharedMesh = mesh;
+
+                    row = row.Clone();
+                    row.Name = "Crate";
+                    scenario.ReceiveTeammateChange("rename_object", id, row);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(cube.name, Is.EqualTo("Crate"));
+                    cube.SetActive(false);
+                    ScanLocalChanges(scenario);
+                    Assert.That(Kinds(scenario), Is.EqualTo("set_active_state"));
+                    row = row.Clone();
+                    row.ActiveState = TeamForgeHierarchyState.Inactive;
+                    row.HierarchyRevision = TeamForgeAuthorityView.Current.SessionRevision + 1;
+                    var sent = scenario.SentOperations[0];
+                    InvokeHierarchy("HandleHierarchyApplied", new HierarchyAppliedMessage
+                    {
+                        type = "hierarchy_applied", requestId = sent.requestId, operationId = sent.operationId, userId = sent.userId, kind = sent.kind,
+                        sceneId = sent.sceneId, objectId = sent.objectId, baseRevision = row.HierarchyRevision - 1, serverRevision = row.HierarchyRevision,
+                        changedObjects = new[] { row.ToRecord() }, deletedObjectIds = Array.Empty<string>(),
+                    });
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(cube.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(mesh));
+                }
+                finally
+                {
+                    TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(id);
+                    Object.DestroyImmediate(mesh);
+                }
+            }
+        }
+
+        // The Coordinator's second frame, with a scan before it.
+        private static void AdoptCollider(SceneLifecycleScenario scenario, HierarchyOperationMessage sent, List<GameObject> made)
+        {
+            var count = scenario.SentOperations.Count;
+            scenario.Update();
+            Assert.That(scenario.SentOperations, Has.Count.EqualTo(count), "One new primitive after another.");
+            Assert.That(TeamForgeHierarchySyncService.Status, Does.Not.Contain("NOT shared"));
+            var owner = made.Find(item => TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(item, out var id) && id == sent.objectId);
+            var row = new TeamForgeColliderComponentCatalogRow
+            {
+                sceneId = sent.sceneId, objectId = sent.objectId, typeName = TeamForgePrimitiveTemplateRuntime.ColliderTypeName(sent.primitiveTemplate),
+                componentId = "tf:c:" + Guid.NewGuid().ToString("N"), serverRevision = TeamForgeAuthorityView.Current.SessionRevision,
+            };
+            Assert.That(TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, owner, out var adopted), Is.True);
+            Assert.That(adopted, Is.SameAs(owner.GetComponent<Collider>()));
+            TeamForgeHierarchySyncService.CompleteNativePrimitiveOrigin(row, adopted);
         }
 
         private static void AddCrates(SceneLifecycleScenario scenario)

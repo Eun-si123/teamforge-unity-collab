@@ -181,20 +181,12 @@ namespace EunSung.TeamForge
             string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
             TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings, forNewShare: true);
 
-        // Only the already-submitted pose path may retain a later local
-        // Dynamic Occlusion override. The other strict share checks still apply.
-        internal static bool TryIdentifyPendingNativeForPose(GameObject target, out string template,
-            string capturedActiveState, TeamForgeHierarchyState capturedSettings) =>
-            TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings,
-                forNewShare: true, allowLocalOcclusionOverride: true);
-
         private static bool TryIdentifyNativePrimitive(GameObject target, out string template,
-            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare,
-            bool allowLocalOcclusionOverride = false)
+            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
-                target.transform.childCount != 0 || !IsSupportedEditor(out _) ||
+                (forNewShare && target.transform.childCount != 0) || !IsSupportedEditor(out _) ||
                 // The active checkbox belongs to the negotiated Hierarchy record,
                 // not the mesh template. Without it only an active copy is safe.
                 (string.IsNullOrEmpty(capturedActiveState) ? !target.activeSelf :
@@ -256,7 +248,7 @@ namespace EunSung.TeamForge
                 return false;
             // A fixed template cannot carry the Inspector's Dynamic Occlusion
             // override. A later local override must not strand a pending receipt.
-            if (forNewShare && !allowLocalOcclusionOverride && !renderer.allowOcclusionWhenDynamic)
+            if (forNewShare && !renderer.allowOcclusionWhenDynamic)
                 return false;
             template = candidate;
             return true;

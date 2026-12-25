@@ -592,6 +592,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         SceneId = sent.sceneId, ObjectId = sent.objectId, Name = sent.name, ActiveState = sent.activeState ?? string.Empty,
                         Tag = sent.tag ?? string.Empty, Layer = sent.layer, StaticFlags = sent.staticFlags, CreatedRevision = revision,
+                        PrimitiveTemplate = sent.primitiveTemplate ?? string.Empty,
                     };
                     rows.Add(target);
                     Place(sent.parentObjectId, true);
@@ -618,7 +619,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.Fail(sent.kind);
                     break;
             }
-            if ((sent.kind == "create_object" || sent.kind == "reparent_object") && TeamForgeObjectIdentity.TryResolveGameObject(sent.objectId, out var live))
+            // Primitives in these tests are sent where Unity makes them.
+            var primitive = !string.IsNullOrEmpty(sent.primitiveTemplate);
+            if (primitive) target.Transform = new TeamForgeTransformState();
+            else if ((sent.kind == "create_object" || sent.kind == "reparent_object") && TeamForgeObjectIdentity.TryResolveGameObject(sent.objectId, out var live))
                 target.Transform = TeamForgeTransformState.Capture(live.transform);
             var changed = rows.FindAll(row => !scenario.Registry.TryGet(row.SceneId, row.ObjectId, out var known) || known.Name != row.Name ||
                 known.ParentObjectId != row.ParentObjectId || known.SiblingIndex != row.SiblingIndex);
@@ -627,7 +631,7 @@ namespace EunSung.TeamForge.Tests
             {
                 type = "hierarchy_applied", requestId = sent.requestId, operationId = sent.operationId, userId = sent.userId, kind = sent.kind,
                 sceneId = sent.sceneId, objectId = sent.objectId, baseRevision = revision - 1, serverRevision = revision,
-                changedObjects = changed.ConvertAll(row => row.ToRecord()).ToArray(), deletedObjectIds = deleted.ToArray(),
+                changedObjects = changed.ConvertAll(row => row.ToRecord()).ToArray(), deletedObjectIds = deleted.ToArray(), componentTopologyChanged = primitive,
             });
         }
     }
