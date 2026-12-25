@@ -236,7 +236,8 @@ namespace EunSung.TeamForge.Tests
                 // One that everyone had from the start is edited here, then by the teammate.
                 var mine = Encoding.ASCII.GetBytes("{ \"speed\": 2 }");
                 File.WriteAllBytes(dataPath, mine);
-                AssetDatabase.Refresh();
+                // Not Refresh: it would also find the script that a test before this one deleted, and reload in the middle of this one.
+                AssetDatabase.ImportAsset(dataPath);
                 yield return Until(() => teammate.ContentsOf(dataGuid) != null, "the text to be shared");
                 Assert.That(teammate.ContentsOf(dataGuid), Is.EqualTo(mine));
                 var meta = TeamForgeMediaFiles.ReadMeta(dataPath);
