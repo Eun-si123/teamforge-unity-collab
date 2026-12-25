@@ -237,6 +237,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Rows.Count, Is.EqualTo(13));
 
                 // Changed since: teammates could not build the same instance.
+                var placedBefore = teammate.Prefabs.Count;
                 using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath)) new GameObject("Chimney").transform.SetParent(edit.prefabContentsRoot.transform);
                 var changed = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(towerPath));
                 changed.name = "Changed";
@@ -244,7 +245,7 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(SharedRow(changed), Is.Null);
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, "Everything else is still shared.");
-                Assert.That(teammate.Prefabs, Has.Count.EqualTo(2));
+                Assert.That(teammate.Prefabs, Has.Count.EqualTo(placedBefore));
                 Undo.DestroyObjectImmediate(changed);
                 Assert.That(placed.transform.Find("Chimney"), Is.Not.Null);
                 placed.transform.Find("Base").name = "Cellar";
