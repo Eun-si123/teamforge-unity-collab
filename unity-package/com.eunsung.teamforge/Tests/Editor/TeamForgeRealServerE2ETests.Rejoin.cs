@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -208,6 +209,25 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 yield return Open();
                 yield return Rename("Case");
+
+                // The file gets another name while it is open, and its own again while it is not.
+                var file = Path.GetFileNameWithoutExtension(path);
+                void NameFile(string name)
+                {
+                    Assert.That(AssetDatabase.RenameAsset(path, name), Is.Empty);
+                    path = AssetDatabase.GUIDToAssetPath(teammate.SceneId);
+                }
+                NameFile("Yard " + Guid.NewGuid().ToString("N"));
+                Assert.That(Crate().scene.path, Is.EqualTo(path));
+                yield return Rename("Bin");
+                Assert.That(EditorSceneManager.SaveScene(Crate().scene), Is.True);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                yield return Open();
+                yield return Rename("Basket");
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                NameFile(file);
+                yield return Open();
+                yield return Rename("Tub");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(1));
                 Assert.That(teammate.Refusals, Is.Empty);
             }

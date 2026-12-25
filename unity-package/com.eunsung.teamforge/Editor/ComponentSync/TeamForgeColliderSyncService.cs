@@ -81,6 +81,7 @@ namespace EunSung.TeamForge
         private static string _stateProjectId = string.Empty;
         private static string _stateSessionId = string.Empty;
         private static string _sceneId = string.Empty;
+        // Where its file is here. The Coordinator goes on with the one of the source.
         private static string _scenePath = string.Empty;
         private static string _epoch = string.Empty;
         private static string _durableSessionId = string.Empty;
@@ -251,6 +252,14 @@ namespace EunSung.TeamForge
 
         // The joined Scene, whichever open Scene is the active one.
         private static Scene SharedScene => string.IsNullOrEmpty(_scenePath) ? default : SceneManager.GetSceneByPath(_scenePath);
+
+        // Someone here renamed the file of the Scene or moved it to another folder.
+        private static void FollowSceneFile()
+        {
+            if (string.IsNullOrEmpty(_sceneId) || string.IsNullOrEmpty(_scenePath)) return;
+            var path = AssetDatabase.GUIDToAssetPath(_sceneId);
+            if (path != _scenePath && AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets) == _sceneId) _scenePath = path;
+        }
 
         // A Session has Colliders in one Scene, and that one is joined again.
         private static bool IsJoinedForGood => !string.IsNullOrEmpty(_sceneId) && TeamForgeConnectionService.RequiredComponentSceneId == _sceneId;
@@ -469,7 +478,7 @@ namespace EunSung.TeamForge
             var join = new TeamForgeComponentJoin
             {
                 type = "component_scene_join", protocolVersion = TeamForgeProtocol.Version,
-                requestId = Guid.NewGuid().ToString("N"), sceneId = guid, scenePath = scene.path,
+                requestId = Guid.NewGuid().ToString("N"), sceneId = guid, scenePath = _source.scenePath,
                 baseRevision = TeamForgeAuthorityView.Current.SessionRevision,
                 sceneFileSha256 = _source.sceneFileSha256, sceneMetaSha256 = _source.sceneMetaSha256,
             };
@@ -508,12 +517,13 @@ namespace EunSung.TeamForge
         {
             return source != null && _source != null && source.projectUuid == _source.projectUuid &&
                 source.baselineRevision == _source.baselineRevision && source.manifestHash == _source.manifestHash &&
-                source.descriptorHash == _source.descriptorHash && source.scenePath == _scenePath && Hash(source.sceneFileSha256) && Hash(source.sceneMetaSha256) &&
+                source.descriptorHash == _source.descriptorHash && source.scenePath == _source.scenePath && Hash(source.sceneFileSha256) && Hash(source.sceneMetaSha256) &&
                 (_awaitingJoinSnapshot || source.sceneFileSha256 == _source.sceneFileSha256 &&
                  source.sceneMetaSha256 == _source.sceneMetaSha256);
         }
         private static bool CurrentContext()
         {
+            FollowSceneFile();
             var scene = SharedScene;
             return !EditorApplication.isPlayingOrWillChangePlaymode && _pin != null && scene.IsValid() && scene.isLoaded && scene.path == _scenePath &&
                 AssetDatabase.AssetPathToGUID(scene.path) == _sceneId &&
@@ -715,6 +725,7 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            FollowSceneFile();
             var now = EditorApplication.timeSinceStartup;
             if (!_ready)
             {
