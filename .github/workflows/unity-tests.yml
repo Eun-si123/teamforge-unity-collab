@@ -532,6 +532,8 @@ jobs:
             cat "test-results/contention-e2e/$evidence"
           done
 
+          node server/scripts/verify-ci-lock-contention.mjs test-results/contention-e2e
+
           if [ -f test-results/contention-e2e/unexpected-unity-transform-during-peer-lock.json ]; then
             echo 'Unity managed to publish a Transform while Peer B owned the lock.'
             cat test-results/contention-e2e/unexpected-unity-transform-during-peer-lock.json
