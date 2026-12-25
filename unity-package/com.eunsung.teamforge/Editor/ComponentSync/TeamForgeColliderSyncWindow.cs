@@ -36,10 +36,17 @@ namespace EunSung.TeamForge
         {
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
             EditorGUILayout.LabelField("Collider collaboration", EditorStyles.boldLabel);
+            if (TeamForgeColliderSyncService.SharesWithOtherComponents)
+            {
+                EditorGUILayout.HelpBox("Every Collider in every Scene is shared with the other Components, with all its Inspector fields. There is nothing to do here.", MessageType.Info);
+                if (TeamForgeColliderSyncService.RecoveryCount + TeamForgeColliderSyncService.StructureRecoveryCount == 0)
+                {
+                    EditorGUILayout.EndScrollView();
+                    return;
+                }
+            }
             EditorGUILayout.LabelField("Saved, non-Prefab Scenes · Box, Sphere and Capsule Colliders", EditorStyles.wordWrappedLabel);
             EditorGUILayout.LabelField("Shared: Is Trigger, Center, Size / Radius / Height / Direction. Other Inspector fields remain local.", EditorStyles.wordWrappedLabel);
-            if (TeamForgeColliderSyncService.SharesWithOtherComponents)
-                EditorGUILayout.HelpBox("Every Collider in every Scene is shared with the other Components, with all its Inspector fields. There is nothing to do here.", MessageType.Info);
             var enabled = EditorGUILayout.Toggle("Enable when connecting", TeamForgeConnectionService.ComponentPropertySyncOptIn);
             if (enabled != TeamForgeConnectionService.ComponentPropertySyncOptIn &&
                 !TeamForgeConnectionService.TrySetComponentPropertySyncOptIn(enabled, out _message)) Repaint();
