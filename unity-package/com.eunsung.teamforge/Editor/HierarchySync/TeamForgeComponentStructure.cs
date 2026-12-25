@@ -9,12 +9,13 @@ namespace EunSung.TeamForge
     // added or removed since is an edit (#1143).
     internal sealed class TeamForgeComponentStructure
     {
-        private readonly Dictionary<string, (GameObject Target, Component[] Components)> _shared =
-            new Dictionary<string, (GameObject, Component[])>(StringComparer.Ordinal);
+        // `Missing` is how many had no script in this Project.
+        private readonly Dictionary<string, (GameObject Target, Component[] Components, int Missing)> _shared =
+            new Dictionary<string, (GameObject, Component[], int)>(StringComparer.Ordinal);
 
-        // Types known to differ from what others have, though the Components
+        // By type, how many others have, where that differs and the Components
         // they had are not here to be compared with.
-        private readonly Dictionary<string, HashSet<string>> _differing = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Dictionary<string, int>> _differing = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
 
         internal void Clear()
         {
@@ -28,6 +29,8 @@ namespace EunSung.TeamForge
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             if (_shared.TryGetValue(key, out var record))
                 foreach (var pair in ByType(record.Components)) counts[pair.Key] = pair.Value.Count;
+            if (_differing.TryGetValue(key, out var differing))
+                foreach (var pair in differing) counts[pair.Key] = pair.Value;
             return counts;
         }
 
@@ -35,14 +38,21 @@ namespace EunSung.TeamForge
         internal void Record(string key, GameObject target, Dictionary<string, int> counts)
         {
             Record(key, target);
-            var differing = new HashSet<string>(StringComparer.Ordinal);
+            var differing = new Dictionary<string, int>(StringComparer.Ordinal);
             var now = Counts(key);
             foreach (var pair in counts)
-                if (!now.TryGetValue(pair.Key, out var count) || count != pair.Value) differing.Add(pair.Key);
+                // One whose script is gone from the Project is still on the object.
+                if ((now.TryGetValue(pair.Key, out var count) ? count : 0) != pair.Value && Type.GetType(pair.Key, throwOnError: false) != null)
+                    differing[pair.Key] = pair.Value;
             foreach (var type in now.Keys)
-                if (!counts.ContainsKey(type)) differing.Add(type);
+                if (!counts.ContainsKey(type)) differing[type] = 0;
             _differing[key] = differing;
         }
+
+        // Someone added a script here that is not compiled yet.
+        internal bool HasNewScript(string key, GameObject target) => _shared.TryGetValue(key, out var record) && MissingOn(target) > record.Missing;
+
+        private static int MissingOn(GameObject target) => Array.FindAll(target.GetComponents<Component>(), component => component == null).Length;
 
         // False too when the object was built again, as in a reopened Scene.
         internal bool IsRecorded(string key, GameObject target) => _shared.TryGetValue(key, out var record) && record.Target == target;
@@ -52,7 +62,7 @@ namespace EunSung.TeamForge
         {
             var components = new List<Component>(Array.FindAll(KnownOn(target), isShared ?? (_ => true)));
             if (removed != null) components.AddRange(removed);
-            _shared[key] = (target, components.ToArray());
+            _shared[key] = (target, components.ToArray(), MissingOn(target));
             _differing.Remove(key);
         }
 
@@ -67,7 +77,7 @@ namespace EunSung.TeamForge
             var before = ByType(IsRecorded(key, target) ? Array.FindAll(_shared[key].Components,
                 component => component == null || IsKnown(component)) : Array.Empty<Component>());
             var now = ByType(KnownOn(target));
-            var changed = _differing.TryGetValue(key, out var differing) ? new HashSet<string>(differing) : new HashSet<string>(StringComparer.Ordinal);
+            var changed = _differing.TryGetValue(key, out var differing) ? new HashSet<string>(differing.Keys) : new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in before)
                 // A Light or Camera put in the place of another is a change of values.
                 if (!now.TryGetValue(pair.Key, out var current) ||
@@ -84,28 +94,30 @@ namespace EunSung.TeamForge
             var before = IsRecorded(key, target) ? _shared[key].Components : Array.Empty<Component>();
             var next = new List<Component>(Array.FindAll(before, component => !types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
             next.AddRange(Array.FindAll(KnownOn(target), component => types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
-            _shared[key] = (target, next.ToArray());
+            _shared[key] = (target, next.ToArray(), IsRecorded(key, target) ? _shared[key].Missing : MissingOn(target));
             return before;
         }
 
-        internal void Restore(string key, GameObject target, Component[] before) => _shared[key] = (target, before);
+        internal void Restore(string key, GameObject target, Component[] before) =>
+            _shared[key] = (target, before, IsRecorded(key, target) ? _shared[key].Missing : MissingOn(target));
 
         // Those of these types that Restore does not bring back.
-        internal HashSet<string> TakeDiffering(string key, ICollection<string> types)
+        internal Dictionary<string, int> TakeDiffering(string key, ICollection<string> types)
         {
             if (!_differing.TryGetValue(key, out var differing)) return null;
-            var taken = new HashSet<string>(differing, StringComparer.Ordinal);
-            taken.IntersectWith(types);
-            differing.ExceptWith(taken);
+            var taken = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var type in types)
+                if (differing.TryGetValue(type, out var count)) taken[type] = count;
+            foreach (var type in taken.Keys) differing.Remove(type);
             if (differing.Count == 0) _differing.Remove(key);
             return taken;
         }
 
-        internal void Differ(string key, HashSet<string> types)
+        internal void Differ(string key, Dictionary<string, int> types)
         {
             if (types == null || types.Count == 0) return;
-            if (!_differing.TryGetValue(key, out var differing)) _differing[key] = differing = new HashSet<string>(StringComparer.Ordinal);
-            differing.UnionWith(types);
+            if (!_differing.TryGetValue(key, out var differing)) _differing[key] = differing = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var pair in types) differing[pair.Key] = pair.Value;
         }
 
         private static Component[] ShareableOn(GameObject target) =>

@@ -145,7 +145,12 @@ namespace EunSung.TeamForge
                     continue;
                 }
                 edit.Before[pair.Key] = wasKnown ? before : (TeamForgePropertyValue?)null;
-                if (_refused.TryGetValue(component, out var refused)) refused.Remove(pair.Key);
+                // The baseline has what was refused; others still have this.
+                if (_refused.TryGetValue(component, out var refused) && refused.TryGetValue(pair.Key, out var others))
+                {
+                    edit.Before[pair.Key] = others;
+                    refused.Remove(pair.Key);
+                }
                 values.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text });
             }
             foreach (var value in current.Values)
@@ -196,8 +201,15 @@ namespace EunSung.TeamForge
             return differences;
         }
 
-        internal void RestoreChange(Component component, Dictionary<string, TeamForgePropertyValue?> differences)
+        internal IEnumerable<Component> WithRefusedValues => _refused.Keys;
+
+        internal Dictionary<string, TeamForgePropertyValue?> RefusedValues(Component component) =>
+            _refused.TryGetValue(component, out var refused) ? refused : null;
+
+        internal void Restore(Component component, bool isChanged, Dictionary<string, TeamForgePropertyValue?> differences,
+            Dictionary<string, TeamForgePropertyValue?> refused)
         {
+            if (refused.Count != 0) _refused[component] = refused;
             if (differences != null && Read(component) is { } baseline)
             {
                 foreach (var pair in differences)
@@ -205,7 +217,7 @@ namespace EunSung.TeamForge
                     else baseline.Remove(pair.Key);
                 _baselines[component] = baseline;
             }
-            NoteChanged(component);
+            if (isChanged) NoteChanged(component);
         }
 
         // Brings a Component to the shared values, except where this Editor has
@@ -234,7 +246,8 @@ namespace EunSung.TeamForge
                     if (baseline != null) baseline[value.path] = wanted;
                     continue;
                 }
-                if (exists && baseline != null && baseline.TryGetValue(value.path, out known) && !known.Equals(now))
+                // Also an element that someone here added to a list.
+                if (exists && baseline != null && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))
                 {
                     if (value.path.EndsWith(ArraySize, StringComparison.Ordinal)) ForgetElements(baseline, value);
                     baseline[value.path] = wanted;

@@ -177,20 +177,21 @@ namespace EunSung.TeamForge
         {
             var key = Key(state.SceneId, state.ObjectId);
             var prior = exists && !_reconcilingCleanReopenedScene &&
-                (Authoritative.TryPeekByKey(key, out var known) || LastShared.Rows.TryGetValue(key, out known) || TryFindRowBeforeReload(key, out known)) ? known : null;
+                (Authoritative.TryPeekByKey(key, out var known) || LastShared.Rows.TryGetValue(key, out known)) ? known : null;
             foreach (var type in ComponentValueTypes.All)
             {
                 if (!type.EditAvailable()) continue;
                 var values = type.OnRow(state);
+                var before = prior ?? (exists ? RowBeforeReload(key, type) : null);
                 if (values == null)
                 {
-                    if (exists && prior == null) RememberUnreportedValues(type, state, target);
+                    if (exists && before == null) RememberUnreportedValues(type, state, target);
                     continue;
                 }
                 if (type.Absent == null && values.FindOn(target) == null) continue;
                 var current = type.Read(target);
                 if (current != null && values.SameAs(current)) continue;
-                var shown = prior == null ? null : ExpectedValues(type, prior, target);
+                var shown = before == null ? null : ExpectedValues(type, before, target);
                 if (shown != null && (current == null || !shown.SameAs(current))) continue;
                 if (values.FirstMissing() is { } missing) WaitForAsset(type, state, current, missing);
                 else ApplyComponentValues(target, values);

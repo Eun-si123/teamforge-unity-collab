@@ -297,6 +297,7 @@ namespace EunSung.TeamForge
         private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
             if (!_wasConnected && TryGetSceneId(scene, out var openedId)) ForgetLastShared(openedId);
+            if (ComponentEdits.Kept != null && TryGetSceneId(scene, out var reopenedId)) ComponentEdits.Kept.Forget(reopenedId);
             if (_wasConnected)
             {
                 _scanScheduled = true;

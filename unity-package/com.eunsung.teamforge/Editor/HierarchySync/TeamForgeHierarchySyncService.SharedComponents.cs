@@ -59,12 +59,17 @@ namespace EunSung.TeamForge
 
         private static void KeepRefusedComponentEdits(SentComponentEdits sent, TeamForgeHierarchyState state, string reason, string detail)
         {
-            if (sent.Before != null) ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
-            else if (sent.Edits.Count > 1)
+            if (sent.Edits.Count > 1 && !sent.Alone)
             {
                 PutBackComponentEdits(sent);
                 ComponentEdits.OneByOne.Add(sent.Key);
                 return;
+            }
+            if (sent.Before != null)
+            {
+                ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
+                ComponentEdits.Structure.Differ(sent.Key, sent.Differing);
+                foreach (var edit in sent.Edits) ComponentEdits.Refuse(sent.Key, edit.Values.type, edit.Values.count);
             }
             else
                 foreach (var edit in sent.Edits)
