@@ -180,13 +180,16 @@ namespace EunSung.TeamForge
                     if (current.TryGetValue(value.path, out var now) && now.Equals(new TeamForgePropertyValue(value.kind, value.value))) continue;
                     (isChangedHere(value) ? plan._kept : plan._made).Add(value.path);
                 }
+                // Where another object was put here, the teammate meant the one before it.
+                if (known != null)
+                    foreach (var pair in current)
+                        if (IsType(pair.Key) && known.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value) &&
+                            !types.Exists(other => other.path == pair.Key) && !plan.IsMade(pair.Key) && !plan.IsKept(pair.Key)) plan._kept.Add(pair.Key);
+                plan._made.RemoveAll(plan.IsKept);
                 foreach (var pair in current)
                 {
                     if (!IsType(pair.Key)) continue;
                     var value = types.Find(other => other.path == pair.Key);
-                    // The teammate meant the object that was here before.
-                    if (value == null && known != null && known.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value) &&
-                        !plan.IsMade(pair.Key) && !plan.IsKept(pair.Key)) plan._kept.Add(pair.Key);
                     var here = new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text };
                     if ((value == null || value.value == here.value) && plan._made.Exists(type => IsSameAs(here, type))) plan._shared.Add(here);
                 }

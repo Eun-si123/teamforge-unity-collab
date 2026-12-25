@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using UnityEditor;
+using UnityEditorInternal;
 
 namespace EunSung.TeamForge
 {
@@ -48,6 +50,11 @@ namespace EunSung.TeamForge
             TeamForgeTagManager.TellChanged("The Sorting Layers of this Project were changed, because a teammate changed them.");
             return true;
         }
+
+        // Renderers that are open keep the place their layer had until Unity is
+        // told, as its own Inspector of the list does.
+        internal static void ShowOrder() =>
+            typeof(InternalEditorUtility).GetMethod("UpdateSortingLayersOrder", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.Invoke(null, null);
 
         // What two people made of the list that both had, `before`, or null when
         // that is not known. A layer that either of them added is there, one that

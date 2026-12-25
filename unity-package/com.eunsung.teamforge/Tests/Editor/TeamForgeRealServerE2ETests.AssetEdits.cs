@@ -316,6 +316,34 @@ namespace EunSung.TeamForge.Tests
             finally { SetSortingLayers(original); }
         }
 
+        // One that this Project had all along, and that nobody deleted.
+        [UnityTest]
+        public IEnumerator RealServer_ASortingLayerOnlyThisProjectHasStays()
+        {
+            var original = SortingLayersNow();
+            try
+            {
+                SetSortingLayers(original + "\n77 TeamForge Own");
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-own-sorting-layer");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    foreach (var name in new[] { "TeamForge Sky", "TeamForge Air" })
+                    {
+                        teammate.EditAsset(TeamForgeLayerNames.Reference, TeamForgeLayerNames.Asset.GetType(), (TeamForgeSortingLayers.Path, Text, original + "\n78 " + name));
+                        yield return Until(() => SortingLayersNow().Contains("\n78 " + name), "the teammate's Sorting Layer");
+                        Assert.That(SortingLayersNow(), Does.Contain("\n77 TeamForge Own"));
+                    }
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.AssetValue(TeamForgeLayerNames.Reference, TeamForgeSortingLayers.Path), Is.EqualTo(original + "\n78 TeamForge Air"), "Nobody changed the list here.");
+                }
+            }
+            finally { SetSortingLayers(original); }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhichLayersCollideIsTheSameForEveryone()
         {

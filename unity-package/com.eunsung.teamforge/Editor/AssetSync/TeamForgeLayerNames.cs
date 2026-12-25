@@ -59,13 +59,15 @@ namespace EunSung.TeamForge
         internal static Dictionary<string, string> Write(Object tagManager, IReadOnlyList<TeamForgeComponentValueDto> values)
         {
             var refused = new Dictionary<string, string>(StringComparer.Ordinal);
+            var isOrderNew = false;
             using (var serialized = new SerializedObject(tagManager))
             {
                 foreach (var value in values)
                 {
                     if (value.path == TeamForgeSortingLayers.Path)
                     {
-                        if (!TeamForgeSortingLayers.TryWrite(serialized, value)) refused[value.path] = "is not a list of Sorting Layers";
+                        isOrderNew = TeamForgeSortingLayers.TryWrite(serialized, value);
+                        if (!isOrderNew) refused[value.path] = "is not a list of Sorting Layers";
                         continue;
                     }
                     var layer = 31;
@@ -90,8 +92,12 @@ namespace EunSung.TeamForge
                 }
                 serialized.ApplyModifiedPropertiesWithoutUndo();
             }
+            if (isOrderNew) TeamForgeSortingLayers.ShowOrder();
             return refused;
         }
+
+        // Null before the Session gave one.
+        internal static string LastOfSession(string path) => FromSession.TryGetValue(path, out var value) ? value : null;
 
         internal static void NoteShared(IEnumerable<TeamForgeComponentValueDto> values)
         {
