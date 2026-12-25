@@ -201,8 +201,8 @@ namespace EunSung.TeamForge.Tests
                 teammate.Move(id, new Vector3(3f, 0f, 1f));
                 yield return Until(() => teammate.Rows[id].name == "Barrel" && teammate.Rows[id].localPosition.x == 3f && teammate.IsAnswered, "what the teammate did");
                 yield return Open();
-                Assert.That(Crate().name, Is.EqualTo("Barrel"));
-                Assert.That(Crate().transform.localPosition.x, Is.EqualTo(3f));
+                // The teammate hears of it on another connection, so it can be a moment earlier than here.
+                yield return Until(() => Crate().name == "Barrel" && Crate().transform.localPosition.x == 3f, "what the teammate did, in the Scene");
                 yield return Until(() => !TeamForgeAuthorityView.Current.Locks.TryGet(teammate.SceneId, id, out _), "the teammate to let go of it");
                 yield return Rename("Trunk");
 
