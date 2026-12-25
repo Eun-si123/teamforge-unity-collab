@@ -93,6 +93,8 @@ namespace EunSung.TeamForge
         private static double _nextMessage;
         private static double _nextRead;
         private static double _nextImport;
+        // One arrived or never will, so what waited for it can go on.
+        private static bool _isReleaseDue;
 
         internal static bool IsAnyInSession => InSession.Count != 0;
         internal static bool IsInSession(string guid) => InSession.Contains(guid);
@@ -276,6 +278,9 @@ namespace EunSung.TeamForge
                 _nextMessage = now + (limit > 0 ? Math.Max(0.05, 6.0 / limit) : 0.1);
             }
             Import(now);
+            if (!_isReleaseDue) return;
+            _isReleaseDue = false;
+            TeamForgeNewAssets.MakeWaiting();
             TeamForgeConnectionService.ReleaseHeldForAssets();
         }
 
@@ -509,7 +514,7 @@ namespace EunSung.TeamForge
             ToGet.Remove(wanted.File.asset);
             Remove(wanted);
             TeamForgeDiagnostics.Warning($"A teammate's '{wanted.File.path}' could not be added: {reason}. You get it with the next Project Baseline.");
-            TeamForgeNewAssets.MakeWaiting();
+            _isReleaseDue = true;
         }
 
         internal static void OnMessage(string type, string json, string connection)
@@ -590,7 +595,7 @@ namespace EunSung.TeamForge
                 return;
             }
             InSession.Add(file.asset);
-            ToGet.Remove(file.asset);
+            _isReleaseDue |= ToGet.Remove(file.asset);
             if (Shared.TryGetValue(file.asset, out var shared) && shared.Hash == hash) return;
             ToGet[file.asset] = new Wanted { File = file, Meta = meta, Hash = hash };
             // It may be here already, or have been changed here too.
@@ -677,7 +682,7 @@ namespace EunSung.TeamForge
             }
             if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
-            TeamForgeNewAssets.MakeWaiting();
+            _isReleaseDue |= written.Count != 0;
         }
 
         // Unity would ask what to do with them. An object that waits for a model cannot wait longer.
