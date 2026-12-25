@@ -178,9 +178,11 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [Test]
-        public void MovingAChildOutBeforeDeletingItsParentInOneScanPreservesTheChildAndUndo()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MovingAChildOutBeforeDeletingItsParentInOneScanSharesTheMoveFirst(bool recovery)
         {
+            using (new NegotiatedCapability("HierarchyReparentRecoveryAvailable", recovery))
             using (var scenario = new SceneLifecycleScenario())
             {
                 var child = scenario.FirstRoot.transform.GetChild(0);
@@ -194,14 +196,17 @@ namespace EunSung.TeamForge.Tests
                     scenario.Update();
                     scenario.Update();
 
-                    Assert.That(scenario.SentOperations, Is.Empty);
-                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("former parent"));
-                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations[0].kind, Is.EqualTo("reparent_object"));
+                    Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(scenario.FirstChildId));
+                    Assert.That(scenario.SentOperations[0].parentObjectId, Is.Empty);
+                    Accept(scenario, scenario.SentOperations[0]);
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations[1].kind, Is.EqualTo("delete_object"));
+                    Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(scenario.FirstRootId));
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
                     Assert.That(child != null && child.parent == null && scenario.FirstRoot == null, Is.True);
-                    Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var shared), Is.True);
-                    Assert.That(shared.ParentObjectId, Is.EqualTo(scenario.FirstRootId));
-                    Assert.That(scenario.Registry.TombstoneCount, Is.Zero);
                     using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.FirstRootId, out var root), Is.True);
                     Assert.That(root.transform.childCount, Is.Zero);
@@ -269,7 +274,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("parent", true)]
         [TestCase("own", false)]
         [TestCase("unrelated", false)]
-        public void MixedDeletionChecksKnownLocksBeforeItsFirstRoot(string locked, bool blocked)
+        public void MixedDeletionSharesWhatIsFreeAndTheRestLater(string locked, bool waits)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -305,27 +310,21 @@ namespace EunSung.TeamForge.Tests
                     Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
                     scenario.Update();
                     scenario.Update();
-                    if (!blocked)
-                    {
-                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
-                        Assert.That(scenario.SentOperations[0].kind, Is.EqualTo("delete_object"));
-                        Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(firstId));
-                        return;
-                    }
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                    Assert.That(scenario.SentOperations[0].kind, Is.EqualTo("delete_object"));
+                    Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(firstId));
+                    if (!waits) return;
+                    Accept(scenario, scenario.SentOperations[0]);
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
                     Assert.That(first == null && child == null, Is.True);
                     Assert.That(second == null, Is.EqualTo(locked != "parent"));
-                    Assert.That(scenario.SentOperations, Is.Empty);
-                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("holds a lock"));
-                    Assert.That(scenario.Registry.TombstoneCount, Is.Zero);
-                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
-                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(firstId, out var restored), Is.True);
-                    Assert.That(restored.transform.GetSiblingIndex(), Is.Zero);
-                    Assert.That(restored.transform.childCount, Is.EqualTo(additive ? 1 : 0));
-                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(secondId, out var other), Is.True);
-                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childId, out var restoredChild), Is.True);
-                    Assert.That(restoredChild.transform.parent, Is.EqualTo(other.transform));
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    TeammateLetsGo(scenario.SecondSceneId, locked == "descendant" ? childId : secondId);
+                    scenario.Update();
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations[1].kind, Is.EqualTo("delete_object"));
+                    Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(locked == "parent" ? childId : secondId));
                 }
                 finally
                 {
@@ -838,7 +837,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, false, false)]
         [TestCase(false, true, false)]
         [TestCase(true, false, true)]
-        public void MovingSharedRootBetweenScenesPreservesLocalWorkAndPausesPublication(
+        public void MovingSharedRootBetweenScenesKeepsTheOldOneUntilTheNewOneIsShared(
             bool originAwaitingAdmission, bool unsavedDestination, bool reopenOrigin)
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -861,10 +860,20 @@ namespace EunSung.TeamForge.Tests
                 Invoke(typeof(TeamForgeHierarchySyncService), "OnHierarchyChanged");
                 scenario.Update();
 
-                Assert.That(scenario.SentOperations, Is.Empty);
-                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
-                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Hierarchy is paused"));
+                if (reopenOrigin)
+                {
+                    // Its file is read again first, and that needs what was moved out.
+                    Assert.That(scenario.SentOperations, Is.Empty);
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Hierarchy is paused"));
+                }
+                else
+                {
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), TeamForgeHierarchySyncService.Status);
+                    Assert.That(scenario.SentOperations[0].sceneId, Is.EqualTo(scenario.SecondSceneId));
+                    Assert.That(scenario.SentOperations[0].kind, Is.EqualTo(unsavedDestination ? "rename_object" : "create_object"));
+                }
                 Assert.That(scenario.Registry.Contains(scenario.FirstSceneId, scenario.FirstRootId), Is.True);
                 Assert.That(scenario.Registry.Count, Is.EqualTo(3));
                 Assert.That(scenario.Registry.TombstoneCount, Is.Zero);
@@ -1735,11 +1744,11 @@ namespace EunSung.TeamForge.Tests
             private readonly FieldInfo _field;
             private readonly object _before;
 
-            internal NegotiatedCapability(string property)
+            internal NegotiatedCapability(string property, bool available = true)
             {
                 _field = Field(typeof(TeamForgeConnectionService), "<" + property + ">k__BackingField");
                 _before = _field.GetValue(null);
-                _field.SetValue(null, true);
+                _field.SetValue(null, available);
             }
 
             public void Dispose() => _field.SetValue(null, _before);
@@ -6310,6 +6319,7 @@ namespace EunSung.TeamForge.Tests
             private readonly object _oldStatus;
             private readonly object _oldSeedReplyDelayed;
             private readonly object _oldUnsupportedCreationNotice;
+            private readonly object _oldAppliedRevision;
             private readonly string _firstPath = $"{Folder}/{Guid.NewGuid():N}.unity";
             private readonly string _secondPath = $"{Folder}/{Guid.NewGuid():N}.unity";
             private readonly List<string> _seedPaths = new List<string>();
@@ -6321,9 +6331,11 @@ namespace EunSung.TeamForge.Tests
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
                 // What a Session of another test knew about the Project.
                 TeamForgeNewAssets.Clear();
+                ForgetHeldChanges();
                 _oldStatus = Field(hierarchy, "_status").GetValue(null);
                 _oldSeedReplyDelayed = Field(hierarchy, "_seedReplyDelayed").GetValue(null);
                 Field(hierarchy, "_seedReplyDelayed").SetValue(null, false);
+                _oldAppliedRevision = Field(hierarchy, "_appliedHierarchyRevision").GetValue(null);
                 _oldUnsupportedCreationNotice = Field(hierarchy, "_componentOnlyCreationWarningIssued").GetValue(null);
                 try
                 {
@@ -6437,6 +6449,9 @@ namespace EunSung.TeamForge.Tests
                 typeof(TeamForgeHierarchySyncService).GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)
                     .Invoke(null, new[] { message });
             }
+
+            private static void ForgetHeldChanges() => typeof(TeamForgeHierarchySyncService).GetNestedType("Held", BindingFlags.NonPublic)
+                .GetMethod("Clear", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
 
             private void SaveAndClear(object collection)
             {
@@ -6902,9 +6917,11 @@ namespace EunSung.TeamForge.Tests
                 finally
                 {
                     foreach (var snapshot in _collections) snapshot.Restore();
+                    ForgetHeldChanges();
                     NativeShares.Clear();
                     _shared.Dispose();
                     Field(typeof(TeamForgeHierarchySyncService), "_status").SetValue(null, _oldStatus);
+                    Field(typeof(TeamForgeHierarchySyncService), "_appliedHierarchyRevision").SetValue(null, _oldAppliedRevision);
                     Field(typeof(TeamForgeHierarchySyncService), "_seedReplyDelayed").SetValue(null, _oldSeedReplyDelayed);
                     Field(typeof(TeamForgeHierarchySyncService), "_componentOnlyCreationWarningIssued").SetValue(null, _oldUnsupportedCreationNotice);
                 }

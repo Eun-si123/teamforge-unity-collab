@@ -522,6 +522,8 @@ namespace EunSung.TeamForge
             // The ordinary return value is an intake decision; holding or
             // skipping a missing target is not a reconciled Scene object.
             reconciled = false;
+            // A teammate still moves what waits here to be deleted for everyone.
+            if (TeamForgeHierarchySyncService.IsDeletedHere(message.sceneId, message.objectId)) return true;
             if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(message.objectId) &&
                 !TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(message.objectId))
             {

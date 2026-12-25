@@ -95,9 +95,7 @@ namespace EunSung.TeamForge
         // not answered yet. Its shared Components are gone with it, not lost.
         internal static bool IsDeletedHere(string sceneId, string objectId) =>
             _wasConnected && SnapshotReady && Authoritative.Contains(sceneId, objectId) &&
-            TryFindLoadedScene(sceneId, out _) &&
-            LocalObjectByKey.TryGetValue(Key(sceneId, objectId), out var known) && known == null &&
-            (PrefabLinks.Retired.Contains(Key(sceneId, objectId)) || !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out _));
+            IsGoneHere(sceneId, objectId) && TryFindLoadedScene(sceneId, out _);
         public static bool HasPendingOperation => _pendingOperation != null;
 
         internal static bool IsOperationPendingFor(string sceneId, string objectId)
@@ -152,7 +150,7 @@ namespace EunSung.TeamForge
 
             return NameOf(target) != authoritative.Name ||
                    target.transform.parent != authoritativeParent ||
-                   target.transform.GetSiblingIndex() != authoritative.SiblingIndex;
+                   (target.transform.GetSiblingIndex() != authoritative.SiblingIndex && !IsHeldGroup(sceneId, authoritative.ParentObjectId));
         }
 
         // Keep only the first outstanding Transform request across a selection
@@ -191,6 +189,7 @@ namespace EunSung.TeamForge
             var canReadHierarchy = PrepareRenameConnection(connected, out var renameError);
             ClosedInspectorFlags.Clear();
             _wasConnected = connected;
+            if (connected) Held.StartConnection();
             CarryLastShared(connected);
             CarryComponentEdits(connected);
             _retrySeedScanInEditMode = false;
@@ -308,6 +307,7 @@ namespace EunSung.TeamForge
                     // before the next user edit, including while Collider admission is pending.
                     if (TryGetSceneId(scene, out var sceneId) && AuthoritativeSceneIds.Contains(sceneId))
                     {
+                        Held.ForgetScene(sceneId);
                         NoteReopenedScene(sceneId);
                         foreach (var state in Authoritative.SceneSnapshot(sceneId))
                         {
@@ -328,6 +328,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneSaved(Scene scene)
         {
+            LeaveSceneSavedAsAnother(scene);
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
             // Unity can publish final saved file IDs after the save callback.
@@ -369,7 +370,7 @@ namespace EunSung.TeamForge
                 _activeStateCheckScheduled = false;
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
             }
-            if (WaitsForConversion()) _scanScheduled = true;
+            if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
             if (!_scanScheduled)
             {
                 TickComponentEdits();
@@ -535,7 +536,8 @@ namespace EunSung.TeamForge
 
             if (protectedPlayRow != null)
                 TeamForgeTransformSyncService.HoldOwnedPlaySnapshotPose(protectedPlayRow, snapshot.serverRevision);
-            var rows = firstSnapshot && LastShared.Plan != null ? LastShared.Plan.RowsFor(states) : states;
+            Dictionary<string, GameObject> gone = null;
+            var rows = !firstSnapshot ? WithoutHeldChanges(states, out gone) : LastShared.Plan != null ? LastShared.Plan.RowsFor(states) : states;
             if (!ApplyAuthoritativeSnapshot(rows, deleted, firstSnapshot, out var applyError))
             {
                 RejectSnapshot(applyError);
@@ -553,6 +555,10 @@ namespace EunSung.TeamForge
                 AuthoritativeSceneIds.Add(sceneId);
             }
             RebuildLocalReferenceIndex(states);
+            if (gone != null)
+                foreach (var pair in gone)
+                    if (Authoritative.TryPeekByKey(pair.Key, out _)) LocalObjectByKey.TryAdd(pair.Key, pair.Value);
+            if (!firstSnapshot) ArrangeHeldGroups(states);
             ClosedInspectorFlags.Clear();
             ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
@@ -781,6 +787,7 @@ namespace EunSung.TeamForge
             {
                 Authoritative.Upsert(state);
                 AuthoritativeSceneIds.Add(state.SceneId);
+                if (ownPending && state.ObjectId == message.objectId) Held.Missed.Remove(Key(state.SceneId, state.ObjectId));
                 if (!playEdit && TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
                 {
                     LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = target;
@@ -793,6 +800,7 @@ namespace EunSung.TeamForge
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
             }
+            if (!ownPending && !deferWrite) ArrangeHeldGroups(changed);
             // A shared value can refer to an object that is here only now.
             if (message.kind == "create_object") RetryWaitingComponentEdits();
             foreach (var deletedObjectId in message.deletedObjectIds)
@@ -899,8 +907,13 @@ namespace EunSung.TeamForge
         // different in this Scene is sent again from there (#1143).
         private static bool SendsAgain(TeamForgePendingHierarchyOperation rejected, HierarchyConflictMessage message)
         {
+            // Or a teammate selected something just before, and it waits for that.
+            var taken = IsSelectedByTeammate(message.reason);
             // Only when there was something newer to see, or it would go on forever.
-            if (message.reason != "stale_revision" || _recoveryBlocked || message.serverRevision != Authority.SessionRevision) return false;
+            if (_recoveryBlocked || (!taken && (message.reason != "stale_revision" || message.serverRevision != Authority.SessionRevision))) return false;
+            var key = Key(rejected.SceneId, rejected.ObjectId);
+            // What still has its shared parent goes back to its place there.
+            if (taken && (rejected.Kind == "reorder_sibling" || (rejected.Kind == "reparent_object" && !Held.Moves.Contains(key)))) return false;
             switch (rejected.Kind)
             {
                 case "create_object" when rejected.AuthorityBeforeLocalMutation:
@@ -931,7 +944,8 @@ namespace EunSung.TeamForge
                 default:
                     return false;
             }
-            SetStatus($"A teammate's change came first; sharing this {rejected.Kind} again.");
+            if (taken) Held.Refused[key] = EditorApplication.timeSinceStartup + RefusedRetrySeconds;
+            else SetStatus($"A teammate's change came first; sharing this {rejected.Kind} again.");
             _scanScheduled = true;
             RaiseChanged();
             return true;
@@ -1019,25 +1033,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            foreach (var pair in LocalObjectByKey)
-            {
-                var previous = pair.Value;
-                if (previous == null || !previous.scene.IsValid() || !previous.scene.isLoaded)
-                {
-                    continue;
-                }
-                var parts = SplitKey(pair.Key);
-                if (parts == null) continue;
-                // A move can look like a delete in the origin and a create in the destination.
-                // Check tracked objects even when one Scene is unadmitted or unsaved.
-                if (!TryGetSceneId(previous.scene, out var currentSceneId) || currentSceneId != parts.Item1)
-                {
-                    _conflictCount += 1;
-                    PauseHierarchyRecovery("Cross-Scene moves cannot be shared. Move the object back to its original Scene before reconnecting.");
-                    return;
-                }
-            }
-
+            BindReturnedObjects();
+            ApplyMissedRows();
+            FollowObjectsToOtherScenes();
             if (!TryCaptureAllLoadedScenes(false, out var currentByScene, out var currentObjects, out var captureError))
             {
                 SetStatus(captureError);
@@ -1045,11 +1043,9 @@ namespace EunSung.TeamForge
             }
 
             // A single Unity Undo group can delete objects in several additive Scenes.
-            // Preflight the whole captured selection before publishing its first delete.
+            // Look at all of them before publishing the first delete.
             TeamForgeHierarchyState pendingDelete = null;
             var waitingForDeletionPreflight = false;
-            var deleteRootCount = 0;
-            var deletionLockedByOther = false;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (!TeamForgeColliderSyncService.IsSceneEditReady(sceneId))
@@ -1070,6 +1066,7 @@ namespace EunSung.TeamForge
                 var previous = Authoritative.SceneSnapshot(sceneId);
                 var previousById = ToDictionary(previous);
                 var currentById = ToDictionary(current);
+                if (HoldChanges(sceneId, previous, previousById, currentById, currentObjects, ref current)) currentById = ToDictionary(current);
 
                 // Check every missing root in this Scene before sending the first ordinary delete.
                 TeamForgeHierarchyState firstMissingRoot = null;
@@ -1087,13 +1084,6 @@ namespace EunSung.TeamForge
                 {
                     if (currentById.TryGetValue(state.ObjectId, out var live))
                     {
-                        // Delete tombstones the Coordinator's entire subtree. A child moved
-                        // out before this scan is still in it until the reparent is accepted.
-                        if (!string.IsNullOrEmpty(state.ParentObjectId) && !currentById.ContainsKey(state.ParentObjectId))
-                        {
-                            PauseHierarchyRecovery("A moved child would be deleted with its former parent. Restore the parent and share the move before deleting it.");
-                            return;
-                        }
                         if (live.ParentObjectId != state.ParentObjectId)
                         {
                             if (departing != null) multipleMoves = true;
@@ -1133,17 +1123,12 @@ namespace EunSung.TeamForge
                         }
                         continue;
                     }
-                    // Each delete is committed separately. Check the missing descendants
-                    // as well as the parent whose child list would change, before
-                    // skipping rows covered by a deleted ancestor.
-                    if (!deletionLockedByOther && Authority.Locks.Count != 0)
-                        deletionLockedByOther = ParentLockedByOther(sceneId, state.ObjectId) ||
-                            ParentLockedByOther(sceneId, state.ParentObjectId);
                     if (!string.IsNullOrEmpty(state.ParentObjectId) && !currentById.ContainsKey(state.ParentObjectId))
                     {
                         continue;
                     }
-                    if (PrefabLinks.Retired.Contains(Key(sceneId, state.ObjectId)) && IsTreeLockedByOther(previous, state))
+                    if (PrefabLinks.Retired.Contains(Key(sceneId, state.ObjectId)) &&
+                        (IsTreeLockedByOther(previous, state) || FirstTaken(sceneId, state.ObjectId, state.ParentObjectId) != null))
                     {
                         SetStatus($"'{state.Name}' became another kind of object here. It is shared once your teammate no longer has it selected.");
                         return;
@@ -1193,7 +1178,6 @@ namespace EunSung.TeamForge
                             }
                         }
                     }
-                    deleteRootCount += missingRootIds.Count;
                     pendingDelete ??= firstMissingRoot;
                 }
                 // Keep the original one-operation order while checking later Scenes.
@@ -1342,19 +1326,6 @@ namespace EunSung.TeamForge
                         return;
                     }
                     if (CountsLocalPrefab(state)) continue;
-                    if (ParentLockedByOther(state.SceneId, state.ParentObjectId))
-                    {
-                        // Defer only the dependent insertion. The durable mover checks
-                        // both parent locks below and archives the placement for review.
-                        if (deferDestinationCreate && state.ParentObjectId == movingPlacement.ParentObjectId &&
-                            TeamForgeConnectionService.HierarchyReparentRecoveryAvailable &&
-                            TryRenameTarget(departing, out _)) continue;
-                        RevertUnsafeLocalChange(
-                            "Create was reverted because the destination parent is locked by another editor.",
-                            state.SceneId,
-                            state.ObjectId);
-                        return;
-                    }
                     // These local indices do not yet describe the shared sibling list.
                     if (incompleteSiblingGroups?.Contains(state.ParentObjectId) == true) continue;
                     if (InsertionCountsEarlierLocalComponent(state))
@@ -1379,6 +1350,11 @@ namespace EunSung.TeamForge
                         // A plain earlier insert keeps its true index. A native
                         // M3 receipt still requires complete sibling membership.
                         if (prefabSlots?.ContainsKey(state.ParentObjectId) == true) continue;
+                        if (IsHeldGroup(sceneId, state.ParentObjectId))
+                        {
+                            (groupsWithUnsharedComponentSlots ??= new HashSet<string>(StringComparer.Ordinal)).Add(state.ParentObjectId);
+                            continue;
+                        }
                         // A native primitive uses the same signed M3
                         // authority/catalog as the explicit shared menu.
                         // Unsupported graphs remain local; no type name guessing.
@@ -1440,12 +1416,14 @@ namespace EunSung.TeamForge
                             SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.");
                             continue;
                         }
-                        // The review of an interrupted move covers no place inside a Prefab instance.
+                        // The review of an interrupted move covers no place inside a Prefab
+                        // instance, or under a parent that is deleted here.
                         if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && TryRenameTarget(previousState, out var recoveryTarget) &&
+                            !Held.Moves.Contains(Key(sceneId, currentState.ObjectId)) &&
                             !IsInPrefabInstance(previousState.ParentObjectId) && !IsInPrefabInstance(currentState.ParentObjectId))
                         {
                             if (SendDurableLocalReparent(currentState, previousState, recoveryTarget, deferDestinationCreate)) return;
-                            if (!deferDestinationCreate || _recoveryBlocked || _pendingOperation != null ||
+                            if ((!deferDestinationCreate && !IsHeldGroup(sceneId, currentState.ParentObjectId)) || _recoveryBlocked || _pendingOperation != null ||
                                 !_wasConnected || !_receivedSnapshot) return;
                             // An unsent/review-only move leaves *both* sibling lists
                             // provisional. Let independent edits through, not their
@@ -1577,7 +1555,7 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
-                    if (currentState.SiblingIndex != previousState.SiblingIndex &&
+                    if (currentState.SiblingIndex != previousState.SiblingIndex && !IsHeld(currentState) &&
                         incompleteSiblingGroups?.Contains(previousState.ParentObjectId) != true &&
                         prefabSlots?.ContainsKey(previousState.ParentObjectId) != true)
                     {
@@ -1586,7 +1564,8 @@ namespace EunSung.TeamForge
                             index = end - 1;
                             continue;
                         }
-                        if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && !IsInPrefabInstance(previousState.ParentObjectId))
+                        if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && !IsInPrefabInstance(previousState.ParentObjectId) &&
+                            !IsHeldGroup(sceneId, previousState.ParentObjectId))
                         {
                             SendDurableLocalSibling(sceneId, previousState.ParentObjectId, previous);
                             return;
@@ -1604,14 +1583,6 @@ namespace EunSung.TeamForge
             }
             if (pendingDelete != null && !waitingForDeletionPreflight)
             {
-                // Keep single deletes and locks acquired after this scan subject
-                // to the Coordinator's normal per-operation authority checks.
-                if (deleteRootCount > 1 && deletionLockedByOther)
-                {
-                    _conflictCount += 1;
-                    PauseHierarchyRecovery("Deletions were not shared because another editor holds a lock on an affected object or parent.");
-                    return;
-                }
                 var deletion = CreateOperation("delete_object", pendingDelete, null);
                 deletion.prefabOverrides = UnsafePrefabKeys.Contains(Key(pendingDelete.SceneId, pendingDelete.ObjectId));
                 if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
@@ -1904,6 +1875,7 @@ namespace EunSung.TeamForge
                 TeamForgeAnimationPreview.DrivesPose(target)) HoldForPreview(Key(sceneId, objectId));
             state.Transform = transform.Clone();
             Authoritative.Upsert(state);
+            if (IsGoneHere(sceneId, objectId)) Held.Miss(Key(sceneId, objectId));
         }
 
         private static Transform ResolveParent(TeamForgeHierarchyState state)
@@ -2713,6 +2685,7 @@ namespace EunSung.TeamForge
                 error = "A teammate moved or deleted the object with an unresolved Edit pose. Keep a local copy before reconnecting.";
                 return false;
             }
+            using (TeamForgeRemoteApplyScope.Enter()) MoveHeldObjectsOutOf(message);
             if (message.componentTopologyChanged && message.deletedObjectIds.Length > 0 &&
                 !ValidatePrimitiveDeletionFrame(message, out error)) return false;
             if (message.kind == "create_object" && !TryValidatePrefabRows(changed, out error)) return false;
@@ -2751,7 +2724,7 @@ namespace EunSung.TeamForge
                         var freshInspectorEdit = liveObjectEdit != null && isolatedBefore != null && isolatedBefore.Name == state.Name &&
                             _receivedSnapshot && !EditorApplication.isPlayingOrWillChangePlaymode &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
-                        if (!EnsureAndApplyObjectCore(state, out var target, out error, applyTransform, false,
+                        if (!EnsureAndApplyObjectCore(WithUnsentPlacement(state), out var target, out error, applyTransform, false,
                                 liveObjectEdit, isolatedBefore, freshInspectorEdit, siblingShift, groupMove,
                                 message.kind == "create_object"))
                         {
@@ -2776,13 +2749,9 @@ namespace EunSung.TeamForge
         // it again or to move it back. The next scan shares what was done here.
         private static bool KeepsUnsentPlacement(HierarchyAppliedMessage message, TeamForgeHierarchyState row)
         {
-            var key = Key(row.SceneId, row.ObjectId);
-            if (!string.IsNullOrEmpty(row.PrimitiveTemplate) || !_receivedSnapshot ||
-                !Authoritative.TryPeekByKey(key, out var shared) || !LocalObjectByKey.TryGetValue(key, out var known)) return false;
-            if (known == null)
-                return (PrefabLinks.Retired.Contains(key) || !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _)) &&
-                    TryFindLoadedScene(row.SceneId, out _);
-            return row.ObjectId != message.objectId && row.ParentObjectId == shared.ParentObjectId &&
+            if (_receivedSnapshot && KeepsUnsentDeletion(row)) return true;
+            return string.IsNullOrEmpty(row.PrimitiveTemplate) && _receivedSnapshot &&
+                Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var shared) && row.ObjectId != message.objectId && row.ParentObjectId == shared.ParentObjectId &&
                 _pendingOperation is { Kind: "reparent_object" } moving && moving.SceneId == row.SceneId && moving.ObjectId == row.ObjectId;
         }
 

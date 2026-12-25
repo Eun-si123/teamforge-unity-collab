@@ -377,7 +377,7 @@ namespace EunSung.TeamForge
             {
                 if (!LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var target) || target == null ||
                     target.transform.parent == null || target.transform.GetSiblingIndex() == row.SiblingIndex ||
-                    !HasPrefabDefinedPlacement(target)) continue;
+                    !HasPrefabDefinedPlacement(target) || IsHeldGroup(row.SceneId, row.ParentObjectId)) continue;
                 var before = 0;
                 for (var index = 0; index < target.transform.GetSiblingIndex(); index++)
                     if (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target.transform.parent.GetChild(index).gameObject, out var id) &&

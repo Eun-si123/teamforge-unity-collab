@@ -79,6 +79,7 @@ namespace EunSung.TeamForge
                     LastShared.Clear();
                     LastShared.BroughtBack.Clear();
                     PrefabLinks.Clear();
+                    Held.Clear();
                 }
                 LastShared.Session = session;
                 return;
@@ -182,6 +183,9 @@ namespace EunSung.TeamForge
             foreach (var state in shared.Values)
             {
                 LastShared.Rows.TryGetValue(Key(sceneId, state.ObjectId), out var before);
+                // Teammates changed it while it was deleted here, and it is back.
+                if (Held.Missed.TryGetValue(Key(sceneId, state.ObjectId), out var never) && (never || local.ContainsKey(state.ObjectId)) &&
+                    (state.ParentObjectId.Length == 0 || local.ContainsKey(state.ParentObjectId))) before = null;
                 if (local.TryGetValue(state.ObjectId, out var target)) rows.Add(state.ObjectId, RejoinRow(before, state, target, idOf));
                 // A teammate made it meanwhile. A shared primitive is only
                 // deleted from TeamForge's own menu.
@@ -385,8 +389,13 @@ namespace EunSung.TeamForge
         {
             var plan = LastShared.Plan;
             LastShared.Clear();
+            Held.KeepMissed(plan?.DeletedKeys);
             if (plan == null || plan.SceneIds.Count == 0) return;
-            foreach (var key in plan.DeletedKeys) LocalObjectByKey[key] = null;
+            foreach (var key in plan.DeletedKeys)
+            {
+                if (!Held.IsNeverHere(key)) LocalObjectByKey[key] = null;
+                Held.Miss(key); // For when the deletion is undone.
+            }
             foreach (var (state, target) in plan.Poses)
                 if (target != null) TeamForgeTransformSyncService.ShareKeptPose(state, target);
             if (plan.Overruled.Count != 0)
