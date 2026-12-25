@@ -17,6 +17,7 @@ namespace EunSung.TeamForge
         private const double SameObjectIntervalSeconds = 0.1;
         private const double RetrySeconds = 0.5;
         private const double TickBudgetSeconds = 0.004;
+        private const int MinimumRecordsPerTick = 16;
 
         // Its state, cleared as one.
         private static class ComponentEdits
@@ -244,6 +245,8 @@ namespace EunSung.TeamForge
             if (!TracksComponentEdits || TeamForgeAnimationPreview.IsOn) return;
             var now = EditorApplication.timeSinceStartup;
             var end = now + TickBudgetSeconds;
+            // Some each time, or a slow Editor would not know what was removed.
+            RecordQueuedComponents(MinimumRecordsPerTick, 0);
             if (ComponentEdits.ToApply.Count != 0)
                 foreach (var key in new List<string>(ComponentEdits.ToApply))
                 {
@@ -253,7 +256,12 @@ namespace EunSung.TeamForge
                 }
             if (!ObserveQueuedComponents(end)) return;
             SendComponentEdits(now);
-            while (ComponentEdits.ToRecord.Count != 0 && EditorApplication.timeSinceStartup < end)
+            RecordQueuedComponents(0, end);
+        }
+
+        private static void RecordQueuedComponents(int minimum, double end)
+        {
+            while (ComponentEdits.ToRecord.Count != 0 && (minimum-- > 0 || EditorApplication.timeSinceStartup < end))
             {
                 var key = ComponentEdits.ToRecord.Dequeue();
                 if (LocalObjectByKey.TryGetValue(key, out var target) && target != null &&

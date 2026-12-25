@@ -235,17 +235,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
-            target = resolved as GameObject;
-            if (target == null && resolved is Component component)
-            {
-                target = component.gameObject;
-            }
-            if (target == null || !target.scene.IsValid() || !target.scene.isLoaded)
-            {
-                target = null;
-                return false;
-            }
+            if (!TeamForgeObjectIdentity.TryResolveSaved(parsed, globalObjectId, out target)) return false;
             BindLogicalCore(logicalId, target, false);
             return true;
         }
@@ -298,6 +288,7 @@ namespace EunSung.TeamForge
         internal static void RefreshSavedSceneAliases(Scene scene)
         {
             if (!scene.IsValid() || !scene.isLoaded || scene.isDirty || string.IsNullOrEmpty(scene.path)) return;
+            TeamForgeSavedIdentityOwners.SceneSaved(AssetDatabase.AssetPathToGUID(scene.path));
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())
             {

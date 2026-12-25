@@ -23,8 +23,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeAnimationPreview.IsOn || TeamForgeAnimationPreview.DrivesPose(door), Is.False);
                 ShowPreview(door, clip);
                 Assert.That(door.transform.localPosition.x, Is.EqualTo(5f).Within(0.01f));
-                Assert.That(lamp.activeSelf, Is.False);
-                Assert.That(TeamForgeAnimationPreview.DrivesPose(door) && TeamForgeAnimationPreview.DrivesActive(lamp), Is.True);
+                Assert.That(lamp.activeSelf, Is.False, "The clip has the Lamp off.");
+                Assert.That(TeamForgeAnimationPreview.DrivesPose(door), Is.True);
+                Assert.That(TeamForgeAnimationPreview.DrivesActive(lamp), Is.True);
                 Assert.That(TeamForgeAnimationPreview.DrivesPose(lamp) || TeamForgeAnimationPreview.DrivesActive(door) ||
                     TeamForgeAnimationPreview.DrivesPose(rock), Is.False);
                 AnimationMode.StopAnimationMode();
@@ -101,11 +102,12 @@ namespace EunSung.TeamForge.Tests
         // Moves the Door by 10 in a second, with its Lamp off.
         private static AnimationClip OpeningDoor()
         {
-            var clip = new AnimationClip();
+            // Opening the test's Scene would unload it.
+            var clip = new AnimationClip { hideFlags = HideFlags.HideAndDontSave };
             foreach (var axis in new[] { "x", "y", "z" })
                 AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(string.Empty, typeof(Transform), "m_LocalPosition." + axis),
                     AnimationCurve.Linear(0f, 0f, 1f, axis == "x" ? 10f : 0f));
-            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.DiscreteCurve("Lamp", typeof(GameObject), "m_IsActive"), AnimationCurve.Constant(0f, 1f, 0f));
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Lamp", typeof(GameObject), "m_IsActive"), AnimationCurve.Constant(0f, 1f, 0f));
             return clip;
         }
 
