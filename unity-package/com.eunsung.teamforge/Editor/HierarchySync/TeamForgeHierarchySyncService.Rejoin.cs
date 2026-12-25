@@ -140,6 +140,7 @@ namespace EunSung.TeamForge
         private static void ForgetLastShared(string sceneId)
         {
             KeptScenes.Kept?.scenes.RemoveAll(scene => scene.sceneId == sceneId);
+            Held.ForgetScene(sceneId);
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);
@@ -232,7 +233,7 @@ namespace EunSung.TeamForge
         {
             var row = state.Clone();
             // Created here, and the answer was lost with the connection.
-            if (before == null && state.HierarchyRevision == state.CreatedRevision) before = state;
+            if (before == null && state.HierarchyRevision == state.CreatedRevision && !Held.Missed.ContainsKey(Key(state.SceneId, state.ObjectId))) before = state;
             if (before == null) return row;
 
             var overruled = false;

@@ -33,6 +33,7 @@ namespace EunSung.TeamForge
             public string deletingObjectId = string.Empty;
             public List<string> undecidedPoses = new List<string>();
             public List<KeptScene> scenes = new List<KeptScene>();
+            public List<KeptElsewhere> elsewhere = new List<KeptElsewhere>();
         }
 
         [Serializable]
@@ -57,6 +58,22 @@ namespace EunSung.TeamForge
             // What PrefabLinks knew, to notice a Prefab made just before.
             public bool hasLink;
             public string link;
+            // A teammate changed it, or made it, while it or its parent was gone here.
+            public bool isMissed;
+            public bool wasNeverHere;
+        }
+
+        // Dragged to another Scene that is not shared. Teammates keep it, so it
+        // must not count as deleted.
+        [Serializable]
+        private sealed class KeptElsewhere
+        {
+            public string key;
+            public int reference;
+            // Its place, for after Play Mode.
+            public int scene;
+            public int index;
+            public string name;
         }
 
         private static void InitializeKeptScenes()
@@ -118,6 +135,15 @@ namespace EunSung.TeamForge
                 kept.scenes.Add(entry);
                 references.AddRange(objects);
             }
+            foreach (var pair in Held.InOtherScene)
+            {
+                if (pair.Value == null) continue;
+                var at = 0;
+                while (at < SceneManager.sceneCount && SceneManager.GetSceneAt(at) != pair.Value.scene) at++;
+                kept.elsewhere.Add(new KeptElsewhere { key = pair.Key, reference = references.Count, scene = at, name = pair.Value.name,
+                    index = ObjectsOf(pair.Value.scene, out _).IndexOf(pair.Value) });
+                references.Add(pair.Value);
+            }
             // It is about these objects, and not about those of Play Mode.
             LastShared.Clear();
             TeamForgeKeptObjects.instance.Objects = references;
@@ -135,7 +161,8 @@ namespace EunSung.TeamForge
                 // must not lose its object.
                 if (!known.Contains(row.ObjectId) && LocalObjectByKey.TryGetValue(key, out var target) && target != null && target.scene == scene) return false;
                 var hasLink = PrefabLinks.ByKey.TryGetValue(key, out var link);
-                kept.rows.Add(new KeptSharedRow { shared = row.ToRecord(), hasLink = hasLink, link = link ?? string.Empty });
+                kept.rows.Add(new KeptSharedRow { shared = row.ToRecord(), hasLink = hasLink, link = link ?? string.Empty,
+                    isMissed = Held.Missed.TryGetValue(key, out var wasNeverHere), wasNeverHere = wasNeverHere });
             }
             return true;
         }
@@ -190,11 +217,21 @@ namespace EunSung.TeamForge
             // A connection that is still there, or was made while playing, goes
             // on by itself.
             if (_receivedSnapshot || (LastShared.Session.Length != 0 && LastShared.Session != kept.session)) return;
+            foreach (var entry in kept.elsewhere)
+                if (FindElsewhere(entry, references) is { } target) Held.InOtherScene[entry.key] = target;
             LastShared.Clear();
             LastShared.Session = kept.session;
             foreach (var scene in kept.scenes) RestoreKeptScene(scene, references, compiled);
             if (LastShared.SceneIds.Contains(kept.deletingSceneId)) LastShared.OwnDeletion = (kept.deletingSceneId, kept.deletingObjectId);
             if (compiled) TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
+        }
+
+        private static GameObject FindElsewhere(KeptElsewhere kept, List<GameObject> references)
+        {
+            if (kept.reference < references.Count && references[kept.reference] != null) return references[kept.reference];
+            if (kept.scene >= SceneManager.sceneCount || !SceneManager.GetSceneAt(kept.scene).isLoaded) return null;
+            var objects = ObjectsOf(SceneManager.GetSceneAt(kept.scene), out _);
+            return kept.index >= 0 && kept.index < objects.Count && objects[kept.index].name == kept.name ? objects[kept.index] : null;
         }
 
         // All or nothing: an object that is not found again would look deleted.
@@ -239,7 +276,11 @@ namespace EunSung.TeamForge
             LastShared.SceneIds.Add(kept.sceneId);
             foreach (var state in rows.Values) LastShared.Rows[Key(state.SceneId, state.ObjectId)] = state;
             foreach (var row in kept.rows)
-                if (row.hasLink) PrefabLinks.ByKey[Key(row.shared.sceneId, row.shared.objectId)] = row.link;
+            {
+                var key = Key(row.shared.sceneId, row.shared.objectId);
+                if (row.hasLink) PrefabLinks.ByKey[key] = row.link;
+                if (row.isMissed) Held.Missed[key] = row.wasNeverHere;
+            }
             foreach (var index in kept.broughtBack)
                 if (index < targets.Count && targets[index] != null) LastShared.BroughtBack.Add(targets[index]);
             if (!compiled) return;

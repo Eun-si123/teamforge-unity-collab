@@ -6,6 +6,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace EunSung.TeamForge.Tests
@@ -131,6 +132,70 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The deletion waited for the teammate who had it selected.
+        [Test]
+        public void WhatATeammateDidToADeletedObjectIsThereWhenItIsUndoneAfterCompiling()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            using (new KnownSession())
+            {
+                TeammateSelects(scenario.FirstSceneId, scenario.FirstChildId);
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(scenario.FirstRoot.transform.GetChild(0).gameObject);
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out var renamed), Is.True);
+                renamed.Name = "Theirs";
+                scenario.ReceiveTeammateChange("rename_object", scenario.FirstChildId, renamed);
+                TeammateCreates(scenario, "Nail", scenario.FirstChildId, 0);
+                var rows = scenario.Registry.SceneSnapshot(scenario.FirstSceneId);
+
+                Compile(scenario);
+                Undo.PerformUndo();
+                Reconnect(scenario, rows);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("Theirs"));
+                Assert.That(ChildNames(scenario.FirstRoot.transform.GetChild(0)), Is.EqualTo("Nail"));
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Is.Empty, "Nothing is deleted, and no name is put back.");
+            }
+        }
+
+        // Play Mode ends with another object in its place.
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AnObjectInAnUnsharedSceneIsNotDeletedForTeammatesAfterCompiling(bool replaced)
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            using (new KnownSession())
+            {
+                var crate = MadeByTeammate(scenario, "Crate", 1, out _);
+                var elsewhere = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                crate.transform.SetParent(null, false);
+                SceneManager.MoveGameObjectToScene(crate, elsewhere);
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Is.Empty, TeamForgeHierarchySyncService.Status);
+                var rows = scenario.Registry.SceneSnapshot(scenario.FirstSceneId);
+
+                Compile(scenario, () =>
+                {
+                    if (!replaced) return;
+                    Object.DestroyImmediate(crate);
+                    crate = new GameObject("Crate");
+                    if (crate.scene != elsewhere) SceneManager.MoveGameObjectToScene(crate, elsewhere);
+                });
+                Reconnect(scenario, rows);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Is.Empty, "Teammates keep it.");
+                Assert.That(crate != null && crate.scene == elsewhere, Is.True);
+                Assert.That(scenario.FirstRoot.transform.childCount, Is.EqualTo(1));
+            }
+        }
+
         // The Session was never told about this Rigidbody, which is no edit.
         [Test]
         public void AValueTheSessionDoesNotKnowIsNoEditAfterCompiling()
@@ -182,6 +247,7 @@ namespace EunSung.TeamForge.Tests
                 collection.GetType().GetMethod("Clear").Invoke(collection, null);
             }
             KnownSession.Clear();
+            Invoke(service.GetNestedType("Held", BindingFlags.NonPublic), "Clear");
             Field(service, "_pendingOperation").SetValue(null, null);
             Field(service, "_wasConnected").SetValue(null, false);
             Field(service, "_receivedSnapshot").SetValue(null, false);

@@ -334,6 +334,9 @@ namespace EunSung.TeamForge
                 }
             }
             if (ready.Count == 0) return;
+            // None of what a preview holds back of these was here before.
+            if (TeamForgeAnimationPreview.IsOn)
+                foreach (var row in ready) Previewed.Before[Key(row.SceneId, row.ObjectId)] = null;
             if (!ApplyAuthoritativeSnapshot(ready.ConvertAll(AtItsPlaceHere), Array.Empty<TeamForgeHierarchyTombstoneRecord>(), false, out var error))
             {
                 SetStatus("What a teammate changed in an object you brought back could not be applied: " + error);
