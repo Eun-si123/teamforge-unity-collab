@@ -163,6 +163,9 @@ namespace EunSung.TeamForge.Tests
                 teammate.Select(shelfId);
                 teammate.Select(handleId);
                 yield return Until(() => teammate.IsAnswered && TeamForgeTransformSyncService.Locks.Count == 2, "the teammate's selection");
+                yield return Until(() => TeamForgeHierarchyMarks.TryGet(shelf, out var mark) && mark.IsEdited &&
+                    TeamForgeHierarchyMarks.TryGet(crate, out var above) && !above.IsEdited, "both in the Hierarchy window");
+                Assert.That(TeamForgeHierarchyMarks.TryGet(stone, out _), Is.False);
 
                 var book = new GameObject("Book");
                 Undo.RegisterCreatedObjectUndo(book, "Create");

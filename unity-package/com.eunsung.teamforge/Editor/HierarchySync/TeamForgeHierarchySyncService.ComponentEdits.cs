@@ -237,6 +237,9 @@ namespace EunSung.TeamForge
         private static GameObject SharedObject(string objectId) =>
             TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) && TryFindSharedRow(target, out _) ? target : null;
 
+        internal static GameObject FindShared(string sceneId, string objectId) =>
+            LocalObjectByKey.TryGetValue(Key(sceneId, objectId), out var target) ? target : null;
+
         // The row of an object that is shared and open here. Read only.
         private static bool TryFindSharedRow(GameObject target, out TeamForgeHierarchyState state)
         {
