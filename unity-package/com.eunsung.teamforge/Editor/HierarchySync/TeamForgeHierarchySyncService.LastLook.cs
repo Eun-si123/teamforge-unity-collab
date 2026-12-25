@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using UnityEditor;
+using UnityEngine;
+
+namespace EunSung.TeamForge
+{
+    // Finding what changed means looking at every object of the open Scenes,
+    // which takes a while in a large one, and one change is sent at a time
+    // (#1143). So one look serves all the new objects of a paste, as long as
+    // nothing else happens here, and a look that found nothing is not
+    // followed by the next at once while teammates change one thing after another.
+    public static partial class TeamForgeHierarchySyncService
+    {
+        private static class LastLook
+        {
+            private const double GoodForSeconds = 2.0;
+            private const int LargeSceneObjects = 500;
+            private const double PauseForEachSecond = 4.0;
+
+            internal static Dictionary<string, List<TeamForgeHierarchyState>> ByScene;
+            internal static Dictionary<string, GameObject> Objects;
+            // False once rows were changed to what teammates have.
+            internal static bool IsAsFound;
+            // The next new object can be sent without another look.
+            internal static bool GoesOn;
+            internal static double NextAt;
+            internal static int Count;
+            private static double _at;
+            private static double _took;
+
+            internal static bool IsRecent => GoesOn && EditorApplication.timeSinceStartup - _at < GoodForSeconds;
+
+            internal static bool Take()
+            {
+                var watch = Stopwatch.StartNew();
+                Count++;
+                BindReturnedObjects();
+                ApplyMissedRows();
+                FollowObjectsToOtherScenes();
+                if (!TryCaptureAllLoadedScenes(false, out ByScene, out Objects, out var error))
+                {
+                    Clear();
+                    SetStatus(error);
+                    return false;
+                }
+                IsAsFound = true;
+                _at = EditorApplication.timeSinceStartup;
+                _took = watch.Elapsed.TotalSeconds;
+                return true;
+            }
+
+            // After an object made here was accepted, and nothing else came in between.
+            internal static bool CanGoOn(HierarchyAppliedMessage message) => ByScene != null && IsAsFound && message.kind == "create_object" &&
+                !message.componentTopologyChanged && !message.replayed && message.deletedObjectIds.Length == 0 && _nativePrimitiveOrigin == null;
+
+            internal static void Finish()
+            {
+                if (_pendingOperation?.Kind == "create_object") return;
+                if (_pendingOperation == null && Objects?.Count > LargeSceneObjects) NextAt = _at + _took * PauseForEachSecond;
+                Clear();
+            }
+
+            internal static void Forget()
+            {
+                Clear();
+                NextAt = 0.0;
+            }
+
+            private static void Clear()
+            {
+                (ByScene, Objects) = (null, null);
+                GoesOn = false;
+                _took = 0.0;
+            }
+        }
+    }
+}

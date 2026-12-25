@@ -66,14 +66,14 @@ namespace EunSung.TeamForge
             shared = SiblingMembers(group);
             native = null;
             selectedId = null;
-            if (shared == null || (parent != null ? parent.childCount : scene.rootCount) != group.Count) return false;
+            if (shared == null || ChildCountOf(parent, scene) != group.Count) return false;
             var seenNative = new HashSet<int>();
             var members = new TeamForgeSiblingRecoveryMember[group.Count];
             for (var index = 0; index < group.Count; index++)
             {
                 if (!TeamForgeObjectIdentity.TryResolveGameObject(group[index].ObjectId, out var target) ||
                     target == null || target.scene != scene || target.transform.parent != parent) return false;
-                var nativeIndex = target.transform.GetSiblingIndex();
+                var nativeIndex = SiblingIndexOf(target.transform);
                 if (nativeIndex < 0 || nativeIndex >= group.Count || !seenNative.Add(nativeIndex)) return false;
                 members[nativeIndex] = shared[index];
                 if (Selection.activeGameObject == target && Selection.gameObjects.Length == 1) selectedId = group[index].ObjectId;
@@ -176,12 +176,12 @@ namespace EunSung.TeamForge
         {
             error = "The exact saved sibling target or index is unavailable. The native Scene was preserved.";
             if (!Authoritative.TryGet(sceneId, objectId, out var state) || !TryRenameTarget(state, out var target) ||
-                target.transform.parent != parent || index < 0 || index >= (parent != null ? parent.childCount : target.scene.rootCount)) return false;
-            if (target.transform.GetSiblingIndex() != index)
+                target.transform.parent != parent || index < 0 || index >= ChildCountOf(parent, target.scene)) return false;
+            if (SiblingIndexOf(target.transform) != index)
             {
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
-                    target.transform.SetSiblingIndex(index);
+                    SetSiblingIndexOf(target.transform, index);
                     EditorSceneManager.MarkSceneDirty(target.scene);
                 }
             }

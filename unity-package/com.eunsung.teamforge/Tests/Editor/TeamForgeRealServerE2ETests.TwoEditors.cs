@@ -203,14 +203,24 @@ namespace EunSung.TeamForge.Tests
         {
             var objects = new List<GameObject>();
             foreach (var root in scene.GetRootGameObjects())
-                foreach (var transform in root.GetComponentsInChildren<Transform>(true)) objects.Add(transform.gameObject);
+                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                    if (transform.gameObject.hideFlags != HideFlags.DontSave) objects.Add(transform.gameObject);
+            int PlaceOf(Transform target)
+            {
+                var place = 0;
+                foreach (Transform other in target.parent)
+                    if (other == target) break;
+                    else if (other.gameObject.hideFlags != HideFlags.DontSave) place++;
+                return place;
+            }
             string IdOf(GameObject target) => TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) ? id : string.Empty;
             foreach (var target in objects)
             {
                 if (!rows.TryGetValue(IdOf(target), out var row)) return $"'{target.name}' is only here";
                 var parent = target.transform.parent == null ? string.Empty : IdOf(target.transform.parent.gameObject);
-                if (target.name != row.name || parent != row.parentObjectId || target.transform.GetSiblingIndex() != row.siblingIndex)
-                    return $"'{target.name}' at {target.transform.GetSiblingIndex()} is '{row.name}' at {row.siblingIndex}, or has another parent";
+                var place = target.transform.parent == null ? target.transform.GetSiblingIndex() : PlaceOf(target.transform);
+                if (target.name != row.name || parent != row.parentObjectId || place != row.siblingIndex)
+                    return $"'{target.name}' at {place} is '{row.name}' at {row.siblingIndex}, or has another parent";
                 if (Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
                     return $"'{target.name}' is at {target.transform.localPosition}, not {PositionOf(row)}";
                 if (!row.hasComponentEdits) continue;
@@ -286,6 +296,22 @@ namespace EunSung.TeamForge.Tests
                         supportsMessageParts = false, supportsRealtimeBatch = false,
                     }));
                 }
+            }
+
+            // One with a single object, as opening it does.
+            internal void ShareScene(string sceneId, string name)
+            {
+                var message = new HierarchySeedMessage
+                {
+                    type = "hierarchy_seed", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                    sceneId = sceneId, baseRevision = Revision, objects = new[] { new TeamForgeHierarchyState
+                    {
+                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-1234-0", Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                    }.ToRecord() },
+                };
+                _unanswered[message.requestId] = () => { };
+                Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);
+                _ = SendText(json);
             }
 
             internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null)
@@ -519,6 +545,9 @@ namespace EunSung.TeamForge.Tests
                         foreach (var row in snapshot.objects) Rows[row.objectId] = row;
                         Revision = snapshot.serverRevision;
                         HasSnapshot = true;
+                        break;
+                    case "hierarchy_seed_accepted":
+                        _unanswered.Remove(envelope.requestId);
                         break;
                     case "transform_applied":
                         var moved = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);

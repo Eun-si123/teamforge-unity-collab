@@ -431,6 +431,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/Lamp.prefab", ExpectedResult = true)]
         [TestCase("Assets/\uC7AC\uC9C8/Red (1).mat", ExpectedResult = true)]
         [TestCase("Assets/_x/y.z.asset", ExpectedResult = true)]
+        [TestCase("Assets/Cave.unity", ExpectedResult = true)]
         [TestCase("Assets/../A.mat", ExpectedResult = false)]
         [TestCase("Assets//A.mat", ExpectedResult = false)]
         [TestCase("Assets/.git/A.mat", ExpectedResult = false)]
