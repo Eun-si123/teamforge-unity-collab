@@ -256,6 +256,7 @@ namespace EunSung.TeamForge
                     ObserveOwnedPlaySnapshotChoice(item.Message, item.State, snapshot.serverRevision);
                     continue;
                 }
+                if (KeptPoses.Waiting.ContainsKey(objectKey)) continue; // Moved only here.
                 if (!ApplyOrDeferAuthoritativeTransform(
                         item.Message,
                         item.State,

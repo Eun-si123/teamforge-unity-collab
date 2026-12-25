@@ -1,9 +1,5 @@
 using System;
 using System.Collections;
-using System.Net.WebSockets;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -306,12 +302,15 @@ namespace EunSung.TeamForge.Tests
             private readonly string _sessionId = "ci-components-" + Guid.NewGuid().ToString("N").Substring(0, 12);
             private readonly bool _playOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
             private readonly EnterPlayModeOptions _playOptions = EditorSettings.enterPlayModeOptions;
-            private readonly ClientWebSocket _teammate = new ClientWebSocket();
-            private readonly CancellationTokenSource _stop = new CancellationTokenSource();
+            private readonly SlowLink _link;
+            // One left by a test that failed while it waited.
+            internal static SavedSceneSession Open { get; private set; }
+
+            internal ProtocolTeammate Teammate { get; } = new ProtocolTeammate(TeammateId);
 
             internal string Folder => TemporaryFolder;
 
-            internal SavedSceneSession(Action build)
+            internal SavedSceneSession(Action build, int delayMilliseconds = 0)
             {
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "-teamforgeCiE2E") < 0)
                     Assert.Ignore("Real-server E2E is enabled only by the GitHub Actions Unity workflow.");
@@ -324,20 +323,17 @@ namespace EunSung.TeamForge.Tests
                 build();
                 Assert.That(EditorSceneManager.SaveScene(scene, _path), Is.True);
                 EditorSceneManager.OpenScene(_path, OpenSceneMode.Single);
+                if (delayMilliseconds != 0) _link = new SlowLink(delayMilliseconds);
+                Open = this;
             }
 
-            internal IEnumerator JoinTeammate()
-            {
-                var joined = Join(_teammate, _sessionId, _stop.Token);
-                yield return Until(() => joined.IsCompleted, "the teammate to join");
-                Assert.That(joined.Exception, Is.Null);
-            }
+            internal IEnumerator JoinTeammate() => Teammate.Join(_sessionId);
 
-            internal void SendAsTeammate(HierarchyOperationMessage message) => _ = Send(_teammate, message, _stop.Token);
+            internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 
             internal IEnumerator Connect(string userId)
             {
-                _settings.ServerAddress = "http://127.0.0.1:5080";
+                _settings.ServerAddress = _link?.Address ?? "http://127.0.0.1:5080";
                 _settings.RealtimePath = "ws";
                 _settings.UserName = userId;
                 _settings.UserId = userId;
@@ -350,6 +346,13 @@ namespace EunSung.TeamForge.Tests
                 _settings.SaveSettings();
                 TeamForgeConnectionService.Connect();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
+            }
+
+            // As a Wi-Fi that drops.
+            internal IEnumerator Drop()
+            {
+                _link.Break();
+                yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to be gone");
             }
 
             internal IEnumerator Leave()
@@ -365,14 +368,39 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.OpenScene(_path, OpenSceneMode.Single);
             }
 
+            // Nothing is on its way any more, and this Scene, the teammate and
+            // someone who joins now all have the same Hierarchy.
+            internal IEnumerator UntilSameAsServer(UnityEngine.SceneManagement.Scene scene)
+            {
+                var deadline = EditorApplication.timeSinceStartup + 40.0;
+                var since = EditorApplication.timeSinceStartup;
+                var difference = "not compared yet";
+                while (EditorApplication.timeSinceStartup < deadline && EditorApplication.timeSinceStartup < since + 1.0)
+                {
+                    yield return null;
+                    difference = !Teammate.IsAnswered ? "the teammate waits for an answer"
+                        : TeamForgeHierarchySyncService.HasPendingOperation ? "this Editor waits for an answer" : DifferenceFrom(Teammate.Rows, scene);
+                    if (difference != null) since = EditorApplication.timeSinceStartup;
+                }
+                Assert.That(difference, Is.Null, $"{TeamForgeConnectionService.State} {TeamForgeHierarchySyncService.Status}");
+                using (var late = new ProtocolTeammate("ci-late"))
+                {
+                    yield return late.Join(_sessionId);
+                    Assert.That(late.Rows.Count, Is.EqualTo(Teammate.Rows.Count));
+                    foreach (var row in late.Rows.Values)
+                        Assert.That(JsonUtility.ToJson(Teammate.Rows[row.objectId]), Is.EqualTo(JsonUtility.ToJson(row)));
+                }
+            }
+
             public void Dispose()
             {
-                _stop.Cancel();
-                _teammate.Abort();
+                Open = null;
+                Teammate.Dispose();
                 EditorSettings.enterPlayModeOptionsEnabled = _playOptionsEnabled;
                 EditorSettings.enterPlayModeOptions = _playOptions;
                 Selection.activeObject = null;
                 TeamForgeConnectionService.Disconnect();
+                _link?.Dispose();
                 _previousSettings.Restore(_settings);
                 _settings.SaveSettings();
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -409,6 +437,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTearDown]
         public IEnumerator WaitUntilDisconnected()
         {
+            SavedSceneSession.Open?.Dispose();
             var deadline = EditorApplication.timeSinceStartup + 10.0;
             while (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected &&
                    EditorApplication.timeSinceStartup < deadline) yield return null;
@@ -420,20 +449,6 @@ namespace EunSung.TeamForge.Tests
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus}");
-        }
-
-        private static async Task Join(ClientWebSocket socket, string sessionId, CancellationToken stop)
-        {
-            await socket.ConnectAsync(new Uri("ws://127.0.0.1:5080/ws"), stop);
-            await Send(socket, new HelloMessage
-            {
-                type = "hello", protocolVersion = TeamForgeProtocol.Version, requestId = "ci-teammate", userName = "CI Teammate",
-                userId = TeammateId, userColor = "#64B5F6", projectId = "ci-e2e-project", sessionId = sessionId,
-                supportsPresence = true, supportsTransformSync = true, supportsHierarchySync = true,
-            }, stop);
-            var buffer = new ArraySegment<byte>(new byte[65536]);
-            await socket.ReceiveAsync(buffer, stop);
-            _ = Listen(socket, buffer, stop);
         }
 
         private static HierarchyOperationMessage TeammateEdit(GameObject target, Component component, string path, string kind, string value)
@@ -453,23 +468,6 @@ namespace EunSung.TeamForge.Tests
                     },
                 },
             };
-        }
-
-        private static Task Send(ClientWebSocket socket, ProtocolEnvelope message, CancellationToken stop)
-        {
-            var json = message is HierarchyOperationMessage operation
-                ? TeamForgePrimitiveHierarchyWire.SerializeOperation(operation) : JsonUtility.ToJson(message);
-            return socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)), WebSocketMessageType.Text, true, stop);
-        }
-
-        // Reads what the Server sends until the test ends.
-        private static async Task Listen(ClientWebSocket socket, ArraySegment<byte> buffer, CancellationToken stop)
-        {
-            try
-            {
-                while (socket.State == WebSocketState.Open) await socket.ReceiveAsync(buffer, stop);
-            }
-            catch (Exception) when (stop.IsCancellationRequested || socket.State != WebSocketState.Open) { }
         }
     }
 }

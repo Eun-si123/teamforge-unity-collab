@@ -775,6 +775,35 @@ test("M3 deletion requires owned leases, refuses foreign subtree locks and prese
   assert.ok(deleted.tombstones.some(row=>row.componentId===child.collider.componentId));
 });
 
+test("a teammate moving something else refuses neither a new Cube nor its deletion (#1143)",async t=>{
+  const {f,a,initial}=await setup(t);
+  const b=await f.connect("editor-b");await f.join(b);
+  await f.lock(b,gid(10));
+  const drag=async x=>{
+    const moved=await b.request(envelope("transform_update",{operationId:`drag-${++sequence}`,userId:b.userId,sceneId,objectId:gid(10),
+      baseRevision:initial.serverRevision,localPosition:{x,y:0,z:0},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}}));
+    assert.equal(moved.type,"transform_applied",JSON.stringify(moved));
+    return moved.serverRevision;
+  };
+  // A sent both before it heard of the last move.
+  const beforeCube=await drag(1);
+  const cube=hierarchy(a,initial);
+  const created=await a.request(cube);
+  assert.equal(created.type,"hierarchy_applied",JSON.stringify(created));
+  assert.equal(created.baseRevision,beforeCube);
+  const topology=await topologyAfter(a,created);
+  const collider=topology.components.find(row=>row.objectId===cube.objectId);
+  await f.lock(a,cube.objectId);
+  await drag(2);
+  const edited=await a.request(f.set(await f.snapshot(a,topology),collider.componentId,"m_Center",{x:1,y:0,z:0}));
+  assert.equal(edited.type,"component_property_applied",JSON.stringify(edited));
+  assertRefused(await a.request(deletion(a,topology,cube.objectId)),/primitive_stale_revision/);
+  await drag(3);
+  const deleted=await a.request(deletion(a,edited,cube.objectId,{componentEpoch:topology.epoch}));
+  assert.equal(deleted.type,"hierarchy_applied",JSON.stringify(deleted));
+  assert.deepEqual((await topologyAfter(b,deleted)).components,initial.components);
+});
+
 test("M3 complete hierarchy and Collider projections refuse budget overflow without publishing a partial primitive",async t=>{
   const {f,a,initial}=await setup(t,{maximumBytes:18000});
   let current=initial,created=0,refused=false;

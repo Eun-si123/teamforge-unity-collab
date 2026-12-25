@@ -1099,8 +1099,7 @@ export const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object",
 // is stale only when something it depends on changed since: the object itself,
 // or for a structural edit any parent or order, and for a move under another
 // parent, whose message carries a pose, the object's own Transform. A shared
-// primitive's create or delete is one transaction with its Collider and keeps
-// the exact revision.
+// primitive's Collider is checked where that transaction is prepared.
 function hasSeenWhatItEdits(session, message, key) {
   const seen = message.baseRevision;
   if (seen === session.revision) return true;
@@ -1111,14 +1110,7 @@ function hasSeenWhatItEdits(session, message, key) {
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
   // Unknown after a restore or for a Session built elsewhere: assume just now.
   if ((session.hierarchyStructureRevision ?? session.revision) > seen) return false;
-  if (message.kind === "reparent_object") return (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
-  return !isPrimitiveTemplate(message.primitiveTemplate) &&
-    !(message.kind === "delete_object" && containsPrimitive(session.hierarchyObjects, target));
-}
-
-function containsPrimitive(objects, root) {
-  return Boolean(root) && descendantsIncluding(objects, root.sceneId, root.objectId)
-    .some(id => isPrimitiveTemplate(objects.get(objectKey(root.sceneId, id))?.primitiveTemplate));
+  return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
 }
 
 export function prepareHierarchyOperation(
