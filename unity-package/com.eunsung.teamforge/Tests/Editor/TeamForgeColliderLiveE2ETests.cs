@@ -304,6 +304,24 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 Debug.Log("TeamForge fresh leased Sphere radius retype confirmed after rollback; passive match held.");
 
+                // Another value instead of the kept one is shared as well.
+                Selection.activeObject = null;
+                yield return Wait(() => !TeamForgeAuthorityView.Current.Locks.TryGet(inventory.SceneId, sphereId.ObjectId, out _),
+                    15, "Unity Collider GameObject lock release");
+                TypeRadius(1.5f);
+                yield return Wait(() => TeamForgeColliderSyncService.RecoveryCount == 1 && sphere.radius == 0.5f,
+                    10, "No lock: roll back and preserve the second Inspector edit");
+                Selection.activeGameObject = owner;
+                yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock again");
+                TypeRadius(1.25f);
+                yield return Wait(() => messages.Count == 3 && !TeamForgeColliderSyncService.Pending, 15,
+                    "Another value with the acquired lock");
+                Assert.That(sphere.radius, Is.EqualTo(1.25f));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                TypeRadius(0.5f);
+                yield return Wait(() => messages.Count == 4 && !TeamForgeColliderSyncService.Pending, 15,
+                    "Ordinary Inspector edits continue after another value");
+
                 // Advance a leased Inspector field again without yielding
                 // to Unity's socket pump. Both values must reach authority
                 // in order without a manual trip through Recovery.

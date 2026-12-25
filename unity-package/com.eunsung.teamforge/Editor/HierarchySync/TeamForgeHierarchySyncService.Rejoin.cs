@@ -30,11 +30,14 @@ namespace EunSung.TeamForge
             internal static (string SceneId, string ObjectId)? OwnDeletion;
             // Its undo came before the answer: these are new objects now.
             internal static readonly HashSet<GameObject> BroughtBack = new HashSet<GameObject>();
+            // Taken out of what a teammate deleted, not moved by this user.
+            internal static readonly HashSet<GameObject> MovedOut = new HashSet<GameObject>();
 
             internal static void Clear()
             {
                 Rows.Clear();
                 SceneIds.Clear();
+                MovedOut.Clear();
                 Plan = null;
                 OwnDeletion = null;
             }
@@ -188,7 +191,7 @@ namespace EunSung.TeamForge
                 else if (before == null || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
-            if (!TryKeepDeletions(rows, gone, out error)) return false;
+            KeepDeletions(sceneId, rows, gone, local, idOf);
             foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state);
 
             var rowsBefore = new List<TeamForgeHierarchyState>();
@@ -220,6 +223,14 @@ namespace EunSung.TeamForge
             return orders;
         }
 
+        private static string ParentIdOf(GameObject target, Dictionary<GameObject, string> idOf)
+        {
+            var parent = target.transform.parent;
+            if (parent == null) return string.Empty;
+            return idOf.TryGetValue(parent.gameObject, out var id) ? id
+                : TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(parent.gameObject); // Shared after this.
+        }
+
         private static TeamForgeHierarchyState RejoinRow(TeamForgeHierarchyState before, TeamForgeHierarchyState state,
             GameObject target, Dictionary<GameObject, string> idOf)
         {
@@ -241,10 +252,7 @@ namespace EunSung.TeamForge
                 if (state.StaticFlags == before.StaticFlags) row.StaticFlags = TeamForgeHierarchyState.StaticFlagsOf(target);
             }
 
-            var parent = target.transform.parent;
-            var parentId = string.Empty;
-            if (parent != null && !idOf.TryGetValue(parent.gameObject, out parentId))
-                parentId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(parent.gameObject); // Shared after this.
+            var parentId = ParentIdOf(target, idOf);
             var pose = OwnPose(target, before);
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
@@ -253,7 +261,7 @@ namespace EunSung.TeamForge
                 row.Transform = pose ?? row.Transform;
             }
             else if (state.ParentObjectId != before.ParentObjectId)
-                overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId;
+                overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId && !LastShared.MovedOut.Contains(target);
             else if (parentId == state.ParentObjectId && pose != null && before.Transform != null && state.Transform != null &&
                 !pose.ApproximatelyEquals(before.Transform) && !pose.ApproximatelyEquals(state.Transform))
             {
@@ -266,36 +274,49 @@ namespace EunSung.TeamForge
             return row;
         }
 
-        // What was deleted here stays deleted, and the next scan shares that,
-        // unless something the Session still has would lose its parent.
-        private static bool TryKeepDeletions(Dictionary<string, TeamForgeHierarchyState> rows,
-            Dictionary<string, TeamForgeHierarchyState> gone, out string error)
+        // What was deleted here stays deleted, and the next scan shares that. What
+        // a teammate put in it meanwhile does not go with it.
+        private static void KeepDeletions(string sceneId, Dictionary<string, TeamForgeHierarchyState> rows,
+            Dictionary<string, TeamForgeHierarchyState> gone, Dictionary<string, GameObject> local, Dictionary<GameObject, string> idOf)
         {
-            error = string.Empty;
-            string TopOf(string id)
+            // A shared primitive goes with the group it was in.
+            for (var count = -1; count != gone.Count;)
             {
-                while (gone.ContainsKey(gone[id].ParentObjectId)) id = gone[id].ParentObjectId;
-                return id;
+                count = gone.Count;
+                foreach (var row in new List<TeamForgeHierarchyState>(rows.Values))
+                    if (gone.ContainsKey(row.ParentObjectId) && !local.ContainsKey(row.ObjectId) && LastShared.Rows.ContainsKey(Key(sceneId, row.ObjectId)))
+                    {
+                        rows.Remove(row.ObjectId);
+                        gone.Add(row.ObjectId, row);
+                    }
             }
-            var needed = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in rows.Values)
-                if (gone.ContainsKey(row.ParentObjectId)) needed.Add(TopOf(row.ParentObjectId));
-            foreach (var state in gone.Values)
             {
-                if (!needed.Contains(TopOf(state.ObjectId)))
+                if (!gone.TryGetValue(row.ParentObjectId, out var parent)) continue;
+                if (local.TryGetValue(row.ObjectId, out var target))
                 {
-                    LastShared.Plan.DeletedKeys.Add(Key(state.SceneId, state.ObjectId));
+                    // It was here all along, and stays where it is.
+                    row.ParentObjectId = ParentIdOf(target, idOf);
+                    row.Transform = OwnPose(target, row) ?? row.Transform;
                     continue;
                 }
-                if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
+                var top = parent;
+                for (; parent != null; gone.TryGetValue(parent.ParentObjectId, out parent))
                 {
-                    error = $"'{state.Name}' was deleted here, but the Session has something new in it. Undo the deletion, then reconnect.";
-                    return false;
+                    top = parent;
+                    row.ParentObjectId = parent.ParentObjectId;
+                    // Where it is in a Canvas depends on that Canvas.
+                    if (row.Transform == null || row.Transform.HasRectLayout || parent.Transform == null) continue;
+                    var scale = parent.Transform.LocalScale;
+                    row.Transform.LocalPosition = parent.Transform.LocalPosition +
+                        parent.Transform.LocalRotation * Vector3.Scale(scale, row.Transform.LocalPosition);
+                    row.Transform.LocalRotation = parent.Transform.LocalRotation * row.Transform.LocalRotation;
+                    row.Transform.LocalScale = Vector3.Scale(scale, row.Transform.LocalScale);
                 }
-                rows.Add(state.ObjectId, state.Clone());
-                LastShared.Plan.Overruled.Add(state.Name);
+                TeamForgeDiagnostics.Warning($"While you were disconnected, a teammate put '{row.Name}' in '{top.Name}', which you had deleted. " +
+                    $"It was kept, and is now next to where '{top.Name}' was.");
             }
-            return true;
+            foreach (var id in gone.Keys) LastShared.Plan.DeletedKeys.Add(Key(sceneId, id));
         }
 
         // Two moves can each be fine and together put an object inside itself.

@@ -866,7 +866,13 @@ namespace EunSung.TeamForge
                 if (actual.SameValue(pair.Value)) continue;
                 if (Recovery.TryGetValue(pair.Key, out var heldDraft) &&
                     (retry.Draft != heldDraft || !actual.SameValue(heldDraft) || retry.Lease == null ||
-                     !UnlockedEdit.Drafts.TryGetValue(heldDraft, out var origin) || origin.RetypeLease() != retry.Lease)) continue;
+                     !UnlockedEdit.Drafts.TryGetValue(heldDraft, out var origin) || origin.RetypeLease() != retry.Lease))
+                {
+                    // Typing another value while holding the lock replaces the
+                    // draft. The same value can be one that only came back.
+                    if (actual.SameValue(heldDraft) || !OwnsLock(pair.Value)) continue;
+                    Recovery.Remove(pair.Key);
+                }
                 before = pair.Value; desired = actual;
                 return true;
             }
