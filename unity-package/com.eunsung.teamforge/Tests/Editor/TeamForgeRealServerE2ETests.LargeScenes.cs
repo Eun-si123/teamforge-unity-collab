@@ -57,7 +57,7 @@ namespace EunSung.TeamForge.Tests
                 Debug.Log($"[Measured] {teammate.Rows.Count - existing} of {pasted} pasted objects arrived after {watch.Elapsed.TotalSeconds:F1} s and {(int)looks.GetValue(null) - before} looks.");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(existing + pasted));
                 Assert.That((int)looks.GetValue(null) - before, Is.LessThan(pasted / 2));
-                Assert.That(teammate.Rows[SharedRow(last.gameObject).ObjectId].transform.position.x, Is.EqualTo(7f));
+                Assert.That(teammate.Rows[SharedRow(last.gameObject).ObjectId].localPosition.x, Is.EqualTo(7f));
 
                 // And the other way.
                 watch.Restart();
