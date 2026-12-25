@@ -89,11 +89,56 @@ namespace EunSung.TeamForge
             ToMake.Clear();
         }
 
-        internal static void Start()
+        // Compiling a script ends the connection and forgets everything here,
+        // but the Session goes on with what teammates still do not have.
+        [Serializable]
+        private sealed class Kept
+        {
+            public string session;
+            public long startedUtcTicks;
+            public List<string> onlyHere = new List<string>();
+            public List<string> toSend = new List<string>();
+            public List<string> shared = new List<string>();
+            public List<string> hashes = new List<string>();
+        }
+
+        private const string KeptKey = "TeamForge.NewAssets.Kept";
+
+        internal static void KeepForReload(string session)
+        {
+            if (_known == null || string.IsNullOrEmpty(session)) return;
+            var kept = new Kept { session = session, startedUtcTicks = _startedUtc.Ticks, onlyHere = new List<string>(OnlyHere), toSend = new List<string>(ToSend) };
+            foreach (var sent in SentByRequest.Values) kept.toSend.Add(sent.Guid);
+            foreach (var guid in OnlyHere)
+            {
+                if (!Shared.TryGetValue(guid, out var hash)) continue;
+                kept.shared.Add(guid);
+                kept.hashes.Add(hash);
+            }
+            SessionState.SetString(KeptKey, JsonUtility.ToJson(kept));
+        }
+
+        private static void Restore(string session)
+        {
+            var kept = JsonUtility.FromJson<Kept>(SessionState.GetString(KeptKey, "{}"));
+            SessionState.EraseString(KeptKey);
+            if (kept == null || kept.session != session) return;
+            _startedUtc = new DateTime(kept.startedUtcTicks, DateTimeKind.Utc);
+            for (var index = 0; index < kept.shared.Count; index++)
+                if (!Shared.ContainsKey(kept.shared[index])) Shared.Add(kept.shared[index], kept.hashes[index]);
+            foreach (var guid in kept.onlyHere)
+                if (!Shared.TryGetValue(guid, out var hash) || HashOfFile(AssetDatabase.GUIDToAssetPath(guid)) != hash) OnlyHere.Add(guid);
+            // What came with the snapshot was compared with the file already.
+            foreach (var guid in kept.toSend)
+                if (OnlyHere.Contains(guid) && !Offered.ContainsKey(guid) && !ToSend.Contains(guid)) ToSend.Add(guid);
+        }
+
+        internal static void Start(string session)
         {
             if (_known != null) return;
             _known = new HashSet<string>(StringComparer.Ordinal);
             _startedUtc = DateTime.UtcNow;
+            Restore(session);
             foreach (var path in AssetDatabase.GetAllAssetPaths())
             {
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal)) continue;

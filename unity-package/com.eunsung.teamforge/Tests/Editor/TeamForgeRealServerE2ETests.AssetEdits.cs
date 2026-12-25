@@ -342,6 +342,32 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Packages/x/A.mat", ExpectedResult = false)]
         public bool ANewAssetGoesOnlyWhereOneCanBe(string path) => TeamForgeNewAssets.IsNewAssetPath(path);
 
+        [Test]
+        public void WhatTeammatesDoNotHaveIsStillKnownAfterScriptsCompiled()
+        {
+            string path = null;
+            try
+            {
+                if (!AssetDatabase.IsValidFolder(TemporaryFolder)) AssetDatabase.CreateFolder("Assets", TemporaryFolder.Substring("Assets/".Length));
+                TeamForgeNewAssets.Clear();
+                TeamForgeNewAssets.Start("session");
+                path = AssetDatabase.GetAssetPath(SaveTower());
+                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.True);
+                foreach (var (session, expected) in new[] { ("session", true), ("another", false) })
+                {
+                    TeamForgeNewAssets.KeepForReload("session");
+                    TeamForgeNewAssets.Clear();
+                    TeamForgeNewAssets.Start(session);
+                    Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.EqualTo(expected), session);
+                }
+            }
+            finally
+            {
+                TeamForgeNewAssets.Clear();
+                if (path != null) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         // An Inspector shows it a moment before anyone can edit it.
         private static IEnumerator Select(UnityEngine.Object target)
         {

@@ -63,6 +63,7 @@ namespace EunSung.TeamForge
             EditorApplication.projectChanged += RetryWaiting;
             EditorApplication.playModeStateChanged += change => { if (change == PlayModeStateChange.EnteredEditMode) RetryWaiting(); };
             EditorApplication.update += Update;
+            AssemblyReloadEvents.beforeAssemblyReload += () => TeamForgeNewAssets.KeepForReload(_session);
         }
 
         internal static bool IsReady => _ready;
@@ -260,7 +261,7 @@ namespace EunSung.TeamForge
                 foreach (var edit in snapshot?.assets ?? Array.Empty<TeamForgeAssetEditDto>()) Apply(edit, true);
                 if (snapshot == null || snapshot.more) return;
                 _ready = true;
-                if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start();
+                if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start(_session);
                 ObserveSelected();
                 return;
             }
