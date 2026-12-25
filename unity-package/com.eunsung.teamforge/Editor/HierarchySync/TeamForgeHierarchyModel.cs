@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using UnityEditor;
 using UnityEditorInternal;
 using UnityEngine;
@@ -303,6 +304,26 @@ namespace EunSung.TeamForge
             if (target.layer != Layer) target.layer = Layer;
             if (StaticFlagsOf(target) != StaticFlags)
                 GameObjectUtility.SetStaticEditorFlags(target, (StaticEditorFlags)StaticFlags);
+        }
+
+        // Unity takes any name, a shared row only 1 to 128 printable characters
+        // (#1143). What an object is called in a row then stands for its name
+        // here: every Editor gets the same from the same Scene, and leaves an
+        // object alone whose own name comes down to the shared one.
+        internal static string SharedNameOf(GameObject target)
+        {
+            var name = target.name;
+            if (TeamForgeHierarchyRenameRecoveryRow.ValidName(name)) return name;
+            var text = new StringBuilder();
+            foreach (var character in name)
+            {
+                if (text.Length == 128) break;
+                text.Append(char.IsControl(character) || character == '\u2028' || character == '\u2029' ? ' ' : character);
+            }
+            // Not half of an emoji.
+            if (text.Length == 128 && char.IsHighSurrogate(text[127])) text.Length = 127;
+            var shared = text.ToString();
+            return string.IsNullOrWhiteSpace(shared) ? "(no name)" : shared;
         }
 
         private static bool ValidName(string value, int maximumLength)

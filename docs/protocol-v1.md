@@ -220,7 +220,7 @@ Hierarchy Sync는 저장된 깨끗한 Scene에서 초기 authoritative seed를 �
 | `tombstones` | object array | 삭제된 identity records |
 | `serverTimestampUnixMs` | integer | Server snapshot 시각 |
 
-Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`, `localPosition`, `localRotation`, `localScale`, `createdRevision`, `hierarchyRevision`을 가진다. 협상된 Session에서는 optional `activeState`와 `tag`/`layer`/`staticFlags`도 가질 수 있다(아래 GameObject active state, GameObject Tag·Layer·Static 참고). 저장 baseline Object는 `GlobalObjectId`를 사용하고, active Session에서 새로 만든 Object는 `tf:<32 lowercase hex>` logical ID를 사용한다. Object name/Hierarchy path/Instance ID는 identity가 아니다.
+Object record는 `sceneId`, `objectId`, `name`, `parentObjectId`, `siblingIndex`, `localPosition`, `localRotation`, `localScale`, `createdRevision`, `hierarchyRevision`을 가진다. 협상된 Session에서는 optional `activeState`와 `tag`/`layer`/`staticFlags`도 가질 수 있다(아래 GameObject active state, GameObject Tag·Layer·Static 참고). 저장 baseline Object는 `GlobalObjectId`를 사용하고, active Session에서 새로 만든 Object는 `tf:<32 lowercase hex>` logical ID를 사용한다. Object name/Hierarchy path/Instance ID는 identity가 아니다. `name`은 빈칸만이 아닌 1–128자의 출력 가능한 문자다. Unity는 어떤 이름이든 허용하므로 Editor는 제어 문자를 빈칸으로 바꾸고 앞의 128자만 보내며, 남는 글자가 없으면 `(no name)`을 보낸다(#1143). 자기 Object의 이름이 같은 규칙으로 record의 `name`이 되면 그 이름을 바꾸지 않는다.
 
 `hierarchy_seed`는 `userId`, `sceneId`, `baseRevision`, clean saved Object records를 포함한다. 초기 clean seed의 Object ID는 logical `tf:` ID가 아니어야 한다. 같은 의미의 seed 재전송은 idempotent하게 처리되며, authoritative state와 다른 seed는 fail-closed conflict다.
 

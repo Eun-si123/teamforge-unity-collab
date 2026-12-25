@@ -155,7 +155,7 @@ namespace EunSung.TeamForge
             { error = "The selected object is already part of the shared Scene."; return false; }
             state.SceneId = sceneId;
             state.ObjectId = objectId;
-            state.Name = target.name;
+            state.Name = NameOf(target);
             state.ParentObjectId = parentObjectId;
             state.SiblingIndex = target.transform.GetSiblingIndex();
             state.Transform = TeamForgeTransformState.Capture(target.transform);
@@ -333,7 +333,7 @@ namespace EunSung.TeamForge
                 if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(item, out var id)) return;
                 var before = new TeamForgeHierarchyState
                 {
-                    SceneId = first.SceneId, ObjectId = id, Name = item.name,
+                    SceneId = first.SceneId, ObjectId = id, Name = NameOf(item),
                     Transform = TeamForgeTransformState.Capture(item.transform),
                     ActiveState = TeamForgeConnectionService.HierarchyActiveStateAvailable
                         ? TeamForgeHierarchyState.ActiveStateOf(item) : string.Empty,
@@ -361,7 +361,7 @@ namespace EunSung.TeamForge
 
         private static bool MatchesStationarySibling(TeamForgeHierarchyState row, GameObject target) =>
             !IsUnsafePrefabContext(target) && !ParentLockedByOther(row.SceneId, row.ObjectId) &&
-            row.Name == target.name && row.ActiveState == TeamForgeHierarchyState.ActiveStateOf(target) &&
+            row.Name == NameOf(target) && row.ActiveState == TeamForgeHierarchyState.ActiveStateOf(target) &&
             row.TracksObjectSettings && !row.ObjectSettingsDiffer(target) &&
             row.Transform != null && row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform));
 
@@ -379,11 +379,11 @@ namespace EunSung.TeamForge
             var checkbox = TeamForgeHierarchyState.TryGetActiveSelf(before.ActiveState, out var active) &&
                 item.activeSelf != active;
             var settings = before.ObjectSettingsDiffer(item);
-            if ((checkbox || settings || item.name != before.Name || !before.Transform.ApproximatelyEquals(pose)) &&
+            if ((checkbox || settings || NameOf(item) != before.Name || !before.Transform.ApproximatelyEquals(pose)) &&
                 (origin == null || receipt == null || !CanKeepPendingNativeEdit(origin, receipt) ||
                  ParentLockedByOther(before.SceneId, before.ObjectId) ||
                  ParentLockedByOther(before.SceneId, origin.Before.ParentObjectId) ||
-                 !TeamForgeHierarchyRenameRecoveryRow.ValidName(item.name) ||
+                 !TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(item)) ||
                  !TeamForgeTransformRecoveryRow.ValidPose(pose))) return false;
             // Validate live, negotiated Inspector values without rewriting
             // the captured slot or adding anything to the first receipt.
@@ -433,7 +433,7 @@ namespace EunSung.TeamForge
         {
             if (!_wasConnected || !SnapshotReady || EditorApplication.isPlayingOrWillChangePlaymode ||
                 string.IsNullOrEmpty(origin.Epoch) || origin.Epoch != TeamForgeColliderSyncService.CurrentStructureEpoch ||
-                !TeamForgeHierarchyRenameRecoveryRow.ValidName(origin.Owner.name)) return false;
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(origin.Owner))) return false;
             var checkbox = NativeCheckboxChanged(origin);
             var settings = origin.Before.ObjectSettingsDiffer(origin.Owner);
             var inspector = checkbox || settings;
@@ -466,7 +466,7 @@ namespace EunSung.TeamForge
             NativeCheckboxChanged(origin) || origin.Before.ObjectSettingsDiffer(origin.Owner);
 
         private static bool HasPendingNativeEdit(NativePrimitiveOrigin origin) =>
-            origin.Owner.name != origin.Before.Name || HasPendingNativeFlags(origin);
+            NameOf(origin.Owner) != origin.Before.Name || HasPendingNativeFlags(origin);
 
         // A move, rotation or resize made while creation is pending remains
         // a local pose. Only the subsequent leased Transform can publish it.
@@ -655,7 +655,7 @@ namespace EunSung.TeamForge
                     // The receipt only shifts this sibling; it cannot also
                     // overwrite a local name, checkbox or settings edit made
                     // while the native creation was awaiting approval.
-                    if (existing.name != state.Name) return false;
+                    if (NameOf(existing) != state.Name) return false;
                     if ((TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                          TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var desired) &&
                          existing.activeSelf != desired) ||
@@ -714,7 +714,7 @@ namespace EunSung.TeamForge
                 var index = nativeChanges.FindIndex(row => row.ObjectId == origin.ObjectId);
                 if (nativeChanges == changed) nativeChanges = new List<TeamForgeHierarchyState>(changed);
                 nativeChanges[index] = nativeChanges[index].Clone();
-                nativeChanges[index].Name = origin.Owner.name;
+                nativeChanges[index].Name = NameOf(origin.Owner);
                 if (NativeCheckboxChanged(origin))
                     nativeChanges[index].ActiveState = TeamForgeHierarchyState.ActiveStateOf(origin.Owner);
                 if (origin.Before.ObjectSettingsDiffer(origin.Owner))

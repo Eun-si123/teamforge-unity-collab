@@ -149,7 +149,7 @@ namespace EunSung.TeamForge
                 authoritativeParent = parent.transform;
             }
 
-            return target.name != authoritative.Name ||
+            return NameOf(target) != authoritative.Name ||
                    target.transform.parent != authoritativeParent ||
                    target.transform.GetSiblingIndex() != authoritative.SiblingIndex;
         }
@@ -164,8 +164,8 @@ namespace EunSung.TeamForge
                     (_pendingOperation.Kind != "rename_object" || _renamePending?.Reviewed == true)) ||
                 !Authoritative.TryGet(sceneId, objectId, out var shared) ||
                 confirmed == null || !confirmed.ApproximatelyEquals(shared.Transform) ||
-                !TryRenameTarget(shared, out var exact) || exact != target || target.name == shared.Name ||
-                !TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) ||
+                !TryRenameTarget(shared, out var exact) || exact != target || NameOf(target) == shared.Name ||
+                !TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(target)) ||
                 confirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(target.transform)) ||
                 (TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) &&
                     !TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(objectId, target)) ||
@@ -1860,7 +1860,7 @@ namespace EunSung.TeamForge
                     var kind = (!string.IsNullOrEmpty(state.ParentObjectId) && ResolveParent(state) == null) ||
                                target.transform.parent != ResolveParent(state)
                         ? "reparent_object"
-                        : target.name != state.Name ? "rename_object"
+                        : NameOf(target) != state.Name ? "rename_object"
                         : TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
                           target.activeSelf != authoritativeActive ? "set_active_state"
                         : state.ObjectSettingsDiffer(target) ? "set_object_settings"
@@ -2111,7 +2111,7 @@ namespace EunSung.TeamForge
                 {
                     SceneId = sceneId,
                     ObjectId = objectId,
-                    Name = gameObject.name,
+                    Name = NameOf(gameObject),
                     ParentObjectId = parentObjectId ?? string.Empty,
                     SiblingIndex = gameObject.transform.GetSiblingIndex(),
                     Transform = OwnPose(gameObject, shared),
@@ -2457,7 +2457,7 @@ namespace EunSung.TeamForge
                 var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
                 if (siblingChanged && !savedSiblingGroups.ContainsKey(state.ParentObjectId))
                     savedSiblingGroups.Add(state.ParentObjectId, IsSavedSiblingDraft(scene, state, states));
-                if ((target.name != state.Name && !IsSavedRename(state, target)) ||
+                if ((NameOf(target) != state.Name && !IsSavedRename(state, target)) ||
                     localParentId != state.ParentObjectId ||
                     (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                      TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
@@ -2468,7 +2468,7 @@ namespace EunSung.TeamForge
                     (!currentTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()) &&
                      !(protectedPlayRow == null && witness.fence != null && witness.fence.MatchesObject(state.SceneId, state.ObjectId) &&
                        TeamForgeConnectionService.TransformSyncAvailable &&
-                       target.name == state.Name && !siblingChanged && target.transform.parent == null &&
+                       NameOf(target) == state.Name && !siblingChanged && target.transform.parent == null &&
                        string.IsNullOrEmpty(state.ParentObjectId) && string.IsNullOrEmpty(state.PrimitiveTemplate) &&
                        PrefabStageUtility.GetPrefabStage(target) == null && !PrefabUtility.IsPartOfPrefabInstance(target) &&
                        !currentTransform.HasRectLayout && state.Transform != null && !state.Transform.HasRectLayout &&
@@ -3192,7 +3192,7 @@ namespace EunSung.TeamForge
                         !OnlyShiftedSibling(row, target, fromSource ? -1 : 1))) ||
                     target.transform.parent != (fromSource ? sourceParent : destinationParent) ||
                     target.transform.GetSiblingIndex() != priorIndex ||
-                    target.name != row.Name ||
+                    NameOf(target) != row.Name ||
                     (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                         TeamForgeHierarchyState.TryGetActiveSelf(row.ActiveState, out var active) && target.activeSelf != active) ||
                     (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && row.ObjectSettingsDiffer(target)))
@@ -3361,7 +3361,7 @@ namespace EunSung.TeamForge
             var transformChanged =
                 (applyTransform && capturedTransform != null && !capturedTransform.ApproximatelyEquals(transformState)) ||
                 (initialChildScale && !target.transform.localScale.Equals(transformState.LocalScale));
-            var nameChanged = target.name != state.Name;
+            var nameChanged = NameOf(target) != state.Name && target.name != state.Name;
             var parentChanged = target.transform.parent != parentTransform;
             // An object the Prefab defines moves only as others come and go
             // beside it. Its place is checked once they all have.
@@ -3385,7 +3385,7 @@ namespace EunSung.TeamForge
                 // Keep independent edits on a shifted sibling or the moved object
                 // for the next scan. Negotiated name recovery keeps its own path.
                 if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
-                    TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name)) nameChanged = false;
+                    TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(target))) nameChanged = false;
                 activeChanged = settingsChanged = false;
             }
             // Negotiated rename recovery retains its own review path.
@@ -3406,8 +3406,8 @@ namespace EunSung.TeamForge
                 capturedTransform != null && CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform);
             var settingsToApply = state;
             if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
-                (!nameChanged || target.name == isolatedBefore.Name ||
-                 ((sameInspectorPose || independentMove) && TeamForgeHierarchyRenameRecoveryRow.ValidName(target.name) &&
+                (!nameChanged || NameOf(target) == isolatedBefore.Name ||
+                 ((sameInspectorPose || independentMove) && TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(target)) &&
                   (allowUnsentRename || (canProjectSettings && TryRenameTarget(isolatedBefore, out var exact) && exact == target)))) &&
                 !IsUnsafePrefabContext(target) && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var known) &&
                 known == target)
@@ -3479,7 +3479,7 @@ namespace EunSung.TeamForge
                         (capturedTransform.ApproximatelyEquals(transformState) ||
                          (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
                           CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform) &&
-                          target.name == isolatedBefore.Name))
+                          NameOf(target) == isolatedBefore.Name))
                     : !nameChanged && (activeChanged || settingsChanged));
             if (keepLocalPose || objectOnly || (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && nameChanged && !parentChanged && !siblingChanged && !transformChanged))
                 Undo.ClearUndo(target);
@@ -3656,6 +3656,8 @@ namespace EunSung.TeamForge
             "Edits in Prefab Mode change the Prefab asset, which TeamForge does not share yet. Edit the instance in the Scene instead.";
         private const string PrefabPlacementRefusal =
             "This object's place comes from its Prefab asset. Move, reorder or delete the whole Prefab instance from its root instead.";
+
+        private static string NameOf(GameObject target) => TeamForgeHierarchyState.SharedNameOf(target);
 
         private static void RecordPrefabOverride(UnityEngine.Object target, GameObject owner)
         {
