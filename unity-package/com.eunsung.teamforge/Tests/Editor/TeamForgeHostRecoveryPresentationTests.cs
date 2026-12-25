@@ -71,6 +71,29 @@ namespace EunSung.TeamForge
         }
 
         [Test]
+        public void HostPublishDoesNotAskToSaveATemporaryInspectorPreviewScene()
+        {
+            if (TeamForgeConnectionService.ConnectionDesired ||
+                TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
+                TeamForgeBaselineFingerprint.HasDirtyLoadedScenes())
+                Assert.Ignore("Keep existing unsaved or collaborating Scenes untouched.");
+
+            var preview = EditorSceneManager.NewPreviewScene();
+            try
+            {
+                Assert.That(EditorSceneManager.IsPreviewScene(preview), Is.True);
+                Assert.That(EditorSceneManager.MarkSceneDirty(preview), Is.True);
+                Assert.That(preview.isDirty, Is.True);
+                Assert.That(TeamForgeHostFlow.TryCheckSavedScenesForPublish(out var reason), Is.True, reason);
+                Assert.That(preview.isDirty, Is.True, "Do not clear the owning tool's dirty flag.");
+            }
+            finally
+            {
+                EditorSceneManager.ClosePreviewScene(preview);
+            }
+        }
+
+        [Test]
         public void UnverifiedLifecycleDoesNotPresentAConfirmedPortConflict()
         {
             var mismatch = TeamForgeRecoveryUx.FromStableCode("lifecycle_identity_mismatch");
