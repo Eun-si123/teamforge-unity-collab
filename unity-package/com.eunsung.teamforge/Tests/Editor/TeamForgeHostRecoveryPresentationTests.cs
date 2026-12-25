@@ -43,10 +43,15 @@ namespace EunSung.TeamForge
                     replaceUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
                 Assert.That(EditorSceneManager.SaveScene(anchor, anchorPath), Is.True);
                 edited = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                Assert.That(SceneManager.SetActiveScene(edited), Is.True);
-                var marker = new GameObject("Publish save evidence").AddComponent<BoxCollider>();
+                // Establish a named, loaded Scene before activating it. Unity can
+                // already have activated a newly created Scene; verify the actual
+                // active handle rather than relying on a redundant setter's return.
                 Assert.That(EditorSceneManager.SaveScene(edited, path), Is.True);
-                if (!editActive) Assert.That(SceneManager.SetActiveScene(anchor), Is.True);
+                ActivateFixtureScene(edited);
+                var marker = new GameObject("Publish save evidence").AddComponent<BoxCollider>();
+                Assert.That(marker.gameObject.scene.handle, Is.EqualTo(edited.handle));
+                Assert.That(EditorSceneManager.SaveScene(edited), Is.True);
+                if (!editActive) ActivateFixtureScene(anchor);
                 var original = File.ReadAllBytes(path);
                 Assert.That(TeamForgeHostFlow.TryCheckSavedScenesForPublish(out var initial), Is.True, initial);
 
@@ -91,6 +96,14 @@ namespace EunSung.TeamForge
                 AssetDatabase.DeleteAsset(path);
                 AssetDatabase.DeleteAsset(anchorPath);
             }
+        }
+
+        private static void ActivateFixtureScene(Scene scene)
+        {
+            Assert.That(scene.IsValid() && scene.isLoaded, Is.True);
+            if (SceneManager.GetActiveScene().handle != scene.handle)
+                Assert.That(SceneManager.SetActiveScene(scene), Is.True);
+            Assert.That(SceneManager.GetActiveScene().handle, Is.EqualTo(scene.handle));
         }
 
         [Test]
