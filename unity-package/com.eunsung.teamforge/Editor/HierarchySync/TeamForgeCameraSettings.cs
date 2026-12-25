@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using static EunSung.TeamForge.TeamForgeValueRules;
 
 namespace EunSung.TeamForge
 {
@@ -43,8 +44,6 @@ namespace EunSung.TeamForge
             Near(NearClipPlane, other.NearClipPlane) && Near(FarClipPlane, other.FarClipPlane) &&
             Near(Background.r, other.Background.r) && Near(Background.g, other.Background.g) &&
             Near(Background.b, other.Background.b) && Near(Background.a, other.Background.a) && Near(Depth, other.Depth);
-
-        private static bool Near(float a, float b) => Math.Abs(a - b) <= 1e-5f * Math.Max(1f, Math.Max(Math.Abs(a), Math.Abs(b)));
 
         // True for the Components a new shared Camera may carry beside its
         // Transform: the Camera, Unity's Audio Listener and the URP data.
@@ -129,8 +128,5 @@ namespace EunSung.TeamForge
             };
             return true;
         }
-
-        private static bool Within(float value, float minimum, float maximum) =>
-            !float.IsNaN(value) && !float.IsInfinity(value) && value >= minimum && value <= maximum;
     }
 }

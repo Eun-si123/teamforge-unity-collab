@@ -31,6 +31,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsPrefabSourceOrder",
   "supportsPrefabChildScale",
   "supportsPrefabChildActive",
+  "supportsPrefabOverrides",
   "supportsMessageParts",
   "supportsRealtimeBatch",
 ]);
@@ -85,6 +86,8 @@ export function helloValidationError(message, wants, { durable, enablePrimitiveT
       ? "Prefab child scale requires witnessed Prefab placement and Hierarchy layout capabilities." : null) ??
     (wants.supportsPrefabChildActive && (!wants.supportsPrefabChildScale || !wants.supportsHierarchyActiveState)
       ? "Prefab child activation requires witnessed placement and Hierarchy active-state capabilities." : null) ??
+    (wants.supportsPrefabOverrides && !wants.supportsPrefabChildActive
+      ? "Prefab overrides require the Prefab child activation capability." : null) ??
     (wants.supportsComponentRecoveryPreview && !wants.supportsHierarchySync
       ? "Read-only Component preview requires Hierarchy Sync capability." : null);
   if (dependencyError) return dependencyError;

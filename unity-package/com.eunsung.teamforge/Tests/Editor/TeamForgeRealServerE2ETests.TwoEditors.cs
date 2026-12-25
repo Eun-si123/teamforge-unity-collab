@@ -205,7 +205,7 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
-            internal string Create(string name, string parentId)
+            internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null)
             {
                 var id = "tf:" + Guid.NewGuid().ToString("N");
                 Operate("create_object", id, message =>
@@ -219,8 +219,39 @@ namespace EunSung.TeamForge.Tests
                     message.localScale = new TeamForgeVector3Dto { x = 1f, y = 1f, z = 1f };
                     foreach (var row in Rows.Values)
                         if (row.parentObjectId == parentId) message.siblingIndex++;
+                    more?.Invoke(message, id);
                 });
                 return id;
+            }
+
+            // As dragging a Prefab into the Scene does.
+            internal void Place(string name, GameObject asset)
+            {
+                var parts = new List<TeamForgePrefabPartDto>();
+                void Visit(Transform node, string nodeId)
+                {
+                    foreach (Transform child in node)
+                    {
+                        var part = new TeamForgePrefabPartDto
+                        {
+                            objectId = "tf:" + Guid.NewGuid().ToString("N"), name = child.name, parentObjectId = nodeId, siblingIndex = child.GetSiblingIndex(),
+                            localPosition = new TeamForgeVector3Dto { x = child.localPosition.x, y = child.localPosition.y, z = child.localPosition.z },
+                            localRotation = new TeamForgeQuaternionDto { w = 1f }, localScale = new TeamForgeVector3Dto { x = 1f, y = 1f, z = 1f },
+                            activeState = TeamForgeHierarchyState.Active, tag = "Untagged",
+                        };
+                        parts.Add(part);
+                        Visit(child, part.objectId);
+                    }
+                }
+                Create(name, string.Empty, (message, id) =>
+                {
+                    parts.Clear();
+                    Visit(asset.transform, id);
+                    message.prefabAssetGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset));
+                    message.prefabParts = parts.ToArray();
+                    message.prefabSourceOrderHash = (string)typeof(TeamForgeHierarchySyncService).GetMethod("PrefabSourceOrderHash",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, new object[] { asset });
+                });
             }
 
             internal void Rename(string id, string name) => Operate("rename_object", id, message => message.name = name);

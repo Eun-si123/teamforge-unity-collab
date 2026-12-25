@@ -99,6 +99,8 @@ namespace EunSung.TeamForge
         public bool supportsPrefabSourceOrder = true;
         public bool supportsPrefabChildScale = true;
         public bool supportsPrefabChildActive = true;
+        // Whatever an instance changes, and the objects of its asset it lacks.
+        public bool supportsPrefabOverrides = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -166,6 +168,7 @@ namespace EunSung.TeamForge
         public bool prefabSourceOrderEnabled;
         public bool prefabChildScaleEnabled;
         public bool prefabChildActiveEnabled;
+        public bool prefabOverridesEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -658,6 +661,9 @@ namespace EunSung.TeamForge
         public bool prefabPart;
         public bool prefabChildScale;
         public bool prefabChildActive;
+        // The objects of its asset this instance no longer has, each as child
+        // indices in the asset, such as "0/2".
+        public string[] prefabRemoved;
         public long createdRevision;
         public long hierarchyRevision;
     }
@@ -769,6 +775,8 @@ namespace EunSung.TeamForge
         public string prefabSourceOrderHash;
         public string[] prefabChildScaleIds;
         public string[] prefabChildActiveIds;
+        public bool prefabOverrides;
+        public string[] prefabRemoved;
         public TeamForgePrefabPartDto[] prefabParts;
     }
 

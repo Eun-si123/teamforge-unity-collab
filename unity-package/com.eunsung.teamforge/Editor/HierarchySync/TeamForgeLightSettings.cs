@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using static EunSung.TeamForge.TeamForgeValueRules;
 
 namespace EunSung.TeamForge
 {
@@ -42,8 +43,6 @@ namespace EunSung.TeamForge
             Near(LightColor.r, other.LightColor.r) && Near(LightColor.g, other.LightColor.g) &&
             Near(LightColor.b, other.LightColor.b) && Near(Intensity, other.Intensity) &&
             Near(Range, other.Range) && Near(SpotAngle, other.SpotAngle);
-
-        private static bool Near(float a, float b) => Math.Abs(a - b) <= 1e-5f * Math.Max(1f, Math.Max(Math.Abs(a), Math.Abs(b)));
 
         // True for the Components a new shared Light may carry beside its
         // Transform: the Light itself and the URP data URP adds to any Light.
@@ -136,8 +135,5 @@ namespace EunSung.TeamForge
         }
 
         private static bool InUnitRange(float value) => Within(value, 0f, 1f);
-
-        private static bool Within(float value, float minimum, float maximum) =>
-            !float.IsNaN(value) && !float.IsInfinity(value) && value >= minimum && value <= maximum;
     }
 }

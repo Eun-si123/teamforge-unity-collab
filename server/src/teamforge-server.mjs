@@ -1390,6 +1390,12 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    if (wants.supportsHierarchySync && !wants.supportsPrefabOverrides && session?.prefabOverridesUsed === true) {
+      closeWithProtocolError(socket, "prefab_overrides_upgrade_required",
+        "This Session shared a changed Prefab instance. Update TeamForge to join Hierarchy Sync.", message.requestId);
+      return;
+    }
+
     state.helloAccepted = true;
     // Never send a frame larger than this client announced it can receive.
     socket[MAX_OUTBOUND_BYTES] = Math.min(config.maxMessageBytes,
@@ -1432,6 +1438,7 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabSourceOrder = state.supportsPrefabInstanceCreate && wants.supportsPrefabSourceOrder;
     state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
     state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
+    state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1534,6 +1541,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
       ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
       ...(state.supportsPrefabChildActive ? { prefabChildActiveEnabled: true } : {}),
+      ...(state.supportsPrefabOverrides ? { prefabOverridesEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1674,6 +1682,7 @@ export function createTeamForgeServer(options = {}) {
       supportsPrefabSourceOrder: false,
       supportsPrefabChildScale: false,
       supportsPrefabChildActive: false,
+      supportsPrefabOverrides: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,

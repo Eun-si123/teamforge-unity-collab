@@ -501,3 +501,117 @@ test("real SQLite retains the Prefab child active format fence after the last ma
     assert.equal(captureRealtimeCheckpoint(restored).version,3);
   } finally {db.close();}
 });
+
+const overridesEditor = (overrides = {}) => connection({ supportsPrefabSourceOrder: true, supportsPrefabChildScale: true,
+  supportsPrefabChildActive: true, supportsPrefabOverrides: true, ...overrides });
+const prefabSourceOrderHash = "a6".repeat(32);
+
+test("an object deleted from a placed instance is remembered by its place in the asset (#1143)", () => {
+  const { session, operation, place } = setup(overridesEditor());
+  place("place", { prefabSourceOrderHash, prefabParts: [
+    ...parts(), part(id("e"), id("d"), 0, "Bulb"), part(id("f"), rootId, 2, "Mirror"), part(id("1"), id("f"), 0, "Glass"),
+  ] });
+  const remove = (operationId, objectId) => {
+    const message = operation(operationId, "delete_object", { objectId }).effects.at(-1).message;
+    assert.equal(message.type, "hierarchy_applied", JSON.stringify(message));
+    return message;
+  };
+  const root = () => session.hierarchyObjects.get(key(rootId));
+
+  // The second child of the root goes, so the third is the second now.
+  const first = remove("one", id("d"));
+  assert.deepEqual(first.deletedObjectIds, [id("d"), id("e")]);
+  assert.deepEqual(first.changedObjects.map(row => row.objectId).toSorted(), [id("f"), rootId].toSorted());
+  assert.deepEqual(root().prefabRemoved, ["1"]);
+  assert.equal(session.hierarchyObjects.get(key(id("f"))).siblingIndex, 1);
+  remove("two", id("1"));
+  assert.deepEqual(root().prefabRemoved, ["1", "2/0"], "it was the third child of the asset");
+  remove("three", id("f"));
+  assert.deepEqual(root().prefabRemoved, ["1", "2"], "what went with it is not listed again");
+  remove("four", id("b"));
+  assert.deepEqual(root().prefabRemoved, ["0", "1", "2"]);
+
+  // A Coordinator that would forget it cannot open the Session.
+  const stored = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  assert.equal(stored.version, 4);
+  const restored = restoreRealtimeCheckpoint(stored, config);
+  assert.deepEqual(restored.hierarchyObjects.get(key(rootId)).prefabRemoved, ["0", "1", "2"]);
+  assert.equal(captureRealtimeCheckpoint(restored).version, 4);
+  assert.throws(() => restoreRealtimeCheckpoint({ ...stored, version: 3 }, config), /checkpoint format/);
+  stored.hierarchy.objects.find(row => row.objectId === rootId).prefabRemoved = ["0", "0/1"];
+  assert.throws(() => restoreRealtimeCheckpoint(stored, config), /invalid object record/);
+});
+
+test("a changed instance is placed with what it lacks, and only beside Editors that build it so (#1143)", () => {
+  const removed = { prefabSourceOrderHash, prefabOverrides: true, prefabRemoved: ["0/1", "2"] };
+  const { session, operation, place } = setup(overridesEditor());
+  const placed = place("place", removed).effects.at(-1).message;
+  assert.equal(placed.type, "hierarchy_applied", JSON.stringify(placed));
+  assert.deepEqual(placed.changedObjects.find(row => row.objectId === rootId).prefabRemoved, ["0/1", "2"]);
+  assert.equal(operation("delete", "delete_object", { objectId: id("d") }).effects.at(-1).message.type, "hierarchy_applied");
+  assert.deepEqual(session.hierarchyObjects.get(key(rootId)).prefabRemoved, ["0/1", "1", "2"]);
+
+  // An instance can have lost every object inside it.
+  assert.equal(setup(overridesEditor()).place("place", { ...removed, prefabRemoved: ["0", "1"], prefabParts: [] })
+    .effects.at(-1).message.type, "hierarchy_applied");
+  for (const wrong of [[], ["0", "0"], ["0", "0/1"], ["01"], ["/0"], ["-1"], "0", [0]]) {
+    const refused = setup(overridesEditor());
+    refused.place("place", { ...removed, prefabRemoved: wrong });
+    assert.equal(refused.session.hierarchyObjects.size, 0, JSON.stringify(wrong));
+  }
+  for (const missing of ["prefabSourceOrderHash", "prefabOverrides"]) {
+    const refused = setup(overridesEditor());
+    refused.place("place", { ...removed, [missing]: undefined });
+    assert.equal(refused.session.hierarchyObjects.size, 0, missing);
+  }
+
+  const older = setup(overridesEditor({ supportsPrefabOverrides: false }));
+  assert.equal(older.place("place", removed).effects.at(-1).message.code, "prefab_overrides_not_negotiated");
+  const mixed = setup(overridesEditor());
+  mixed.session.members.set("peer", { connectionId: "peer", supportsHierarchySync: true, supportsPrefabInstanceCreate: true,
+    supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true, supportsPrefabSourceOrder: true,
+    supportsPrefabChildScale: true, supportsPrefabChildActive: true });
+  assert.equal(mixed.place("place", removed).effects.at(-1).message.reason, "hierarchy_prefab_overrides_peer_unsupported");
+});
+
+test("deleting an object inside an instance needs every Editor to know how, also one the Scene was saved with (#1143)", () => {
+  const { session, operation } = setup(overridesEditor());
+  operation("make", "create_object", { objectId: id("9"), name: "Knob", parentObjectId: "", siblingIndex: 0, ...pose() });
+  const remove = (operationId, fields) => operation(operationId, "delete_object", { objectId: id("9"), ...fields }).effects.at(-1).message;
+  session.members.set("peer", { connectionId: "peer", supportsHierarchySync: true });
+  assert.equal(remove("beside-an-older-one", { prefabOverrides: true }).reason, "hierarchy_prefab_overrides_peer_unsupported");
+  session.members.delete("peer");
+  assert.equal(remove("alone", { prefabOverrides: true }).type, "hierarchy_applied");
+  assert.equal(captureRealtimeCheckpoint(session).version, 4, "an older Editor cannot follow it later either");
+  for (const [kind, prefabOverrides] of [["rename_object", true], ["delete_object", false]])
+    assert.match(validateHierarchyOperation({ requestId: "wrong", operationId: "wrong", userId: "editor-a", sceneId: "scene", baseRevision: 0,
+      objectId: id("9"), name: "Knob", kind, prefabOverrides }, config), /^prefabOverrides must be true/u);
+});
+
+test("others can have objects of their own inside an instance, and its parts still count by their place in the asset (#1143)", () => {
+  const { session, operation, place } = setup(overridesEditor());
+  place("place", { prefabSourceOrderHash });
+  const applied = (operationId, kind, fields) => {
+    const message = operation(operationId, kind, fields).effects.at(-1).message;
+    assert.equal(message.type, "hierarchy_applied", JSON.stringify(message));
+    return message;
+  };
+  const row = objectId => session.hierarchyObjects.get(key(objectId));
+  applied("add", "create_object", { objectId: id("e"), name: "Flag", parentObjectId: rootId, siblingIndex: 0, ...pose() });
+  applied("loose", "create_object", { objectId: id("f"), name: "Loose", parentObjectId: "", siblingIndex: 1, ...pose() });
+  applied("move-in", "reparent_object", { objectId: id("f"), parentObjectId: id("d"), siblingIndex: 0, ...pose() });
+  assert.deepEqual([id("e"), id("b"), id("d")].map(objectId => row(objectId).siblingIndex), [0, 1, 2]);
+  assert.equal(row(id("e")).prefabPart, undefined);
+  assert.equal(operation("part", "reorder_sibling", { objectId: id("b"), siblingIndex: 0 }).effects.at(-1).message.reason, "prefab_instance_structure");
+
+  applied("delete-light", "delete_object", { objectId: id("d") });
+  assert.deepEqual(row(rootId).prefabRemoved, ["1"], "it was the asset's second child");
+  assert.equal(row(id("f")), undefined);
+  applied("delete-own", "delete_object", { objectId: id("e") });
+  assert.deepEqual(row(rootId).prefabRemoved, ["1"], "the asset never had that one");
+
+  session.members.set("peer", { connectionId: "peer", supportsHierarchySync: true, supportsPrefabInstanceCreate: true,
+    supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true, supportsPrefabSourceOrder: true });
+  assert.equal(operation("beside-an-older-one", "create_object", { objectId: id("9"), name: "Late", parentObjectId: id("b"), siblingIndex: 1, ...pose() })
+    .effects.at(-1).message.reason, "hierarchy_prefab_overrides_peer_unsupported");
+});

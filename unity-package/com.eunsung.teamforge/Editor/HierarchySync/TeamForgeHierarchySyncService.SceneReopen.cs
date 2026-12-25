@@ -521,17 +521,16 @@ namespace EunSung.TeamForge
             }
 
             if (sparseGroups.Overlaps(affected)) return false;
-            error = "A reopened sibling group contains local-only or Prefab-defined objects.";
+            error = "A reopened sibling group contains local-only objects.";
             foreach (var parent in affected)
             {
-                if (parent != null && (!known.Contains(parent.gameObject) || HasPrefabDefinedPlacement(parent.gameObject)))
+                if (parent != null && (!known.Contains(parent.gameObject) || IsPrefabModeObject(parent.gameObject)))
                     return false;
                 var roots = parent == null ? scene.GetRootGameObjects() : null;
                 var count = parent == null ? roots.Length : parent.childCount;
                 for (var i = 0; i < count; i++)
                 {
                     var child = parent == null ? roots[i] : parent.GetChild(i).gameObject;
-                    if (HasPrefabDefinedPlacement(child)) return false;
                     if (!known.Contains(child) &&
                         (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(child, null, out var id) ||
                          !Authoritative.IsTombstoned(sceneId, id))) return false;

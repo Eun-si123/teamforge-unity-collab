@@ -309,16 +309,21 @@ namespace EunSung.TeamForge
                     foreach (Transform child in under) { if (!known.Contains(child.gameObject)) members.Add(child.gameObject); }
                 else
                     foreach (var root in members[0].scene.GetRootGameObjects()) { if (!known.Contains(root)) members.Add(root); }
-                if (members.Exists(HasPrefabDefinedPlacement))
+                // What a Prefab defines stays; each of the others goes right
+                // after the one before it.
+                for (var index = 0; index < members.Count; index++)
                 {
-                    error = "The Session's order would restructure a Prefab instance.";
-                    return false;
+                    if (HasPrefabDefinedPlacement(members[index])) continue;
+                    var place = index == 0 ? 0 : members[index - 1].transform.GetSiblingIndex() + 1;
+                    members[index].transform.SetSiblingIndex(members[index].transform.GetSiblingIndex() < place ? place - 1 : place);
+                    RecordPrefabOverride(members[index].transform, members[index]);
                 }
-                foreach (var member in members)
-                {
-                    member.transform.SetAsLastSibling();
-                    RecordPrefabOverride(member.transform, member);
-                }
+                for (var index = 1; index < members.Count; index++)
+                    if (members[index - 1].transform.GetSiblingIndex() > members[index].transform.GetSiblingIndex())
+                    {
+                        error = "The Session's order would restructure a Prefab instance.";
+                        return false;
+                    }
                 EditorSceneManager.MarkSceneDirty(members[0].scene);
             }
             return true;

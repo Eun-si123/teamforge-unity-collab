@@ -732,10 +732,10 @@ namespace EunSung.TeamForge
                     // parent's children) membership/order plus its exact before
                     // image instead of treating the single expected extra
                     // GameObject as an unrelated sibling-order draft.
-                    var nativeChanges = changed;
+                    var nativeChanges = WithoutChangedInstance(message, changed);
                     var canApply = IsPendingNativeCreationReceipt(message)
                         ? ValidateNativeCreationSiblingReceipt(message, changed, out nativeChanges, out var preserveError)
-                        : PreserveSiblingBeforeRemoteApply(message, changed, out restoredSiblingGroup, out preserveError);
+                        : PreserveSiblingBeforeRemoteApply(message, nativeChanges, out restoredSiblingGroup, out preserveError);
                     if (!canApply)
                     {
                         PauseHierarchyRecovery(preserveError);
@@ -1123,7 +1123,7 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
-                    if (UnsafePrefabKeys.Contains(Key(sceneId, state.ObjectId)))
+                    if (UnsafePrefabKeys.Contains(Key(sceneId, state.ObjectId)) && !IsRemovedFromInstance(state))
                     {
                         RevertUnsafeLocalChange(
                             "An object inside a Prefab instance was deleted. Only a whole Prefab instance can be deleted from a shared Scene; undo the deletion or delete the instance from its root.",
@@ -1180,8 +1180,10 @@ namespace EunSung.TeamForge
                 }
                 if (prefabSlots != null)
                 {
-                    const string message = "The new Prefab instance and its new local parents were NOT shared. " +
-                        "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, " +
+                    var message = "The new Prefab instance and its new local parents were NOT shared. " +
+                        (TeamForgeConnectionService.PrefabOverridesAvailable
+                            ? "Only an instance of a Prefab in Assets whose changes TeamForge can send "
+                            : "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, ") +
                         "is shared with compatible Editors. Dependent placements stay local. " +
                         "Publish a saved Project baseline to include the Prefab.";
                     SetStatus(message);
@@ -1399,7 +1401,9 @@ namespace EunSung.TeamForge
                             SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.");
                             continue;
                         }
-                        if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && TryRenameTarget(previousState, out var recoveryTarget))
+                        // The review of an interrupted move covers no place inside a Prefab instance.
+                        if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && TryRenameTarget(previousState, out var recoveryTarget) &&
+                            !IsInPrefabInstance(previousState.ParentObjectId) && !IsInPrefabInstance(currentState.ParentObjectId))
                         {
                             if (SendDurableLocalReparent(currentState, previousState, recoveryTarget, deferDestinationCreate)) return;
                             if (!deferDestinationCreate || _recoveryBlocked || _pendingOperation != null ||
@@ -1543,11 +1547,12 @@ namespace EunSung.TeamForge
                             index = end - 1;
                             continue;
                         }
-                        if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable)
+                        if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && !IsInPrefabInstance(previousState.ParentObjectId))
                         {
                             SendDurableLocalSibling(sceneId, previousState.ParentObjectId, previous);
                             return;
                         }
+                        MoveBehindPart(previous, currentObjects, ref currentState, ref previousState);
                         if (RejectUnsafeParentEdit(currentObjects, currentState,
                             "Sibling reorder was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {
@@ -1568,7 +1573,9 @@ namespace EunSung.TeamForge
                     PauseHierarchyRecovery("Deletions were not shared because another editor holds a lock on an affected object or parent.");
                     return;
                 }
-                SendOperation(CreateOperation("delete_object", pendingDelete, null));
+                var deletion = CreateOperation("delete_object", pendingDelete, null);
+                deletion.prefabOverrides = UnsafePrefabKeys.Contains(Key(pendingDelete.SceneId, pendingDelete.ObjectId));
+                SendOperation(deletion);
             }
         }
 
@@ -2167,6 +2174,13 @@ namespace EunSung.TeamForge
             out TeamForgeHierarchyState protectedPlayRow)
         {
             protectedPlayRow = null;
+            // Deleting from a Scene without unsaved changes leaves nothing of this Editor's in it.
+            var edited = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < SceneManager.sceneCount; index += 1)
+            {
+                var scene = SceneManager.GetSceneAt(index);
+                if (scene.isDirty && TryGetSceneId(scene, out var sceneId)) edited.Add(sceneId);
+            }
             // A server tombstone is authoritative even if this Editor was offline long enough to
             // dirty the stale local object. Apply only tombstone deletes before the dirty-scene
             // safety gate; live objects are still protected from silent overwrite below.
@@ -2187,13 +2201,14 @@ namespace EunSung.TeamForge
             }
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
             var witness = TeamForgeOwnedPlayReturn.TakeForFirstHierarchy(TeamForgeConnectionService.ConnectionId);
-            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, witness, out protectedPlayRow, out error);
+            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, edited, witness, out protectedPlayRow, out error);
         }
 
         private static bool CanApplyInitialSnapshot(
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             IEnumerable<string> authoritativeSceneIds,
+            HashSet<string> edited,
             (TeamForgeOwnedPlayPoseFence fence, string runtime, string route) witness,
             out TeamForgeHierarchyState protectedPlayRow, out string error)
         {
@@ -2212,7 +2227,7 @@ namespace EunSung.TeamForge
                 // A pose Play Mode left has a check of its own.
                 var rejoins = witness.fence == null && LastShared.SceneIds.Contains(sceneId);
                 if (rejoins && !TryPlanRejoin(scene, sceneId, states, out error)) return false;
-                if (!rejoins && scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
+                if (!rejoins && edited.Contains(sceneId) && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
                 {
                     return false;
                 }
@@ -2457,7 +2472,8 @@ namespace EunSung.TeamForge
                 if (!HasPrefabDefinedPlacement(target)) continue;
                 var covered = false;
                 for (var ancestor = target.transform.parent; ancestor != null && !covered; ancestor = ancestor.parent)
-                    covered = named.Contains(ancestor.gameObject) && !HasPrefabDefinedPlacement(ancestor.gameObject);
+                    covered = named.Contains(ancestor.gameObject) && CanDeleteAlone(ancestor.gameObject);
+                if (!covered && CanDeleteAlone(target)) continue;
                 if (!covered || IsPrefabModeObject(target))
                 {
                     error = InnerPrefabDeletionRefusal;
@@ -2495,7 +2511,13 @@ namespace EunSung.TeamForge
                 if (!ValidateNativeDeletion(target, deletionIdsByScene[sceneId], out error)) return false;
             }
             foreach (var target in targets)
-                if (target != null && !removedWithAncestor.Contains(target)) DestroyAuthoritativeTarget(target);
+            {
+                if (target == null || removedWithAncestor.Contains(target)) continue;
+                DestroyAuthoritativeTarget(target);
+                if (target == null) continue;
+                error = InnerPrefabDeletionRefusal;
+                return false;
+            }
             error = string.Empty;
             return true;
         }
@@ -2614,7 +2636,8 @@ namespace EunSung.TeamForge
                         if (KeepsUnsentPlacement(message, state)) continue;
                         var applyTransform =
                             (message.kind == "create_object" || message.kind == "reparent_object") &&
-                            state.ObjectId == message.objectId;
+                            (state.ObjectId == message.objectId ||
+                             (state.PrefabPart && message.kind == "create_object" && TeamForgeConnectionService.PrefabOverridesAvailable));
                         var liveRename = message.kind == "rename_object" && !message.replayed &&
                             !message.componentTopologyChanged && message.deletedObjectIds.Length == 0 &&
                             changed.Count == 1 && state.SceneId == message.sceneId;
@@ -2638,6 +2661,7 @@ namespace EunSung.TeamForge
                         }
                         LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = target;
                     }
+                    if (!KeepsPrefabOrder(changed, out error)) return false;
                 }
             }
             finally
@@ -3240,7 +3264,10 @@ namespace EunSung.TeamForge
                 (initialChildScale && !target.transform.localScale.Equals(transformState.LocalScale));
             var nameChanged = target.name != state.Name;
             var parentChanged = target.transform.parent != parentTransform;
-            var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
+            // An object the Prefab defines moves only as others come and go
+            // beside it. Its place is checked once they all have.
+            var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex &&
+                (parentChanged || !HasPrefabDefinedPlacement(target));
             var desiredActive = target.activeSelf;
             var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                                 TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out desiredActive) &&
