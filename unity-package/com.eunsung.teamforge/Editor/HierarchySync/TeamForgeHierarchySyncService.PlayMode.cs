@@ -19,7 +19,6 @@ namespace EunSung.TeamForge
             internal PlayFields Fields;
             internal string Path, Connection, Epoch;
             internal TeamForgeHierarchyState Before, Latest;
-            internal TeamForgeTransformRecoveryScope Scope;
 
             internal bool Matches(TeamForgeHierarchyState row) =>
                 Latest.HierarchyRevision == row.HierarchyRevision && Latest.CreatedRevision == row.CreatedRevision &&
@@ -73,8 +72,7 @@ namespace EunSung.TeamForge
             // travelling to the Coordinator when this commit reaches us.
             var independent = _pendingOperation != null && _pendingOperation.Kind == "rename_object" &&
                 _pendingOperation.SceneId == row.SceneId && _pendingOperation.ObjectId != row.ObjectId &&
-                _renamePending != null && !_renamePending.Reviewed &&
-                _renamePending.OperationId == _pendingOperation.OperationId;
+                _renamePending == null;
             if (message.replayed || message.componentTopologyChanged || message.deletedObjectIds.Length != 0 ||
                 (_pendingOperation != null && !independent) || message.serverRevision <= _appliedHierarchyRevision ||
                 message.baseRevision != message.serverRevision - 1 || Authority.SessionRevision > message.serverRevision ||
@@ -86,11 +84,9 @@ namespace EunSung.TeamForge
 
             if (!PlayEdits.TryGetValue(key, out var held))
             {
-                TeamForgeTransformRecoveryScope scope = null;
-                if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && !TryRenameScope(out scope)) return false;
                 held = new PlayEdit {
                     Before = prior, Path = scene.path,
-                    Connection = Authority.ConnectionId, Epoch = TeamForgeConnectionService.AuthorityEpoch, Scope = scope,
+                    Connection = Authority.ConnectionId, Epoch = TeamForgeConnectionService.AuthorityEpoch,
                 };
                 PlayEdits.Add(key, held);
             }
@@ -101,14 +97,6 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        // A reconnect can capture offline edits before it receives a new
-        // snapshot. The restored before-image isn't a new personal draft.
-        private static bool IsPlayRenameBaseline(TeamForgeTransformRecoveryScope scope,
-            TeamForgeHierarchyState shared, GameObject target) =>
-            PlayEdits.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var held) &&
-            (held.Fields & PlayFields.Name) != 0 && ReferenceEquals(held.Scope, scope) && held.Matches(shared) &&
-            held.Path == target.scene.path && held.Before.Name == NameOf(target);
-
         private static bool CanRestorePlayEdit(string key, PlayEdit held, out GameObject target,
             PlayFields requireLatest = PlayFields.None)
         {
@@ -117,8 +105,6 @@ namespace EunSung.TeamForge
                 !PlayEdits.TryGetValue(key, out var current) || current != held ||
                 !Authoritative.TryPeekByKey(key, out var row) || !held.Matches(row) ||
                 held.Connection != Authority.ConnectionId || held.Epoch != TeamForgeConnectionService.AuthorityEpoch ||
-                (held.Scope != null && (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable ||
-                    !TryRenameScope(out var scope) || !ReferenceEquals(held.Scope, scope))) ||
                 ReopenedSceneIds.Contains(row.SceneId) ||
                 !TryRenameTarget(row, out target) || target.scene.path != held.Path ||
                 !TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) || id != row.ObjectId ||

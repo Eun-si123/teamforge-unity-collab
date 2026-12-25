@@ -690,12 +690,6 @@ namespace EunSung.TeamForge
             }
             if (!seenNative || shifted.Count != 0) return false;
             if (message.deletedObjectIds.Length != 0) return false;
-            // A previous local sibling-order draft may not be silently
-            // superseded by acknowledging an unrelated native addition.
-            if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable &&
-                (!TryRenameScope(out var scope) ||
-                 SiblingRecovery.TryGetGroup(scope.Key, origin.SceneId, parentId, out _)))
-                return false;
             // The shared model still receives every row. Only the native apply
             // omits the verified suffix: moving it to its interim server index
             // here would move the next unsent copy past it.

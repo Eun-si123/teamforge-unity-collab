@@ -56,9 +56,6 @@ namespace EunSung.TeamForge
             internal string Digest;
             internal Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> Verified;
             internal Dictionary<ulong, string> VerifiedNames;
-            internal TeamForgeTransformRecoveryScope RenameScope;
-            internal string Epoch, Connection;
-            internal Dictionary<TeamForgeHierarchyState, GameObject> StaleNames;
             internal readonly Dictionary<string, (string GlobalId, ulong FileId, bool Active, string Tag, int Layer, int Flags, (string Name, long Created) Baseline)> Rows =
                 new Dictionary<string, (string, ulong, bool, string, int, int, (string, long))>(StringComparer.Ordinal);
         }
@@ -120,12 +117,6 @@ namespace EunSung.TeamForge
                   TeamForgeConnectionService.HierarchyObjectSettingsAvailable)) return;
 
             var receipt = new InspectorReceipt { Path = scene.path };
-            if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && TryRenameScope(out var scope))
-            {
-                receipt.RenameScope = scope;
-                receipt.Epoch = TeamForgeConnectionService.AuthorityEpoch;
-                receipt.Connection = TeamForgeConnectionService.ConnectionId;
-            }
             foreach (var pair in LocalObjectByKey)
             {
                 var target = pair.Value;
@@ -159,10 +150,8 @@ namespace EunSung.TeamForge
             if (saved == null || !saved.Rows.TryGetValue(state.ObjectId, out var row))
             {
                 // No clean-close evidence: keep existing behavior outside
-                // this cohort, but never replace another saved name draft.
-                return activeChanged || settingsChanged ||
-                    (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
-                     (!TryRenameScope(out var scope) || RenameRecovery.TryGet(RenameKey(scope, state), out _)));
+                // this cohort.
+                return activeChanged || settingsChanged;
             }
             if (target.scene.path != saved.Path || PrefabUtility.IsPartOfPrefabInstance(target) ||
                 !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != row.GlobalId ||
@@ -170,16 +159,7 @@ namespace EunSung.TeamForge
                 return true;
             // Only hash on the first divergence, not for every object or Update.
             if (saved.Verified == null && !CheckInspectorFile(saved, false)) return true;
-            if (nameChanged)
-            {
-                if (!saved.VerifiedNames.TryGetValue(row.FileId, out var diskName) || diskName != row.Baseline.Name)
-                    return true;
-                if (saved.RenameScope != null || TeamForgeConnectionService.HierarchyRenameRecoveryAvailable)
-                {
-                    if (!CanApplySavedRename(saved, state, target)) return true;
-                    (saved.StaleNames ??= new Dictionary<TeamForgeHierarchyState, GameObject>()).Add(state, target);
-                }
-            }
+            if (nameChanged && (!saved.VerifiedNames.TryGetValue(row.FileId, out var diskName) || diskName != row.Baseline.Name)) return true;
             if (!activeChanged && !settingsChanged) return false;
             if (!saved.Verified.TryGetValue(row.FileId, out var disk) ||
                 disk != (row.Active, row.Tag, row.Layer, row.Flags)) return true;
@@ -191,28 +171,8 @@ namespace EunSung.TeamForge
                         (TeamForgeHierarchyState.StaticFlagsOf(target) != row.Flags || Applied(nameof(state.StaticFlags))))));
         }
 
-        // Only the exact preflighted state instances can identify a stale
-        // disk name. Neither this check nor the receipt grants rename rights.
-        private static InspectorReceipt _applyingReopenNames;
-        private static bool CanApplySavedRename(InspectorReceipt saved, TeamForgeHierarchyState state, GameObject target)
-        {
-            if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || saved.RenameScope == null ||
-                !TryRenameScope(out var scope) || !ReferenceEquals(saved.RenameScope, scope) ||
-                saved.Epoch != TeamForgeConnectionService.AuthorityEpoch ||
-                saved.Connection != TeamForgeConnectionService.ConnectionId ||
-                !TryRenameTarget(state, out var exact) || exact != target ||
-                !Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var current) ||
-                current.CreatedRevision != state.CreatedRevision || current.HierarchyRevision != state.HierarchyRevision ||
-                current.Name != state.Name) return false;
-            // Keep ArchiveRename's lifetime and saved-target checks, even though
-            // this replay must not write a new archive.
-            return !RenameRecovery.TryGet(RenameKey(scope, state), out var prior) ||
-                (prior.createdRevision == state.CreatedRevision && prior.scenePath == target.scene.path);
-        }
-
         // Set only while a reopened Scene read from disk is brought up to the
-        // shared state: its differences are stale file contents, not local
-        // edits, so they are not archived as rename or reparent drafts.
+        // shared state: its differences are stale file contents, not local edits.
         private static bool _reconcilingCleanReopenedScene;
 
         internal static int ReopenedScenesAwaitingReconcile => ReopenedSceneIds.Count;
@@ -444,13 +404,11 @@ namespace EunSung.TeamForge
                     _suppressLocalChanges = false;
                 }
                 foreach (var objectId in destroyedIds) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(objectId);
-                _applyingReopenNames = saved;
                 if (!ApplyAuthoritativeSnapshot(states, Array.Empty<TeamForgeHierarchyTombstoneRecord>(), false, out error, reopenedScene: true))
                     return false;
             }
             finally
             {
-                _applyingReopenNames = null;
                 _reconcilingCleanReopenedScene = false;
             }
 

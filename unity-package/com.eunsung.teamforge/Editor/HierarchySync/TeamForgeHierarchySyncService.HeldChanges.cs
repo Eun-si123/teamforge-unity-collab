@@ -383,6 +383,18 @@ namespace EunSung.TeamForge
             return IsHeldGroup(row.SceneId, row.ParentObjectId) ? AtItsPlaceHere(row) : row;
         }
 
+        // An object that is only in this Scene counts among its siblings here and
+        // not for teammates, so their order is not one index after the other.
+        private static void KeepLocalSiblingsInPlace(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        {
+            if (message.kind != "reorder_sibling" || changed.Count == 0) return;
+            var parentId = changed[0].ParentObjectId;
+            var parent = ResolveParent(changed[0]);
+            if ((parent == null && !string.IsNullOrEmpty(parentId)) || !TryFindLoadedScene(message.sceneId, out var scene)) return;
+            var shared = SiblingGroup(Authoritative.SceneSnapshot(message.sceneId), message.sceneId, parentId).Count;
+            if ((parent == null ? scene.rootCount : parent.childCount) > shared) Held.Groups.Add(Key(message.sceneId, parentId));
+        }
+
         // After a teammate's change next to something that waits: the shared
         // objects get the shared order, and each other one stays where it is.
         private static void ArrangeHeldGroups(List<TeamForgeHierarchyState> changed)
