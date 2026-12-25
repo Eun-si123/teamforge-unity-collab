@@ -587,3 +587,31 @@ test("deleting an object inside an instance needs every Editor to know how, also
     assert.match(validateHierarchyOperation({ requestId: "wrong", operationId: "wrong", userId: "editor-a", sceneId: "scene", baseRevision: 0,
       objectId: id("9"), name: "Knob", kind, prefabOverrides }, config), /^prefabOverrides must be true/u);
 });
+
+test("others can have objects of their own inside an instance, and its parts still count by their place in the asset (#1143)", () => {
+  const { session, operation, place } = setup(overridesEditor());
+  place("place", { prefabSourceOrderHash });
+  const applied = (operationId, kind, fields) => {
+    const message = operation(operationId, kind, fields).effects.at(-1).message;
+    assert.equal(message.type, "hierarchy_applied", JSON.stringify(message));
+    return message;
+  };
+  const row = objectId => session.hierarchyObjects.get(key(objectId));
+  applied("add", "create_object", { objectId: id("e"), name: "Flag", parentObjectId: rootId, siblingIndex: 0, ...pose() });
+  applied("loose", "create_object", { objectId: id("f"), name: "Loose", parentObjectId: "", siblingIndex: 1, ...pose() });
+  applied("move-in", "reparent_object", { objectId: id("f"), parentObjectId: id("d"), siblingIndex: 0, ...pose() });
+  assert.deepEqual([id("e"), id("b"), id("d")].map(objectId => row(objectId).siblingIndex), [0, 1, 2]);
+  assert.equal(row(id("e")).prefabPart, undefined);
+  assert.equal(operation("part", "reorder_sibling", { objectId: id("b"), siblingIndex: 0 }).effects.at(-1).message.reason, "prefab_instance_structure");
+
+  applied("delete-light", "delete_object", { objectId: id("d") });
+  assert.deepEqual(row(rootId).prefabRemoved, ["1"], "it was the asset's second child");
+  assert.equal(row(id("f")), undefined);
+  applied("delete-own", "delete_object", { objectId: id("e") });
+  assert.deepEqual(row(rootId).prefabRemoved, ["1"], "the asset never had that one");
+
+  session.members.set("peer", { connectionId: "peer", supportsHierarchySync: true, supportsPrefabInstanceCreate: true,
+    supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true, supportsPrefabSourceOrder: true });
+  assert.equal(operation("beside-an-older-one", "create_object", { objectId: id("9"), name: "Late", parentObjectId: id("b"), siblingIndex: 1, ...pose() })
+    .effects.at(-1).message.reason, "hierarchy_prefab_overrides_peer_unsupported");
+});

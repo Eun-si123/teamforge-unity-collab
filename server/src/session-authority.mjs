@@ -13,6 +13,7 @@ import {
 } from "./protocol.mjs";
 import {
   HIERARCHY_STRUCTURE_KINDS,
+  isPrefabStructureRow,
   hierarchyOperationFingerprint,
   hierarchyRecordForTransform,
   setHierarchyRecordTransform,
@@ -1249,8 +1250,11 @@ export class SessionAuthority {
         return {effects};
       }
     }
-    if (message.prefabOverrides === true ||
-        (message.kind === "delete_object" && existingHierarchyRecord?.prefabPart === true)) {
+    const changesPrefabInstance = message.prefabOverrides === true ||
+      (message.kind === "delete_object" && existingHierarchyRecord?.prefabPart === true) ||
+      ((message.kind === "create_object" || message.kind === "reparent_object") && connection.supportsPrefabOverrides === true &&
+        isPrefabStructureRow(session.hierarchyObjects.get(objectKeyForHierarchy(sceneId, message.parentObjectId?.trim() ?? ""))));
+    if (changesPrefabInstance) {
       if (message.prefabOverrides === true && connection.supportsPrefabOverrides !== true) return { effects: [send(connection.connectionId, errorMessage(
         "prefab_overrides_not_negotiated", "Changing what is inside a Prefab instance requires negotiated support.", message.requestId))] };
       if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabOverrides")) {
@@ -1365,8 +1369,7 @@ export class SessionAuthority {
         session.prefabChildActiveUsed = true;
         session.prefabChildScaleUsed = true;
       }
-      if (message.prefabOverrides === true || (message.kind === "delete_object" && existingHierarchyRecord?.prefabPart === true))
-        session.prefabOverridesUsed = true;
+      if (changesPrefabInstance) session.prefabOverridesUsed = true;
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
       if (HIERARCHY_STRUCTURE_KINDS.has(message.kind)) session.hierarchyStructureRevision = prepared.serverRevision;

@@ -155,9 +155,10 @@ export function prefabFieldsOf(record) {
 
 /**
  * What an instance no longer has once this part is gone too. `recordOf` finds
- * a row by its objectId. Null when the part has no instance that says so.
+ * a row by its objectId, `childrenOf` the rows under one. Null when the part
+ * has no instance that says so.
  */
-export function prefabRemovedAfter(part, recordOf) {
+export function prefabRemovedAfter(part, recordOf, childrenOf) {
   const ancestry = [];
   let root = part;
   while (root?.prefabPart === true) {
@@ -168,10 +169,11 @@ export function prefabRemovedAfter(part, recordOf) {
   const removed = root.prefabRemoved ?? [];
   let path = "";
   for (const record of ancestry) {
-    // The rows count only what is left; the asset still has the rest.
+    // The rows count what is left and what someone added; the asset has all its own.
     const gone = removed.filter(other => other.startsWith(path) && !other.includes("/", path.length))
       .map(other => Number(other.slice(path.length))).sort((left, right) => left - right);
-    let index = record.siblingIndex;
+    let index = childrenOf(record.parentObjectId)
+      .filter(row => row.prefabPart === true && row.siblingIndex < record.siblingIndex).length;
     for (const other of gone) if (other <= index) index += 1;
     path += `${index}/`;
   }

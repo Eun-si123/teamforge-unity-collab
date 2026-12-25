@@ -1181,7 +1181,9 @@ namespace EunSung.TeamForge
                 if (prefabSlots != null)
                 {
                     const string message = "The new Prefab instance and its new local parents were NOT shared. " +
-                        "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, " +
+                        (TeamForgeConnectionService.PrefabOverridesAvailable
+                            ? "Only an instance of a Prefab in Assets whose changes TeamForge can send "
+                            : "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, ") +
                         "is shared with compatible Editors. Dependent placements stay local. " +
                         "Publish a saved Project baseline to include the Prefab.";
                     SetStatus(message);
@@ -1399,7 +1401,9 @@ namespace EunSung.TeamForge
                             SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.");
                             continue;
                         }
-                        if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && TryRenameTarget(previousState, out var recoveryTarget))
+                        // The review of an interrupted move covers no place inside a Prefab instance.
+                        if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && TryRenameTarget(previousState, out var recoveryTarget) &&
+                            !IsInPrefabInstance(previousState.ParentObjectId) && !IsInPrefabInstance(currentState.ParentObjectId))
                         {
                             if (SendDurableLocalReparent(currentState, previousState, recoveryTarget, deferDestinationCreate)) return;
                             if (!deferDestinationCreate || _recoveryBlocked || _pendingOperation != null ||
@@ -2648,6 +2652,7 @@ namespace EunSung.TeamForge
                         }
                         LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = target;
                     }
+                    if (!KeepsPrefabOrder(changed, out error)) return false;
                 }
             }
             finally
@@ -3250,7 +3255,10 @@ namespace EunSung.TeamForge
                 (initialChildScale && !target.transform.localScale.Equals(transformState.LocalScale));
             var nameChanged = target.name != state.Name;
             var parentChanged = target.transform.parent != parentTransform;
-            var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
+            // An object the Prefab defines moves only as others come and go
+            // beside it. Its place is checked once they all have.
+            var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex &&
+                (parentChanged || !HasPrefabDefinedPlacement(target));
             var desiredActive = target.activeSelf;
             var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                                 TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out desiredActive) &&

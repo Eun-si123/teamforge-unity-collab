@@ -295,7 +295,7 @@ namespace EunSung.TeamForge
             Transform parent = null;
             if (parentId.Length != 0)
             {
-                if (!TeamForgeObjectIdentity.TryResolveGameObject(parentId, out var owner) || owner == null || owner.scene != scene || IsUnsafePrefabContext(owner))
+                if (!TeamForgeObjectIdentity.TryResolveGameObject(parentId, out var owner) || owner == null || owner.scene != scene || IsPrefabModeObject(owner))
                     return false;
                 parent = owner.transform;
             }

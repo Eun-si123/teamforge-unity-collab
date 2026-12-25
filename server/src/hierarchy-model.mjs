@@ -1027,9 +1027,9 @@ function authoritativeObject(objects, sceneId, objectId) {
 }
 
 // Unity builds the inside of a Prefab instance from its asset. Its parts
-// cannot move, and an object added inside it would shift the order every
-// Editor binds the parts by, so both stay local for now.
-function isPrefabStructureRow(record) {
+// cannot move. Others can have an object of their own inside it only when
+// every Editor tells it from the parts.
+export function isPrefabStructureRow(record) {
   return Boolean(record) && (record.prefabPart === true || typeof record.prefabAssetGuid === "string");
 }
 
@@ -1208,7 +1208,7 @@ export function prepareHierarchyOperation(
       if (parentObjectId && !parentRecord) {
         return { conflict: "missing_parent", reason: "The requested parent does not exist." };
       }
-      if (isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
+      if (state.supportsPrefabOverrides !== true && isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
       for (const part of parts) {
         const partKey = objectKey(sceneId, part.objectId);
         if (nextObjects.has(partKey) || nextTombstones.has(partKey)) {
@@ -1278,7 +1278,7 @@ export function prepareHierarchyOperation(
     case "delete_object": {
       if (existing.prefabPart === true) {
         const after = state.supportsPrefabOverrides === true &&
-          prefabRemovedAfter(existing, id => authoritativeObject(nextObjects, sceneId, id));
+          prefabRemovedAfter(existing, id => authoritativeObject(nextObjects, sceneId, id), id => childrenOf(nextObjects, sceneId, id));
         if (!after) return prefabStructureConflict(existing);
         const rootKey = objectKey(sceneId, after.root.objectId);
         const root = writable(rootKey);
@@ -1328,7 +1328,7 @@ export function prepareHierarchyOperation(
         return { conflict: "missing_parent", reason: "The requested parent does not exist." };
       }
       if (existing.prefabPart === true) return prefabStructureConflict(existing);
-      if (isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
+      if (state.supportsPrefabOverrides !== true && isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
       if (wouldCreateCycle(nextObjects, sceneId, objectId, parentObjectId)) {
         return { conflict: "parent_cycle", reason: "The requested parent would create a Hierarchy cycle." };
       }
