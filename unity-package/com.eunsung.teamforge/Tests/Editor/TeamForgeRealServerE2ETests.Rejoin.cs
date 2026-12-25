@@ -101,6 +101,29 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As after a long import, with more messages waiting than it can take.
+        [UnityTest]
+        public IEnumerator RealServer_AnEditorThatWasBusyForLongComesBackByItself()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Crate")))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-busy");
+                var crate = GameObject.Find("Crate");
+                yield return Until(() => SharedRow(crate) != null, "the saved Scene to be shared");
+                var connection = TeamForgeConnectionService.ConnectionId;
+                live.Teammate.SceneId = SharedRow(crate).SceneId;
+                crate.name = "Box";
+                typeof(TeamForgeConnectionService).GetField("_mainThreadQueueOverflowed",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).SetValue(null, 1);
+                yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to end");
+                yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
+                    TeamForgeConnectionService.ConnectionId != connection, "it to connect again");
+                yield return Until(() => SharedRow(crate) is { } row && live.Teammate.Rows[row.ObjectId].name == "Box", "what was not sent yet");
+                Assert.That(live.Teammate.Refusals, Is.Empty);
+            }
+        }
+
         // Both changed the same thing meanwhile: the Session's stays, and the
         // Hierarchy goes on.
         [UnityTest]

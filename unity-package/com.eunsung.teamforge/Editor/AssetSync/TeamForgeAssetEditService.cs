@@ -424,7 +424,10 @@ namespace EunSung.TeamForge
         {
             TeamForgeNewAssets.OnRefused(error);
             // The edit stays in this Project; it is not sent again by itself.
-            if (_inFlight != null && error != null && error.requestId == _inFlight.RequestId) Settle();
+            if (_inFlight == null || error == null || error.requestId != _inFlight.RequestId) return;
+            var name = Entries.TryGetValue(_inFlight.Reference, out var entry) && entry.Asset != null ? entry.Asset.name : _inFlight.Reference;
+            Notice("refused " + _inFlight.Reference, $"What you changed in '{name}' is not shared: {error.message} Teammates get it with the next Project Baseline.");
+            Settle();
         }
 
         private static void Settle()
