@@ -775,6 +775,7 @@ namespace EunSung.TeamForge
                 prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
             {
                 _focus.InitialAdmissionConnection = prior.InitialAdmissionConnection;
+                _focus.KeptPose |= prior.KeptPose;
                 _awaitingColliderScene = prior.AwaitingColliderScene;
                 _pendingLockConnectionId = prior.PendingConnectionId;
                 _pendingLockRequestId = prior.PendingLockRequestId;
@@ -1259,6 +1260,7 @@ namespace EunSung.TeamForge
 
                 if (_lockLimitRefused)
                 {
+                    if (_focus.KeptPose) return;
                     // Without a lock this edit can never be shared; keep the
                     // Scene equal to the confirmed pose instead of diverging.
                     TeamForgeTransformState.ApplyRemote(_selectedObject, _lastObservedState);

@@ -661,6 +661,17 @@ This detects source changes rather than providing an atomic cross-process
 filesystem snapshot. The separate package metadata parsers retain their existing
 discovery checks. Discovery identity metadata is not part of the signed manifest.
 
+### Ordinary Git coexistence
+
+Project publication reviews the saved Unity project files under TeamForge's
+file policy, not the Git index or commit history. A saved Asset may be included
+even if Git ignores it or it is not committed; `.gitignore` is not a TeamForge
+sharing-exclusion list. Review the proposed content before approving. Git
+repository directories and linked-worktree pointer files are omitted from a
+publication. If an external Git checkout changes reviewed source files, the
+Host must review the new saved bytes before approving again. Use Git normally
+for history, review, and backup; TeamForge does not replace it.
+
 `test/manifest-source-safety.test.mjs` covers native file/parent replacements,
 bounded growth, FIFO swaps and error preservation. The Windows Node 22/24 lane
 runs it with the existing manifest/path tests; POSIX FIFO cases explicitly skip

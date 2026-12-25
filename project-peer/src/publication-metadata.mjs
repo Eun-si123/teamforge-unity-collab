@@ -10,8 +10,16 @@ const MAXIMUM_METADATA_READ_BYTES = 16 * 1024 * 1024;
 const READ_FLAGS = constants.O_RDONLY | (process.platform === "win32" ? 0
   : (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 
-function serializePublicationMetadata(value) {
-  return `${JSON.stringify(value, null, 2)}\n`;
+function readableMetadata(value) {
+  return JSON.stringify(value, null, 2) + "\n";
+}
+
+// Only manifest callers opt in; descriptors and other records retain their original representation.
+export function encodePublicationManifest(manifest) {
+  const readable = readableMetadata(manifest);
+  if (Buffer.byteLength(readable) <= SIGNED_PUBLICATION_METADATA_LIMIT_BYTES)
+    return { serialized: readable, requiresCompactGuest: false };
+  return { serialized: JSON.stringify(manifest) + "\n", requiresCompactGuest: true };
 }
 
 function assertPublicationMetadataBytes(bytes, kind = "metadata file") {
@@ -22,14 +30,16 @@ function assertPublicationMetadataBytes(bytes, kind = "metadata file") {
 }
 
 export function assertPublicationManifestFits(manifest) {
-  // Guest Active validation reads the saved representation. The same JSON
-  // without indentation is smaller and fits the default HTTP response.
-  assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(manifest)), "Manifest");
+  // The same saved representation must be used by Host and Guest staging.
+  const { serialized, requiresCompactGuest } = encodePublicationManifest(manifest);
+  assertPublicationMetadataBytes(Buffer.byteLength(serialized), "Manifest");
+  return requiresCompactGuest;
 }
 
 export function assertPublicationMetadataFits({ manifest, descriptor }) {
-  assertPublicationManifestFits(manifest);
-  assertPublicationMetadataBytes(Buffer.byteLength(serializePublicationMetadata(descriptor)), "Descriptor");
+  const requiresCompactGuest = assertPublicationManifestFits(manifest);
+  assertPublicationMetadataBytes(Buffer.byteLength(readableMetadata(descriptor)), "Descriptor");
+  return requiresCompactGuest;
 }
 
 function sameContentsIdentity(before, after) {
@@ -78,8 +88,8 @@ export async function readPublicationMetadata(destination, maximumBytes = 65_536
   }
 }
 
-export async function writePublicationMetadata(destination, value, { repairDraft } = {}) {
-  const serialized = serializePublicationMetadata(value);
+export async function writePublicationMetadata(destination, value, { repairDraft, isManifest = false } = {}) {
+  const serialized = isManifest ? encodePublicationManifest(value).serialized : readableMetadata(value);
   assertPublicationMetadataBytes(Buffer.byteLength(serialized));
   const readExisting = async () => {
     const existing = await readPublicationMetadata(destination, MAXIMUM_METADATA_READ_BYTES);

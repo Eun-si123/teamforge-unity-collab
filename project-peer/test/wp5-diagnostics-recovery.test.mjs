@@ -99,7 +99,13 @@ test("Guest only specializes exhausted baseline failures when all report the exa
   const received = failures => guestErrorInfo(new TeamForgePeerError(
     "direct_transfer_unavailable", "No direct peer returned a valid signed baseline.", { failures },
   ));
-  assert.equal(received([exact, exact]).code, "metadata_too_large");
+  const remote = received([exact, exact]);
+  assert.equal(remote.code, "metadata_too_large");
+  assert.match(remote.recoveryAction, /responding Seeds reported/);
+  const local = guestErrorInfo(new TeamForgePeerError("metadata_too_large", "Manifest exceeds its saved byte limit."));
+  assert.equal(local.code, "metadata_too_large");
+  assert.doesNotMatch(local.recoveryAction, /Seeds reported|delete|remove/i);
+  assert.match(local.recoveryAction, /not the total project size/);
   for (const variant of [undefined, null, { operation: "inventory" }, { errorKind: "peer_timeout" },
     { httpStatus: 503 }, { serverErrorCode: "" }, { retryable: true }]) {
     const other = variant && { ...exact, ...variant };

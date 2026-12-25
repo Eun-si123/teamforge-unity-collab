@@ -12,8 +12,13 @@ async function readGuid(file, store, signal) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let prefix = "", truncated = false, validText = true, size = 0;
   let versions = 0, guids = 0, guid = null, invalid = false;
+  let importerCount = 0, modelImporter = false;
   function line() {
     const value = prefix.replace(/\r$/u, "");
+    if (/^[A-Za-z][A-Za-z0-9]*Importer:/u.test(value)) {
+      importerCount++;
+      if (!truncated && value.trimEnd() === "ModelImporter:") modelImporter = true;
+    }
     if (value.startsWith("fileFormatVersion:")) {
       versions++;
       if (truncated || value !== "fileFormatVersion: 2") invalid = true;
@@ -61,7 +66,7 @@ async function readGuid(file, store, signal) {
   }
   line();
   return validText && !invalid && versions === 1 && guids === 1 && guid
-    ? { guid } : { reason: "unrecognized_metadata_identity" };
+    ? { guid, modelImporter: modelImporter && importerCount === 1 } : { reason: "unrecognized_metadata_identity" };
 }
 
 // Hash equality remains useful when old cache bytes are no longer available.
@@ -70,7 +75,7 @@ export async function inspectRecoveryAssetIdentities(manifests, store, signal) {
   const byHash = new Map();
   const snapshots = {};
   for (const [name, manifest] of Object.entries(manifests)) {
-    const identities = new Map(), unidentified = [];
+    const identities = new Map(), modelSources = new Set(), unidentified = [];
     for (const file of manifest.files) {
       if (!isAssetMetadata(file)) continue;
       throwIfDownloadCancelled(signal);
@@ -86,10 +91,13 @@ export async function inspectRecoveryAssetIdentities(manifests, store, signal) {
           // stored in a different chunk layout; do not cache this failure.
         }
       }
-      if (identity.guid) identities.set(file.path, identity.guid);
+      if (identity.guid) {
+        identities.set(file.path, identity.guid);
+        if (identity.modelImporter) modelSources.add(file.path);
+      }
       else unidentified.push({ path: file.path, reason: identity.reason });
     }
-    snapshots[name] = { identities, unidentified };
+    snapshots[name] = { identities, unidentified, modelSources };
   }
   return { snapshots, byHash };
 }

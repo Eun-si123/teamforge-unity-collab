@@ -1,6 +1,6 @@
 # TeamForge website localization
 
-This directory owns the locale publication registry plus reviewed landing-page and interactive-demo translation data. Long-form translated Markdown remains in the repository, while its public HTML routing and metadata are now driven by the same locale registry.
+This directory owns the locale publication registry plus reviewed landing-page translation data. Long-form translated Markdown remains in the repository, while its public HTML routing and metadata are now driven by the same locale registry.
 
 ## Single operational registry
 
@@ -14,7 +14,6 @@ This directory owns the locale publication registry plus reviewed landing-page a
 - homepage manifest path;
 - localized document routes and their rendering metadata;
 - document chrome such as source labels, freshness notices, and navigation labels;
-- interactive-demo runtime translation bundle path;
 - language-menu UI;
 - locale-specific translation-density/forbidden-marker checks;
 - shared assets that must remain safe from locale-relative URL breakage.
@@ -23,16 +22,14 @@ The homepage builder, documentation renderer, project metadata generation, sitem
 
 ## Ownership split
 
-- `site/index.html` owns the product landing-page layout, visual hierarchy, interactive demo, and shared English source copy.
+- `site/index.html` owns the product landing-page layout, visual hierarchy, and shared English source copy.
 - `scripts/build-agent-web.py` enriches the built English homepage with a compact canonical status warning and structured project/search/agent facts.
-- `site/i18n/locales.json` owns locale lifecycle, routing, document metadata, and runtime-translation bundle discovery.
+- `site/i18n/locales.json` owns locale lifecycle, routing, and document metadata.
 - `scripts/build_homepage_locales.py` generates every published localized landing page from the finalized English homepage.
 - `site/i18n/homepage.<locale>.json` owns reviewed landing-page metadata and exact translation anchors.
 - `scripts/render_doc_pages.py` generates default and localized long-form HTML pages by reading `locales.json`; it does not own language-specific mappings.
 - `scripts/doc_markdown.py` owns the small dependency-free Markdown-to-HTML renderer shared by documentation pages.
 - `README.<locale>.md` and localized files under `docs/` remain the canonical long-form translation sources.
-- `site/editor-demo-localize.js` is the locale-agnostic runtime translation engine.
-- `site/i18n/editor-demo.<locale>.json` owns locale-specific interactive-demo strings, attribute translations, terminology maps, and pattern templates.
 
 ## Why localized homepages are generated from finalized English HTML
 
@@ -54,24 +51,11 @@ The renderer automatically generates reciprocal `hreflang` only for real equival
 
 `project.json.localizedDocumentation` is rebuilt from this registry, so adding a maintained translated document automatically exposes the matching machine-readable HTML route.
 
-## Interactive-demo runtime localization
-
-The demo localization engine first resolves the active `<html lang>` through `i18n/locales.json`, then loads the locale's `runtimeTranslation` bundle. Translation content is data, not branching JavaScript.
-
-A runtime bundle can provide:
-
-- exact text replacements;
-- translated `aria-label` and `title` values;
-- reusable terminology maps;
-- named-capture regex patterns with locale templates.
-
-This lets future locales add `editor-demo.<locale>.json` without copying the observer/runtime engine or adding a language-specific JavaScript branch.
-
 ## Translation review gate
 
 Each landing-page locale manifest records `reviewedSources` as exact Git blob IDs for English/product sources that were considered during translation review. If one of those translatable sources changes, the Pages build fails until the affected locale is reviewed again.
 
-Validator/build plumbing should not become a false translation dependency merely because its implementation changes. Runtime translation content lives in locale bundles, while the English demo/UI sources that can introduce new translatable copy remain review inputs.
+Validator/build plumbing should not become a false translation dependency merely because its implementation changes. English UI sources that can introduce new translatable copy remain review inputs.
 
 This remains stricter than modification-date checks. A newer translation commit does not prove that every relevant source change was translated.
 
@@ -89,13 +73,12 @@ Do not publish a locale merely because machine translation exists. A stale or lo
 
 1. Register the locale once in `site/i18n/locales.json`.
 2. Add `site/i18n/homepage.<locale>.json` with reviewed metadata and landing-page translation anchors.
-3. Add `site/i18n/editor-demo.<locale>.json` and point `runtimeTranslation` at the deployed bundle when the interactive demo is translated.
-4. Add localized document entries only for maintained Markdown translations that really exist.
-5. Translate the complete landing-page experience, including SEO metadata and accessible labels.
-6. Set a native language label (`日本語`, `简体中文`, `Español`, etc.); do not use a country flag as the only language identifier.
-7. Choose the correct HTML language tag and text direction. RTL locales must use `direction: rtl`.
-8. Keep the locale non-indexable or unpublished until review is complete.
-9. Let the registry-driven build and live smoke test verify canonical URLs, reciprocal `hreflang`, document routes, DOM parity, runtime bundles, shared assets, and public routes.
+3. Add localized document entries only for maintained Markdown translations that really exist.
+4. Translate the complete landing-page experience, including SEO metadata and accessible labels.
+5. Set a native language label (`日本語`, `简体中文`, `Español`, etc.); do not use a country flag as the only language identifier.
+6. Choose the correct HTML language tag and text direction. RTL locales must use `direction: rtl`.
+7. Keep the locale non-indexable or unpublished until review is complete.
+8. Let the registry-driven build and live smoke test verify canonical URLs, reciprocal `hreflang`, document routes, DOM parity, shared assets, and public routes.
 
 ## Runtime behavior
 
@@ -109,7 +92,7 @@ Codes retain BCP 47 casing; URL paths use the established lowercase directory st
 (`zh-hans/`, `pt-br/`). English remains the default. New languages and Simplified
 Chinese remain non-indexable previews until the existing maintained-locale gate is met.
 
-All twenty-one languages have a localized landing page and demo UI. The earlier sixteen-language set also
+All twenty-one languages have a localized landing page. The earlier sixteen-language set also
 has localized documentation hub, compatibility, STATUS and HOW_IT_WORKS routes. Dutch, Ukrainian, Swedish,
 Czech and Estonian currently use explicit English fallbacks for long-form documents; no localized equivalent
 is invented until a reviewed translation exists.
@@ -118,7 +101,7 @@ Arabic selects the existing shared RTL path in the registry. Traditional Chinese
 the `zh-hant/` route and explicit script/region browser matches. Product identifiers,
 GameObject names, Scene/Hierarchy/Inspector, Host/Peer, protocol names and keyboard
 shortcuts remain technical terms; surrounding explanations and controls are translated.
-This terminology choice applies to the new preview bundles as well.
+This terminology choice applies to the new preview locales as well.
 
 `documentUi.translationNotice` owns each locale's provenance notice. The homepage and
 document generators share its rendering helper and link to the canonical localization
@@ -145,14 +128,13 @@ page metadata in `PAGES`. It detects changed headings/descriptions as well as me
 Use `english_ui_digest` in `scripts/verify_site_locale_data.py` to calculate it **after
 comparing the translations**, never as an unconditional build-time refresh.
 
-`reviewedSources` includes both English demo implementations: the lightweight v2 now
-contains user-visible copy and is no longer exempt from freshness checks. Blob checks
-hash the current working files, so uncommitted English changes also fail the gate.
+`reviewedSources` blob checks hash the current working files, so uncommitted English
+changes also fail the gate.
 
 Run `python3 scripts/verify_site_locale_data.py .`,
 `python3 scripts/verify_localized_doc_revisions.py .`, and
-`node --test site/locale-picker.test.mjs site/editor-demo.test.mjs site/i18n.test.mjs`.
-The Pages build invokes the data check and source-pin checks. Key/template parity,
-duplicate keys, language metadata and link checks complement semantic review; none
+`node --test site/locale-picker.test.mjs site/i18n.test.mjs`.
+The Pages build invokes the data check and source-pin checks. Duplicate keys,
+language metadata and link checks complement semantic review; none
 certifies native-speaker quality. Preserve GameObject names, identifiers, code and
 keyboard shortcuts instead of translating them as UI labels.

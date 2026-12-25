@@ -418,6 +418,9 @@ homepage's design.
   translations and the translation-packet pipeline that produces them are
   still in the repository, unused by the page. Retiring them touches the
   translation tooling and its workflow, so it is a separate change.
+  *Follow-up:* that change has since removed the demo files, their twenty
+  runtime bundles and the packet's editor-demo target; the homepage path of
+  the translation packet remains.
 
 ### Pins
 

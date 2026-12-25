@@ -113,8 +113,35 @@ export function createRecoveryReviewGuide(report, plan, signal) {
   if(report.prefabDependencyReview.omittedSamples) add("  Additional dependency samples omitted in JSON: "+report.prefabDependencyReview.omittedSamples);
   section("POSSIBLE REFERENCE ISSUES (sample)",report.referenceReview.issueSamples,row=>
     "  "+quote(row.source)+":"+row.line+" ["+row.status+"; "+(row.kind==="enabledBuildScene"?"enabled build scene":
-      row.kind==="modelMaterialRemap"?"FBX material remap":"fileID "+row.fileId)+"]");
+      row.kind==="buildConfigObject"?"build config "+quote(row.configKey):
+      row.kind==="assemblyDefinitionReference"?"assembly definition reference":
+      row.kind==="modelMaterialRemap"?(/\.fbx\.meta$/iu.test(row.source)?"FBX":"model")+" material remap":"fileID "+row.fileId)+"]"+
+      (row.status==="knownGuidNotIndexed" && row.priorPaths?.length ? " — previously: "+row.priorPaths.slice(0,5).map(quote).join(", ") : ""));
   if(report.referenceReview.omittedIssueSamples) add("  Additional reference samples omitted in JSON: "+report.referenceReview.omittedIssueSamples);
+  const names=report.referenceReview.assemblyNameReview;
+  if(names?.duplicateNames){
+    section("DUPLICATE ASSEMBLY NAMES — candidate definitions",names.samples,row=>
+      "  "+quote(row.name)+" — "+row.paths.map(quote).join(", ")+
+      (row.definitionCount>row.paths.length?" (+"+(row.definitionCount-row.paths.length)+" more)":""));
+    if(names.omittedSamples) add("  Additional duplicate-name groups omitted: "+names.omittedSamples);
+    add("  Review assembly names and their references in Unity before compiling. No definition was renamed.");
+  }
+  const cycles=report.referenceReview.assemblyCycleReview;
+  if(cycles?.groupCount){
+    section("CIRCULAR ASSEMBLY REFERENCES — candidate GUID-linked groups",cycles.samples,row=>
+      "  "+row.definitionCount+" definition(s): "+row.paths.map(quote).join(", ")+
+      (row.definitionCount>row.paths.length?" (additional paths omitted)":""));
+    if(cycles.omittedSamples) add("  Additional circular groups omitted: "+cycles.omittedSamples);
+    add("Review the listed definitions and platform constraints in Unity. No reference was rewritten.");
+  }
+  const pathReview=report.referenceReview.buildScenePathReview;
+  if(pathReview?.mismatchCount){
+    section("BUILD SCENE PATH ADVISORIES — GUID still resolves",pathReview.samples,row=>
+      "  "+quote(row.source)+":"+row.line+" — saved path: "+quote(row.declaredPath)+"; GUID resolves to: "+quote(row.target)+
+      (row.declaredPathOccupiedByDifferentGuid?"; saved path is now occupied by a different Scene GUID. Review both Scenes in Unity.":""));
+    if(pathReview.omittedSamples) add("  Additional build scene path advisories omitted in JSON: "+pathReview.omittedSamples);
+    add("  Check the Scene list in Unity; this does not establish a missing reference or build failure.");
+  }
   add();
   add("Reference coverage: "+JSON.stringify(report.referenceReview.coverage));
   add("Prefab dependency coverage: "+JSON.stringify(report.prefabDependencyReview.coverage));

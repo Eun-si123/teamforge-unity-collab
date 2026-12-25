@@ -417,12 +417,19 @@ namespace EunSung.TeamForge
 
         // Don't Save covers the originally dirty Scenes, not a different
         // Scene newly dirtied by a callback. Single would also discard it.
-        internal static bool HasDirtyLoadedScenes(HashSet<Scene> except = null)
+        internal static bool HasDirtyLoadedScenes(HashSet<Scene> except = null) =>
+            HasDirtyLoadedScenes(except, projectOnly: false);
+
+        internal static bool HasDirtyLoadedProjectScenes() =>
+            HasDirtyLoadedScenes(null, projectOnly: true);
+
+        private static bool HasDirtyLoadedScenes(HashSet<Scene> except, bool projectOnly)
         {
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
                 if (scene.IsValid() && scene.isLoaded && scene.isDirty &&
+                    (!projectOnly || !EditorSceneManager.IsPreviewScene(scene)) &&
                     (except == null || !except.Contains(scene)))
                 {
                     return true;

@@ -109,7 +109,7 @@ const FRIENDLY_ERRORS = Object.freeze({
   ],
   metadata_too_large: [
     "Project sharing metadata is too large.",
-    "Ask the Host to check the published revision. If the file list is too large, review which files need to be shared.",
+    "This limit applies to sharing metadata, not the total project size. Share diagnostics with the Host to check this revision and the TeamForge versions in use.",
   ],
   direct_transfer_unavailable: [
     "Required project revision could not be downloaded.",
@@ -286,7 +286,9 @@ export function guestErrorInfo(error, { secrets = [], diagnostics = {} } = {}) {
   return {
     code: rawCode,
     userMessage: friendly[0],
-    recoveryAction: friendly[1],
+    recoveryAction: metadataLimit
+      ? "The responding Seeds reported a sharing metadata limit for this revision. Share diagnostics with the Host; this does not mean your project files are too large."
+      : friendly[1],
     technicalDetail: scrub(`${rawCode}: ${error?.message ?? "Unknown Guest bootstrap failure."}`, secrets),
     diagnostics: diagnosticSnapshot({
       ...diagnostics,

@@ -71,6 +71,7 @@ export function publicPublishReview(review, options = {}) {
   const deletedPreview = sortedPreview(review.deleted, options);
   return Object.freeze({
     firstPublish: review.firstPublish,
+    ...(review.requiresCompactGuest ? { requiresCompactGuest: true } : {}),
     reuseExistingBaseline: review.reuseExistingBaseline === true,
     added: review.addedCount,
     changed: review.changedCount,
