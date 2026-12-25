@@ -3,7 +3,7 @@ import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
 // Images, sounds, models and fonts someone puts into the Project during this
-// Session, with the import settings Unity keeps beside each in its .meta file
+// Session, and Terrain and NavMesh data someone paints or bakes, with the import settings Unity keeps beside each in its .meta file
 // (#1143). The Session holds only what a file is: its GUID, path, SHA-256,
 // size and .meta text. The contents are in the MediaStore and travel in chunks
 // that the receiver asks for one by one, so other edits go in between. As with
@@ -33,6 +33,14 @@ const isTga = head => head.length > 18 && head[1] <= 1 && [1, 2, 3, 9, 10, 11].i
 const isMp3 = head => startsWith("ID3")(head) || head.some((byte, index) => byte === 0xff && (head[index + 1] & 0xe0) === 0xe0);
 const isSound = head => chunkFile(["RIFF", "RF64"], "WAVE")(head) || chunkFile(["FORM"], "AIFF", "AIFC")(head) || startsWith("OggS", "fLaC")(head);
 
+// Unity's own file of a Terrain, NavMesh, Mesh, texture or, when it is too large
+// for an asset file, a ScriptableObject: as text, or binary, where the version of
+// Unity follows a header of one of two lengths.
+const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &/;
+const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
+const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
+  (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
+
 // Unity reads a picture or sound by its contents, whatever its name says, so
 // one kind of picture under another's extension is fine.
 const KINDS = [
@@ -43,6 +51,7 @@ const KINDS = [
   { path: /\.fbx$/i, importer: "ModelImporter", isKind: startsWith("Kaydara FBX Binary", "; FBX") },
   // Lines of plain text, with nothing they have to begin with.
   { path: /\.obj$/i, importer: "ModelImporter", isKind: head => !head.includes(0) },
+  { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
   { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
 ];
 const kindOf = path => KINDS.find(kind => kind.path.test(path));
@@ -82,7 +91,7 @@ const copyOf = ({ asset, path, sha256, size, meta, replaces }) =>
 
 function mediaError(file) {
   if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
-  if (!isMediaPath(file.path)) return "path must be an image, sound, model or font file under Assets.";
+  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font or .asset file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
   if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES)

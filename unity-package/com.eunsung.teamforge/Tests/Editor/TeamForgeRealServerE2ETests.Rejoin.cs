@@ -1,9 +1,11 @@
 using System;
 using System.Collections;
+using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
@@ -148,14 +150,149 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Refusals, Is.Empty);
                 Assert.That(sign.name, Is.EqualTo("Their sign"));
                 Assert.That(right.transform.parent, Is.EqualTo(left.transform));
-                Assert.That(GameObject.Find("Basket").transform.Find("Apple"), Is.Not.Null);
+                Assert.That(basket == null && GameObject.Find("Basket") == null, Is.True);
+                Assert.That(GameObject.Find("Apple").transform.parent, Is.Null);
                 Assert.That(stone.transform.localPosition, Is.EqualTo(new Vector3(1f, 0f, 0f)));
-                Assert.That(teammate.Rows.Count, Is.EqualTo(6));
+                Assert.That(teammate.Rows.Count, Is.EqualTo(5));
             }
         }
 
         // Delete and then Undo, as everyone does. The objects are saved in the
         // Scene, which still knows them by the identity that was deleted.
+        // Someone looks into another Scene for a while. The first one has the
+        // Colliders of the Session, which the packaged Host shares apart.
+        [UnityTest]
+        public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(BoxCollider)), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-reopen");
+                GameObject Crate() => SceneManager.GetActiveScene().GetRootGameObjects()[0];
+                var path = Crate().scene.path;
+                yield return Until(() => SharedRow(Crate()) != null, "the saved Scene to be shared");
+                var id = SharedRow(Crate()).ObjectId;
+                teammate.SceneId = SharedRow(Crate()).SceneId;
+                IEnumerator Rename(string name)
+                {
+                    Crate().name = name;
+                    yield return Until(() => teammate.Rows[id].name == name, name);
+                    if (IsPackagedHost) yield return Until(() => TeamForgeColliderSyncService.Ready, "its Colliders after " + name);
+                    Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                }
+                IEnumerator Open()
+                {
+                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                    yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene to be read again");
+                }
+
+                // Left without saving.
+                yield return Rename("Box");
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                yield return Open();
+                Assert.That(Crate().name, Is.EqualTo("Box"));
+                yield return Rename("Chest");
+
+                // Saved, and a teammate goes on in it meanwhile.
+                Assert.That(EditorSceneManager.SaveScene(Crate().scene), Is.True);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                teammate.Rename(id, "Barrel");
+                teammate.Move(id, new Vector3(3f, 0f, 1f));
+                yield return Until(() => teammate.Rows[id].name == "Barrel" && teammate.Rows[id].localPosition.x == 3f && teammate.IsAnswered, "what the teammate did");
+                yield return Open();
+                Assert.That(Crate().name, Is.EqualTo("Barrel"));
+                Assert.That(Crate().transform.localPosition.x, Is.EqualTo(3f));
+                yield return Until(() => !TeamForgeAuthorityView.Current.Locks.TryGet(teammate.SceneId, id, out _), "the teammate to let go of it");
+                yield return Rename("Trunk");
+
+                // Saved, and changed again as soon as it is open.
+                Assert.That(EditorSceneManager.SaveScene(Crate().scene), Is.True);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                yield return Open();
+                yield return Rename("Case");
+
+                // The file gets another name while it is open, and its own again while it is not.
+                var file = Path.GetFileNameWithoutExtension(path);
+                void NameFile(string name)
+                {
+                    Assert.That(AssetDatabase.RenameAsset(path, name), Is.Empty);
+                    path = AssetDatabase.GUIDToAssetPath(teammate.SceneId);
+                }
+                NameFile("Yard " + Guid.NewGuid().ToString("N"));
+                Assert.That(Crate().scene.path, Is.EqualTo(path));
+                yield return Rename("Bin");
+                Assert.That(EditorSceneManager.SaveScene(Crate().scene), Is.True);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                yield return Open();
+                yield return Rename("Basket");
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                NameFile(file);
+                yield return Open();
+                yield return Rename("Tub");
+                Assert.That(teammate.Rows, Has.Count.EqualTo(1));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Without a domain reload the connection stays, but the Scene that is
+        // open meanwhile is thrown away.
+        [UnityTest]
+        public IEnumerator RealServer_WhatATeammateDoesDuringPlayModeIsThereAfterwards()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Shelf", "Crate", "Old", "Table" }) new GameObject(name);
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-play");
+                yield return Until(() => SharedRow(GameObject.Find("Table")) != null && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                string IdOf(string name) => SharedRow(GameObject.Find(name)).ObjectId;
+                teammate.SceneId = SharedRow(GameObject.Find("Shelf")).SceneId;
+                var shelf = IdOf("Shelf");
+                var crate = IdOf("Crate");
+                var old = IdOf("Old");
+                var table = IdOf("Table");
+                EditorSettings.enterPlayModeOptionsEnabled = true;
+                EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+
+                yield return new EnterPlayMode(false);
+                teammate.Rename(crate, "Big crate");
+                var theirs = teammate.Create("Theirs", shelf);
+                teammate.Delete(old);
+                yield return Until(() => teammate.IsAnswered, "the teammate's edits");
+                teammate.Reparent(table, shelf);
+                teammate.Rename(crate, "Bigger crate");
+                teammate.Move(crate, new Vector3(0f, 2f, 0f));
+                yield return Until(() => teammate.IsAnswered, "the teammate's later edits");
+                var played = Application.isPlaying && GameObject.Find("Old") != null && GameObject.Find("Crate") != null && GameObject.Find("Theirs") == null;
+                yield return new ExitPlayMode();
+                Assert.That(played, Is.True, "A running game is left alone.");
+                yield return Until(() => GameObject.Find("Shelf/Theirs") != null && GameObject.Find("Shelf/Table") != null &&
+                    GameObject.Find("Bigger crate") != null && GameObject.Find("Old") == null, "what the teammate did during Play Mode");
+                yield return live.UntilSameAsServer(GameObject.Find("Shelf").scene);
+                Assert.That(teammate.Rows.Keys, Is.EquivalentTo(new[] { shelf, crate, table, theirs }));
+
+                // Nobody does anything, and no file has these.
+                var mine = new GameObject("Mine");
+                Undo.RegisterCreatedObjectUndo(mine, "Create");
+                yield return Until(() => SharedRow(mine) != null, "a new object to be shared");
+                var ids = new[] { shelf, crate, table, theirs, IdOf("Mine") };
+                yield return new EnterPlayMode(false);
+                GameObject.Find("Mine").name = "Only in Play Mode";
+                yield return null;
+                yield return new ExitPlayMode();
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Mine") != null, "the Scene to be back");
+                GameObject.Find("Mine").name = "Mine after";
+                yield return Until(() => teammate.Rows.TryGetValue(ids[4], out var row) && row.name == "Mine after", "an edit after Play Mode");
+                yield return live.UntilSameAsServer(GameObject.Find("Shelf").scene);
+                Assert.That(teammate.Rows.Keys, Is.EquivalentTo(ids), "They are still the same objects.");
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
         {

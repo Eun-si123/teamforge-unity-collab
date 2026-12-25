@@ -471,7 +471,7 @@ namespace EunSung.TeamForge
             message.changedFrom = shared ?? string.Empty;
             if (!IsValid(message.asset, message.path, message.data, out _))
             {
-                NotShared(path, "only a text asset of moderate size can be");
+                if (!TeamForgeMediaAssets.ShareOnce(guid, path)) NotShared(path, "only a text asset of moderate size can be");
                 return;
             }
             if (TeamForgeConnectionService.SendAssetFile(message)) SentByRequest[message.requestId] = (guid, hash);

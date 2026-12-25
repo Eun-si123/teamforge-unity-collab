@@ -40,8 +40,6 @@ namespace EunSung.TeamForge.Tests
                 var ground = new GameObject("Ground", typeof(Tilemap), typeof(TilemapRenderer));
                 ground.transform.SetParent(new GameObject("Grid", typeof(Grid)).transform);
                 Fill(ground.GetComponent<Tilemap>(), 0, 100, grass);
-                // Collider collaboration leaves such a Scene alone, and the teammate here has none.
-                PrefabUtility.InstantiatePrefab(SaveTower());
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -73,7 +71,14 @@ namespace EunSung.TeamForge.Tests
                 teammate.SetText(id, typeof(Tilemap), "tiles[-1,0,0]", string.Empty);
                 yield return Until(() => !ground.HasTile(new Vector3Int(-1, 0, 0)), "what the teammate erased");
 
-                // So does this user.
+                // Both in one square at the same moment.
+                Paint(ground, new Vector3Int(6, 6, 0), stone);
+                teammate.SetText(id, typeof(Tilemap), "tiles[0,0,0]", first.Replace("1*170", "1*33,2,1*136"));
+                yield return Until(() => Square(id, "tiles[0,0,0]").EndsWith("|1*85,2,1*16,2,1*16,2,1*136"), "what both painted");
+                Assert.That(ground.GetTile(new Vector3Int(7, 7, 0)), Is.EqualTo(stone));
+                Undo.IncrementCurrentGroup();
+
+                // This user erases, too.
                 Undo.RegisterCompleteObjectUndo(ground, "Erase");
                 Fill(ground, 96, 4, null);
                 yield return Until(() => Square(id, "tiles[6,6,0]") == string.Empty, "what was erased");

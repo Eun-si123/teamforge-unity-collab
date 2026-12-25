@@ -659,6 +659,7 @@ namespace EunSung.TeamForge
         private static void OnSceneSaved(UnityEngine.SceneManagement.Scene scene)
         {
             _admissionEpoch++;
+            FollowSceneFile();
             if (scene.path != _scenePath || _source == null) { RaiseChanged(); return; }
             if (_structureVersion == 1 &&
                 !TeamForgeColliderComponentBindings.RefreshSavedBindings(out var error))

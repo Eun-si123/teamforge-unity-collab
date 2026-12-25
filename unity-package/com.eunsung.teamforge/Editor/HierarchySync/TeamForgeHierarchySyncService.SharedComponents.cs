@@ -14,7 +14,7 @@ namespace EunSung.TeamForge
         // Nothing else of the row can have changed.
         private static void HandleComponentEditsApplied(HierarchyAppliedMessage message)
         {
-            ComponentEdits.InFlight.Remove(message.requestId ?? string.Empty);
+            var isOurs = ComponentEdits.InFlight.Remove(message.requestId ?? string.Empty);
             if (message.changedObjects.Length != 1 ||
                 !TeamForgeHierarchyState.TryFromRecord(message.changedObjects[0], out var row, out var error))
             {
@@ -33,6 +33,7 @@ namespace EunSung.TeamForge
                 Authoritative.Upsert(shared);
                 // A name or checkbox held for the end of Play Mode is still the shared one.
                 if (playEdit != null) playEdit.Latest = shared;
+                if (!isOurs && TracksComponentEdits && !TeamForgeAnimationPreview.IsOn) MergeWhileSent(key, shared);
                 ReadSharedComponentEdits(shared);
             }
             _appliedHierarchyRevision = Math.Max(_appliedHierarchyRevision, message.serverRevision);
@@ -176,11 +177,26 @@ namespace EunSung.TeamForge
         }
 
         private static Dictionary<string, string> WriteSharedComponentEdits(Component component, TeamForgeComponentEditDto shared) =>
-            ApplyRemotely(() => ComponentEdits.Tracker.Apply(component, shared, written =>
-            {
-                Undo.ClearUndo(written);
-                EditorSceneManager.MarkSceneDirty(written.gameObject.scene);
-            }));
+            ApplyRemotely(() => ComponentEdits.Tracker.Apply(component, shared, BeforeSharedWrite));
+
+        private static void BeforeSharedWrite(Component component)
+        {
+            Undo.ClearUndo(component);
+            EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
+        }
+
+        private static void MergeWhileSent(string key, TeamForgeHierarchyState shared)
+        {
+            foreach (var sent in ComponentEdits.InFlight.Values)
+                if (sent.Key == key)
+                    foreach (var edit in sent.Edits)
+                        if (Array.Find(shared.ComponentEdits, other => other.type == edit.Values.type && other.index == edit.Values.index) is { } theirs)
+                            ApplyRemotely(() =>
+                            {
+                                ComponentEdits.Tracker.MergeWhileSent(edit, theirs, BeforeSharedWrite);
+                                return true;
+                            });
+        }
 
         private static void RetryWaitingComponentEdits()
         {
