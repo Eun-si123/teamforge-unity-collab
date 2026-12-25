@@ -1561,11 +1561,12 @@ namespace EunSung.TeamForge
                             index = end - 1;
                             continue;
                         }
-                        if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable)
+                        if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && !IsInPrefabInstance(previousState.ParentObjectId))
                         {
                             SendDurableLocalSibling(sceneId, previousState.ParentObjectId, previous);
                             return;
                         }
+                        MoveBehindPart(previous, currentObjects, ref currentState, ref previousState);
                         if (RejectUnsafeParentEdit(currentObjects, currentState,
                             "Sibling reorder was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {
@@ -2200,6 +2201,13 @@ namespace EunSung.TeamForge
             out TeamForgeHierarchyState protectedPlayRow)
         {
             protectedPlayRow = null;
+            // Deleting from a Scene without unsaved changes leaves nothing of this Editor's in it.
+            var edited = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < SceneManager.sceneCount; index += 1)
+            {
+                var scene = SceneManager.GetSceneAt(index);
+                if (scene.isDirty && TryGetSceneId(scene, out var sceneId)) edited.Add(sceneId);
+            }
             // A server tombstone is authoritative even if this Editor was offline long enough to
             // dirty the stale local object. Apply only tombstone deletes before the dirty-scene
             // safety gate; live objects are still protected from silent overwrite below.
@@ -2220,13 +2228,14 @@ namespace EunSung.TeamForge
             }
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
             var witness = TeamForgeOwnedPlayReturn.TakeForFirstHierarchy(TeamForgeConnectionService.ConnectionId);
-            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, witness, out protectedPlayRow, out error);
+            return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, edited, witness, out protectedPlayRow, out error);
         }
 
         private static bool CanApplyInitialSnapshot(
             List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones,
             IEnumerable<string> authoritativeSceneIds,
+            HashSet<string> edited,
             (TeamForgeOwnedPlayPoseFence fence, string runtime, string route) witness,
             out TeamForgeHierarchyState protectedPlayRow, out string error)
         {
@@ -2245,7 +2254,7 @@ namespace EunSung.TeamForge
                 // A pose Play Mode left has a check of its own.
                 var rejoins = witness.fence == null && LastShared.SceneIds.Contains(sceneId);
                 if (rejoins && !TryPlanRejoin(scene, sceneId, states, out error)) return false;
-                if (!rejoins && scene.isDirty && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
+                if (!rejoins && edited.Contains(sceneId) && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
                 {
                     return false;
                 }

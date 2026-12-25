@@ -249,6 +249,8 @@ namespace EunSung.TeamForge.Tests
                     Visit(asset.transform, id);
                     message.prefabAssetGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset));
                     message.prefabParts = parts.ToArray();
+                    message.prefabSourceOrderHash = (string)typeof(TeamForgeHierarchySyncService).GetMethod("PrefabSourceOrderHash",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, new object[] { asset });
                 });
             }
 
