@@ -48,8 +48,10 @@ export async function startPackagedHost({ root, port = 0, teammatePort = 0, logg
   const teammates = new Set();
   let count = 0;
 
-  // What a Host does before anyone can join. The publisher stays, as a Seed does.
+  // What a Host does before anyone can join. The publisher stays, as a Seed
+  // does, until the next test: the Coordinator takes only so many connections.
   async function publish(request) {
+    for (const socket of publishers) socket.terminate();
     const { projectId, sessionId, sceneId, scenePath } = request;
     const sceneBytes = Buffer.from(request.scene, "base64"), metaBytes = Buffer.from(request.meta, "base64");
     const descriptor = await signGeneration(path.join(root, `scene-${++count}`), request, sceneBytes, metaBytes,
