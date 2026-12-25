@@ -53,6 +53,11 @@ jobs:
     name: Unity Realtime Authority E2E${{ matrix.nameSuffix }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Every run in this repository uses the same few Unity license seats, so
+    # those of all branches take turns. Nothing that waits is canceled.
+    concurrency:
+      group: unity-license-seat-realtime
+      queue: max
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -454,6 +459,9 @@ jobs:
     name: Unity Lock Contention E2E${{ matrix.nameSuffix }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    concurrency:
+      group: unity-license-seat-lock-contention
+      queue: max
     strategy:
       fail-fast: false
       max-parallel: 1
