@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -267,6 +266,17 @@ namespace EunSung.TeamForge
             State == TeamForgeHostFlowState.NeedsAction && _errorCode == HostCommitReplyTimeout &&
             _bridgeMayOwnChildren && _bridge is Process waitingBridge && !waitingBridge.HasExited;
 
+        internal static bool TryCheckSavedScenesForPublish(out string error)
+        {
+            if (TeamForgeBaselineFingerprint.HasDirtyLoadedProjectScenes())
+            {
+                error = "An open Scene has unsaved changes. Save the modified Scenes and review the Project again. Nothing was published.";
+                return false;
+            }
+            error = string.Empty;
+            return true;
+        }
+
         public static async void StartCollaboration()
         {
             if (_workflowRunning || State == TeamForgeHostFlowState.Ready || MustConfirmTimedOutStart)
@@ -303,15 +313,15 @@ namespace EunSung.TeamForge
                     return;
                 }
 
-                if (!TeamForgeQuickStartUtility.EnsureSavedActiveSceneInteractive(out var saveError))
+                if (!TeamForgeQuickStartUtility.EnsureSavedActiveSceneInteractive(out var saveError, includeOtherLoadedScenes: true))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction, saveError);
                     return;
                 }
                 AssetDatabase.SaveAssets();
-                if (SceneManager.GetActiveScene().isDirty)
+                if (!TryCheckSavedScenesForPublish(out saveError))
                 {
-                    SetState(TeamForgeHostFlowState.NeedsAction, "Save all Scene changes before Publish review.");
+                    SetState(TeamForgeHostFlowState.NeedsAction, saveError);
                     return;
                 }
                 if (!TeamForgeQuickStartUtility.TryEnsureProjectSetup(true, out var setupError))
@@ -400,6 +410,13 @@ namespace EunSung.TeamForge
                 // so it never refuses the Host's own connection.
                 TeamForgeConnectionService.ResolveComponentOffers(
                     out var componentPropertySync, out var componentStructureSync, out var primitiveTemplateSync);
+                // The plan reads files on disk. A Scene can become dirty during
+                // the asynchronous inspection/review without changing that fingerprint.
+                if (!TryCheckSavedScenesForPublish(out saveError))
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction, saveError);
+                    return;
+                }
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
