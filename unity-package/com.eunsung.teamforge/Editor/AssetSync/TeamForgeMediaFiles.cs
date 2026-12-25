@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,14 +7,15 @@ using System.Text.RegularExpressions;
 
 namespace EunSung.TeamForge
 {
-    // What TeamForge takes for an image, sound, model, font or data such as a Terrain,
-    // and how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
+    // What TeamForge takes for an image, sound, model, font, text, shader or data such as
+    // a Terrain, and how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
     // large files can be read on another thread.
     internal static class TeamForgeMediaFiles
     {
         private const int HeadBytes = 4096;
         private const int MaximumMetaBytes = 1048576;
         private const string MetaExtension = ".meta";
+        private const string Scripted = "ScriptedImporter";
 
         private static class Patterns
         {
@@ -26,13 +28,31 @@ namespace EunSung.TeamForge
             internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &", RegexOptions.CultureInvariant);
             internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
             internal static readonly Regex Font = new Regex(@"\.[to]tf\z", Options);
-            // The Project Baseline leaves these folders out.
-            internal static readonly Regex PrivateFolder = new Regex(@"/(?:secrets|node_modules)/", Options);
+            internal static readonly Regex Text = new Regex(@"\.(?:txt|json|xml|yaml|csv|md|html?|bytes)\z", Options);
+            // The Project Baseline leaves these folders and files out.
+            internal static readonly Regex Private = new Regex(@"/(?:(?:secrets|node_modules)/|(?:\.env|credentials)(?:\.[^/]*)?\z|" +
+                @"(?:(?:teamforge-)?owner-key(?:\.[^/]*)?|teamforgeproject)\.json\z)|[/_.-](?:bearer|auth|transfer|server)[_-]?(?:token|secret)(?=[_.-][^/]*\z)", Options);
             internal static readonly Regex MetaField = new Regex(@"\A(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})\z", RegexOptions.CultureInvariant);
             internal static readonly Regex Unprintable = new Regex(@"[\u0000-\u0009\u000b-\u001f\u007f]", RegexOptions.CultureInvariant);
             internal static readonly Regex Sha256 = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
             internal static readonly Regex Guid = new Regex(@"\A(?!0{32}\z)[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
         }
+
+        // The importers of other extensions. Those that Unity has in C# are each named by their
+        // script, never by one of the Project.
+        private static readonly Dictionary<string, string[]> Importers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            { ".shader", new[] { "ShaderImporter" } },
+            { ".hlsl", new[] { "ShaderIncludeImporter" } },
+            { ".cginc", new[] { "ShaderIncludeImporter" } },
+            { ".compute", new[] { "ComputeShaderImporter" } },
+            { ".shadergraph", new[] { Scripted, "  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}" } },
+            { ".shadersubgraph", new[] { Scripted, "  script: {fileID: 11500000, guid: 60072b568d64c40a485e0fc55012dc9f, type: 3}" } },
+            { ".uxml", new[] { Scripted, "  script: {fileID: 13804, guid: 0000000000000000e000000000000000, type: 0}" } },
+            { ".uss", new[] { Scripted, "  script: {fileID: 12385, guid: 0000000000000000e000000000000000, type: 0}" } },
+            // With other settings it writes a C# script.
+            { ".inputactions", new[] { Scripted, "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}", "  generateWrapperCode: 0" } },
+        };
 
         // One file as it was when it was read.
         internal sealed class Version
@@ -49,7 +69,14 @@ namespace EunSung.TeamForge
         // Null for any other file.
         private static string ImporterOf(string path) =>
             string.IsNullOrEmpty(path) ? null : Patterns.Texture.IsMatch(path) ? "TextureImporter" : Patterns.Audio.IsMatch(path) ? "AudioImporter"
-                : IsModel(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter" : null;
+                : IsModel(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter"
+                : Patterns.Text.IsMatch(path) ? "TextScriptImporter" : Importers.TryGetValue(ExtensionOf(path), out var importer) ? importer[0] : null;
+
+        // Also of a path that is none.
+        private static string ExtensionOf(string path) => path.Substring(Math.Max(0, path.LastIndexOf('.')));
+
+        // Unity copies what is in here into a build as it is.
+        private static bool IsCopied(string path) => path.StartsWith("Assets/StreamingAssets/", StringComparison.Ordinal);
 
         internal static bool IsMedia(string path) => ImporterOf(path) != null;
 
@@ -60,7 +87,7 @@ namespace EunSung.TeamForge
         internal static bool IsMediaPath(string path) => IsMedia(path) && TeamForgeNewAssets.IsAssetPath(path) && IsPortablePath(path);
 
         // The same on every computer, and one that the Project Baseline takes too.
-        internal static bool IsPortablePath(string path) => !Patterns.PrivateFolder.IsMatch(path) && path.IsNormalized(NormalizationForm.FormC);
+        internal static bool IsPortablePath(string path) => !Patterns.Private.IsMatch(path) && path.IsNormalized(NormalizationForm.FormC);
 
         internal static bool IsGuid(string guid) => guid != null && Patterns.Guid.IsMatch(guid);
 
@@ -74,7 +101,7 @@ namespace EunSung.TeamForge
             if (string.IsNullOrEmpty(meta) || Patterns.Unprintable.IsMatch(meta)) return false;
             var lines = meta.Split('\n');
             if (lines.Length < 3 || lines[0] != "fileFormatVersion: 2" || lines[1] != "guid: " + guid) return false;
-            var importer = ImporterOf(path) + ":";
+            var importer = (IsCopied(path) ? "DefaultImporter" : ImporterOf(path)) + ":";
             var found = false;
             for (var index = 2; index < lines.Length; index++)
             {
@@ -82,7 +109,13 @@ namespace EunSung.TeamForge
                 if (found || !(lines[index] == importer || Patterns.MetaField.IsMatch(lines[index]))) return false;
                 found = lines[index] == importer;
             }
-            return found;
+            if (!found || IsCopied(path) || !Importers.TryGetValue(ExtensionOf(path), out var settings)) return found;
+            for (var index = 1; index < settings.Length; index++)
+            {
+                var name = settings[index].Substring(0, settings[index].IndexOf(':') + 1);
+                if (Array.IndexOf(lines, settings[index]) < 0 || Array.FindAll(lines, line => line.StartsWith(name, StringComparison.Ordinal)).Length != 1) return false;
+            }
+            return true;
         }
 
         // Tells whether a file was written since, without reading it. Empty when it is gone.
@@ -173,8 +206,13 @@ namespace EunSung.TeamForge
                 case "NativeFormatImporter":
                     return Patterns.DataText.IsMatch(Encoding.ASCII.GetString(head, 0, Math.Min(head.Length, 128))) ||
                         (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
-                default:
+                case "TrueTypeFontImporter":
                     return Starts(head, "\0\u0001\0\0") || Starts(head, "true") || Starts(head, "OTTO") || Starts(head, "ttcf");
+                case null:
+                    return false;
+                // Whatever is in these is only read, by the Project's own scripts or for the graphics card.
+                default:
+                    return true;
             }
         }
 

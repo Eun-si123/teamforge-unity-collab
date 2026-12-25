@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
-// Images, sounds, models and fonts someone puts into the Project during this
-// Session, and Terrain and NavMesh data someone paints or bakes, with the import settings Unity keeps beside each in its .meta file
-// (#1143). The Session holds only what a file is: its GUID, path, SHA-256,
+// Images, sounds, models, fonts, text and shaders someone puts into the Project
+// during this Session, and Terrain and NavMesh data someone paints or bakes, with
+// the import settings Unity keeps beside each in its .meta file (#1143). The Session holds only what a file is: its GUID, path, SHA-256,
 // size and .meta text. The contents are in the MediaStore and travel in chunks
 // that the receiver asks for one by one, so other edits go in between. As with
 // asset files, the first version made from another stays, and a later one
@@ -21,8 +21,8 @@ const CHUNK_ENVELOPE_BYTES = 2_048;
 export const HEAD_BYTES = 4_096;
 export const ASSET_GUID = /^(?!0{32}$)[0-9a-f]{32}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-// The Project Baseline leaves these folders out.
-const PRIVATE_FOLDER = /(?:^|\/)(?:secrets|node_modules)\//i;
+// The Project Baseline leaves these folders and files out.
+const PRIVATE = /(?:^|\/)(?:(?:secrets|node_modules)\/|(?:\.env|credentials)(?:\.[^/]*)?$|(?:(?:teamforge-)?owner-key(?:\.[^/]*)?|teamforgeproject)\.json$)|[/_.-](?:bearer|auth|transfer|server)[_-]?(?:token|secret)(?=[_.-][^/]*$)/i;
 const UNPRINTABLE = /[\u0000-\u0009\u000b-\u001f\u007f]/;
 
 const startsWith = (...starts) => head => starts.some(start => head.subarray(0, start.length).equals(Buffer.from(start, "latin1")));
@@ -41,6 +41,11 @@ const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
 const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
   (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
 
+// The importers that Unity has in C#, each named by its script and never by one of the Project.
+const SCRIPTED = "ScriptedImporter";
+const madeBy = (fileId, guid, type) => `  script: {fileID: ${fileId}, guid: ${guid}, type: ${type}}`;
+const isAny = () => true;
+
 // Unity reads a picture or sound by its contents, whatever its name says, so
 // one kind of picture under another's extension is fine.
 const KINDS = [
@@ -53,11 +58,25 @@ const KINDS = [
   { path: /\.obj$/i, importer: "ModelImporter", isKind: head => !head.includes(0) },
   { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
   { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
+  // Whatever is in these is only read, by the Project's own scripts or for the graphics card.
+  { path: /\.(?:txt|json|xml|yaml|csv|md|html?|bytes)$/i, importer: "TextScriptImporter", isKind: isAny },
+  { path: /\.shader$/i, importer: "ShaderImporter", isKind: isAny },
+  { path: /\.(?:hlsl|cginc)$/i, importer: "ShaderIncludeImporter", isKind: isAny },
+  { path: /\.compute$/i, importer: "ComputeShaderImporter", isKind: isAny },
+  { path: /\.shadergraph$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(11500000, "625f186215c104763be7675aa2d941aa", 3)] },
+  { path: /\.shadersubgraph$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(11500000, "60072b568d64c40a485e0fc55012dc9f", 3)] },
+  { path: /\.uxml$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(13804, "0000000000000000e000000000000000", 0)] },
+  { path: /\.uss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12385, "0000000000000000e000000000000000", 0)] },
+  // With other settings it writes a C# script.
+  { path: /\.inputactions$/i, importer: SCRIPTED, isKind: isAny,
+    settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), "  generateWrapperCode: 0"] },
 ];
+// Unity copies what is in here into a build as it is.
+const COPIED = /^Assets\/StreamingAssets\//;
 const kindOf = path => KINDS.find(kind => kind.path.test(path));
 
 /** One that is the same on every computer and that the Project Baseline takes too. */
-export const isPortablePath = path => path.normalize("NFC") === path && !PRIVATE_FOLDER.test(path);
+export const isPortablePath = path => path.normalize("NFC") === path && !PRIVATE.test(path);
 
 export const isMediaPath = path => isAssetPath(path) && isPortablePath(path) && kindOf(path) !== undefined;
 
@@ -73,11 +92,13 @@ export function mediaChunkBytes(inboundBytes, outboundBytes) {
 const metaTextOf = meta => textOf(meta)?.replaceAll("\r\n", "\n") ?? null;
 
 // One importer that only holds settings: the one Unity has for this extension.
-function isMeta(text, asset, importer) {
+function isMeta(text, asset, path) {
+  const { importer, settings = [] } = COPIED.test(path) ? { importer: "DefaultImporter" } : kindOf(path);
   if (!text || UNPRINTABLE.test(text)) return false;
   const [version, guid, ...lines] = text.split("\n");
   const top = lines.filter(line => line !== "" && !line.startsWith(" "));
   return version === "fileFormatVersion: 2" && guid === `guid: ${asset}` && top.pop() === `${importer}:` &&
+    settings.every(setting => lines.includes(setting) && lines.filter(line => line.startsWith(setting.slice(0, setting.indexOf(":") + 1))).length === 1) &&
     top.every(line => /^(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})$/.test(line));
 }
 
@@ -91,12 +112,12 @@ const copyOf = ({ asset, path, sha256, size, meta, replaces }) =>
 
 function mediaError(file) {
   if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
-  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font or .asset file under Assets.";
+  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font, text, shader or .asset file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
   if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES)
     return `The import settings of a file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
-  if (!isMeta(metaTextOf(file.meta), file.asset, kindOf(file.path).importer)) return "meta must be the compressed .meta file of this asset, with Unity's own importer for it.";
+  if (!isMeta(metaTextOf(file.meta), file.asset, file.path)) return "meta must be the compressed .meta file of this asset, with Unity's own importer for it.";
   return file.replaces === undefined || isReplacedList(file.replaces) ? null : "A file names the one it replaces by its hash.";
 }
 

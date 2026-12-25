@@ -141,6 +141,12 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/secrets/a.png", ExpectedResult = false)]
         [TestCase("Assets/e\u0301.png", ExpectedResult = false)]
         [TestCase("Assets/con/a.png", ExpectedResult = false)]
+        [TestCase("Assets/Data/Items.JSON", ExpectedResult = true)]
+        [TestCase("Assets/a.inputactions", ExpectedResult = true)]
+        [TestCase("Assets/tokens.json", ExpectedResult = true)]
+        [TestCase("Assets/Credentials.json", ExpectedResult = false)]
+        [TestCase("Assets/server-token.txt", ExpectedResult = false)]
+        [TestCase("Assets/a\0<|.json", ExpectedResult = false)]
         public bool AMediaFileGoesOnlyWhereOneCanBe(string path) => TeamForgeMediaFiles.IsMediaPath(path);
 
         [Test]
@@ -159,6 +165,89 @@ namespace EunSung.TeamForge.Tests
             }
             file.meta = "?";
             Assert.That(TeamForgeMediaAssets.TryRead(file, out _, out _), Is.False);
+        }
+
+        [Test]
+        public void TextAndShadersHaveUnitysOwnImporter()
+        {
+            const string start = "fileFormatVersion: 2\nguid: " + MediaGuid + "\n";
+            const string graph = "ScriptedImporter:\n  userData: \n  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}\n";
+            const string input = "ScriptedImporter:\n  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n  generateWrapperCode: ";
+            bool IsValid(string path, string settings) => TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path);
+            foreach (var (path, settings) in new[] { ("Assets/a.json", "TextScriptImporter:\n"), ("Assets/a.shader", "ShaderImporter:\n"), ("Assets/a.ShaderGraph", graph),
+                ("Assets/a.inputactions", input + "0\n"), ("Assets/StreamingAssets/a.json", "DefaultImporter:\n") })
+                Assert.That(IsValid(path, settings), Is.True, path);
+            foreach (var (path, settings) in new[] { ("Assets/a.json", graph), ("Assets/a.json", "DefaultImporter:\n"), ("Assets/a.shadergraph", "ScriptedImporter:\n"),
+                ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "1\n"),
+                ("Assets/StreamingAssets/a.json", "TextScriptImporter:\n") })
+                Assert.That(IsValid(path, settings), Is.False, path + " " + settings);
+        }
+
+        // Unity's own of each kind that this Project can import.
+        [TestCase("Data.json", "{ \"speed\": 3 }")]
+        [TestCase("Notes.md", "# Notes")]
+        [TestCase("Level.bytes", "\0\u0001")]
+        [TestCase("Table.csv", "a,b")]
+        [TestCase("Tint.shader", TintShader)]
+        [TestCase("Tint.hlsl", "#define TINT 1")]
+        [TestCase("Tint.compute", "#pragma kernel Main\n[numthreads(1,1,1)] void Main() {}\n")]
+        public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
+        {
+            string path = null;
+            try
+            {
+                EnsureTemporaryFolder();
+                path = NewFile(name, Encoding.ASCII.GetBytes(text));
+                var version = TeamForgeMediaFiles.Read(path);
+                Assert.That(version.IsKind, Is.True);
+                Assert.That(TeamForgeMediaFiles.IsValidMeta(version.Meta, AssetDatabase.AssetPathToGUID(path), path), Is.True, "What Unity writes: " + version.Meta);
+            }
+            finally
+            {
+                if (path != null) AssetDatabase.DeleteAsset(path);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        private const string TintShader = "Shader \"Hidden/TeamForge Test Tint\" { Properties { _Color (\"Color\", Color) = (1,1,1,1) } SubShader { Pass { Color [_Color] } } }";
+
+        [UnityTest]
+        public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
+        {
+            string dataPath = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                dataPath = NewFile("Data.json", Encoding.ASCII.GetBytes("{ \"speed\": 1 }"));
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-text");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var dataGuid = AssetDatabase.AssetPathToGUID(dataPath);
+                // The file is read before anyone would start to edit.
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                // One that everyone had from the start is edited here, then by the teammate.
+                var mine = Encoding.ASCII.GetBytes("{ \"speed\": 2 }");
+                File.WriteAllBytes(dataPath, mine);
+                AssetDatabase.Refresh();
+                yield return Until(() => teammate.ContentsOf(dataGuid) != null, "the text to be shared");
+                Assert.That(teammate.ContentsOf(dataGuid), Is.EqualTo(mine));
+                var meta = TeamForgeMediaFiles.ReadMeta(dataPath);
+                teammate.MakeMedia(dataGuid, dataPath, Encoding.ASCII.GetBytes("{ \"speed\": 3 }"), meta, TeamForgeMediaFiles.Read(dataPath).Hash);
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<TextAsset>(dataPath).text.Contains("3"), "the teammate's text");
+
+                // A new shader and a Material that uses it.
+                var shaderPath = NewFile("Tint.shader", Encoding.ASCII.GetBytes(TintShader));
+                var shaderGuid = AssetDatabase.AssetPathToGUID(shaderPath);
+                var tint = NewAsset(new Material(AssetDatabase.LoadAssetAtPath<Shader>(shaderPath)), "Tint.mat");
+                yield return Until(() => teammate.ContentsOf(shaderGuid) != null, "the shader to be shared");
+                Assert.That(Encoding.ASCII.GetString(teammate.ContentsOf(shaderGuid)), Is.EqualTo(TintShader));
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var made in new[] { AssetDatabase.GetAssetPath(tint), shaderPath, dataPath }) AssetDatabase.DeleteAsset(made);
+            }
         }
 
         [Test]

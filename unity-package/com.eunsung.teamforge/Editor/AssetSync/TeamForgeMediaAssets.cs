@@ -305,7 +305,7 @@ namespace EunSung.TeamForge
         {
             if (Noted.Count > MaximumAtOnce)
             {
-                TeamForgeDiagnostics.Warning($"{Noted.Count} new or changed images, sounds or models were imported together. Teammates get them with the next Project Baseline.");
+                TeamForgeDiagnostics.Warning($"{Noted.Count} new or changed files were imported together. Teammates get them with the next Project Baseline.");
                 // What a teammate has in place of one is written only once it was read.
                 ToRead.InsertRange(0, Noted.FindAll(ToGet.ContainsKey));
             }
@@ -433,9 +433,11 @@ namespace EunSung.TeamForge
 
         private static string ReasonNotToShare(string guid, string path, TeamForgeMediaFiles.Version version)
         {
-            if (!TeamForgeMediaFiles.IsMediaPath(path)) return "not every computer takes its name or folder";
+            if (!TeamForgeMediaFiles.IsMediaPath(path)) return "it has a name or folder that is left out, or that not every computer takes";
             if (version.Size > TeamForgeConnectionService.MaxAssetMediaFileBytes) return TooLarge;
+            if (version.Size == 0) return "it is empty";
             if (!version.IsKind) return "its contents are not what its name says";
+            if (version.Meta.Contains("\n  generateWrapperCode: 1")) return "it writes a C# script";
             if (!TeamForgeMediaFiles.IsValidMeta(version.Meta, guid, path)) return "only a file that Unity's own importer imports can be";
             if (Encoding.UTF8.GetByteCount(JsonUtility.ToJson(FileOf(guid, path, version))) > MaximumStateBytes) return "it has too many import settings";
             return Shared.ContainsKey(guid) && TeamForgeMediaFiles.IsModel(path) && TeamForgeHierarchySyncService.IsPlacedInClosedScene(path)
@@ -648,7 +650,7 @@ namespace EunSung.TeamForge
             // For the other, the teammate's file came first and takes its place.
             if (error.code != "asset_media_outdated")
                 NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge
-                    : error.code == "asset_media_limit" ? "this Session cannot hold more images, sounds and models" : "the Coordinator did not take it");
+                    : error.code == "asset_media_limit" ? "this Session cannot hold more files" : "the Coordinator did not take it");
             TeamForgeNewAssets.MediaSettled();
         }
 
