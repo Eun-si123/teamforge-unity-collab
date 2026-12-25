@@ -149,7 +149,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(GameObject.Find("Enemy"), Is.Null);
                 yield return live.Connect("ci-builder-b");
                 yield return Until(() => GameObject.Find("Enemy") is { } found && found.GetComponent<TeamForgeComponentEditProbe>() is { } built &&
-                    built.speed == 12f && built.target != null && GameObject.Find("Crate").GetComponents<MonoBehaviour>().Length == 2, "everything to be built");
+                    built.speed == 12f && built.target != null && GameObject.Find("Crate").GetComponents<MonoBehaviour>().Length == 2 &&
+                    built.target.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh == mesh &&
+                    built.target.TryGetComponent<MeshCollider>(out var collider) && collider.sharedMesh == mesh &&
+                    built.target.TryGetComponent<MeshRenderer>(out var renderer) && renderer.sharedMaterial == material, "everything to be built");
                 enemy = GameObject.Find("Enemy");
                 eye = enemy.transform.GetChild(0).gameObject;
                 Assert.That(enemy.GetComponent<TeamForgeComponentEditProbe>().target, Is.EqualTo(eye));
