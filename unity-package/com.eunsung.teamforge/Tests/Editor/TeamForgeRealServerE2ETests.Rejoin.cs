@@ -1,9 +1,11 @@
 using System;
 using System.Collections;
+using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
@@ -156,6 +158,59 @@ namespace EunSung.TeamForge.Tests
 
         // Delete and then Undo, as everyone does. The objects are saved in the
         // Scene, which still knows them by the identity that was deleted.
+        // Someone looks into another Scene for a while. The first one has the
+        // Colliders of the Session, which the packaged Host shares apart.
+        [UnityTest]
+        public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(BoxCollider)), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-reopen");
+                GameObject Crate() => SceneManager.GetActiveScene().GetRootGameObjects()[0];
+                var path = Crate().scene.path;
+                yield return Until(() => SharedRow(Crate()) != null, "the saved Scene to be shared");
+                var id = SharedRow(Crate()).ObjectId;
+                var old = File.ReadAllText(path);
+                IEnumerator Rename(string name)
+                {
+                    Crate().name = name;
+                    yield return Until(() => teammate.Rows[id].name == name, name);
+                    if (IsPackagedHost) yield return Until(() => TeamForgeColliderSyncService.Ready, "its Colliders after " + name);
+                    Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                }
+                IEnumerator Open()
+                {
+                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                    yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene to be read again");
+                }
+
+                // Left without saving.
+                yield return Rename("Box");
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                yield return Open();
+                Assert.That(Crate().name, Is.EqualTo("Box"));
+                yield return Rename("Chest");
+
+                // Saved, but the file is from before what is shared now, as after a teammate's change.
+                Assert.That(EditorSceneManager.SaveScene(Crate().scene), Is.True);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                File.WriteAllText(path, old);
+                AssetDatabase.ImportAsset(path);
+                yield return Open();
+                Assert.That(Crate().name, Is.EqualTo("Chest"));
+                yield return Rename("Trunk");
+
+                // Saved, and changed again as soon as it is open.
+                Assert.That(EditorSceneManager.SaveScene(Crate().scene), Is.True);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                yield return Open();
+                yield return Rename("Case");
+                Assert.That(teammate.Rows, Has.Count.EqualTo(1));
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
         {

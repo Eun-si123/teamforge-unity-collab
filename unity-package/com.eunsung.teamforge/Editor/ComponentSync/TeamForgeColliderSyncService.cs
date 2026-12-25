@@ -338,6 +338,7 @@ namespace EunSung.TeamForge
                 TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId)) return;
             if (!CanRefreshClosedScene())
             {
+                if (TryRejoinReopenedScene()) return;
                 CancelAutomaticRefresh();
                 SetStatus("Automatic Collider refresh paused. Review the reopened Scene and use Join Scene to retry.");
                 return;
@@ -345,6 +346,18 @@ namespace EunSung.TeamForge
             _pin = _closedPin;
             _joinedConnection = _pin.ConnectionId;
             RequestSnapshot();
+        }
+
+        // What teammates did meanwhile was written to it, or someone here edits
+        // it already. It is joined as after a reconnect, which keeps both.
+        private static bool TryRejoinReopenedScene()
+        {
+            if (_privatePlay.Pin != null || _manualRetryRequired || Pending || Recovery.Count != 0 || StructureRecovery.Count != 0) return false;
+            CancelAutomaticRefresh();
+            _pin = null; _joinedConnection = string.Empty;
+            _snapshotRequest = string.Empty; _requestDeadline = 0;
+            _rejoinRequested = true;
+            return true;
         }
 
         internal static bool IsSceneEditReady(string sceneId)
@@ -1308,7 +1321,10 @@ namespace EunSung.TeamForge
                 // Edits or asset replacement can
                 // happen after the request. Never overwrite that newer work.
                 if (!CanRefreshClosedScene())
-                { PauseRequests("The reopened Collider Scene changed before refresh completed."); return; }
+                {
+                    if (!TryRejoinReopenedScene()) PauseRequests("The reopened Collider Scene changed before refresh completed.");
+                    return;
+                }
                 _privatePlay = default; _closedPin = null;
             }
             if (!CurrentContext())
