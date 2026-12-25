@@ -29,6 +29,16 @@ namespace EunSung.TeamForge
             template == Capsule ? "Capsule" : template == Cylinder ? "Cylinder" :
             TeamForgeStockSurface.IsTemplate(template) ? TeamForgeStockSurface.Shape(template).ToString() : "Primitive";
 
+        // As with GameObject > 3D Object.
+        internal static void CreateLikeUnity(string template, GameObject parent)
+        {
+            var created = GameObject.CreatePrimitive(TeamForgeStockSurface.IsTemplate(template)
+                ? TeamForgeStockSurface.Shape(template) : PrimitiveFor(template));
+            GameObjectUtility.SetParentAndAlign(created, parent);
+            Undo.RegisterCreatedObjectUndo(created, "Create " + created.name);
+            Selection.activeGameObject = created;
+        }
+
         private static PrimitiveType PrimitiveFor(string template) =>
             template == Cube ? PrimitiveType.Cube : template == Sphere ? PrimitiveType.Sphere :
             template == Capsule ? PrimitiveType.Capsule : PrimitiveType.Cylinder;

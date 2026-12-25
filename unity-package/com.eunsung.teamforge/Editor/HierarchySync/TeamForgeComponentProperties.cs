@@ -110,6 +110,9 @@ namespace EunSung.TeamForge
                 // Hidden values too: a custom Inspector edits them, as Unity's
                 // own does with a Renderer's sorting order and every checkbox.
                 var managedReferences = (component is MonoBehaviour || component is ScriptableObject) && serialized.FindProperty("references.RefIds") != null;
+                var seen = new Dictionary<long, string>();
+                // Where another object is than in the Prefab asset, nothing of it is from there.
+                var another = string.Empty;
                 var property = serialized.GetIterator();
                 var enter = true;
                 while (property.Next(enter))
@@ -122,7 +125,16 @@ namespace EunSung.TeamForge
                     if (property.isArray && property.propertyType != SerializedPropertyType.String && property.arraySize > MaximumArraySize)
                         values[property.propertyPath] = new TeamForgePropertyValue(TeamForgePropertyValue.Local, property.arraySize + " elements");
                     else if (HasParts(property)) enter = true;
-                    else if (!onlyOverrides || (property.prefabOverride && !property.isDefaultOverride))
+                    else if (property.propertyType == SerializedPropertyType.ManagedReference)
+                    {
+                        enter = TeamForgeManagedReferences.Read(property, seen, out var type);
+                        var isInAnother = another.Length != 0 && property.propertyPath.StartsWith(another, StringComparison.Ordinal);
+                        if (onlyOverrides && !isInAnother && (!property.prefabOverride || property.isDefaultOverride)) continue;
+                        values[property.propertyPath + TeamForgeManagedReferences.Suffix] = type;
+                        if (!isInAnother) another = property.propertyPath + ".";
+                    }
+                    else if (!onlyOverrides || (property.prefabOverride && !property.isDefaultOverride) ||
+                        (another.Length != 0 && property.propertyPath.StartsWith(another, StringComparison.Ordinal)))
                         values[property.propertyPath] = Describe(property, owner, sharedIdOf);
                     if (values.Count > MaximumValues) return null;
                 }
@@ -259,12 +271,22 @@ namespace EunSung.TeamForge
             var refused = new Dictionary<string, string>(StringComparer.Ordinal);
             using (var serialized = new SerializedObject(component))
             {
-                // An element exists only once its list is long enough, and an
-                // outer list comes before the ones inside it.
+                // An element exists only once its list is long enough, and a value
+                // once its object is there. An outer one comes before those inside.
                 var ordered = new List<TeamForgeComponentValueDto>(values);
                 ordered.Sort((left, right) => SizeRank(left).CompareTo(SizeRank(right)));
+                var missing = new List<string>();
+                var added = ordered.FindAll(value => TeamForgeManagedReferences.IsType(value.path) && !TeamForgeManagedReferences.IsHere(serialized, value.path));
                 foreach (var value in ordered)
-                    if (!(TeamForgeTilemapValues.IsCells(value.path) && TeamForgeTilemapValues.Is(component)) && !TryWrite(serialized, value, objectOf, out var reason)) refused[value.path] = reason;
+                {
+                    if (TeamForgeTilemapValues.IsCells(value.path) && TeamForgeTilemapValues.Is(component)) continue;
+                    var reason = "belongs to an object that is not here";
+                    if (!missing.Exists(type => TeamForgeManagedReferences.IsPartOf(type, value.path) || TeamForgeManagedReferences.IsSameAs(value, type)) && TryWrite(serialized, value, objectOf, out reason)) continue;
+                    refused[value.path] = reason;
+                    if (!TeamForgeManagedReferences.IsType(value.path)) continue;
+                    missing.Add(value.path);
+                    if (added.Contains(value)) TeamForgeManagedReferences.Empty(serialized, value.path);
+                }
                 serialized.ApplyModifiedPropertiesWithoutUndo();
             }
             if (TeamForgeTilemapValues.Is(component))
@@ -274,13 +296,16 @@ namespace EunSung.TeamForge
         }
 
         private static int SizeRank(TeamForgeComponentValueDto value) =>
-            value.path.EndsWith(ArraySize, StringComparison.Ordinal) ? value.path.Length : int.MaxValue;
+            value.path.EndsWith(ArraySize, StringComparison.Ordinal) || TeamForgeManagedReferences.IsMade(value) ? value.path.Length
+                // One that another field has as well is there by then.
+                : TeamForgeManagedReferences.IsType(value.path) ? int.MaxValue - 1 : int.MaxValue;
 
         private static bool TryWrite(SerializedObject serialized, TeamForgeComponentValueDto value,
             Func<string, GameObject> objectOf, out string reason)
         {
             reason = "is not a value this Component has here";
             if (IsInternal(value.path)) return false;
+            if (TeamForgeManagedReferences.IsType(value.path)) return TeamForgeManagedReferences.TryWrite(serialized, value, out reason);
             return TryWrite(serialized.FindProperty(value.path), value, objectOf, ref reason);
         }
 

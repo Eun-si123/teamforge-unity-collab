@@ -75,9 +75,10 @@ namespace EunSung.TeamForge
         // One that was never recorded counts as having shared none.
         internal HashSet<string> ChangedTypes(string key, GameObject target)
         {
-            // One still here that is shared another way now was not removed.
+            // One that is shared another way now was not removed, or that way says so.
             var before = ByType(IsRecorded(key, target) ? Array.FindAll(_shared[key].Components,
-                component => component == null || IsKnown(component)) : Array.Empty<Component>());
+                component => component != null ? IsKnown(component)
+                    : !(component is Collider) || !TeamForgeHierarchySyncService.IsSharedApart(target, component.GetType())) : Array.Empty<Component>());
             var now = ByType(KnownOn(target));
             var changed = _differing.TryGetValue(key, out var differing) ? new HashSet<string>(differing.Keys) : new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in before)

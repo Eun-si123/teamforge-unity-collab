@@ -1145,7 +1145,7 @@ export function prepareHierarchyOperation(
   // Only a delete or a lowered retention limit can change the tombstone
   // Map. Copy it before either write; ordinary edits share it read-only.
   const tombstoneLimit = config.maxHierarchyTombstones;
-  const nextTombstones = message.kind === "delete_object" || session.hierarchyTombstones.size > tombstoneLimit
+  let nextTombstones = message.kind === "delete_object" || session.hierarchyTombstones.size > tombstoneLimit
     ? new Map(session.hierarchyTombstones)
     : session.hierarchyTombstones;
   const copiedKeys = new Set();
@@ -1451,30 +1451,43 @@ export function prepareHierarchyOperation(
     evictedTombstoneKeys.push(evictedKey);
   }
 
-  const shadow = {
-    ...session,
-    hierarchyObjects: nextObjects,
-    hierarchyTombstones: nextTombstones,
-    revision: operationRevision,
-  };
   // Re-serializing every object made each edit in a large Scene cost
   // milliseconds (#1143). Only the entries this edit touched can differ, and
   // the revision is not part of the measured envelope, so add their change
   // to the current length.
   const deletedKeys = deletedObjectIds.map((deletedObjectId) => objectKey(sceneId, deletedObjectId));
-  const shadowBytes = hierarchySnapshotAdmissionByteLength(session) +
+  let shadowBytes = hierarchySnapshotAdmissionByteLength(session) +
     projectedArrayByteDelta(session.hierarchyObjects, nextObjects,
       new Set([key, ...changedKeys, ...deletedKeys]), wireRecord) +
     projectedArrayByteDelta(session.hierarchyTombstones, nextTombstones,
       new Set([...deletedKeys, ...evictedTombstoneKeys]), cloneTombstone);
-  if (shadowBytes > hierarchySnapshotBudget(config, session)) {
+  // What was made in this Session and deleted again is in no Scene file, so
+  // its oldest records make room before anyone's edit is refused (#1143).
+  const budget = hierarchySnapshotBudget(config, session);
+  if (shadowBytes > budget) {
+    const kept = new Map(nextTombstones);
+    let bytes = shadowBytes;
+    for (const [tombstoneKey, record] of nextTombstones) {
+      if (bytes <= budget * 0.95) break;
+      if (!isLogicalHierarchyObjectId(record.objectId) || deletedKeys.includes(tombstoneKey)) continue;
+      kept.delete(tombstoneKey);
+      bytes -= jsonByteLength(cloneTombstone(record)) + (kept.size > 0 ? 1 : 0);
+    }
+    if (bytes <= budget) [nextTombstones, shadowBytes] = [kept, bytes];
+  }
+  if (shadowBytes > budget) {
     return {
       conflict: "hierarchy_snapshot_size_limit",
       reason: hierarchyBudgetRefusal("This edit", shadowBytes, config, session),
       authoritativeObject: committedObject,
     };
   }
-  rememberPreparedAdmissionLength(shadow, shadowBytes);
+  rememberPreparedAdmissionLength({
+    ...session,
+    hierarchyObjects: nextObjects,
+    hierarchyTombstones: nextTombstones,
+    revision: operationRevision,
+  }, shadowBytes);
 
   const result = {
     nextObjects,

@@ -30,10 +30,13 @@ test("a media file is an image, sound, model or font with Unity's own import set
   assert.equal(validateAssetMedia(media(1, bytes, { path: "Assets/a.fbx", meta: packed(metaText(1, "", "ModelImporter")) })), null);
   assert.equal(validateAssetMedia(media(1, bytes, { path: "Assets/New Terrain.asset", meta: packed(metaText(1, "", "NativeFormatImporter")) })), null);
   assert.equal(validateAssetMedia(media(1, bytes, { meta: packed(metaText(1).replaceAll("\n", "\r\n").replace("Texture", "licenseType: Free\r\nTexture")) })), null);
-  for (const path of ["Assets/A.PNG", "Assets/소리/발걸음 1.wav", "Assets/a.jpeg", "Assets/a.tif", "Assets/a.exr", "Assets/a.aiff", "Assets/a.otf", "Assets/a.obj"])
+  for (const path of ["Assets/A.PNG", "Assets/소리/발걸음 1.wav", "Assets/a.jpeg", "Assets/a.tif", "Assets/a.exr", "Assets/a.aiff", "Assets/a.otf", "Assets/a.obj",
+    "Assets/a.txt", "Assets/Data/Items.JSON", "Assets/a.bytes", "Assets/a.shadergraph", "Assets/a.uxml", "Assets/a.compute", "Assets/tokens.json", "Assets/server-token/a.txt",
+    "Assets/credentials/a.txt"])
     assert.equal(isMediaPath(path), true, path);
   for (const path of ["Assets/a.blend", "Assets/a.png.meta", "Assets/a.cs", "Assets/a.dll", "Packages/a.png", "Assets/../a.png", "Assets/.git/a.png",
-    "Assets/secrets/a.png", "Assets/a/Node_Modules/b.png", "Assets/e\u0301.png", "Assets/con/a.png", "Assets/a.mat"])
+    "Assets/secrets/a.png", "Assets/a/Node_Modules/b.png", "Assets/e\u0301.png", "Assets/con/a.png", "Assets/a.mat",
+    "Assets/a.yml", "Assets/Credentials.json", "Assets/a/owner-key.old.json", "Assets/TeamForgeProject.json", "Assets/server-token.txt", "Assets/my_auth_secret.v2.json"])
     assert.equal(isMediaPath(path), false, path);
   for (const [changes, expected] of [[{ asset: guid(0) }, /GUID/], [{ sha256: "A".repeat(64) }, /sha256/], [{ size: 0 }, /size/], [{ size: 1.5 }, /size/],
     [{ meta: "" }, /meta/], [{ meta: packed(metaText(2)) }, /meta/], [{ meta: packed(metaText(1, "", "ScriptedImporter")) }, /meta/],
@@ -41,6 +44,30 @@ test("a media file is an image, sound, model or font with Unity's own import set
     [{ meta: packed(metaText(1).replace("Texture", "MonoImporter:\nTexture")) }, /meta/], [{ meta: packed(`${metaText(1)}--- !u!115 &1\n`) }, /meta/],
     [{ meta: "A".repeat(50_000) }, /49152/], [{ changedFrom: "x" }, /hash/], [{ replaces: [guid(1)] }, /replaces/]])
     assert.match(validateAssetMedia(media(1, bytes, changes)), expected);
+});
+
+test("text and shaders have the importer that Unity itself has for them, and never one of the Project", () => {
+  const bytes = Buffer.from("any\0thing");
+  const errorOf = (path, importer, settings = "") => validateAssetMedia(media(1, bytes, { path, meta: packed(metaText(1, settings, importer)) }));
+  const graph = "  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}\n";
+  const input = "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n";
+  for (const [path, importer, settings] of [["Assets/a.json", "TextScriptImporter"], ["Assets/a.shader", "ShaderImporter"], ["Assets/a.hlsl", "ShaderIncludeImporter"],
+    ["Assets/a.compute", "ComputeShaderImporter"], ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
+    ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`]]) {
+    assert.equal(errorOf(path, importer, settings), null, path);
+    assert.equal(isMediaContent(path, bytes), !path.endsWith(".png"), path);
+  }
+  for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
+    ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
+    ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath: Assets/Editor/a.cs\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  "generateWrapperCode": 1\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n generateWrapperCode: 1\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\u2028  generateWrapperCode: 1\n`]])
+    assert.match(errorOf(path, importer, settings), /meta/, `${path} ${importer} ${settings}`);
+  for (const hidden of [`ScriptedImporter:\n generateWrapperCode: 1\n userData:\n${input}  generateWrapperCode: 0\n`,
+    `ScriptedImporter:\n    generateWrapperCode: 1\n${input}  generateWrapperCode: 0\n`])
+    assert.match(validateAssetMedia(media(1, bytes, { path: "Assets/a.inputactions", meta: packed(`fileFormatVersion: 2\nguid: ${guid(1)}\n${hidden}`) })), /meta/);
 });
 
 test("what a file begins with has to fit its extension", () => {

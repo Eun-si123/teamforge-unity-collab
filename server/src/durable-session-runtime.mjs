@@ -227,6 +227,7 @@ export class DurableSessionRuntime {
       revision:session.revision, checkpoint,
       ...(operations ? {operations:operations.map(entry => ({...entry, fingerprint:storedFingerprint(entry.fingerprint)}))} : {})});
     this.checkpoints.set(key, {scope, revision:saved.revision});
+    session.durableForgottenRevision = saved.forgottenRevision ?? 0;
     session.durableRetained = true;
     return saved;
   }

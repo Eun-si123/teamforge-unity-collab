@@ -156,7 +156,7 @@ namespace EunSung.TeamForge.Tests
             TeamForgeConnectionService.Connect();
             if (!IsPackagedHost) yield break;
             yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, "the connection");
-            yield return PackagedProject.JoinColliders();
+            PackagedProject.Confirm();
         }
 
         // An object that the Session does not know as it is here, or null.

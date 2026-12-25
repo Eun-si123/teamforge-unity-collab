@@ -66,6 +66,16 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(tuning.speed, Is.EqualTo(2.5f));
                 Assert.That(EditorUtility.IsDirty(paint) && EditorUtility.IsDirty(tuning), Is.True, "Saving the Project writes them.");
 
+                // The object of a [SerializeReference] field, then another one in its place.
+                string RuleName(Type type) => type.FullName + ", " + type.Assembly.GetName().Name;
+                teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("rule.@type", Text, RuleName(typeof(TeamForgeAssetEditProbe.Burn))),
+                    ("rule.power", Integer, "5"), ("rule.seconds", Integer, "8"));
+                yield return Until(() => tuning.rule is TeamForgeAssetEditProbe.Burn { power: 5, seconds: 8 } && teammate.IsAnswered, "the teammate's rule");
+                Edit(tuning, "rule", property => property.managedReferenceValue = new TeamForgeAssetEditProbe.Push { power = 5 });
+                yield return Until(() => teammate.AssetValue(tuningId, "rule.@type") == RuleName(typeof(TeamForgeAssetEditProbe.Push)), "the other rule to be shared");
+                Assert.That(teammate.AssetValue(tuningId, "rule.power"), Is.EqualTo("5"));
+                Assert.That(teammate.AssetValue(tuningId, "rule.direction"), Is.EqualTo("up"));
+
                 // Both change the same value: everyone keeps the last one the Coordinator got.
                 for (var round = 0; round < 8; round++)
                 {
@@ -261,6 +271,126 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Files, Is.Empty);
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var place in new[] { path, copy, made, largePath, theirPath }) AssetDatabase.DeleteAsset(place);
+            }
+        }
+
+        [TestCase(null, "0 Default\n5 Own", "0 Default\n7 Sky", ExpectedResult = "0 Default\n5 Own\n7 Sky")]
+        [TestCase("0 Default", "0 Default\n5 Own", "7 Sky\n0 Default\n8 Top", ExpectedResult = "7 Sky\n0 Default\n5 Own\n8 Top")]
+        [TestCase("0 Default\n5 A\n6 B", "0 Default\n5 A\n6 B", "6 B\n0 Default", ExpectedResult = "6 B\n0 Default")]
+        [TestCase("0 Default\n5 A\n6 B", "6 Mine\n0 Default", "0 Default\n6 Theirs\n5 A", ExpectedResult = "0 Default\n6 Mine")]
+        [TestCase("0 Default", "5 First\n0 Default", "0 Default", ExpectedResult = "5 First\n0 Default")]
+        [TestCase("0 Default\n5 A\n6 B", "6 B\n0 Default\n5 A", "0 Default\n5 A\n6 B\n7 New", ExpectedResult = "6 B\n7 New\n0 Default\n5 A")]
+        public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSortingLayers.Merge(before, mine, theirs);
+
+        [UnityTest]
+        public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()
+        {
+            var original = SortingLayersNow();
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Rock", typeof(SpriteRenderer)), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-sorting-layers");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody made one yet.");
+
+                    // Both make one before either has the other's.
+                    const string id = TeamForgeLayerNames.Reference;
+                    teammate.EditAsset(id, TeamForgeLayerNames.Asset.GetType(), (TeamForgeSortingLayers.Path, Text, original + "\n4000000001 TeamForge Sky"));
+                    SetSortingLayers(original + "\n77 TeamForge Player");
+                    bool HasBoth(string list) => list != null && list.Contains("\n4000000001 TeamForge Sky") && list.Contains("\n77 TeamForge Player");
+                    yield return Until(() => HasBoth(SortingLayersNow()) && teammate.AssetValue(id, TeamForgeSortingLayers.Path) == SortingLayersNow(), "both Sorting Layers");
+                    Assert.That(Array.ConvertAll(SortingLayer.layers, layer => layer.name), Has.Member("TeamForge Sky").And.Member("TeamForge Player"));
+                    GameObject.Find("Rock").GetComponent<SpriteRenderer>().sortingLayerName = "TeamForge Sky";
+                    Assert.That(unchecked((uint)GameObject.Find("Rock").GetComponent<SpriteRenderer>().sortingLayerID), Is.EqualTo(4000000001u));
+
+                    // Deleted by the teammate.
+                    teammate.EditAsset(id, TeamForgeLayerNames.Asset.GetType(), (TeamForgeSortingLayers.Path, Text, original));
+                    yield return Until(() => SortingLayersNow() == original, "the deletion");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally { SetSortingLayers(original); }
+        }
+
+        // One that this Project had all along, and that nobody deleted.
+        [UnityTest]
+        public IEnumerator RealServer_ASortingLayerOnlyThisProjectHasStays()
+        {
+            var original = SortingLayersNow();
+            try
+            {
+                SetSortingLayers(original + "\n77 TeamForge Own");
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-own-sorting-layer");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    foreach (var name in new[] { "TeamForge Sky", "TeamForge Air" })
+                    {
+                        teammate.EditAsset(TeamForgeLayerNames.Reference, TeamForgeLayerNames.Asset.GetType(), (TeamForgeSortingLayers.Path, Text, original + "\n78 " + name));
+                        yield return Until(() => SortingLayersNow().Contains("\n78 " + name), "the teammate's Sorting Layer");
+                        Assert.That(SortingLayersNow(), Does.Contain("\n77 TeamForge Own"));
+                    }
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.AssetValue(TeamForgeLayerNames.Reference, TeamForgeSortingLayers.Path), Is.EqualTo(original + "\n78 TeamForge Air"), "Nobody changed the list here.");
+                }
+            }
+            finally { SetSortingLayers(original); }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_WhichLayersCollideIsTheSameForEveryone()
+        {
+            var gravity = Physics.gravity;
+            var isIgnored = Physics.GetIgnoreLayerCollision(29, 30);
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-physics");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                    var id = System.Linq.Enumerable.First(TeamForgeProjectSettings.References);
+                    var settings = TeamForgeProjectSettings.Of(id);
+                    var before = TeamForgeAssetEdits.Read(settings);
+                    Physics.IgnoreLayerCollision(29, 30, !isIgnored);
+                    yield return Until(() => teammate.Assets.ContainsKey(id), "the collisions to be shared");
+                    Assert.That(teammate.Assets[id].Keys, Has.Count.EqualTo(2).And.All.StartsWith("m_LayerCollisionMatrix"));
+
+                    // The teammate undoes that, and changes something else.
+                    var undone = new List<(string, string, string)> { ("m_Gravity.y", Number, "-4") };
+                    foreach (var path in teammate.Assets[id].Keys) undone.Add((path, before[path].Kind, before[path].Text));
+                    teammate.EditAsset(id, settings.GetType(), undone.ToArray());
+                    yield return Until(() => Physics.gravity.y == -4f, "the teammate's gravity");
+                    Assert.That(Physics.GetIgnoreLayerCollision(29, 30), Is.EqualTo(isIgnored));
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                Physics.gravity = gravity;
+                Physics.IgnoreLayerCollision(29, 30, isIgnored);
+            }
+        }
+
+        private static string SortingLayersNow() => TeamForgeLayerNames.Read()[TeamForgeSortingLayers.Path].Text;
+
+        private static void SetSortingLayers(string list)
+        {
+            using (var serialized = new SerializedObject(TeamForgeLayerNames.Asset))
+            {
+                Assert.That(TeamForgeSortingLayers.TryWrite(serialized, new TeamForgeComponentValueDto { path = TeamForgeSortingLayers.Path, kind = Text, value = list }), Is.True);
+                serialized.ApplyModifiedPropertiesWithoutUndo();
             }
         }
 

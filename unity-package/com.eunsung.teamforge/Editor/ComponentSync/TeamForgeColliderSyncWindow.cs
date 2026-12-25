@@ -36,6 +36,15 @@ namespace EunSung.TeamForge
         {
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
             EditorGUILayout.LabelField("Collider collaboration", EditorStyles.boldLabel);
+            if (TeamForgeColliderSyncService.SharesWithOtherComponents)
+            {
+                EditorGUILayout.HelpBox("Every Collider in every Scene is shared with the other Components, with all its Inspector fields. There is nothing to do here.", MessageType.Info);
+                if (TeamForgeColliderSyncService.RecoveryCount + TeamForgeColliderSyncService.StructureRecoveryCount == 0)
+                {
+                    EditorGUILayout.EndScrollView();
+                    return;
+                }
+            }
             EditorGUILayout.LabelField("Saved, non-Prefab Scenes · Box, Sphere and Capsule Colliders", EditorStyles.wordWrappedLabel);
             EditorGUILayout.LabelField("Shared: Is Trigger, Center, Size / Radius / Height / Direction. Other Inspector fields remain local.", EditorStyles.wordWrappedLabel);
             var enabled = EditorGUILayout.Toggle("Enable when connecting", TeamForgeConnectionService.ComponentPropertySyncOptIn);
@@ -55,7 +64,8 @@ namespace EunSung.TeamForge
             EditorGUILayout.LabelField("Component add/remove", TeamForgeConnectionService.ComponentStructureSyncAvailable ? "Negotiated" : "Unavailable");
             EditorGUILayout.LabelField("Shared primitives", TeamForgeConnectionService.PrimitiveTemplateSyncAvailable ? "Negotiated" : "Unavailable");
             EditorGUILayout.HelpBox(TeamForgeColliderSyncService.Status, MessageType.Info);
-            using (new EditorGUI.DisabledScope(!TeamForgeConnectionService.ComponentPropertySyncAvailable || TeamForgeColliderSyncService.Pending))
+            using (new EditorGUI.DisabledScope(!TeamForgeConnectionService.ComponentPropertySyncAvailable || TeamForgeColliderSyncService.Pending ||
+                TeamForgeColliderSyncService.SharesWithOtherComponents))
                 if (GUILayout.Button(TeamForgeColliderSyncService.Ready ? "Refresh shared Scene" : "Join active Scene / reconnect"))
                     TeamForgeColliderSyncService.JoinActiveScene(out _message);
             EditorGUILayout.LabelField("Server acceptance and Editor application", EditorStyles.boldLabel);

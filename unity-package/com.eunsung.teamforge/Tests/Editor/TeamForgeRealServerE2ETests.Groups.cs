@@ -94,7 +94,8 @@ namespace EunSung.TeamForge.Tests
                 if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
                 {
                     Assert.That(TeamForgeHierarchySyncService.CreateSharedPrimitive("cube-v1", out var error, house), Is.True, error);
-                    yield return Until(() => house.transform.childCount == 1 && !TeamForgeHierarchySyncService.HasPendingOperation, "the Cube in it");
+                    yield return Until(() => house.transform.childCount == 1 && SharedRow(house.transform.GetChild(0).gameObject) != null &&
+                        !TeamForgeHierarchySyncService.HasPendingOperation, "the Cube in it");
                 }
 
                 yield return live.Drop();

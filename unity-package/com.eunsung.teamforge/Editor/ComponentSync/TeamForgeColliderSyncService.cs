@@ -111,6 +111,12 @@ namespace EunSung.TeamForge
         // joins its clean saved active Scene by itself. Each connection, Scene
         // and save/open is tried once; only admission races are retried.
         internal static bool AutomaticAdmission = true;
+        // Every Collider goes with the other Components: in every Scene, with all
+        // of its values, and however it was added or removed. Only a Session that
+        // an earlier version began, or someone in the Collider window, has those
+        // of one Scene apart from them.
+        internal static bool SharesWithOtherComponents =>
+            TeamForgeConnectionService.ComponentEditsAvailable && string.IsNullOrEmpty(TeamForgeConnectionService.RequiredComponentSceneId);
         private const int MaximumJoinRetries = 5;
         private static string _automaticAdmissionKey = string.Empty;
         // The admission key of the Scene the in-flight join was sent for. A
@@ -374,6 +380,8 @@ namespace EunSung.TeamForge
         internal static bool IsSceneEditReady(string sceneId)
         {
             if (!TeamForgeConnectionService.ComponentPropertySyncAvailable || string.IsNullOrEmpty(sceneId)) return true;
+            // What is known of another Session's Scene holds nothing here, except while someone joins it.
+            if (SharesWithOtherComponents && string.IsNullOrEmpty(_snapshotRequest)) return true;
             var projectId = (TeamForgeConnectionService.Settings.ProjectId ?? string.Empty).Trim();
             var sessionId = (TeamForgeConnectionService.Settings.SessionId ?? string.Empty).Trim();
             var knownSource = _source != null && _sceneId == sceneId &&
@@ -641,7 +649,7 @@ namespace EunSung.TeamForge
             var connected = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected;
             if (!connected && _wasConnected) PreserveBeforeDisconnect();
             if (connected && !_wasConnected && TeamForgeConnectionService.ComponentPropertySyncAvailable &&
-                !string.IsNullOrEmpty(_sceneId)) { _nextObservation = 0; _rejoinRequested = !_manualRetryRequired; }
+                !string.IsNullOrEmpty(_sceneId)) { _nextObservation = 0; _rejoinRequested = !_manualRetryRequired && !SharesWithOtherComponents; }
             _wasConnected = connected;
             RaiseChanged();
         }
@@ -908,6 +916,9 @@ namespace EunSung.TeamForge
                 !TeamForgeConnectionService.ComponentPropertySyncAvailable || !TeamForgeHierarchySyncService.SnapshotReady) return;
             var scene = SceneManager.GetActiveScene();
             if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
+            // The Session has this for another Scene, or for none.
+            var required = TeamForgeConnectionService.RequiredComponentSceneId;
+            if (string.IsNullOrEmpty(required) ? SharesWithOtherComponents : required != AssetDatabase.AssetPathToGUID(scene.path)) return;
             var key = AdmissionKey(scene);
             if (key == _automaticAdmissionKey) return;
             _nextJoinAttempt = now + 1;

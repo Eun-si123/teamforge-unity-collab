@@ -56,6 +56,16 @@ test("a shorter list forgets the elements past its end", () => {
     .values.map(item => item.path), ["rows.Array.data[0].cells.Array.data[7]", "rows.Array.size"]);
 });
 
+test("another object in a field forgets the values of the one before it", () => {
+  const paths = edits => edits[0].values.map(item => `${item.path}=${item.value}`);
+  const first = mergeComponentEdits(undefined, [edit(value("shape.@type", "A.Circle, A", "text"), value("shape.radius", "2"), value("shapes.Array.size", "1", "integer"),
+    value("shape.inside.@type", "A.Circle, A", "text"), value("shape.inside.radius", "3"))]);
+  assert.deepEqual(paths(mergeComponentEdits(first, [edit(value("shape.inside.@type", "", "text"))])),
+    ["shape.@type=A.Circle, A", "shape.radius=2", "shapes.Array.size=1", "shape.inside.@type="]);
+  assert.deepEqual(paths(mergeComponentEdits(first, [edit(value("shape.side", "4"), value("shape.@type", "A.Square, A", "text"))])),
+    ["shapes.Array.size=1", "shape.side=4", "shape.@type=A.Square, A"]);
+});
+
 test("a row refuses more than it can hold instead of dropping values", () => {
   const long = name => value(name, "x".repeat(16_000), "text");
   assert.equal(validateComponentEdits([edit(long("a"), long("b"), long("c"), long("d"))]), null);

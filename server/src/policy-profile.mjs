@@ -196,7 +196,8 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   maxHierarchyObjects: 8_192,
   maxHierarchyTombstones: 16_384,
   maxHierarchySnapshotBytes: 1_048_576,
-  maxHierarchyAssembledBytes: 4 * 1_048_576,
+  // 8,192 objects take about 4 MiB before anyone changed a Component on them.
+  maxHierarchyAssembledBytes: 8 * 1_048_576,
   maxHierarchyDepth: 256,
   maxHierarchyNameLength: 128,
   // One Editor's multi-object selection: a lock per selected object. A

@@ -117,8 +117,12 @@ function canonical(edits) {
 }
 
 const ARRAY_SIZE = ".Array.size";
+// Which object a [SerializeReference] field holds. Another one comes with all of its own values.
+const OBJECT_TYPE = ".@type";
 export function mergedValues(current, next) {
   const values = new Map(current.map(value => [value.path, value]));
+  for (const { path } of next.filter(value => value.path.endsWith(OBJECT_TYPE)))
+    for (const other of values.keys()) if (other.startsWith(path.slice(0, 1 - OBJECT_TYPE.length))) values.delete(other);
   for (const value of next) {
     if (value.path.endsWith(ARRAY_SIZE)) {
       // An element past the new end is gone; one that comes back later comes

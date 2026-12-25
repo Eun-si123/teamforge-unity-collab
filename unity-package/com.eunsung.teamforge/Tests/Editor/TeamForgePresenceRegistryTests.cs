@@ -8,6 +8,38 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgePresenceRegistryTests
     {
         [Test]
+        public void TheHierarchyWindowShowsWhoHasWhatAndWhereItIs()
+        {
+            var house = new GameObject("House");
+            var room = new GameObject("Room");
+            var chair = new GameObject("Chair");
+            var table = new GameObject("Table");
+            try
+            {
+                room.transform.SetParent(house.transform);
+                chair.transform.SetParent(room.transform);
+                table.transform.SetParent(room.transform);
+                TeamForgeLockRecord Held(string connection, string name, string color, GameObject target) => new TeamForgeLockRecord
+                { ownerConnectionId = connection, ownerDisplayName = name, ownerColor = color, sceneId = "scene", objectId = target == null ? "closed" : target.name };
+                GameObject Here(string sceneId, string objectId) =>
+                    System.Array.Find(new[] { house, room, chair, table }, target => target.name == objectId);
+
+                var marks = TeamForgeHierarchyMarks.Find(new List<TeamForgeLockRecord>
+                {
+                    Held("b", "Mina", "#00FF00", table), Held("a", "Jun", "#FF0000", chair), Held("b", "Mina", "#00FF00", room),
+                    Held("me", "Me", "#0000FF", house), Held("a", "Jun", "#FF0000", null),
+                }, "me", Here);
+
+                Assert.That(marks.Count, Is.EqualTo(4));
+                Assert.That((marks[chair].Names, marks[chair].Color, marks[chair].IsEdited), Is.EqualTo(("Jun", Color.red, true)));
+                Assert.That((marks[room].Names, marks[room].Color, marks[room].IsEdited), Is.EqualTo(("Mina", Color.green, true)));
+                Assert.That((marks[house].Names, marks[house].Color, marks[house].IsEdited), Is.EqualTo(("Jun, Mina", Color.red, false)));
+                Assert.That(marks[table].IsEdited, Is.True);
+            }
+            finally { Object.DestroyImmediate(house); }
+        }
+
+        [Test]
         public void AdvancedKeepsNavigationControlsDuringCameraUpdatesButNotAcrossReconnections()
         {
             var registry = TeamForgePresenceService.Registry;

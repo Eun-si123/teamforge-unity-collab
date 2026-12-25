@@ -101,6 +101,29 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As after a long import, with more messages waiting than it can take.
+        [UnityTest]
+        public IEnumerator RealServer_AnEditorThatWasBusyForLongComesBackByItself()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Crate")))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-busy");
+                var crate = GameObject.Find("Crate");
+                yield return Until(() => SharedRow(crate) != null, "the saved Scene to be shared");
+                var connection = TeamForgeConnectionService.ConnectionId;
+                live.Teammate.SceneId = SharedRow(crate).SceneId;
+                crate.name = "Box";
+                typeof(TeamForgeConnectionService).GetField("_mainThreadQueueOverflowed",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).SetValue(null, 1);
+                yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to end");
+                yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
+                    TeamForgeConnectionService.ConnectionId != connection, "it to connect again");
+                yield return Until(() => SharedRow(crate) is { } row && live.Teammate.Rows[row.ObjectId].name == "Box", "what was not sent yet");
+                Assert.That(live.Teammate.Refusals, Is.Empty);
+            }
+        }
+
         // Both changed the same thing meanwhile: the Session's stays, and the
         // Hierarchy goes on.
         [UnityTest]
@@ -159,8 +182,8 @@ namespace EunSung.TeamForge.Tests
 
         // Delete and then Undo, as everyone does. The objects are saved in the
         // Scene, which still knows them by the identity that was deleted.
-        // Someone looks into another Scene for a while. The first one has the
-        // Colliders of the Session, which the packaged Host shares apart.
+        // Someone looks into another Scene for a while. With the packaged Host,
+        // the first one has the Colliders that a Session can share apart.
         [UnityTest]
         public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
         {
@@ -169,6 +192,7 @@ namespace EunSung.TeamForge.Tests
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-reopen");
+                if (IsPackagedHost) yield return PackagedProject.JoinColliders();
                 GameObject Crate() => SceneManager.GetActiveScene().GetRootGameObjects()[0];
                 var path = Crate().scene.path;
                 yield return Until(() => SharedRow(Crate()) != null, "the saved Scene to be shared");
@@ -201,8 +225,8 @@ namespace EunSung.TeamForge.Tests
                 teammate.Move(id, new Vector3(3f, 0f, 1f));
                 yield return Until(() => teammate.Rows[id].name == "Barrel" && teammate.Rows[id].localPosition.x == 3f && teammate.IsAnswered, "what the teammate did");
                 yield return Open();
-                Assert.That(Crate().name, Is.EqualTo("Barrel"));
-                Assert.That(Crate().transform.localPosition.x, Is.EqualTo(3f));
+                // The teammate hears of it on another connection, so it can be a moment earlier than here.
+                yield return Until(() => Crate().name == "Barrel" && Crate().transform.localPosition.x == 3f, "what the teammate did, in the Scene");
                 yield return Until(() => !TeamForgeAuthorityView.Current.Locks.TryGet(teammate.SceneId, id, out _), "the teammate to let go of it");
                 yield return Rename("Trunk");
 
