@@ -508,8 +508,8 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var deleted = WithoutBroughtBack(snapshot.tombstones, states);
             var firstSnapshot = !_receivedSnapshot;
+            var deleted = WithoutBroughtBack(firstSnapshot ? WithoutUndoneDeletion(snapshot.tombstones) : snapshot.tombstones, states);
             if (firstSnapshot && (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || TeamForgeConnectionService.HierarchyReparentRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchySiblingRecoveryAvailable) &&
                 !TryRenameScope(out _))
@@ -2046,7 +2046,13 @@ namespace EunSung.TeamForge
             }
 
             var renewed = new HashSet<GameObject>();
-            if (!seedMode) RenewConvertedObjects(scene, sceneId, renewed);
+            if (!seedMode)
+            {
+                RenewConvertedObjects(scene, sceneId, renewed);
+                foreach (var target in LastShared.BroughtBack)
+                    if (target != null && target.scene == scene) renewed.Add(target);
+                LastShared.BroughtBack.ExceptWith(renewed);
+            }
             var idsByEntity = new Dictionary<EntityId, string>();
             foreach (var gameObject in gameObjects)
             {

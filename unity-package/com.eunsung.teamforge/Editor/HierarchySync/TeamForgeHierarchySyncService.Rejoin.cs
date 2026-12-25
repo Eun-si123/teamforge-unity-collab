@@ -25,12 +25,17 @@ namespace EunSung.TeamForge
             // The Session of the current or last connection.
             internal static string Session = string.Empty;
             internal static RejoinPlan Plan;
+            // What this Editor was deleting when the connection ended.
+            internal static (string SceneId, string ObjectId)? OwnDeletion;
+            // Its undo came before the answer: these are new objects now.
+            internal static readonly HashSet<GameObject> BroughtBack = new HashSet<GameObject>();
 
             internal static void Clear()
             {
                 Rows.Clear();
                 SceneIds.Clear();
                 Plan = null;
+                OwnDeletion = null;
             }
         }
 
@@ -70,6 +75,7 @@ namespace EunSung.TeamForge
                 if (session != LastShared.Session)
                 {
                     LastShared.Clear();
+                    LastShared.BroughtBack.Clear();
                     PrefabLinks.Clear();
                 }
                 LastShared.Session = session;
@@ -87,6 +93,35 @@ namespace EunSung.TeamForge
                 LastShared.SceneIds.Add(sceneId);
                 foreach (var state in Authoritative.SceneSnapshot(sceneId)) LastShared.Rows[Key(sceneId, state.ObjectId)] = state;
             }
+            if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
+                LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
+        }
+
+        // Undoing a deletion while its answer was still on its way leaves an
+        // object that the Session deleted because of this Editor alone. That
+        // deletion must not take away what the user brought back.
+        private static TeamForgeHierarchyTombstoneRecord[] WithoutUndoneDeletion(TeamForgeHierarchyTombstoneRecord[] tombstones)
+        {
+            if (!(LastShared.OwnDeletion is { } own)) return tombstones;
+            var tree = new HashSet<string>(StringComparer.Ordinal) { own.ObjectId };
+            for (var count = 0; count != tree.Count;)
+            {
+                count = tree.Count;
+                foreach (var row in LastShared.Rows.Values)
+                    if (row.SceneId == own.SceneId && tree.Contains(row.ParentObjectId)) tree.Add(row.ObjectId);
+            }
+            var undone = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            foreach (var row in tombstones)
+                if (row != null && row.sceneId == own.SceneId && tree.Contains(row.objectId) &&
+                    TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null) undone[row.objectId] = target;
+            foreach (var pair in undone)
+            {
+                LastShared.Rows.Remove(Key(own.SceneId, pair.Key));
+                LastShared.BroughtBack.Add(pair.Value);
+                TeamForgeHierarchyIdentityRegistry.Forget(pair.Key);
+            }
+            return undone.Count == 0 ? tombstones
+                : Array.FindAll(tombstones, row => row == null || row.sceneId != own.SceneId || !undone.ContainsKey(row.objectId));
         }
 
         // Its file can be older than what was shared.
