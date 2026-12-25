@@ -270,7 +270,7 @@ public static class RecoveryUx
                 break;
             case "metadata_too_large":
                 title = "Project sharing metadata is too large";
-                message = "This limit applies to sharing metadata, not the total project size. Ask the Host to check the revision. If the file list is too large, review which files need to be shared before publishing a new revision.";
+                message = "This limit applies to sharing metadata, not the total project size. Share diagnostics with the Host to check this revision and the TeamForge versions in use.";
                 AddExistingAction(actions, state);
                 break;
             case "invalid_project_metadata":

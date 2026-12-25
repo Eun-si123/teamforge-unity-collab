@@ -7,6 +7,7 @@ import { enforceNoOpPublishPolicy } from "./cli-policy.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { TeamForgePeerError } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
+import { assertPublicationManifestFits } from "./publication-metadata.mjs";
 import { uniqueManifestChunks } from "./manifest.mjs";
 import { normalizeOrchestratorFailure, ORCHESTRATOR_API_VERSION } from "./orchestrator-contract.mjs";
 import {
@@ -403,6 +404,8 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
   }
   review.reuseExistingBaseline = Boolean(reuseExistingBaseline);
   const selectedPublication = reuseExistingBaseline ? previousPublication : publication;
+  review.requiresCompactGuest = reuseExistingBaseline
+    ? assertPublicationManifestFits(selectedPublication.manifest) : publication.requiresCompactGuest;
   const mode = reuseExistingBaseline ? "existing_baseline" : "publish";
   if (await launchSettingsDigest(launch.filePath) !== launch.digest) {
     throw new TeamForgePeerError("source_changed", "Host launch settings changed while checking the saved source. Review again.");

@@ -70,9 +70,20 @@ function reviewAssetChanges(beforeManifest, afterManifest, review) {
 
 // Shared bounded review of two verified manifests. Neither this summary
 // nor a caller's freshness check grants authority to publish.
-export function summarizeCheckpointReview(engine, previousManifest, candidateManifest) {
+export function summarizeCheckpointReview(engine, previousManifest, candidateManifest, nextRevision = candidateManifest.baselineRevision) {
+  // Reject genuinely oversized input before allocating the full file-delta maps.
+  const compact = assertPublicationManifestFits(candidateManifest);
   const review = engine.summarizePublicationChanges(candidateManifest, previousManifest);
   review.reuseExistingBaseline = review.addedCount + review.changedCount + review.deletedCount === 0;
+  // A scan uses A's revision while a changed publication uses its successor.
+  // Only crossing a decimal digit boundary can change this byte count.
+  if (review.reuseExistingBaseline && previousManifest.manifestHash !== candidateManifest.manifestHash) {
+    review.requiresCompactGuest = assertPublicationManifestFits(previousManifest);
+  } else if (!review.reuseExistingBaseline && String(nextRevision).length !== String(candidateManifest.baselineRevision).length) {
+    review.requiresCompactGuest = assertPublicationManifestFits({ ...candidateManifest, baselineRevision: nextRevision });
+  } else {
+    review.requiresCompactGuest = compact;
+  }
   const assetReview = reviewAssetChanges(previousManifest, candidateManifest, review);
   const displayedMovePaths = new Set(assetReview.moves.flatMap(({ from, to }) => [from, to]));
   return { review: publicPublishReview(review, { isPreviewPathEligible: checkpointDisplayPath, displayedMovePaths }),
@@ -117,10 +128,10 @@ export async function previewHostCheckpoint({
 
   // Match the actual publication writer's exact saved-Manifest limit after
   // the early conservative estimate. Preview stays read-only.
-  assertPublicationManifestFits(manifest);
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
   const response = { state: "preview_ready", baseline,
-    ...summarizeCheckpointReview(engine, approved.manifest, manifest) };
+    ...summarizeCheckpointReview(engine, approved.manifest, manifest,
+      revision < Number.MAX_SAFE_INTEGER ? revision + 1 : revision) };
   // Saving ordinary Project files during the pin re-read must not return
   // the preceding scan as the current on-disk result.
   // Pin the bytes being reviewed, not just the counts or filenames. This
