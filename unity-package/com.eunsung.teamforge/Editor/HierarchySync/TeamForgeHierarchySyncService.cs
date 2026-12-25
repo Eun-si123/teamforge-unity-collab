@@ -89,6 +89,14 @@ namespace EunSung.TeamForge
         internal static bool IsAuthoritativelyDeleted(string sceneId, string objectId) =>
             _wasConnected && _receivedSnapshot && AuthoritativeSceneIds.Contains(sceneId) &&
             Authoritative.IsTombstoned(sceneId, objectId);
+
+        // Someone deleted the object in this Editor, and the Coordinator has
+        // not answered yet. Its shared Components are gone with it, not lost.
+        internal static bool IsDeletedHere(string sceneId, string objectId) =>
+            _wasConnected && SnapshotReady && Authoritative.Contains(sceneId, objectId) &&
+            TryFindLoadedScene(sceneId, out _) &&
+            LocalObjectByKey.TryGetValue(Key(sceneId, objectId), out var known) && known == null &&
+            !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out _);
         public static bool HasPendingOperation => _pendingOperation != null;
 
         internal static bool IsOperationPendingFor(string sceneId, string objectId)
@@ -498,6 +506,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            var deleted = WithoutBroughtBack(snapshot.tombstones, states);
             var firstSnapshot = !_receivedSnapshot;
             if (firstSnapshot && (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || TeamForgeConnectionService.HierarchyReparentRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchySiblingRecoveryAvailable) &&
@@ -512,7 +521,7 @@ namespace EunSung.TeamForge
                 return;
             }
             TeamForgeHierarchyState protectedPlayRow = null;
-            if (firstSnapshot && !PrepareInitialSnapshot(states, snapshot.tombstones, snapshotSceneIds, out var safetyError,
+            if (firstSnapshot && !PrepareInitialSnapshot(states, deleted, snapshotSceneIds, out var safetyError,
                     out protectedPlayRow))
             {
                 RejectSnapshot(safetyError);
@@ -522,7 +531,7 @@ namespace EunSung.TeamForge
             if (protectedPlayRow != null)
                 TeamForgeTransformSyncService.HoldOwnedPlaySnapshotPose(protectedPlayRow, snapshot.serverRevision);
             var rows = firstSnapshot && LastShared.Plan != null ? LastShared.Plan.RowsFor(states) : states;
-            if (!ApplyAuthoritativeSnapshot(rows, snapshot.tombstones, firstSnapshot, out var applyError))
+            if (!ApplyAuthoritativeSnapshot(rows, deleted, firstSnapshot, out var applyError))
             {
                 RejectSnapshot(applyError);
                 return;
@@ -784,7 +793,10 @@ namespace EunSung.TeamForge
                 Authoritative.Remove(message.sceneId, deletedObjectId, true);
                 LocalObjectByKey.Remove(Key(message.sceneId, deletedObjectId));
                 UnsafePrefabKeys.Remove(Key(message.sceneId, deletedObjectId));
-                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(deletedObjectId);
+                // Undone here before the Coordinator answered.
+                if (ownPending && TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out _))
+                    TeamForgeHierarchyIdentityRegistry.Forget(deletedObjectId);
+                else TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(deletedObjectId);
             }
             ConfirmNativePrimitiveOrigin(message, changed);
             ConfirmSharedRenames(changed);
@@ -1140,7 +1152,9 @@ namespace EunSung.TeamForge
                 }
                 if (firstMissingRoot != null)
                 {
-                    if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
+                    // The Collider of a built-in shape is deleted with it, which
+                    // takes this Scene's Collider collaboration.
+                    if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable && string.IsNullOrEmpty(ColliderEpochOf(sceneId)))
                     {
                         // A shared ancestor cannot need checking twice within this frozen snapshot.
                         var visited = new HashSet<string>();
@@ -1574,15 +1588,21 @@ namespace EunSung.TeamForge
                 }
                 var deletion = CreateOperation("delete_object", pendingDelete, null);
                 deletion.prefabOverrides = UnsafePrefabKeys.Contains(Key(pendingDelete.SceneId, pendingDelete.ObjectId));
+                if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
+                    deletion.componentEpoch = ColliderEpochOf(pendingDelete.SceneId);
                 SendOperation(deletion);
             }
         }
+
+        // Empty where the Scene has no Collider collaboration.
+        private static string ColliderEpochOf(string sceneId) =>
+            TeamForgeColliderSyncService.SceneId == sceneId ? TeamForgeColliderSyncService.CurrentStructureEpoch ?? string.Empty : string.Empty;
 
         // An exact Cube or other primitive gets a Collider identity of its own
         // where the Scene has Collider collaboration.
         private static bool IsSharedAsPrimitive(GameObject root, TeamForgeHierarchyState state) =>
             TeamForgeConnectionService.PrimitiveTemplateSyncAvailable && root.TryGetComponent<Collider>(out _) &&
-            !string.IsNullOrEmpty(TeamForgeColliderSyncService.CurrentStructureEpoch) && TeamForgeColliderSyncService.SceneId == state.SceneId &&
+            !string.IsNullOrEmpty(ColliderEpochOf(state.SceneId)) &&
             TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(root, out _,
                 TeamForgeConnectionService.HierarchyActiveStateAvailable ? state.ActiveState : string.Empty,
                 TeamForgeConnectionService.HierarchyObjectSettingsAvailable ? state : null);
@@ -1631,7 +1651,7 @@ namespace EunSung.TeamForge
                     id != added.ObjectId || Authoritative.IsTombstoned(sceneId, id) ||
                     !TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) || exact != instance ||
                     (TeamForgeObjectIdentity.TryGetGlobalObjectId(instance, out var saved) &&
-                     (previousById.ContainsKey(saved) || Authoritative.IsTombstoned(sceneId, saved)))) return false;
+                     previousById.ContainsKey(saved))) return false;
 
                 slots ??= new Dictionary<string, int>(StringComparer.Ordinal);
                 var child = added;
@@ -2029,6 +2049,13 @@ namespace EunSung.TeamForge
                 {
                     objectId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(gameObject);
                 }
+                // The Session never uses a deleted identity again. Deleting
+                // something and undoing that makes a new object for everyone.
+                if (!seedMode && Authoritative.IsTombstoned(sceneId, objectId))
+                {
+                    TeamForgeHierarchyIdentityRegistry.Forget(objectId);
+                    objectId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(gameObject);
+                }
                 idsByEntity[gameObject.GetEntityId()] = objectId;
             }
 
@@ -2410,6 +2437,22 @@ namespace EunSung.TeamForge
 
             error = string.Empty;
             return true;
+        }
+
+        // Undoing the deletion of an object that is saved in the Scene shares it
+        // under a new identity, but the saved file still knows it by the deleted
+        // one. That deletion no longer names the object that is here.
+        private static TeamForgeHierarchyTombstoneRecord[] WithoutBroughtBack(
+            TeamForgeHierarchyTombstoneRecord[] tombstones, List<TeamForgeHierarchyState> states)
+        {
+            if (tombstones.Length == 0) return tombstones;
+            var live = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var state in states)
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) live.Add(Key(state.SceneId, state.ObjectId));
+            if (live.Count == 0) return tombstones;
+            return Array.FindAll(tombstones, row => row == null || TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.objectId) ||
+                !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) ||
+                !TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var id) || !live.Contains(Key(row.sceneId, id)));
         }
 
         private static bool TryApplyAuthoritativeTombstones(

@@ -508,7 +508,7 @@ namespace EunSung.TeamForge
                 !previousById.ContainsKey(id) && !Authoritative.IsTombstoned(sceneId, id) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) && exact == target &&
                 !(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var saved) &&
-                  (previousById.ContainsKey(saved) || Authoritative.IsTombstoned(sceneId, saved)));
+                  previousById.ContainsKey(saved));
         }
 
         private static TeamForgePrefabPartDto PrefabPartOf(TeamForgeHierarchyState row)

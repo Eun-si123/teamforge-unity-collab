@@ -406,7 +406,7 @@ namespace EunSung.TeamForge
                 TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(item, out var id) && id == before.ObjectId &&
                 !Authoritative.Contains(before.SceneId, id) && !Authoritative.IsTombstoned(before.SceneId, id) &&
                 !(TeamForgeObjectIdentity.TryGetGlobalObjectId(item, out var savedId) &&
-                    (Authoritative.Contains(before.SceneId, savedId) || Authoritative.IsTombstoned(before.SceneId, savedId))) &&
+                    Authoritative.Contains(before.SceneId, savedId)) &&
                 !_nativePrimitiveShares.TryGetRefusal(before.SceneId, id, out _) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) && exact == item &&
                 TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(item, out template, activeState, expected) &&
@@ -491,8 +491,7 @@ namespace EunSung.TeamForge
                 // A new object in a saved Scene can have a usable provisional
                 // GlobalObjectId. Only a second *authority* key is a conflict.
                 var alias = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(origin.ObjectId);
-                return (string.IsNullOrEmpty(alias) ||
-                    (!Authoritative.Contains(origin.SceneId, alias) && !Authoritative.IsTombstoned(origin.SceneId, alias))) &&
+                return (string.IsNullOrEmpty(alias) || !Authoritative.Contains(origin.SceneId, alias)) &&
                     !Authoritative.Contains(origin.SceneId, origin.ObjectId) &&
                     !Authoritative.IsTombstoned(origin.SceneId, origin.ObjectId) &&
                     TeamForgeTransformSyncService.CanTrackFreshNativePose(origin.Owner, origin.SceneId, origin.ObjectId);
@@ -1074,12 +1073,15 @@ namespace EunSung.TeamForge
             { error = "Shared primitive deletion resolved to a different local Scene."; return false; }
             // Never delete a modified local surface on a live receipt or
             // a reconnect tombstone (which carries no visual payload).
-            if (Authoritative.TryGet(sceneId, objectId, out var prior) && TeamForgeStockSurface.IsTemplate(prior.PrimitiveTemplate))
+            var known = Authoritative.TryGet(sceneId, objectId, out var prior);
+            if (known && TeamForgeStockSurface.IsTemplate(prior.PrimitiveTemplate))
             {
                 if (!TeamForgePrimitiveTemplateRuntime.ValidateExisting(prior.PrimitiveTemplate, target, out error) ||
                     !ValidatePrimitiveDeletionComponents(target, out error)) return false;
             }
-            else if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) && target.GetComponent<MeshCollider>() != null &&
+            // An object known not to be such a surface has a MeshCollider that someone added and shared.
+            else if ((!known || !string.IsNullOrEmpty(prior.PrimitiveTemplate)) &&
+                TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) && target.GetComponent<MeshCollider>() != null &&
                 (!TeamForgeStockSurface.TryIdentify(target, out _) || !ValidatePrimitiveDeletionComponents(target, out error)))
             { error = "A local MeshCollider or renderer differs. Preserve the local object before applying deletion."; return false; }
             // Check the reviewed state even when the live collaborative ID already resolves.

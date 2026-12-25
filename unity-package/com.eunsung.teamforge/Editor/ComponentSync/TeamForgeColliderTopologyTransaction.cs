@@ -106,7 +106,7 @@ namespace EunSung.TeamForge
                         }
                         foreach (var target in _removed)
                         {
-                            if (target.OwnerWasAuthoritativelyDeleted && !DeletedOwnerAbsent(target.Row))
+                            if (target.OwnerWasAuthoritativelyDeleted && !OwnerIsGone(target.Row))
                                 throw new InvalidOperationException("The deleted Collider owner changed after preflight.");
                             if (target.Native == null)
                             {
@@ -187,7 +187,7 @@ namespace EunSung.TeamForge
                 {
                     if (target.OwnerWasAuthoritativelyDeleted)
                     {
-                        if (!DeletedOwnerAbsent(target.Row))
+                        if (!OwnerIsGone(target.Row))
                         { error = "The authoritative deleted Collider owner is no longer absent."; return false; }
                         continue;
                     }
@@ -295,9 +295,12 @@ namespace EunSung.TeamForge
                 foreach (var row in components)
                 {
                     var captured = row?.Copy();
+                    Target target = null;
                     if (!ValidateCatalogRow(captured, ref sceneId, identities, out error) ||
-                        !TryTarget(captured, false, nativeTargets, out var target, out error)) return false;
-                    active.Add(target);
+                        (!TeamForgeHierarchySyncService.IsDeletedHere(captured.sceneId, captured.objectId) &&
+                         !TryTarget(captured, false, nativeTargets, out target, out error))) return false;
+                    // Nothing to bind for an object whose deletion is on its way.
+                    if (target != null) active.Add(target);
                 }
                 if (!ValidatePrimitiveAdditions(active, out error)) return false;
                 foreach (var row in tombstones)
@@ -341,9 +344,9 @@ namespace EunSung.TeamForge
         {
             target = null;
             if (!TeamForgeColliderComponentBindings.TryResolveOwner(row.sceneId, row.objectId, out var owner, out _) ||
-                !OwnerMatches(row, owner))
+                !OwnerMatches(row, owner) || (remove && OwnerIsGone(row)))
             {
-                if (remove && DeletedOwnerAbsent(row))
+                if (remove && OwnerIsGone(row))
                 {
                     target = new Target { Row = Clone(row), OwnerWasAuthoritativelyDeleted = true };
                     error = string.Empty; return true;
@@ -534,9 +537,12 @@ namespace EunSung.TeamForge
                 NativeMatches(target.Row, target.Owner, target.Native);
         }
 
-        private static bool DeletedOwnerAbsent(TeamForgeColliderComponentCatalogRow row) =>
+        // The Hierarchy destroys a deleted owner before this. One that is here
+        // was brought back with Undo: a new object with Components of its own.
+        private static bool OwnerIsGone(TeamForgeColliderComponentCatalogRow row) =>
             TeamForgeHierarchySyncService.IsAuthoritativelyDeleted(row.sceneId, row.objectId) &&
-            !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _);
+            (!TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out _) ||
+             TeamForgeColliderComponentBindings.TryResolveOwner(row.sceneId, row.objectId, out _, out _));
 
         private static Type AllowedType(string typeName) => TeamForgeColliderContract.ComponentType(typeName);
         private static Component AddExact(GameObject owner, string typeName) =>

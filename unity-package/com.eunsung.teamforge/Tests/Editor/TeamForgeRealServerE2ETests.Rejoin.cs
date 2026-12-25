@@ -1,6 +1,8 @@
+using System;
 using System.Collections;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -131,6 +133,62 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(GameObject.Find("Basket").transform.Find("Apple"), Is.Not.Null);
                 Assert.That(stone.transform.localPosition, Is.EqualTo(new Vector3(1f, 0f, 0f)));
                 Assert.That(teammate.Rows.Count, Is.EqualTo(6));
+            }
+        }
+
+        // Delete and then Undo, as everyone does. The objects are saved in the
+        // Scene, which still knows them by the identity that was deleted.
+        [UnityTest]
+        public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Lamp", typeof(TeamForgeComponentEditProbe)).GetComponent<TeamForgeComponentEditProbe>().title = "bright";
+                new GameObject("Leaf").transform.SetParent(new GameObject("Tree").transform);
+                new GameObject("Stone");
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-undo-delete");
+                yield return Until(() => SharedRow(Inside("Saved", "Middle/Lamp")) != null && teammate.Rows.Count == 10, "the saved Scene to be shared");
+                var names = new[] { "Lamp", "Tree", "Saved" };
+                var before = Array.ConvertAll(names, name => SharedRow(GameObject.Find(name)).ObjectId);
+                foreach (var name in names)
+                {
+                    Undo.IncrementCurrentGroup();
+                    Undo.DestroyObjectImmediate(GameObject.Find(name));
+                }
+                yield return Until(() => teammate.Rows.Count == 1, "the deletions to be shared");
+                foreach (var _ in names) Undo.PerformUndo();
+                yield return Until(() => teammate.Rows.Count == 10, "everything to be shared again");
+
+                // Undone while the deletion is still on its way.
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(GameObject.Find("Stone"));
+                yield return Until(() => TeamForgeHierarchySyncService.HasPendingOperation, "the deletion to be sent");
+                Undo.PerformUndo();
+                var scene = GameObject.Find("Stone").scene;
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(10));
+                for (var index = 0; index < names.Length; index++)
+                    Assert.That(SharedRow(GameObject.Find(names[index])).ObjectId, Is.Not.EqualTo(before[index]));
+                Assert.That(SharedRow(GameObject.Find("Saved")).PrefabAssetGuid, Is.Not.Empty);
+
+                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                var kept = Array.ConvertAll(new[] { "Lamp", "Tree", "Stone", "Saved" }, name => GameObject.Find(name).GetEntityId());
+                yield return live.Drop();
+                yield return live.Connect("ci-undo-delete");
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(Array.ConvertAll(new[] { "Lamp", "Tree", "Stone", "Saved" }, name => GameObject.Find(name).GetEntityId()), Is.EqualTo(kept),
+                    "A deletion that was undone does not delete the object again.");
+                Assert.That(GameObject.Find("Lamp").GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("bright"));
+                Assert.That(teammate.Refusals, Is.Empty);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(10));
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
         }
     }

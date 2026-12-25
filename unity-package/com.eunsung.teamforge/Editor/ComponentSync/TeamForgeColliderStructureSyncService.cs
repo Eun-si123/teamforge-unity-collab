@@ -493,6 +493,7 @@ namespace EunSung.TeamForge
             if (applied)
                 foreach (var incoming in rows)
                 {
+                    if (TeamForgeHierarchySyncService.IsDeletedHere(incoming.SceneId, incoming.ObjectId)) continue;
                     if (!TeamForgeColliderProperty.TryRead(incoming, out var local, out error)) { applied = false; break; }
                     if (Authoritative.TryGetValue(incoming.Key, out var previous) &&
                         !local.SameValue(previous) && !local.SameValue(incoming))
