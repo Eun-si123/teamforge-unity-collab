@@ -20,7 +20,6 @@ namespace EunSung.TeamForge
         {
             internal string Key, OperationId;
             internal TeamForgeReparentPlacement Desired, LiveAtSend;
-            internal bool Reviewed, RescanAfterReview;
         }
 
         [Serializable]
@@ -31,6 +30,8 @@ namespace EunSung.TeamForge
             public int siblingIndex;
             public TeamForgeVector3Dto localPosition, localScale;
             public TeamForgeQuaternionDto localRotation;
+            public bool hasRectLayout;
+            public TeamForgeRectLayoutDto rectLayout;
         }
 
         private static void InitializeReparentRecovery()
@@ -42,32 +43,17 @@ namespace EunSung.TeamForge
 
         internal static IReadOnlyList<TeamForgeHierarchyReparentRecoveryRow> RecoveryReparentRows() => ReparentRecovery.Rows();
 
-        private static bool PreserveLocalReparents(TeamForgeTransformRecoveryScope scope, bool review, Scene scene, out string error)
+        private static void PreserveLocalReparents(TeamForgeTransformRecoveryScope scope, bool review, Scene scene)
         {
-            error = string.Empty;
-            if (!_reparentScopeEnabled) return true;
-            foreach (var sceneId in AuthoritativeSceneIds)
-            {
-                foreach (var shared in Authoritative.SceneSnapshot(sceneId))
-                {
-                    if (!TryRenameTarget(shared, out var target) || (scene.IsValid() && scene != target.scene)) continue;
-                    if (!TryFindPlacementParent(shared.SceneId, shared.ParentObjectId, out _, out var sharedParent)) continue;
-                    if (target.transform.parent == sharedParent) continue;
-                    if (!TryReadPlacements(shared, target, out var before, out var desired, out error) ||
-                        !ArchiveReparent(scope, shared, target, before, desired, review, null, out _, out error)) return false;
-                }
-            }
-            return true;
-        }
-
-        private static void RetireReparentRows(TeamForgeTransformRecoveryScope scope)
-        {
+            if (!_reparentScopeEnabled) return;
             foreach (var row in ReparentRecovery.Rows())
-            {
-                if (row.needsReview || row.scope.Key != scope.Key) continue;
-                row.needsReview = true;
-                if (!ReparentRecovery.Put(row, out var error)) SetStatus(error);
-            }
+                if (IsOutdatedDraft(row.needsReview, row.scope, row.scenePath, scope, scene) && !ReparentRecovery.Remove(row.Key, out var error)) SetStatus(error);
+            // Into what no Session has yet, there is no place to offer later.
+            foreach (var sceneId in SceneIdsWithOwnEdits(scene))
+                foreach (var shared in Authoritative.SceneSnapshot(sceneId))
+                    if (TryRenameTarget(shared, out var target) && TryFindPlacementParent(sceneId, shared.ParentObjectId, out _, out var parent) &&
+                        target.transform.parent != parent && TryReadPlacements(shared, target, out var before, out var desired, out _))
+                        ArchiveReparent(scope, shared, target, before, desired, review);
         }
 
         private static bool TryFindPlacementParent(string sceneId, string parentId, out long createdRevision, out Transform parent)
@@ -102,7 +88,7 @@ namespace EunSung.TeamForge
                 if (!TryFindPlacementParent(sceneId, parentId, out parentGeneration, out var resolved) || parent != resolved) return false;
             }
             placement = new TeamForgeReparentPlacement { parentObjectId = parentId, parentCreatedRevision = parentGeneration,
-                siblingIndex = target.transform.GetSiblingIndex(), pose = TeamForgeTransformState.Capture(target.transform) };
+                siblingIndex = SiblingIndexOf(target.transform), pose = OwnPose(target, TryFindSharedRow(target, out var shared) ? shared : null) };
             return placement.IsValid;
         }
 
@@ -125,89 +111,33 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static bool ArchiveReparent(TeamForgeTransformRecoveryScope scope, TeamForgeHierarchyState shared, GameObject target,
-            TeamForgeReparentPlacement before, TeamForgeReparentPlacement desired, bool review, string operationId,
-            out TeamForgeHierarchyReparentRecoveryRow row, out string error)
+        private static void ArchiveReparent(TeamForgeTransformRecoveryScope scope, TeamForgeHierarchyState shared, GameObject target,
+            TeamForgeReparentPlacement before, TeamForgeReparentPlacement desired, bool review)
         {
             ReparentRecovery.TryGet(RenameKey(scope, shared), out var previous);
-            if (previous != null && (previous.createdRevision != shared.CreatedRevision || previous.scenePath != target.scene.path))
-            {
-                row = null;
-                error = "An archived reparent belongs to a different saved target. Review it before sharing this placement.";
-                return false;
-            }
-            row = new TeamForgeHierarchyReparentRecoveryRow {
+            if (previous != null && (previous.createdRevision != shared.CreatedRevision || previous.scenePath != target.scene.path)) return;
+            var row = new TeamForgeHierarchyReparentRecoveryRow {
                 scope = scope, sceneId = shared.SceneId, scenePath = target.scene.path, objectId = shared.ObjectId,
                 createdRevision = shared.CreatedRevision, authorityEpoch = _renameAuthorityEpoch, before = before, desired = desired,
-                operationId = operationId ?? previous?.operationId ?? string.Empty,
-                needsReview = review || (previous?.needsReview ?? false),
+                operationId = previous?.operationId ?? string.Empty, needsReview = review || (previous?.needsReview ?? false),
             };
             if (previous != null && previous.desired.Matches(desired) && previous.before.Matches(before) &&
-                previous.operationId == row.operationId && previous.authorityEpoch == row.authorityEpoch && previous.needsReview == row.needsReview)
-            { error = string.Empty; return true; }
-            return ReparentRecovery.Put(row, out error);
+                previous.authorityEpoch == row.authorityEpoch && previous.needsReview == row.needsReview) return;
+            if (!ReparentRecovery.Put(row, out var error)) SetStatus(error);
         }
 
-        private static bool SendDurableLocalReparent(TeamForgeHierarchyState current, TeamForgeHierarchyState shared,
-            GameObject target, bool deferredDestinationCreate)
+        private static bool SendReviewedReparent(ReviewedReparentCommand command, TeamForgeHierarchyReparentRecoveryRow row, TeamForgeReparentPlacement live)
         {
-            if (!TryRenameScope(out var scope))
-            { SetStatus("Wait for the matching signed Project registry before sharing this reparent."); return false; }
-            if (!TryReadPlacements(shared, target, out var before, out var desired, out var error))
-            { SetStatus(error); return false; }
-            var locked = ParentLockedByOther(shared.SceneId, shared.ObjectId) ||
-                ParentLockedByOther(shared.SceneId, before.parentObjectId) || ParentLockedByOther(shared.SceneId, desired.parentObjectId);
-            var message = CreateOperation("reparent_object", current, shared);
-            if (!ArchiveReparent(scope, shared, target, before, desired, locked, null, out var row, out error))
-            { SetStatus(error); return false; }
-            if (row.needsReview)
-            { SetStatus("A local placement is preserved in Session Recovery for review."); return false; }
-            row.operationId = message.operationId;
-            if (!ReparentRecovery.Put(row, out error)) { SetStatus(error); return false; }
-            var sent = SendTrackedReparent(message, message.requestId, row, desired, false);
-            if (sent && deferredDestinationCreate && _reparentPending?.OperationId == message.operationId)
-                _reparentPending.RescanAfterReview = true;
-            return sent;
-        }
-
-        private static bool SendTrackedReparent(object wire, string requestId, TeamForgeHierarchyReparentRecoveryRow row,
-            TeamForgeReparentPlacement live, bool reviewed)
-        {
-            _reparentPending = new PendingReparentRecovery { Key = row.Key, OperationId = row.operationId,
-                Desired = row.desired, LiveAtSend = live, Reviewed = reviewed };
-            var pending = new TeamForgePendingHierarchyOperation(row.operationId, requestId, row.sceneId, row.objectId, "reparent_object");
-            if (TrySendOperation(wire, pending)) return true;
-            MarkReparentForReview(pending, "The reparent was not sent.");
+            _reparentPending = new PendingReparentRecovery { Key = row.Key, OperationId = row.operationId, Desired = row.desired, LiveAtSend = live };
+            if (TrySendOperation(command, new TeamForgePendingHierarchyOperation(row.operationId, command.requestId, row.sceneId, row.objectId, "reparent_object"))) return true;
+            _reparentPending = null;
             return false;
         }
 
         private static bool MarkReparentForReview(TeamForgePendingHierarchyOperation pending, string explanation)
         {
             if (_reparentPending?.OperationId != pending.OperationId) return false;
-            var recovery = _reparentPending;
             _reparentPending = null;
-            if (ReparentRecovery.TryGet(recovery.Key, out var row))
-            {
-                var sameScope = TryRenameScope(out var scope) && row.scope.Key == scope.Key;
-                if (sameScope && Authoritative.TryGet(row.sceneId, row.objectId, out var shared) &&
-                    TryRenameTarget(shared, out var target) && TryReadPlacements(shared, target, out var before, out var live, out _) &&
-                    live.parentObjectId != before.parentObjectId && !live.Matches(recovery.LiveAtSend))
-                {
-                    if (!ArchiveReparent(scope, shared, target, before, live, true, null, out _, out var archiveError))
-                    { SetStatus(archiveError); return true; }
-                }
-                else if (!row.needsReview)
-                {
-                    row.needsReview = true;
-                    if (!ReparentRecovery.Put(row, out var archiveError)) { SetStatus(archiveError); return true; }
-                }
-                // A rejection has no success ACK to resume independent work.
-                // Only resume after the exact operation can no longer auto-send.
-                if (recovery.RescanAfterReview && sameScope && TeamForgeConnectionService.HierarchyReparentRecoveryAvailable &&
-                    ReparentRecovery.TryGet(recovery.Key, out var saved) && saved.needsReview && saved.operationId == pending.OperationId &&
-                    Authoritative.TryGet(saved.sceneId, saved.objectId, out var current) && current.CreatedRevision == saved.createdRevision &&
-                    TryRenameTarget(current, out _)) _scanScheduled = true;
-            }
             SetStatus(explanation + " The saved placement remains available in Session Recovery.");
             return true;
         }
@@ -222,32 +152,12 @@ namespace EunSung.TeamForge
                 message.objectId != _pendingOperation.ObjectId || message.kind != "reparent_object" ||
                 message.userId != TeamForgeConnectionService.Settings.UserId.Trim() || message.componentTopologyChanged ||
                 message.deletedObjectIds.Length != 0 || state == null || !TryReadSharedPlacement(state, out var accepted) ||
-                (pending.Reviewed && !accepted.Matches(pending.Desired)))
+                !accepted.Matches(pending.Desired))
             { error = "The reparent acknowledgement does not match the pending placement."; return false; }
 
-            if (!TryRenameScope(out var scope)) return FailRenameContext(out error);
-            if (!TryRenameTarget(state, out var target)) return true;
-            if (!TryReadLocalPlacement(state.SceneId, target, out var live))
-            { error = "The accepted placement has a newer unresolved local target. Preserve the Scene before reconnecting."; return false; }
-            if (!live.Matches(pending.LiveAtSend) && !live.Matches(accepted))
-            {
-                if (live.parentObjectId != accepted.parentObjectId)
-                    return ArchiveReparent(scope, state, target, accepted, live, true, null, out _, out error);
-                return true; // A newer same-parent pose belongs to Transform and remains in the Editor.
-            }
-            return !pending.Reviewed || ApplyRecoveryPlacement(state.SceneId, state.ObjectId, target, accepted, out error);
-        }
-
-        private static bool PreserveReparentBeforeApply(TeamForgeHierarchyState state, GameObject target, out string error)
-        {
-            error = string.Empty;
-            if (!TeamForgeConnectionService.HierarchyReparentRecoveryAvailable) return true;
-            if (!TryRenameScope(out var scope)) return FailRenameContext(out error);
-            if (!Authoritative.TryGet(state.SceneId, state.ObjectId, out var current) || !TryRenameTarget(current, out var exact) || exact != target ||
-                !TryFindPlacementParent(current.SceneId, current.ParentObjectId, out _, out var confirmedParent) || target.transform.parent == confirmedParent)
-                return true;
-            return TryReadPlacements(current, target, out var before, out var live, out error) &&
-                ArchiveReparent(scope, current, target, before, live, true, null, out _, out error);
+            // One moved again meanwhile is shared by the next scan.
+            return !TryRenameTarget(state, out var target) || !TryReadLocalPlacement(state.SceneId, target, out var live) ||
+                !live.Matches(pending.LiveAtSend) || ApplyRecoveryPlacement(state.SceneId, state.ObjectId, target, accepted, out error);
         }
 
         private static void ConfirmSharedReparents(IEnumerable<TeamForgeHierarchyState> states)
@@ -257,7 +167,7 @@ namespace EunSung.TeamForge
             {
                 var key = RenameKey(scope, state);
                 if (!ReparentRecovery.TryGet(key, out var row) || row.createdRevision != state.CreatedRevision ||
-                    !TryReadSharedPlacement(state, out var shared) || !row.desired.Matches(shared)) continue;
+                    !TryReadSharedPlacement(state, out var shared) || !row.desired.IsSharedAs(shared)) continue;
                 if (!ReparentRecovery.Remove(key, out var error)) SetStatus(error);
             }
         }
@@ -314,7 +224,7 @@ namespace EunSung.TeamForge
             {
                 if (live.parentObjectId == before.parentObjectId)
                 { error = "This target has a newer same-parent order or pose. Preserve it before restoring the shared placement."; return false; }
-                if (!ArchiveReparent(row.scope, shared, target, before, live, true, null, out _, out error)) return false;
+                ArchiveReparent(row.scope, shared, target, before, live, true);
                 error = "A newer local placement was preserved. Review it before restoring the shared placement.";
                 RaiseChanged();
                 return false;
@@ -367,13 +277,15 @@ namespace EunSung.TeamForge
                 expectedTransformRevision = reviewedTransformRevision, parentObjectId = row.desired.parentObjectId,
                 siblingIndex = row.desired.siblingIndex, localPosition = row.desired.pose.PositionDto(),
                 localRotation = row.desired.pose.RotationDto(), localScale = row.desired.pose.ScaleDto(),
+                hasRectLayout = row.desired.pose.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable,
             };
+            if (command.hasRectLayout) command.rectLayout = row.desired.pose.RectLayoutDto();
             row.before = before;
             row.operationId = command.operationId;
             row.authorityEpoch = TeamForgeConnectionService.AuthorityEpoch;
             row.needsReview = true;
             if (!ReparentRecovery.Put(row, out error)) return false;
-            if (SendTrackedReparent(command, command.requestId, row, live, true)) return true;
+            if (SendReviewedReparent(command, row, live)) return true;
             error = "The reviewed reparent could not be sent. Its recovery entry remains available.";
             return false;
         }
@@ -395,17 +307,15 @@ namespace EunSung.TeamForge
         {
             if (!TryFindPlacementParent(sceneId, placement, target, out var parent))
             { error = "The exact saved parent is unavailable. The current local placement was preserved."; return false; }
-            var maximumIndex = (parent != null ? parent.childCount : target.scene.rootCount) - (target.transform.parent == parent ? 1 : 0);
+            var maximumIndex = ChildCountOf(parent, target.scene) - (target.transform.parent == parent ? 1 : 0);
             if (placement.siblingIndex > maximumIndex)
             { error = "The native destination no longer has the reviewed sibling position. Preserve local Hierarchy changes before retrying."; return false; }
             using (TeamForgeRemoteApplyScope.Enter())
             {
                 Undo.ClearUndo(target.transform);
                 target.transform.SetParent(parent, false);
-                target.transform.localPosition = placement.pose.LocalPosition;
-                target.transform.localRotation = placement.pose.LocalRotation;
-                target.transform.localScale = placement.pose.LocalScale;
-                target.transform.SetSiblingIndex(placement.siblingIndex);
+                placement.pose.WritePose(target.transform);
+                SetSiblingIndexOf(target.transform, placement.siblingIndex);
                 EditorSceneManager.MarkSceneDirty(target.scene);
             }
             TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, objectId, placement.pose);

@@ -422,8 +422,8 @@ export function commitComponentPropertyTransaction(session, intent, operationId,
   tx.committed.set(operationId, applied);
   if (tx.continuous) {
     // Like Transform/Hierarchy, retain a bounded shared idempotency window.
-    // An evicted request still cannot replay as a new edit: its old revision
-    // no longer matches current authority.
+    // An evicted request still cannot replay as a new edit: the property or
+    // Component it expects has a newer revision.
     while (session.operations.size > tx.maxOperations)
       session.operations.delete(session.operations.keys().next().value);
     for (const id of tx.committed.keys())
@@ -481,7 +481,9 @@ function runtimeAuthority(session, tx, intent, operationId, connection, now, fin
   }
   const retained = inspectDurableOperation?.(connection, session, operationId, fingerprint);
   if (retained) return rejected(retained.error, retained.reason, session, "resnapshot_required");
-  if (intent.baseRevision !== session.revision)
+  // Callers compare the exact property or Component revision. The Session
+  // revision also counts what teammates did to anything else.
+  if (intent.baseRevision > session.revision)
     return rejected("component_property_stale_revision","Observe the latest shared Session revision.",session,"resnapshot_required");
   if (intent.sceneId !== tx.sceneId || !session.hierarchySceneIds.has(intent.sceneId) ||
       !session.hierarchyObjects.has(JSON.stringify([intent.sceneId,intent.objectId])))
@@ -520,7 +522,7 @@ function commitRuntimeProperty(session, tx, intent, operationId, connection, now
       !colliderValueInRange(intent.typeName, intent.propertyPath, intent.valueKind, intent.value))
     return rejected("component_property_range_exceeded","Collider value is outside its exact runtime range.",session);
   const applied = Object.freeze({type:"component_property_applied",operationId,userId:connection.userId,...intent,
-    value:safeValue(intent.valueKind,intent.value),serverRevision:session.revision+1});
+    value:safeValue(intent.valueKind,intent.value),baseRevision:session.revision,serverRevision:session.revision+1});
   const next = new Map(tx.ledger); next.set(keyFor(intent),ledgerRecord(intent,applied.serverRevision));
   if (snapshotSize(snapshotRows(next))>MAX_LEDGER_BYTES) return rejected("component_snapshot_size_limit","Runtime property ledger exceeds its bounded budget.",session);
   publishRuntime(session,tx,next,applied,fp);
@@ -591,7 +593,7 @@ export function commitComponentStructureTransaction(session, intent, operationId
   try { projectionError = inspectProjection(projected); }
   catch { return rejected("component_snapshot_size_limit","Structural projection could not be safely encoded.",session); }
   if (projectionError?.error) return projectionError;
-  const applied = Object.freeze({type:"component_structure_applied",operationId,userId:connection.userId,...intent,serverRevision:revision});
+  const applied = Object.freeze({type:"component_structure_applied",operationId,userId:connection.userId,...intent,baseRevision:session.revision,serverRevision:revision});
   tx.catalog=catalog; tx.tombstones=tombstones; tx.structureRevision=revision; tx.seenIds.add(intent.componentId);
   publishRuntime(session,tx,ledger,applied,fp);
   tx.structureReceipts.set(operationId,{applied,beforeProperties:Object.freeze(beforeProperties)});
@@ -606,6 +608,12 @@ export function commitComponentStructureTransaction(session, intent, operationId
 export function hasPrimitiveOwnerIdentity(session, objectId) {
   return transactions.get(session)?.primitiveOwners?.has(objectId) === true;
 }
+export function hasColliderOwnedBy(session, sceneId, objectIds) {
+  const tx = transactions.get(session);
+  if (!tx?.structure || tx.sceneId !== sceneId) return false;
+  const owners = new Set(objectIds);
+  return [...tx.catalog.values()].some(row => owners.has(row.objectId));
+}
 export function preparePrimitiveTopologyTransaction(session, message, prepared, connection, now, componentId = "") {
   const tx = transactions.get(session);
   if (!tx?.structure || !isPreparedHierarchyOperation(prepared,session) ||
@@ -614,7 +622,9 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
       !session.componentPropertyConnections?.has(connection.connectionId))
     return rejected("primitive_authority_unavailable","A current joined member and genuine same-Session Hierarchy projection are required.",session);
   const sceneId = message.sceneId.trim(), objectId = message.objectId.trim();
-  if (sceneId !== tx.sceneId || message.baseRevision !== session.revision ||
+  // The Hierarchy preparation above already refused a create or delete that
+  // missed a change it depends on; a teammate moving something else is none.
+  if (sceneId !== tx.sceneId || message.baseRevision > session.revision ||
       !Number.isSafeInteger(now) || !Number.isSafeInteger(session.revision) || session.revision >= Number.MAX_SAFE_INTEGER)
     return rejected("primitive_stale_revision","Primitive creation/deletion must observe the current Scene revision.",session);
   const creating = message.kind === "create_object" && isPrimitiveTemplate(message.primitiveTemplate);
@@ -626,7 +636,7 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
   if (creating) {
     const surface = isStockSurface(message.primitiveTemplate);
     if (surface && !connection.supportsStockSurfaces)
-      return rejected("stock_surface_editor_required","Built-in surface support was not negotiated.",session);
+      return rejected("stock_surface_editor_required","Stock surface support was not negotiated.",session);
     const nextOwner = prepared.nextObjects.get(JSON.stringify([sceneId,objectId]));
     if (!isLogicalHierarchyObjectId(objectId) || primitiveOwners.has(objectId) ||
         session.hierarchyObjects.has(JSON.stringify([sceneId,objectId])) || !nextOwner ||
@@ -650,18 +660,25 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
     const deleted = new Set(prepared.deletedObjectIds);
     if (!deleted.size || !deleted.has(objectId))
       return rejected("primitive_delete_invalid","A complete prepared deletion subtree is required.",session);
-    const lease = session.locks.get(JSON.stringify([sceneId,objectId]));
-    if (!lease || lease.ownerConnectionId !== connection.connectionId || lease.ownerUserId !== connection.userId ||
-        lease.sceneId !== sceneId || lease.objectId !== objectId || !Number.isSafeInteger(lease.expiresAtUnixMs) || lease.expiresAtUnixMs <= now)
-      return rejected("primitive_lock_required","A current owned root GameObject lease is required to delete primitives.",session);
+    // Deleting takes no lock, as for any other object: someone who presses
+    // Delete has nothing left to select. A teammate's lock still refuses it.
+    const foreign = [...deleted].some(id => {
+      const lease = session.locks.get(JSON.stringify([sceneId,id]));
+      return lease && lease.ownerConnectionId !== connection.connectionId &&
+        !(Number.isSafeInteger(lease.expiresAtUnixMs) && lease.expiresAtUnixMs <= now);
+    });
+    if (foreign)
+      return rejected("subtree_locked_by_other_user","An object in the deleted subtree is locked by another connection.",session);
+    // A Collider goes with its object, whether or not that is a built-in shape.
     for (const row of catalog.values()) if (deleted.has(row.objectId)) {
-      const owner = session.hierarchyObjects.get(JSON.stringify([sceneId,row.objectId]));
-      if (!owner || !isPrimitiveTemplate(owner.primitiveTemplate) || primitiveOwners.get(row.objectId) !== owner.primitiveTemplate)
-        return rejected("component_structure_sync_required","A mixed subtree still contains a non-primitive Collider owner.",session);
       catalog.delete(row.componentId);
       tombstones.set(row.componentId,Object.freeze({...row,serverRevision:revision}));
     }
-    for (const [key,row] of ledger) if (deleted.has(row.objectId)) ledger.delete(key);
+    for (const [key,row] of ledger) if (deleted.has(row.objectId)) {
+      if (row.serverRevision > message.baseRevision)
+        return rejected("stale_revision","A Collider of the deleted object changed meanwhile.",session);
+      ledger.delete(key);
+    }
   }
   const properties = snapshotRows(ledger);
   if (catalog.size > MAX_COLLIDERS || tombstones.size > 4096 || properties.length > MAX_COLLIDER_PROPERTIES || snapshotSize(properties) > MAX_LEDGER_BYTES)

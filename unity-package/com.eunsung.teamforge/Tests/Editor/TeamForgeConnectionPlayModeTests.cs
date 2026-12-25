@@ -161,7 +161,12 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator PrivatePlayRestoresRenamesAndInspectorChangesInEitherOrder() =>
             PrivatePlayHandoff(inspector: true, combined: true, renamed: true);
 
-        private IEnumerator PrivatePlayHandoff(bool inspector, bool combined = false, bool renamed = false)
+        [UnityTest]
+        public IEnumerator PrivatePlayRestoresPeerEditsOnAnObjectCreatedAndSavedAfterJoining() =>
+            PrivatePlayHandoff(inspector: true, combined: true, renamed: true, createdInSession: true);
+
+        private IEnumerator PrivatePlayHandoff(bool inspector, bool combined = false, bool renamed = false,
+            bool createdInSession = false)
         {
             PrepareLoopback();
             Selection.activeObject = null;
@@ -172,7 +177,7 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.DeleteAsset(path);
             };
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-            var target = new GameObject("Saved A");
+            var target = new GameObject(createdInSession ? "Seed" : "Saved A");
             var other = new GameObject("Saved B");
             Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
             yield return null;
@@ -185,6 +190,29 @@ namespace EunSung.TeamForge.Tests
                    EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(Ready && TeamForgeHierarchySyncService.TrackedObjectCount == 2, Is.True, Connection.LastError);
             var connectionId = Connection.ConnectionId;
+
+            var savedId = id;
+            if (createdInSession)
+            {
+                // Let the ordinary Editor scan publish the create before Save
+                // gives the object a persistent Unity ID. Never inject a binding.
+                target = new GameObject("Saved A");
+                Undo.RegisterCreatedObjectUndo(target, "Create during collaboration");
+                EditorSceneManager.MarkSceneDirty(scene);
+                deadline = EditorApplication.timeSinceStartup + 10;
+                while ((TeamForgeHierarchySyncService.TrackedObjectCount != 3 ||
+                        TeamForgeHierarchySyncService.HasPendingOperation) &&
+                       EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(3));
+                Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out id), Is.True);
+                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                yield return null;
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out savedId), Is.True);
+                Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(id, target), Is.True);
+                Assert.That(GlobalObjectId.TryParse(id, out _), Is.False, "The logical key cannot pass the saved-ID-only Play guard.");
+                Assert.That(TeamForgeHierarchyIdentityRegistry.SavedAliasFor(id), Is.EqualTo(savedId));
+            }
 
             using var peer = new ClientWebSocketTransport(new Uri("ws://127.0.0.1:5080/ws"), new ClientWebSocket());
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -332,6 +360,12 @@ namespace EunSung.TeamForge.Tests
             yield return null;
             Assert.That(Ready && Connection.ConnectionId == connectionId, Is.True, Connection.LastError);
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var restored), Is.True);
+            if (createdInSession)
+            {
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(savedId, out var saved), Is.True);
+                Assert.That(restored, Is.SameAs(saved));
+                Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(id, restored), Is.True);
+            }
             var expectedName = renamed ? "Peer A" : inspector ? "Saved A" : "Peer two";
             Assert.That(restored.name, Is.EqualTo(expectedName));
             if (!inspector) yield return CheckSelection(restored, playing: false);
@@ -377,6 +411,12 @@ namespace EunSung.TeamForge.Tests
                 yield return Await(observer.SendTextAsync(TeamForgeProtocol.Serialize(hello), limit.Token), "hierarchy_snapshot", observed);
                 var late = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(response);
                 Assert.That(late.serverRevision, Is.EqualTo(revision + 1));
+                if (createdInSession)
+                {
+                    Assert.That(late.objects.Length, Is.EqualTo(3));
+                    Assert.That(Array.Exists(late.objects, x => x.objectId == savedId), Is.False);
+                    Assert.That(Array.FindAll(late.objects, x => x.objectId == id).Length, Is.EqualTo(1));
+                }
                 Assert.That(Array.Exists(late.objects, x => x.objectId == id && x.name == "Peer A" &&
                     x.activeState == "inactive" && x.layer == 2), Is.True);
                 Assert.That(Array.Exists(late.objects, x => x.objectId == otherId && x.name == "Edit B" &&

@@ -26,6 +26,10 @@ TeamForge is being developed in this order:
 4. **Simple common path, inspectable advanced path** — normal Host/Guest collaboration should become easier without hiding important networking, trust, or recovery boundaries.
 5. **Distribution follows validation** — installer polish does not substitute for exact-artifact field evidence.
 
+**Release focus: Unity 6.3 LTS first.** Prioritize ordinary Unity editing, reconnect and recovery, and exact Windows candidate validation on two PCs with Unity 6.3 LTS. Defer expanding coverage to other Unity versions until those core workflows are verified. This is a prioritization decision, not a change to existing required checks, compatibility claims, or release readiness.
+
+**Maintain the code while expanding it.** Prefer small changes that reuse the existing collaboration and recovery paths. Where new work exposes duplicated rules, unclear ownership, or hard-to-test coupling, clean up that seam with a regression test before it spreads. Keep broad rewrites separate unless there is evidence they are needed. See the [engineering guide](ENGINEERING_GUIDE.md#maintainability-and-decomposition) for review criteria.
+
 ## Balanced outcomes across environments — engineering principle (2026-10-14)
 
 **Design intent, not a newly implemented feature or change in release priority:** TeamForge should work usefully and predictably across supported environments by considering **performance/latency, reliability/recovery, security and project integrity, network/OS compatibility, ease of use and expert control, and CPU/RAM/network/hosting cost together**. No single protocol (WebSocket, H2/H3, QUIC, P2P, relay) or speed metric is the objective. **Balanced does not mean all concerns have equal priority at every instant**: authorization, identity, data integrity, explicit consent and project-preservation are hard requirements that cannot be traded for speed.
@@ -48,6 +52,8 @@ This balances **all** important product qualities without weakening the [guiding
 **Owner-approved direction:** ordinary Unity editing should feel like multiplayer collaboration: use the normal menus, Hierarchy, Inspector and asset tools, without mandatory TeamForge-specific substitutes. Aim for broad coverage of built-in and user-defined workflows, not a guarantee of every internal Editor or runtime state. Preserve local work and visibly distinguish live synchronization, verified save/publish synchronization, local-only work and unsupported operations.
 
 Reuse existing Authority, identity, revision, lock, recovery, RemoteApplyScope and Project Peer foundations. Evaluate a small shared typed change contract with semantic adapters and verified file transfer, rather than one mandatory serialization mechanism or a rewrite. Validate each supported operation's identity, schema, permission, dependencies, ordering, replay, side effects and recovery. An adapter or generic API is not evidence of support. Start with representative end-to-end slices; extend according to evidence.
+
+**Practical product scope:** target small/indie, medium and large real Unity projects and collaborators on independent home networks, with measurable supported limits rather than demo-sized success or unlimited claims. Existing Git clients, working trees and ordinary external source/asset editing take priority over a custom Git UI or mandatory replacement version-control workflow; preserve local changes and teach the actual supported coexistence/recovery path. Integrated readiness uses the [representative product journeys](TEST_LAB.md#representative-product-journeys).
 
 | Stage | User outcome and scope | Completion / failure evidence |
 | --- | --- | --- |

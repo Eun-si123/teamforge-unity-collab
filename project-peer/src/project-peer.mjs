@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import { constants as fsConstants } from "node:fs";
 import {
   link,
@@ -47,8 +48,9 @@ import { DOWNLOAD_STATES, MAXIMUM_CHUNK_SIZE, PRODUCT_VERSION, UUID_PATTERN } fr
 import {
   assertUnityProjectDescriptorUnchanged,
   readUnityProjectDescriptor,
-  writeUnityProjectDescriptor,
+  writeUnityProjectDescriptor, replaceWindowsReviewedUnityProjectDescriptor,
 } from "./unity-project-descriptor.mjs";
+import { replaceBundledWindowsReviewedPointer } from "./windows-private-storage-bundle.mjs";
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
 import { requireSha256 } from "./hash.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
@@ -236,12 +238,19 @@ export class ProjectPeerEngine {
     });
   }
 
-  async #markPublished(publication, { allowForwardJump = false, descriptorSource, approve } = {}) {
+  async #markPublished(publication, { allowForwardJump = false, descriptorSource, approve, syncPrivateParents = false, windowsRuntime } = {}) {
+    const nativeWindows=syncPrivateParents&&process.platform==="win32";
+    if((nativeWindows&&!windowsRuntime)||(!nativeWindows&&windowsRuntime!==undefined))
+      fail("private_successor_unavailable","The correct private publication platform must be verified.");
     const { project, descriptor } = publication;
     validateDescriptor(descriptor, { expectedProjectId: project.projectId, expectedProjectUuid: project.projectUuid });
     // Released by the OS if this process dies, so a killed publication does
     // not block every later repair or publish (#660).
     return await this.#withPublishedLock(project.projectUuid, async () => {
+      const pointerPath=this.publishedPointerPath(project.projectUuid);
+      const previousNative=nativeWindows?await readPublicationMetadata(pointerPath,65_536,{includeDigest:true}):null;
+      if(nativeWindows&&(previousNative.malformed||previousNative.information.nlink!==1n))
+        fail("private_successor_conflict","Reviewed Windows pointer is not a bounded ordinary record.");
       const existing = await this.publishedBaseline(project.projectUuid);
       const alreadyApproved = existing?.descriptorHash === descriptor.descriptorHash &&
           existing.manifestHash === descriptor.manifestHash &&
@@ -254,10 +263,12 @@ export class ProjectPeerEngine {
         fail("published_pointer_gap", "The first locally approved Baseline pointer must be revision 1.");
       }
       if (descriptorSource) await assertUnityProjectDescriptorUnchanged(descriptorSource);
+      if(nativeWindows&&(!existing||
+          !isDeepStrictEqual(previousNative.value,existing)))fail("private_successor_conflict","Reviewed Windows pointer changed.");
       // The local eligibility checks and Coordinator approval are serialized
       // with repair. A failed local commit after approval can be retried using
       // the exact descriptor hash acknowledged by the Coordinator.
-      await approve?.();
+      if(!nativeWindows)await approve?.();
       const pointer = alreadyApproved ? existing : {
         schemaVersion: 1,
         projectUuid: project.projectUuid,
@@ -267,12 +278,75 @@ export class ProjectPeerEngine {
         ownerKeyId: descriptor.ownerKeyId,
         approvedAtUnixMs: Date.now(),
       };
-      if (!alreadyApproved) await writeJsonAtomic(this.publishedPointerPath(project.projectUuid), pointer);
+      if(nativeWindows){
+        if(!descriptorSource)fail("private_successor_unavailable","The reviewed Windows source is required.");
+        // The bounded pointer and source check their native ACL/identity and
+        // staging eligibility before the decision. Keep both existing CAS
+        // locks through publication. A failure after the pointer is a partial
+        // committed decision, never permission to roll it back.
+        const data=Buffer.from(`${JSON.stringify(pointer,null,2)}\n`,"utf8");
+        const request={...windowsRuntime,managedRoot:this.managedRoot,projectUuid:project.projectUuid,oldSha256:previousNative.digest,data};
+        // Forward-only repair still has to re-establish native trust in
+        // the already-approved B pointer, without replacing its bytes.
+        await replaceBundledWindowsReviewedPointer({...request,validateOnly:true});
+        await replaceWindowsReviewedUnityProjectDescriptor({...descriptorSource,baselineDescriptor:descriptor,windowsRuntime,
+          beforeReplace:async()=>{
+            await approve?.();
+            const fresh=await readPublicationMetadata(pointerPath,65_536,{includeDigest:true});
+            if(fresh.malformed||fresh.digest!==previousNative.digest||fresh.information.nlink!==1n||
+               !isDeepStrictEqual(fresh.value,existing))fail("private_successor_conflict","Reviewed Windows pointer changed during authorization.");
+            if(!alreadyApproved)await replaceBundledWindowsReviewedPointer(request);
+            const confirmed=await readPublicationMetadata(pointerPath,65_536);
+            if(confirmed.malformed||confirmed.information.nlink!==1n||!isDeepStrictEqual(confirmed.value,pointer))
+              fail("private_successor_conflict","Reviewed Windows pointer was not verified.");
+          }});
+        return pointer;
+      }
+      if (!alreadyApproved) await writeJsonAtomic(pointerPath, pointer);
+      const syncParent=async destination=>{
+        const handle=await open(path.dirname(destination),fsConstants.O_RDONLY|fsConstants.O_DIRECTORY|fsConstants.O_NOFOLLOW);
+        try{await handle.sync();}finally{await handle.close();}
+      };
+      if(syncPrivateParents)await syncParent(pointerPath);
       if (descriptorSource) {
-        await writeUnityProjectDescriptor({ ...descriptorSource, baselineDescriptor: descriptor });
+        const written=await writeUnityProjectDescriptor({...descriptorSource,baselineDescriptor:descriptor});
+        if(syncPrivateParents)await syncParent(written.destination);
       }
       return pointer;
     });
+  }
+
+  // Internal, owner-local cutover only. The live fenced child supplies
+  // a revalidation callback under the ordinary published pointer lock.
+  // It does not synthesize a new descriptor or jump revisions.
+  async approvePrivateSuccessorPublication({publication,previous,descriptorSource,authorize,windowsRuntime}){
+    if(typeof authorize!=="function" || !previous || !descriptorSource ||
+       publication.descriptor.projectUuid!==previous.projectUuid ||
+       publication.descriptor.baselineRevision!==previous.baselineRevision+1 ||
+       publication.descriptor.ownerKeyId!==previous.ownerKeyId)
+      fail("private_successor_conflict","The exact reviewed predecessor and successor are required.");
+    return this.#markPublished(publication,{descriptorSource,syncPrivateParents:true,windowsRuntime,approve:async()=>{
+      const actual=await this.publishedBaseline(previous.projectUuid);
+      if(actual?.descriptorHash!==previous.descriptorHash || actual.manifestHash!==previous.manifestHash ||
+         actual.baselineRevision!==previous.baselineRevision || actual.ownerKeyId!==previous.ownerKeyId)
+        fail("private_successor_conflict","The approved predecessor changed during the private cutover.");
+      await authorize();
+    }});
+  }
+
+  // Forward-only repair of an already-selected B. The caller validates the
+  // historical signed close, exact source and empty DB while holding stores.
+  async reconcilePrivateSuccessorPublication({publication,descriptorSource,authorize,windowsRuntime}){
+    if(typeof authorize!=="function"||!descriptorSource)
+      fail("private_successor_conflict","An already approved exact reviewed successor is required.");
+    const descriptor=publication.descriptor;
+    return this.#markPublished(publication,{descriptorSource,syncPrivateParents:true,windowsRuntime,approve:async()=>{
+      const actual=await this.publishedBaseline(descriptor.projectUuid);
+      if(actual?.descriptorHash!==descriptor.descriptorHash||actual.manifestHash!==descriptor.manifestHash||
+         actual.baselineRevision!==descriptor.baselineRevision||actual.ownerKeyId!==descriptor.ownerKeyId)
+        fail("private_successor_conflict","Recovery refuses to select a new or different Baseline.");
+      await authorize();
+    }});
   }
 
   async findProject(projectId, { projectUuid } = {}) {
@@ -770,7 +844,7 @@ export class ProjectPeerEngine {
       ownerIdentity,
       publisherIdentity,
     });
-    assertPublicationMetadataFits({ manifest, descriptor });
+    const requiresCompactGuest = assertPublicationMetadataFits({ manifest, descriptor });
     const repairDraft = (repair) => this.#withPublishedLock(project.projectUuid, () => {
       const managed = new ManagedProjectStore({ managedRoot: this.managedRoot, projectUuid: project.projectUuid, chunkStore: store });
       return withProcessBoundLock(managed.activationLockPath, async () => {
@@ -785,13 +859,14 @@ export class ProjectPeerEngine {
         await repair();
       }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
     });
-    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft });
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft, isManifest: true });
     await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, { repairDraft });
     return {
       project,
       ownerIdentity,
       publisherIdentity,
       manifest,
+      requiresCompactGuest,
       embeddedPackages,
       descriptor,
       store,
@@ -1282,7 +1357,7 @@ export class ProjectPeerEngine {
       throwIfDownloadCancelled(signal);
       verifyActivationPublication();
     }
-    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest);
+    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifest.manifestHash}.json`), manifest, { isManifest: true });
     await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor);
     await this.#markPublished({ project, descriptor, manifest, store }, { allowForwardJump: true });
 

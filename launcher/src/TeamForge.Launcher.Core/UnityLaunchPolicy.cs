@@ -16,7 +16,9 @@ public sealed partial class VerifiedActiveProject
         string? launcherStateRoot = null,
         string? projectUuid = null,
         long baselineRevision = 0,
-        string? manifestSha256 = null)
+        string? manifestSha256 = null,
+        string? descriptorSha256 = null,
+        string? publisherKeyId = null)
     {
         ProjectsRoot = projectsRoot;
         ActivePath = activePath;
@@ -27,6 +29,8 @@ public sealed partial class VerifiedActiveProject
         ProjectUuid = projectUuid ?? string.Empty;
         BaselineRevision = baselineRevision;
         ManifestSha256 = manifestSha256 ?? string.Empty;
+        DescriptorSha256 = descriptorSha256 ?? string.Empty;
+        PublisherKeyId = publisherKeyId ?? string.Empty;
     }
 
     public string ProjectsRoot { get; }
@@ -37,6 +41,8 @@ public sealed partial class VerifiedActiveProject
     public string ProjectUuid { get; }
     public long BaselineRevision { get; }
     public string ManifestSha256 { get; }
+    internal string DescriptorSha256 { get; }
+    internal string PublisherKeyId { get; }
     internal string LauncherStateRoot { get; }
 
     private static string DeriveLauncherStateRoot(string handoffPath)
@@ -151,7 +157,8 @@ public static partial class UnityLaunchPolicy
         var snapshot = await ReadVerifiedHandoffAsync(handoff, active, cancellationToken).ConfigureAwait(false);
 
         return new VerifiedActiveProject(projects, active, actualVersion, handoff, handoffSha256, state,
-            snapshot.ProjectUuid, snapshot.BaselineRevision, snapshot.ManifestHash);
+            snapshot.ProjectUuid, snapshot.BaselineRevision, snapshot.ManifestHash,
+            snapshot.DescriptorHash, snapshot.PublisherKeyId);
     }
 
     public static async Task<VerifiedExistingProject> ValidateExistingActiveAsync(
@@ -285,7 +292,9 @@ public static partial class UnityLaunchPolicy
                 state,
                 snapshot.ProjectUuid,
                 snapshot.BaselineRevision,
-                snapshot.ManifestHash);
+                snapshot.ManifestHash,
+                snapshot.DescriptorHash,
+                snapshot.PublisherKeyId);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or OperationCanceledException)
         {

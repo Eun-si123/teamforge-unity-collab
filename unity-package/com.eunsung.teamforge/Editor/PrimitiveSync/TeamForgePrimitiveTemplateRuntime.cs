@@ -96,6 +96,24 @@ namespace EunSung.TeamForge
             return expected != null && material == expected;
         }
 
+        // The template builds the material Unity's own menu gives a new 3D
+        // object. Any other Material asset follows as the object's first
+        // Material change (#1143); without that the object stays local.
+        internal static bool IsShareableMaterial(MeshRenderer renderer) =>
+            IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
+            (TeamForgeConnectionService.RendererMaterialsAvailable && TeamForgeRendererMaterials.TryCapture(renderer.gameObject, out _));
+
+        // Transform, mesh, renderer and Collider. Any other Component
+        // someone added follows the object as its first change.
+        private static bool HasFourTemplateParts(GameObject target)
+        {
+            var parts = 0;
+            foreach (var component in target.GetComponents<Component>())
+                if (component is MeshFilter || component is MeshRenderer || component is Collider ||
+                    !TeamForgeHierarchySyncService.IsAddableComponent(component)) parts++;
+            return parts == 4;
+        }
+
         internal static bool TryCreate(string template, out GameObject target, out string error)
         {
             target = null;
@@ -107,7 +125,7 @@ namespace EunSung.TeamForge
                 if (TeamForgeStockSurface.IsTemplate(template))
                 {
                     if (!TeamForgeStockSurface.SupportsPipeline)
-                        throw new InvalidOperationException("Stock surfaces require the Built-in pipeline.");
+                        throw new InvalidOperationException("Stock surfaces require Built-in, URP with package Lit or HDRP with DefaultHDMaterial.");
                     created = GameObject.CreatePrimitive(TeamForgeStockSurface.Shape(template));
                     if (!TryIdentifyStockSurface(created, out var shape) || shape != TeamForgeStockSurface.Shape(template))
                         throw new InvalidOperationException("Unexpected stock surface graph.");
@@ -150,7 +168,7 @@ namespace EunSung.TeamForge
             shape = default;
             if (target == null || !IsSupportedEditor(out _) || !target.activeSelf ||
                 !MatchesObjectSettings(target, null) || target.transform.childCount != 0 ||
-                target.GetComponents<Component>().Length != 4 ||
+                !HasFourTemplateParts(target) ||
                 !TeamForgeStockSurface.TryIdentify(target, out var template)) return false;
             shape = TeamForgeStockSurface.Shape(template);
             return true;
@@ -160,19 +178,7 @@ namespace EunSung.TeamForge
         // template only when its exact engine-owned graph is the default one.
         // Never guess from a name, custom mesh, material, or component subtype.
         internal static bool TryIdentifyNativeDefault(GameObject target, out string template,
-            string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
-            TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings, forNewShare: true);
-
-        // Only the already-submitted pose path may retain a later local
-        // Dynamic Occlusion override. The other strict share checks still apply.
-        internal static bool TryIdentifyPendingNativeForPose(GameObject target, out string template,
-            string capturedActiveState, TeamForgeHierarchyState capturedSettings) =>
-            TryIdentifyNativePrimitive(target, out template, capturedActiveState, capturedSettings,
-                forNewShare: true, allowLocalOcclusionOverride: true);
-
-        private static bool TryIdentifyNativePrimitive(GameObject target, out string template,
-            string capturedActiveState, TeamForgeHierarchyState capturedSettings, bool forNewShare,
-            bool allowLocalOcclusionOverride = false)
+            string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null)
         {
             template = string.Empty;
             if (target == null || PrefabUtility.IsPartOfAnyPrefab(target) ||
@@ -185,14 +191,13 @@ namespace EunSung.TeamForge
                 return false;
             // Like a generic Hierarchy create, a fixed primitive rebuilds a
             // plain Transform. Do not drop UI layout through this fallback.
-            if (forNewShare && target.transform.GetType() != typeof(Transform)) return false;
+            if (target.transform.GetType() != typeof(Transform)) return false;
             // Unity 6000.3.21f1 inserts BoxCollider before MeshRenderer.
             // Component iteration order is not the semantic identity contract.
-            var parts = target.GetComponents<Component>();
             var filters = target.GetComponents<MeshFilter>();
             var renderers = target.GetComponents<MeshRenderer>();
             var colliders = target.GetComponents<Collider>();
-            if (parts.Length != 4 || filters.Length != 1 || renderers.Length != 1 ||
+            if (!HasFourTemplateParts(target) || filters.Length != 1 || renderers.Length != 1 ||
                 colliders.Length != 1 || filters[0] == null || renderers[0] == null ||
                 colliders[0] == null || target.GetComponents<Transform>().Length != 1)
                 return false;
@@ -210,40 +215,33 @@ namespace EunSung.TeamForge
                 !DefaultNativeCollider(colliders[0], candidate))
                 return false;
             // Duplicate retains contact reporting and filtering, but a fixed
-            // template cannot carry them. Do not block adoption of the original
-            // Collider if a local override appeared after submission.
-            if (forNewShare && (colliders[0].providesContacts || colliders[0].includeLayers.value != 0 ||
-                colliders[0].excludeLayers.value != 0 || colliders[0].layerOverridePriority != 0))
+            // template cannot carry them.
+            if (colliders[0].providesContacts || colliders[0].includeLayers.value != 0 ||
+                colliders[0].excludeLayers.value != 0 || colliders[0].layerOverridePriority != 0)
                 return false;
-            // Only the material Unity's own menu gives a new 3D object in this
-            // pipeline. An imported, renamed or edited material stays local.
             var renderer = renderers[0];
-            var materials = renderer.sharedMaterials;
-            var material = renderer.sharedMaterial;
-            if (materials.Length != 1 || !renderer.enabled || !IsPipelineDefaultMaterial(material))
+            if (renderer.sharedMaterials.Length != 1 || !renderer.enabled || !IsShareableMaterial(renderer))
                 return false;
             // Duplicate copies these Inspector overrides; the fixed template
-            // does not. Do not start a new share that would lose them. After
-            // submission a local shadow edit must not strand the already
-            // submitted object's native Collider during receipt/adoption.
-            if (forNewShare && (renderer.shadowCastingMode != ShadowCastingMode.On || !renderer.receiveShadows))
+            // does not. Do not start a new share that would lose them.
+            if (renderer.shadowCastingMode != ShadowCastingMode.On || !renderer.receiveShadows)
                 return false;
             // Anchor Override references a local Transform. A duplicate retains
             // it, but the remote template would sample lighting at the Renderer
-            // instead. Keep the copy local without blocking a pending receipt.
-            if (forNewShare && renderer.probeAnchor != null)
+            // instead. Keep the copy local.
+            if (renderer.probeAnchor != null)
                 return false;
             // Extra vertex streams can override the visible geometry without
             // changing the built-in MeshFilter. The template cannot carry them.
-            if (forNewShare && renderer.additionalVertexStreams != null)
+            if (renderer.additionalVertexStreams != null)
                 return false;
             // Renderer sorting order rides with native Duplicate but is not
             // part of the shared template or Collider receipt.
-            if (forNewShare && renderer.sortingOrder != 0)
+            if (renderer.sortingOrder != 0)
                 return false;
             // A fixed template cannot carry the Inspector's Dynamic Occlusion
-            // override. A later local override must not strand a pending receipt.
-            if (forNewShare && !allowLocalOcclusionOverride && !renderer.allowOcclusionWhenDynamic)
+            // override.
+            if (!renderer.allowOcclusionWhenDynamic)
                 return false;
             template = candidate;
             return true;
@@ -313,12 +311,14 @@ namespace EunSung.TeamForge
             capsule.center.Equals(new Vector3(5.9604645e-8f, 0f, -8.940697e-8f)) &&
             capsule.radius == 0.5000001f;
 
-        internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template,
-            Component candidate, string capturedActiveState = null, TeamForgeHierarchyState capturedSettings = null) =>
-            target != null && candidate != null && candidate.gameObject == target &&
-            TryIdentifyNativePrimitive(target, out var actual, capturedActiveState, capturedSettings, forNewShare: false) && actual == template &&
+        // Whether an object sent as this template still has its Collider the way
+        // it was sent. The first catalog writes the default values, so a changed
+        // one is refused; a Plane's or Quad's is in no catalog. Its mesh, material
+        // and everything else on it are ordinary edits that follow the creation.
+        internal static bool IsDefaultNativeColliderForTemplate(GameObject target, string template, Component candidate) =>
+            target != null && candidate != null && candidate.gameObject == target && !PrefabUtility.IsPartOfAnyPrefab(target) &&
             target.GetComponents<Collider>().Length == 1 &&
-            target.GetComponent<Collider>() == candidate;
+            (TeamForgeStockSurface.IsTemplate(template) ? candidate is MeshCollider : DefaultNativeCollider(candidate, template));
 
         internal static bool ValidateExisting(string template, GameObject target, out string error)
         {
@@ -333,7 +333,7 @@ namespace EunSung.TeamForge
                 if (TeamForgeStockSurface.IsTemplate(template))
                 {
                     if (TeamForgeStockSurface.TryIdentify(target, out var actual) && actual == template) return true;
-                    error = "The Built-in surface mesh, renderer or MeshCollider differs. Preserve local work before reconnecting.";
+                    error = "The stock surface mesh, renderer or MeshCollider differs. Preserve local work before reconnecting.";
                     return false;
                 }
                 var expected = Resources.GetBuiltinResource<Mesh>(MeshResource(template));

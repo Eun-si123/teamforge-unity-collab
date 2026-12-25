@@ -2,6 +2,58 @@ using System.Text;
 using System.Text.Json;
 using TeamForge.Launcher.Core;
 
+if (args is ["--signed-activation-cross", var managedRoot, var stateRoot])
+{
+    await SignedActivationCrossTests.RunAsync(managedRoot, stateRoot);
+    return;
+}
+if (args is ["--private-activation-cross", var privateManagedRoot, var privateStateRoot])
+{
+    await SignedActivationCrossTests.RunAsync(privateManagedRoot, privateStateRoot, privateTransition: true);
+    return;
+}
+if (Environment.GetEnvironmentVariable("TF_SIGNED_CROSS_CHILD") is not null)
+{
+    Environment.ExitCode = args is ["-projectPath", var crossPath]
+        ? await SignedActivationCrossTests.RunChildAsync(crossPath) : 19;
+    return;
+}
+
+if (args is ["--private-storage-node-cross"])
+{
+    await WindowsPrivateStorageProtocolTests.RunNodeCrossAsync();
+    return;
+}
+
+if (args is ["--private-storage-node-cross-published", var publishedHelper, var packagedNode])
+{
+    await WindowsPrivateStorageProtocolTests.RunNodeCrossAsync(publishedHelper, packagedNode);
+    return;
+}
+
+if (args is ["--private-storage-node-cross-bundle", var packageRuntime, var bundleNode, var manifestPin])
+{
+    await WindowsPrivateStorageProtocolTests.RunNodeCrossAsync(packageRuntime, bundleNode, manifestPin);
+    return;
+}
+
+if (args is ["--reviewed-record-crash-fixture", var ordinaryRoot, var ordinaryKind, var ordinaryPoint])
+{
+    Environment.ExitCode = WindowsPrivateStorageSealTests.RunOrdinaryChild(ordinaryRoot, ordinaryKind, ordinaryPoint);
+    return;
+}
+
+if (args is ["--private-chunk-crash-fixture",var chunkRoot,var chunkHash,var chunkPoint])
+{
+    Environment.ExitCode=WindowsPrivateStorageSealTests.RunChunkChild(chunkRoot,chunkHash,chunkPoint);
+    return;
+}
+if (args is ["--private-seal-crash-fixture", var sealRoot, var sealStage, var sealPoint])
+{
+    Environment.ExitCode = WindowsPrivateStorageSealTests.RunChild(sealRoot, sealStage, sealPoint);
+    return;
+}
+
 if (args is ["--bridge-fixture", var bridgeMode])
 {
     Environment.ExitCode = await BridgeClientTests.RunChildAsync(bridgeMode);
@@ -16,6 +68,9 @@ if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
 
 var tests = new List<(string Name, Func<Task> Run)>
 {
+    ("Windows private storage checks exclusive owner staging, native reads, links and ACLs", WindowsPrivateStorageReaderTests.RunAsync),
+    ("Windows private checkpoint seal survives real process termination and refuses occupied names", WindowsPrivateStorageSealTests.RunAsync),
+    ("Windows native storage executable speaks bounded private root-pinned protocol", WindowsPrivateStorageProtocolTests.RunAsync),
     ("bridge healthy responses remain usable", BridgeClientTests.HealthyAsync),
     ("bridge rejects uncorrelated oversized Guest requests before write", BridgeClientTests.RequestFrameBudgetAsync),
     ("bridge malformed response rejects current and future requests", BridgeClientTests.MalformedAsync),
@@ -114,6 +169,9 @@ tests.AddRange(AliasVolumeAcceptanceTests.Cases());
 var windowsOnly = new HashSet<Func<Task>>
 {
     // Native Windows path and FileShare semantics, not portable fake signals.
+    WindowsPrivateStorageReaderTests.RunAsync,
+    WindowsPrivateStorageSealTests.RunAsync,
+    WindowsPrivateStorageProtocolTests.RunAsync,
     TestKnownFoldersAsync,
     TestDestinationPolicyAsync,
     TestRefreshRetirementFailureAsync,
@@ -128,6 +186,7 @@ var windowsOnly = new HashSet<Func<Task>>
 var failures = new List<string>();
 var skipped = 0;
 var executed = 0;
+tests.Add(("online launch freshness preserves earlier offline project", TestPriorLauncherHandoffAsync));
 foreach (var test in tests)
 {
     if (!OperatingSystem.IsWindows() && windowsOnly.Contains(test.Run))
@@ -344,6 +403,32 @@ static Task TestProjectUpdateReviewAsync()
     };
     Equal(new GuestSavedWorkReview(4, 1, 2),
         ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork);
+    True(review.AssetMoves is null);
+    var moved = new Dictionary<string, object?>(withSavedWork)
+    {
+        ["addedCount"] = 4, ["removedCount"] = 4,
+        ["changes"] = new[] {
+            new { kind = "added", path = $"Assets/{secret}.mat" },
+            new { kind = "removed", path = "Assets/Old.mat" },
+        },
+        ["assetMoves"] = new { count = 1, localDifferences = 1, pairs = new[] { new { from = 1, to = 0 } } },
+    };
+    var move = ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(moved), secret);
+    Equal(new GuestAssetMoveReview(1, 1, 1), move.AssetMoves);
+    Equal(new ProjectUpdateDisplayChange("Move 1 from", "Assets/Old.mat"), move.Changes[0]);
+    Equal(new ProjectUpdateDisplayChange("Move 1 to", "Assets/[redacted].mat"), move.Changes[1]);
+    foreach (var invalid in new object[]
+    {
+        new { count = 3, localDifferences = 0, pairs = Array.Empty<object>() },
+        new { count = 1, localDifferences = 2, pairs = Array.Empty<object>() },
+        new { count = 1, localDifferences = 0, pairs = new[] { new { from = 0, to = 1 } } },
+        new { count = 1, localDifferences = 0, pairs = new[] { new { from = 1, to = 2 } } },
+        new { count = 2, localDifferences = 0, pairs = new[] { new { from = 1, to = 0 }, new { from = 1, to = 0 } } },
+    })
+    {
+        moved["assetMoves"] = invalid;
+        Throws<InvalidDataException>(() => ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(moved)));
+    }
     withSavedWork["savedWork"] = new { state = "unavailable" };
     True(ProjectUpdateReviewPresentation.FromBridgeEvent(JsonSerializer.SerializeToElement(withSavedWork)).SavedWork is null);
     foreach (var invalidSavedWork in new object[]
@@ -812,6 +897,73 @@ static async Task TestActiveRevisionCompatibilityAsync()
     False(UnityLaunchPolicy.IsSupportedActiveBaselineRevision(long.MaxValue));
 }
 
+static async Task TestPriorLauncherHandoffAsync()
+{
+    const long now = 1_786_643_000_000;
+    const string first = "3-aaaaaaaaaaaa";
+    const string second = "4-eeeeeeeeeeee";
+    await using var fixture = await ActiveFixture.CreateAsync(activeName:first);
+    var oldResult = await UnityLaunchPolicy.ValidateActiveResultAsync(fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    var projectRoot = Path.Combine(fixture.ManagedRoot, oldResult.ProjectUuid);
+    var pointerDir = Path.Combine(projectRoot,"metadata");
+    Directory.CreateDirectory(pointerDir);
+    var pointer = Path.Combine(pointerDir,"current.json");
+    var newPath = Path.Combine(projectRoot,"active",second);
+    Directory.CreateDirectory(Path.Combine(newPath,"Assets"));
+    Directory.CreateDirectory(Path.Combine(newPath,"Packages"));
+    Directory.CreateDirectory(Path.Combine(newPath,"ProjectSettings"));
+    await File.WriteAllTextAsync(Path.Combine(newPath,"Packages","manifest.json"),"{}");
+    await File.WriteAllTextAsync(Path.Combine(newPath,"ProjectSettings","ProjectVersion.txt"),$"m_EditorVersion: {oldResult.UnityVersion}\n");
+    async Task PublishPointer(string folder,long version,char hash,char descriptor)
+    {
+        var temp = pointer + ".new";
+        await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(new {
+            schemaVersion=1,projectUuid=oldResult.ProjectUuid,baselineRevision=version,
+            manifestHash=new string(hash,64),descriptorHash=new string(descriptor,64),
+            publisherKeyId=new string('d',64),activeRelativePath="active/"+folder,activatedAtUnixMs=now
+        }));
+        File.Move(temp,pointer,overwrite:true);
+    }
+    await PublishPointer(first,3,'a','b');
+    var waiting = await UnityLaunchPolicy.ValidateActiveResultAsync(
+        fixture.ManagedRoot, fixture.StateRoot, fixture.Result.RootElement);
+    await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting);
+
+    // Even the same revision and manifest are insufficient if the signed
+    // descriptor differs. No online check should retire the original handoff.
+    await PublishPointer(first,3,'a','f');
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
+    True(File.Exists(waiting.HandoffPath));
+    await PublishPointer(second,4,'e','f');
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(waiting));
+    True(File.Exists(waiting.HandoffPath));
+
+    await PublishPointer(first,3,'a','b');
+    var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(waiting,now+1);
+    await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed);
+    await PublishPointer(second,4,'e','f');
+    var currentBefore = await File.ReadAllBytesAsync(pointer);
+    await ThrowsAsync<SupersededOnlineProjectException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    var currentAfter = await File.ReadAllBytesAsync(pointer);
+    True(currentBefore.SequenceEqual(currentAfter));
+
+    await File.WriteAllTextAsync(pointer, "{");
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    await File.WriteAllTextAsync(pointer, new string('0',65_537));
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    File.Delete(pointer);
+    await ThrowsAsync<InvalidDataException>(() => UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(refreshed));
+    var offline = await UnityLaunchPolicy.ValidateExistingActiveAsync(fixture.ManagedRoot, fixture.ActivePath,
+        waiting.UnityVersion,waiting.ProjectUuid,3,waiting.ManifestSha256);
+    Equal(fixture.ActivePath,offline.ActivePath);
+    var editor = new VerifiedUnityEditor(Path.Combine(fixture.Root,"Unity.exe"),waiting.UnityVersion);
+    var offlineStart = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor,offline);
+    Equal(fixture.ActivePath,offlineStart.ArgumentList[1]);
+    False(offlineStart.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"));
+    False(offlineStart.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable));
+    UnityLaunchPolicy.DeleteRefreshedHandoff(refreshed);
+}
+
 static async Task TestStaleHandoffRefreshAsync()
 {
     const long originalTimestamp = 1_700_000_000_000;
@@ -942,6 +1094,17 @@ static Task TestReceiveProgressAsync()
         return ReceiveProgressPresentation.FromMessage(document.RootElement);
     }
 
+    var lowSpace = Read("""{"state":"Materializing","completedFiles":2,"totalFiles":4,"stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"4"}}""");
+    Equal<double?>(50, lowSpace.Percent);
+    True(lowSpace.StatusText.Contains("not be enough free space", StringComparison.Ordinal));
+    foreach (var json in new[]
+    {
+        """{"state":"Materializing","stagingSpace":{"comparison":"unknown","logicalFileBytes":10,"availableBytes":null}}""",
+        """{"state":"Materializing","stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"12"}}""",
+        """{"state":"Materializing","stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"-1"}}""",
+        """{"state":"Verifying","stagingSpace":{"comparison":"below_payload","logicalFileBytes":10,"availableBytes":"4"}}""",
+    }) True(!Read(json).StatusText.Contains("not be enough free space", StringComparison.Ordinal));
+
     var downloading = Read("""{"state":"Downloading","completedBytes":25,"totalBytes":100}""");
     Equal("downloading", downloading.TransferState);
     Equal<double?>(25, downloading.Percent);
@@ -983,6 +1146,31 @@ static Task TestReceiveProgressAsync()
     }
     Equal("custom progress", Read("""{"state":"Downloading","completedChunks":2,"totalChunks":3,"resumedChunks":1,"message":"custom progress"}""").StatusText);
     Equal("Receiving project data… 0 of 3 chunks verified.", Read("""{"state":"Downloading","completedChunks":0,"totalChunks":3}""").StatusText);
+    // Same chunk count, radically different sizes: neither count nor progress percent estimates traffic.
+    var split = Read("""{"state":"Downloading","completedBytes":1572877,"totalBytes":3145754,"completedChunks":2,"totalChunks":3,"resumedChunks":1,"resumedBytes":1572864,"transferredBytes":13}""");
+    Equal<double?>(50, split.Percent);
+    True(split.StatusText.EndsWith($"{1.5m:0.##} MiB reused locally, 13 B newly received.", StringComparison.Ordinal));
+    foreach (var pair in new[] { (0, 255), (242, 13), (255, 0) })
+    {
+        var final = Read(JsonSerializer.Serialize(new {state = "Verifying", completedBytes = 255, totalBytes = 255, resumedBytes = pair.Item1, transferredBytes = pair.Item2}));
+        Equal("verifying", final.TransferState);
+        True(final.IsIndeterminate);
+        True(final.StatusText.EndsWith($"{pair.Item1} B reused locally, {pair.Item2} B newly received.", StringComparison.Ordinal));
+    }
+    foreach (var fields in new[] { """{"totalBytes":100,"completedBytes":20,"resumedBytes":19}""",
+        """{"totalBytes":100,"completedBytes":20,"transferredBytes":1}""",
+        """{"totalBytes":100,"completedBytes":20,"resumedBytes":19,"transferredBytes":2}""",
+        """{"totalBytes":19,"completedBytes":20,"resumedBytes":19,"transferredBytes":1}""",
+        """{"totalBytes":100,"completedBytes":20,"resumedBytes":-1,"transferredBytes":21}""",
+        """{"totalBytes":100,"completedBytes":20,"resumedBytes":"19","transferredBytes":1}""",
+        """{"totalBytes":9007199254740992,"completedBytes":9007199254740992,"resumedBytes":0,"transferredBytes":9007199254740992}""" })
+    {
+        var feedback = Read("{\"state\":\"Downloading\"," + fields[1..]);
+        Equal("Receiving project data…", feedback.StatusText);
+    }
+    Equal("explicit feedback", Read("""{"state":"Downloading","completedBytes":20,"totalBytes":100,"resumedBytes":19,"transferredBytes":1,"message":"explicit feedback"}""").StatusText);
+    var afterTransfer = Read("""{"state":"Activating","completedBytes":20,"totalBytes":100,"resumedBytes":19,"transferredBytes":1}""");
+    Equal("Activating the verified Project…", afterTransfer.StatusText);
     var allChunksWithoutBytes = Read("""{"state":"Downloading","completedChunks":3,"totalChunks":3}""");
     Equal("Receiving project data… 3 of 3 chunks verified.", allChunksWithoutBytes.StatusText);
     Equal("downloading", allChunksWithoutBytes.TransferState);
@@ -1123,7 +1311,8 @@ static Task TestWp5RecoveryModelAsync()
     var metadata = RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext());
     Equal("Project sharing metadata is too large", metadata.Title);
     True(metadata.Message.Contains("not the total project size", StringComparison.Ordinal));
-    True(metadata.Message.Contains("If the file list is too large", StringComparison.Ordinal));
+    True(metadata.Message.Contains("Share diagnostics with the Host", StringComparison.Ordinal));
+    True(metadata.Message.Contains("TeamForge versions", StringComparison.Ordinal));
     True(metadata.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
     var metadataWithActive = RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext
     {
@@ -1204,6 +1393,16 @@ static Task TestWp5RecoveryModelAsync()
     });
     True(transfer.Message.Contains("previous verified project is still safe", StringComparison.OrdinalIgnoreCase));
     True(transfer.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+
+    var superseded = RecoveryUx.Resolve("guest_online_project_superseded", new DiagnosticContext());
+    True(superseded.Actions.Contains(RecoveryActionKind.Retry));
+    True(superseded.Actions.Contains(RecoveryActionKind.PasteNewInvite));
+    False(superseded.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
+    var supersededWithOffline = RecoveryUx.Resolve("guest_online_project_superseded", new DiagnosticContext
+    {
+        PreviousVerifiedActiveAvailable = true, ActivePath = "verified-local-copy",
+    });
+    True(supersededWithOffline.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
 
     var failedHandoff = RecoveryUx.Resolve("guest_handoff_write_failed", new DiagnosticContext
     {

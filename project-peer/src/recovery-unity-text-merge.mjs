@@ -53,7 +53,7 @@ function parse(bytes) {
     start = end+1;
     if (line.startsWith("---")) {
       const match = header.exec(line);
-      if (!match || ids.has(match[2])) return null;
+      if (!match || !representableFileId(match[2]) || ids.has(match[2])) return null;
       ids.add(match[2]);
       doc = { id: match[2], header: line, lines: [] };
       docs.push(doc);
@@ -69,11 +69,16 @@ function parse(bytes) {
 
 // Split only canonical root mapping properties. Nested blocks, lists, object
 // references, and multiline scalar payloads remain indivisible values.
-function fields(doc) {
+// Native Camera YAML uses these legacy root keys with spaces. Recognize them
+// only for a native spectator or a qualified Camera checkbox/lens pair, never
+// for general Camera edits, reference changes, or structural recovery.
+const cameraProperty = new RegExp("^  (near clip plane|far clip plane|field of view|orthographic size): ("+number+")$","u");
+function fields(doc, nativeCamera = false) {
   const result = new Map();
   let key;
   for (const line of doc.lines.slice(1)) {
-    const m = property.exec(line);
+    const m = property.exec(line) ?? (nativeCamera && cameraProperty.exec(line));
+    if (m && m[2] !== undefined && !finiteScalar(m[2],false)) return null;
     if (m) {
       key = m[1];
       if (result.has(key)) return null;
@@ -103,28 +108,159 @@ function numericFlow(value, key) {
     if (!match || map.has(match[1])) return null;
     map.set(match[1], match[2]);
   }
-  // Never merge numeric object reference fields or unknown flow maps.
+  // The supported serialized vector fields are Vector3, never a Vector2 or color.
   const keys = [...map.keys()].join(",");
-  return ["x,y", "x,y,z", "r,g,b,a"].includes(keys) ? map : null;
+  return keys === "x,y,z" ? map : null;
 }
 function mergeFlow(key, base, local, host) {
   const maps = [base, local, host].map(value => numericFlow(value, key));
-  if (maps.some(m => !m) || maps.some(m => [...m.keys()].join(",") !== [...maps[0].keys()].join(","))) return null;
+  if (maps.some(m => !m)) return null;
   const merged = [];
   for (const k of maps[0].keys()) {
     const value = choose(...maps.map(m => m.get(k)));
     if (value === null) return null;
     merged.push(k + ": " + value);
   }
-  return "  " + key + ": {" + merged.join(", ") + "}";
+  const line = "  " + key + ": {" + merged.join(", ") + "}";
+  // Let the existing output budget classify oversized lines before float validation.
+  if (line.length > UNITY_TEXT_MERGE_LINE_LENGTH) return line;
+  // Combining donors synthesizes a new Vector3; Unity stores each axis as a float.
+  return maps.every(m => [...m.values()].every(raw => Number.isFinite(Math.fround(Number(raw))))) ? line : null;
 }
 
-function mergeDocument(base, local, host) {
+// Offline Inspector rescue: a whole center from one side, the complete shape
+// dimensions from the other, or an enabled toggle versus intact geometry.
+// Never splice individual Collider axes, resize
+// operations that also moved center, material/trigger edits, or custom fields.
+const radiusLine = new RegExp("^  m_Radius: ("+number+")$","u");
+function plainPrefabBindings(values) {
+  return ["m_CorrespondingSourceObject","m_PrefabInstance","m_PrefabAsset"].every(key=>reference(values,key)==="0");
+}
+function colliderExtentKey(doc) {
+  if (classId(doc)==="65" && doc.lines[0]==="BoxCollider:") return "m_Size";
+  if (classId(doc)==="135" && doc.lines[0]==="SphereCollider:") return "m_Radius";
+  return null;
+}
+// Capsule source assets use v2 (Box/Sphere use v3). This is intentionally
+// shared by direct component and placed Prefab geometry validation.
+function validCapsuleGeometry(doc,values) {
+  return classId(doc)==="136" && doc.lines[0]==="CapsuleCollider:" &&
+    values.get("serializedVersion")==="  serializedVersion: 2" &&
+    validColliderGeometry(values,"m_Radius") &&
+    validDimension(values.get("m_Height"),heightLine) &&
+    /^  m_Direction: [012]$/u.test(values.get("m_Direction")??"");
+}
+function independentColliderFields(doc, maps) {
+  const extent=colliderExtentKey(doc);
+  const [base,local,host]=maps;
+  const changes=side=>[...base.keys()].filter(k=>side.get(k)!==base.get(k));
+  const left=changes(local),right=changes(host);
+  if (!maps.every(values => extent
+      ? values.get("serializedVersion")==="  serializedVersion: 3" && validColliderGeometry(values,extent)
+      : validCapsuleGeometry(doc,values))) return false;
+  const shapeKeys=extent?[extent]:["m_Radius","m_Height","m_Direction"];
+  const only=(keys,key)=>keys.length===1 && keys[0]===key;
+  const shape=keys=>keys.length>0 && keys.every(k=>shapeKeys.includes(k));
+  // A component's enabled flag is a separate checkbox. Preserve the other
+  // donor's complete geometry, even if Edit Collider moved AND resized it.
+  // Never partially splice either donor's multi-field operation.
+  const geometry=keys=>keys.length>0 && keys.every(k=>k==="m_Center" || shapeKeys.includes(k));
+  if ((only(left,"m_Enabled") && geometry(right)) || (only(right,"m_Enabled") && geometry(left)))
+    return maps.every(values=>/^  m_Enabled: [01]$/u.test(values.get("m_Enabled")??""));
+  return (only(left,"m_Center") && shape(right)) || (only(right,"m_Center") && shape(left));
+}
+const heightLine = new RegExp("^  m_Height: ("+number+")$","u");
+const finiteScalar=(raw,dimensions)=>raw!==undefined && raw.length<=64 &&
+  Number.isFinite(Math.fround(Number(raw))) && (!dimensions || Number(raw)>=0);
+const validDimension=(line,pattern)=>finiteScalar(pattern.exec(line??"")?.[1],true);
+function validColliderGeometry(values,extent) {
+  return ["m_Center",extent].every(key=>{
+    const field=values.get(key)??"";
+    if(key==="m_Radius") return validDimension(field,radiusLine);
+    const vector=numericFlow(field,key);
+    return vector!==null && [...vector.values()].every(v=>finiteScalar(v,key===extent));
+  });
+}
+
+const isLight = doc => classId(doc)==="108" && doc.lines[0]==="Light:";
+const intensityLine = new RegExp("^  m_Intensity: ("+number+")$","u");
+const lightRangeLine = new RegExp("^  m_Range: ("+number+")$","u");
+function independentPointLightFields(maps) {
+  // An enabled checkbox and a point light's intensity or range are separately authored.
+  // Do not combine a type/unit conversion, another field, a compound Inspector
+  // edit, or nonfinite serialized floats. All other bytes come from both donors.
+  if (!maps.every(v => v.get("m_Type")==="  m_Type: 2" &&
+      /^  serializedVersion: [1-9][0-9]*$/u.test(v.get("serializedVersion")??"") &&
+      /^  m_Enabled: [01]$/u.test(v.get("m_Enabled")??"") &&
+      validDimension(v.get("m_Intensity"),intensityLine))) return false;
+  const [base,local,host]=maps;
+  const changed=side=>[...base.keys()].filter(k=>side.get(k)!==base.get(k));
+  const left=changed(local),right=changed(host);
+  if (left.length!==1 || right.length!==1) return false;
+  const scalar=left[0]==="m_Enabled"?right[0]:right[0]==="m_Enabled"?left[0]:null;
+  return scalar==="m_Intensity" || (scalar==="m_Range" &&
+    maps.every(v=>validDimension(v.get("m_Range"),lightRangeLine)));
+}
+
+const isCamera=doc=>classId(doc)==="20" && doc.lines[0]==="Camera:";
+const orthoSizeLine=new RegExp("^  orthographic size: ("+number+")$","u");
+const nearClipLine=new RegExp("^  near clip plane: ("+number+")$","u");
+const farClipLine=new RegExp("^  far clip plane: ("+number+")$","u");
+function positiveCameraClipInterval(values) {
+  const scalar=(key,pattern)=>{
+    const raw=pattern.exec(values.get(key)??"")?.[1];
+    return finiteScalar(raw,true)?Math.fround(Number(raw)):NaN;
+  };
+  const near=scalar("near clip plane",nearClipLine),far=scalar("far clip plane",farClipLine);
+  return near>0 && near<far;
+}
+function cameraEditMaps(base,local,host) {
+  const docs=[base,local,host];
+  if (!docs.every(isCamera) || local.text===host.text) return null;
+  const maps=docs.map(d=>fields(d,true));
+  if(!maps.every(v=>v && v.get("serializedVersion")==="  serializedVersion: 2" &&
+      /^  orthographic: [01]$/u.test(v.get("orthographic")??"") && /^  m_Enabled: [01]$/u.test(v.get("m_Enabled")??"") &&
+      validDimension(v.get("orthographic size"),orthoSizeLine) &&
+      Math.fround(Number(orthoSizeLine.exec(v.get("orthographic size"))[1]))>0)) return null;
+  const keys=[...maps[0].keys()];
+  if(!maps.every(v=>[...v.keys()].join("\0")===keys.join("\0"))) return null;
+  const sides=maps.slice(1).map(v=>keys.filter(k=>v.get(k)!==maps[0].get(k)));
+  // One side toggled this Camera while the other edited another document.
+  // The three ownership graphs must still agree; do not generally admit
+  // changes to projection settings, scripts, or one-sided Camera documents.
+  if (sides.some(a=>a.length===0)) {
+    const changes=sides.flat();
+    return changes.length===1 && changes[0]==="m_Enabled" && maps.every(positiveCameraClipInterval) ? maps : null;
+  }
+  if (!sides.every(a=>a.length===1)) return null;
+  const pair=sides.flat().sort().join(",");
+  if (pair==="field of view,m_Enabled" || pair==="field of view,near clip plane" || pair==="far clip plane,field of view") {
+    // Native ordinary nonphysical perspective only: never compose a lens-mode conversion.
+    return maps.every(v=>{
+      const raw=cameraProperty.exec(v.get("field of view")??"")?.[2];
+      const angle=finiteScalar(raw,true)?Math.fround(Number(raw)):NaN;
+      return v.get("orthographic")==="  orthographic: 0" && v.get("m_projectionMatrixMode")==="  m_projectionMatrixMode: 1" &&
+        positiveCameraClipInterval(v) && angle>0 && angle<180;
+    }) ? maps : null;
+  }
+  if (!maps.every(v=>v.get("orthographic")==="  orthographic: 1")) return null;
+  // Never synthesize a clip interval out of different near and far donors.
+  if ((pair==="m_Enabled,near clip plane" || pair==="far clip plane,m_Enabled") &&
+      maps.every(positiveCameraClipInterval)) return maps;
+  return pair==="m_Enabled,orthographic size" ? maps : null;
+}
+
+function mergeDocument(base, local, host, ordinaryComponent) {
   // Equal documents require no combination. For changed documents, inspect
   // structural bindings even when only one side edited that object; those
   // edits could conflict with another object's changes elsewhere in the file.
   if (local.text === host.text) return local.text;
-  const maps = [base, local, host].map(fields);
+  const cameraMaps=cameraEditMaps(base,local,host);
+  if (cameraMaps && (local.text===base.text || host.text===base.text)) {
+    if (!ordinaryComponent?.(base.id)) return null;
+    return local.text===base.text ? host.text : local.text;
+  }
+  const maps = cameraMaps ?? [base, local, host].map(d=>fields(d));
   if (maps.some(m => !m)) return null;
   const keys = [...maps[0].keys()];
   if (maps.some(m => [...m.keys()].join("\0") !== keys.join("\0"))) return null;
@@ -134,8 +270,11 @@ function mergeDocument(base, local, host) {
   // RectTransform anchors, offsets and sizes form one layout. Two independent
   // document edits must not silently produce a layout neither side created.
   if (!isGameObject(base) && !(classId(base) === "4" && isTransform(base)) &&
-      local.text !== base.text && host.text !== base.text)
-    return null;
+      local.text !== base.text && host.text !== base.text) {
+    const independent = cameraMaps || (isLight(base) ? independentPointLightFields(maps) : independentColliderFields(base,maps));
+    if (!independent || !ordinaryComponent?.(base.id))
+      return null;
+  }
   const merged = [base.lines[0]];
   let rotationSource;
   for (const key of keys) {
@@ -191,13 +330,13 @@ function referenceList(fields, key) {
   return new Set(refs).size === refs.length ? refs : null;
 }
 
-function graph(docs) {
+function graph(docs, nativeCameras) {
   const nodes = new Map();
   for (const doc of docs) {
     // Stripped Prefab documents and instance modifications have a distinct
     // ownership model. They require native Unity-aware structural validation.
     if (doc.header.endsWith(" stripped") || classId(doc) === "1001") return null;
-    const values = fields(doc);
+    const values = fields(doc,nativeCameras?.has(doc.id));
     if (!values) return null;
     nodes.set(doc.id, { doc, values });
   }
@@ -270,6 +409,14 @@ function graph(docs) {
 // Unity fileIDs are signed 64-bit values. Never pass them through Number.
 const maxFileId = 9223372036854775807n;
 const minFileId = -9223372036854775808n;
+function representableFileId(id) {
+  // Header syntax already excludes zero/leading zeroes. Avoid expensive
+  // large integer construction and keep legal signed endpoints exact.
+  if (id.length < 19) return true;
+  if (id.length > 20) return false;
+  const numeric = BigInt(id);
+  return numeric >= minFileId && numeric <= maxFileId;
+}
 const localPointer = /^( +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: )(0|-?[1-9][0-9]*)(\})$/u;
 const externalPointer = /^ +(?:- (?:[A-Za-z_][A-Za-z0-9_]*: )?|[A-Za-z_][A-Za-z0-9_]*: )\{fileID: (0|-?[1-9][0-9]*), guid: ([0-9a-fA-F]{32}), type: [0-9]+\}$/u;
 
@@ -286,11 +433,7 @@ function remapSceneCollisions(base, local, host, sceneGuid) {
   // Guest file and reports the mapping as requiring human/Unity review.
   if (collisions.every(doc => sameDocument(doc,hostDocs.get(doc.id)))) return null;
   const used = new Set([...base.docs,...local.docs,...host.docs].map(objectId));
-  for (const id of used) {
-    if (id.length > 20) return null;
-    const numeric = BigInt(id);
-    if (numeric < minFileId || numeric > maxFileId) return null;
-  }
+  // All three input document tables passed the signed fileID check in parse().
   let next = maxFileId - 1n;
   const mapping = new Map();
   for (const doc of collisions) {
@@ -504,7 +647,10 @@ function mergeStructural(base, local, host) {
               br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
               side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
         }
-        if (lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
+        // The added one can also need the one the other side removed.
+        const adds = side => side.some(ref => !baseRefs.has(ref));
+        const changes = side => adds(side) || br.some(ref => !side.includes(ref));
+        if ((adds(lr) && changes(hr)) || (adds(hr) && changes(lr))) return null;
         merged = mergeMembershipOrder(br,lr,hr,new Set([...lr,...hr].filter(ref => retained.has(ref))));
       } else {
         const parent = key === "m_Roots" ? "0" : id;
@@ -574,11 +720,35 @@ export function indexPlainPrefabSource(bytes) {
   if (!nodes) return null;
   if (parsed.docs.some(isSceneRoots) || [...nodes.values()].filter(({doc,values})=>isTransform(doc) &&
       reference(values,"m_Father")==="0").length!==1) return null;
+  function sourceKind(doc) {
+    if(isGameObject(doc)) return "GameObject";
+    if(classId(doc)==="4" && isTransform(doc)) return "Transform";
+    const extent=colliderExtentKey(doc), values=nodes.get(doc.id).values;
+    if(!plainPrefabBindings(values)) return "opaque";
+    const geometry=extent
+      ? values.get("serializedVersion")==="  serializedVersion: 3" && validColliderGeometry(values,extent)
+      : validCapsuleGeometry(doc,values);
+    if(!geometry || !/^  m_Enabled: [01]$/u.test(values.get("m_Enabled")??"")) return "opaque";
+    const owner=nodes.get(reference(values,"m_GameObject"));
+    return owner && isGameObject(owner.doc) && plainPrefabBindings(owner.values) ? doc.lines[0].slice(0,-1) : "opaque";
+  }
   return new Map(parsed.docs.map(doc=>[doc.id,{
-    kind:isGameObject(doc)?"GameObject":classId(doc)==="4"&&isTransform(doc)?"Transform":"opaque",
+    kind:sourceKind(doc),
     classId:classId(doc), type:doc.lines[0],
     rootTransform:isTransform(doc)&&reference(nodes.get(doc.id).values,"m_Father")==="0",
   }]));
+}
+
+// Without a base, no previously agreed object state can justify copying a
+// project-specific tag/layer. Only recognize a plain default object graph;
+// opaque components can carry their own project-relative layer masks.
+export function isSettingsIndependentNewScene(bytes) {
+  const parsed=parse(bytes);
+  if (!parsed || parsed===parseBudget || parsed.docs.some(doc=>
+      !isGameObject(doc) && !isTransform(doc) && !isSceneRoots(doc))) return false;
+  const nodes=graph(parsed.docs);
+  return !!nodes && [...nodes.values()].every(({doc,values})=>!isGameObject(doc) ||
+    (values.get("m_TagString")==="  m_TagString: Untagged" && values.get("m_Layer")==="  m_Layer: 0"));
 }
 
 // A recovered ordinary GameObject's edited Tag or Layer keeps its meaning
@@ -656,6 +826,34 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
     // Lazily index unchanged stripped bindings once for this merge. Keep
     // the global rejection of changed or malformed owners even if the
     // offending placeholder belongs to a different instance.
+    // Lazy, at most one ownership pass per input, only when two Inspector edits
+    // qualify. graph() verifies reciprocal, unique owner/Transform bindings;
+    // structural/stripped/Prefab cases stay on their existing conflict paths.
+    let componentIds;
+    function ordinaryComponent(id) {
+      if (!componentIds) {
+        const cameras = new Set();
+        for (const [i,doc] of base.docs.entries()) {
+          if (isCamera(doc) && ((doc.text===local.docs[i].text && doc.text===host.docs[i].text) ||
+              cameraEditMaps(doc,local.docs[i],host.docs[i]))) cameras.add(doc.id);
+        }
+        for (const input of [base,local,host]) {
+          const nodes=graph(input.docs,cameras);
+          const current=new Set();
+          const scene=input.docs.some(isSceneRoots);
+          if (nodes) for(const [candidate,{doc,values}] of nodes) {
+            if (componentIds && !componentIds.has(candidate)) continue;
+            if (!(scene && cameras.has(candidate)) && !isLight(doc) && !colliderExtentKey(doc) && !validCapsuleGeometry(doc,values)) continue;
+            const owner=nodes.get(reference(values,"m_GameObject"));
+            if(!owner || !isGameObject(owner.doc)) continue;
+            if(plainPrefabBindings(values) && plainPrefabBindings(owner.values)) current.add(candidate);
+          }
+          componentIds=current;
+          if (!componentIds.size) break;
+        }
+      }
+      return componentIds.has(id);
+    }
     let bindings;
     function indexBindings() {
       const indexed=new Map();
@@ -727,10 +925,10 @@ export function mergeUnityText(baseBytes, localBytes, hostBytes, {
             ancestor=next;
           }
         }
-        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager);
+        text=mergePrefabOverrides(b.text,l.text,h.text,prefabSources,localIds,stableTagManager,tagLayerDonors);
         if (text===null) return {state:"prefab_override_conflict"};
         prefabOverrideMerged=true;
-      } else text=mergeDocument(b,l,h);
+      } else text=mergeDocument(b,l,h,ordinaryComponent);
       if (text === null) return { state: "property_conflict" };
       docs.push({...host.docs[i], text});
     }

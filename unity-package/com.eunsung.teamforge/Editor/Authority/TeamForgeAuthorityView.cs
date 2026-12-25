@@ -50,12 +50,12 @@ namespace EunSung.TeamForge
         }
 
         internal static event Action Changed;
-        internal static event Action ConnectionChanged;
 
         internal static IAuthorityView Current => State;
 
         internal static void ObserveRevision(long revision)
         {
+            revision = TeamForgeConnectionService.KnownRevision(revision);
             if (revision < 0 || revision <= State.SessionRevision)
             {
                 return;
@@ -92,7 +92,6 @@ namespace EunSung.TeamForge
         private static void OnConnectionChanged()
         {
             ObserveConnection();
-            ConnectionChanged?.Invoke();
         }
 
         private static void ObserveConnection()

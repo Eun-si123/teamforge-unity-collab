@@ -1,0 +1,383 @@
+using System;
+using System.Collections;
+using System.IO;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    // Prefab instances that lack something their asset has (#1143).
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        // Base, Middle with a Flag and a Lamp, and Top.
+        private static GameObject SaveTower()
+        {
+            var tower = new GameObject("Tower");
+            GameObject Add(string name, GameObject parent, params Type[] components)
+            {
+                var part = new GameObject(name, components);
+                part.transform.SetParent(parent.transform);
+                return part;
+            }
+            Add("Base", tower, typeof(BoxCollider));
+            var middle = Add("Middle", tower, typeof(TeamForgeComponentEditProbe), typeof(Rigidbody));
+            Add("Flag", middle);
+            Add("Lamp", middle, typeof(Light));
+            Add("Top", tower);
+            var asset = PrefabUtility.SaveAsPrefabAsset(tower, $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab");
+            UnityEngine.Object.DestroyImmediate(tower);
+            return asset;
+        }
+
+        // The same object for Unity, with another origin.
+        [UnityTest]
+        public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                var player = new GameObject("Player", typeof(TeamForgeComponentEditProbe));
+                player.GetComponent<TeamForgeComponentEditProbe>().title = "one";
+                new GameObject("Arm", typeof(Light)).transform.SetParent(player.transform);
+                new GameObject("Manager", typeof(TeamForgeComponentEditProbe)).GetComponent<TeamForgeComponentEditProbe>().target = player;
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-convert");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Manager")) != null && teammate.Rows.Count == 4,
+                    "the saved Scene to be shared");
+                var player = GameObject.Find("Player");
+                var arm = player.transform.Find("Arm").gameObject;
+                var managerRow = SharedRow(GameObject.Find("Manager"));
+                bool ManagerKnows(GameObject target) => SharedRow(target) is { } row &&
+                    HasShared(managerRow.SceneId, managerRow.ObjectId, "target", "object:" + row.ObjectId);
+                var scene = player.scene;
+                var first = SharedRow(player).ObjectId;
+                TeamForgeObjectIdentity.TryGetGlobalObjectId(player, out var before);
+
+                var path = $"{live.Folder}/{Guid.NewGuid():N}.prefab";
+                PrefabUtility.SaveAsPrefabAssetAndConnect(player, path, InteractionMode.UserAction);
+                TeamForgeObjectIdentity.TryGetGlobalObjectId(player, out var after);
+                Debug.Log($"GlobalObjectId when a Prefab is made: {before} then {after}");
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                yield return Until(() => SharedRow(player)?.PrefabAssetGuid == guid && SharedRow(arm) != null && teammate.Rows.Count == 4, "the Prefab instance");
+                Assert.That(teammate.Prefabs, Is.EqualTo(new[] { "file " + guid, "instance " + guid }));
+                Assert.That(teammate.Rows.ContainsKey(first), Is.False);
+                yield return Until(() => ManagerKnows(player), "the reference to the instance");
+                yield return live.UntilSameAsServer(scene);
+
+                // One edit of the instance, then plain objects again.
+                Edit(player.GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "two");
+                yield return Until(() => HasShared(managerRow.SceneId, SharedRow(player).ObjectId, "title", "two"), "an edit of the instance");
+                PrefabUtility.UnpackPrefabInstance(player, PrefabUnpackMode.OutermostRoot, InteractionMode.UserAction);
+                yield return Until(() => SharedRow(player) is { } row && string.IsNullOrEmpty(row.PrefabAssetGuid) && SharedRow(arm) is { } part && !part.PrefabPart &&
+                    teammate.Rows.Count == 4, "the plain objects");
+                yield return Until(() => ManagerKnows(player) && HasShared(managerRow.SceneId, SharedRow(player).ObjectId, "title", "two"), "their values");
+                Undo.SetTransformParent(arm.transform, GameObject.Find("Ground").transform, "Move");
+                yield return Until(() => SharedRow(arm)?.ParentObjectId == SharedRow(GameObject.Find("Ground")).ObjectId, "a move that an instance does not allow");
+                yield return live.UntilSameAsServer(scene);
+
+                // What a deletion broke for teammates comes back with its undo.
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(player);
+                yield return Until(() => teammate.Rows.Count == 3, "the deletion");
+                Undo.PerformUndo();
+                yield return Until(() => GameObject.Find("Player") is { } back && ManagerKnows(back), "the reference to what came back");
+
+                Assert.That(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene), Is.True);
+                yield return live.Drop();
+                yield return live.Connect("ci-convert");
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(4));
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_ChangingAPrefabChangesItInEveryProject()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                var path = AssetDatabase.GetAssetPath(asset);
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                var reference = TeamForgeAssetReference.Of(asset);
+                var baseline = File.ReadAllText(path);
+                string TeammatesText() => teammate.Files.FindLast(file => file.asset == reference) is { } last ? TeamForgeNewAssets.Unpack(last.data) : null;
+                bool TeammateHasThis() => TeammatesText() is { } text && text == File.ReadAllText(path).Replace("\r\n", "\n");
+                TeamForgeComponentEditProbe Probe() => GameObject.Find("Saved").transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>();
+                IEnumerator Change(Action<Transform> change)
+                {
+                    using (var edit = new PrefabUtility.EditPrefabContentsScope(path)) change(edit.prefabContentsRoot.transform);
+                    yield return Until(TeammateHasThis, "the changed Prefab");
+                }
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-change-prefab");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null && teammate.Rows.Count == 7, "the saved Scene");
+                teammate.SceneId = SharedRow(GameObject.Find("Ground")).SceneId;
+                var saved = GameObject.Find("Saved");
+                var scene = saved.scene;
+                var first = SharedRow(saved).ObjectId;
+                // It reads what the Prefabs are like now.
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                // A value of a Component needs nothing but the file.
+                yield return Change(root => root.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "one");
+                Assert.That(Probe().title, Is.EqualTo("one"));
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(SharedRow(saved).ObjectId, Is.EqualTo(first));
+
+                // Other parts: teammates get the instance again, with each part shared.
+                yield return Change(root =>
+                {
+                    new GameObject("Chimney").transform.SetParent(root);
+                    root.Find("Base").name = "Cellar";
+                    root.Find("Middle").localPosition = new Vector3(0f, 2f, 0f);
+                    UnityEngine.Object.DestroyImmediate(root.Find("Top").gameObject);
+                });
+                yield return Until(() => SharedRow(saved)?.PrefabAssetGuid == guid && SharedRow(saved.transform.Find("Chimney").gameObject) != null &&
+                    teammate.Rows.Count == 7, "the instance with its new part");
+                Assert.That(teammate.Rows.ContainsKey(first), Is.False);
+                yield return live.UntilSameAsServer(scene);
+                var chimney = saved.transform.Find("Chimney").gameObject;
+                Undo.RecordObject(chimney, "Disable");
+                chimney.SetActive(false);
+                yield return Until(() => SharedRow(chimney)?.ActiveState == TeamForgeHierarchyState.Inactive, "an edit of the new part");
+                yield return live.UntilSameAsServer(scene);
+
+                // A teammate changes it, first a value and then a part. Their
+                // Editor does not have this Scene open, so this one renews it.
+                var shared = TeammatesText();
+                teammate.MakeAsset(reference, path, shared.Replace("title: one", "title: two"), TeamForgeNewAssets.HashOf(shared));
+                yield return Until(() => Probe().title == "two", "the teammate's value");
+                var renewed = SharedRow(saved).ObjectId;
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(SharedRow(saved).ObjectId, Is.EqualTo(renewed));
+                shared = shared.Replace("title: one", "title: two");
+                teammate.MakeAsset(reference, path, shared.Replace("m_Name: Chimney", "m_Name: Antenna"), TeamForgeNewAssets.HashOf(shared));
+                yield return Until(() => saved.transform.Find("Antenna") != null, "the teammate's part");
+                yield return Until(() => SharedRow(saved) is { } row && row.ObjectId != renewed &&
+                    SharedRow(saved.transform.Find("Antenna").gameObject)?.Name == "Antenna", "the renewed instance");
+                yield return live.UntilSameAsServer(scene);
+
+                // Both at once: the first one counts, and the later one is kept beside it.
+                shared = shared.Replace("m_Name: Chimney", "m_Name: Antenna");
+                teammate.MakeAsset(reference, path, shared.Replace("title: two", "title: theirs"), TeamForgeNewAssets.HashOf(shared));
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(path))
+                    edit.prefabContentsRoot.transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "mine";
+                yield return Until(() => teammate.IsAnswered && !TeamForgeNewAssets.HasUnsent && Probe().title == "theirs", "the teammate's version");
+                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.False);
+                var copy = path.Replace(".prefab", " (mine).prefab");
+                Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(copy).transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("mine"));
+                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(copy), Is.True);
+                AssetDatabase.DeleteAsset(copy);
+                yield return Change(root => root.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "mine again");
+                yield return live.UntilSameAsServer(scene);
+
+                // Saved while the connection was gone.
+                yield return live.Drop();
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(path))
+                    edit.prefabContentsRoot.transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "offline";
+                yield return live.Connect("ci-change-prefab");
+                yield return Until(TeammateHasThis, "the Prefab saved without a connection");
+                Assert.That(Probe().title, Is.EqualTo("offline"));
+                yield return live.UntilSameAsServer(scene);
+
+                // Someone else joins later, with the Project Baseline's Prefab.
+                yield return live.LeaveAndReopen();
+                File.WriteAllText(path, baseline);
+                AssetDatabase.ImportAsset(path);
+                TeamForgeNewAssets.Clear();
+                yield return live.Connect("ci-change-prefab-late");
+                yield return Until(() => GameObject.Find("Saved") is { } back && back.transform.Find("Antenna") != null && Probe().title == "offline", "the changed Prefab");
+                yield return live.UntilSameAsServer(scene = GameObject.Find("Ground").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        private static GameObject Inside(string instance, string path) => GameObject.Find(instance).transform.Find(path)?.gameObject;
+
+        [UnityTest]
+        public IEnumerator RealServer_PrefabInstancesWithoutSomeOfTheirPartsAreTheSameForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-parts-a");
+                yield return Until(() => SharedRow(Inside("Saved", "Middle/Lamp")) != null && teammate.Rows.Count == 6, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Saved")).SceneId;
+
+                // As a duplicate of an instance someone has changed a lot is.
+                var placed = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+                placed.name = "Placed";
+                UnityEngine.Object.DestroyImmediate(Inside("Placed", "Middle/Flag"));
+                UnityEngine.Object.DestroyImmediate(Inside("Placed", "Middle").GetComponent<TeamForgeComponentEditProbe>());
+                UnityEngine.Object.DestroyImmediate(Inside("Placed", "Middle").GetComponent<Rigidbody>());
+                Edit(Inside("Placed", "Middle/Lamp").GetComponent<Light>(), "m_Intensity", property => property.floatValue = 4f);
+                Inside("Placed", "Middle").transform.localPosition = new Vector3(0f, 5f, 0f);
+                Inside("Placed", "Top").SetActive(false);
+                Inside("Placed", "Top").name = "Roof";
+                Undo.RegisterCreatedObjectUndo(placed, "Duplicate");
+                yield return Until(() => SharedRow(placed)?.PrefabRemoved.Length == 1 && SharedRow(Inside("Placed", "Middle"))?.Rigidbody != null &&
+                    SharedRow(Inside("Placed", "Middle")).ComponentEdits != null && SharedRow(Inside("Placed", "Middle/Lamp"))?.ComponentEdits != null,
+                    "the changed instance");
+                Assert.That(teammate.Rows[SharedRow(placed).ObjectId].prefabRemoved, Is.EqualTo(new[] { "1/0" }));
+
+                // Both take something out of either instance.
+                Undo.DestroyObjectImmediate(Inside("Placed", "Roof"));
+                Undo.DestroyObjectImmediate(Inside("Saved", "Middle"));
+                yield return Until(() => SharedRow(placed).PrefabRemoved.Length == 2 && teammate.Rows.Count == 7, "both deletions");
+                teammate.Delete(SharedRow(Inside("Placed", "Base")).ObjectId);
+                teammate.Delete(SharedRow(Inside("Saved", "Top")).ObjectId);
+                yield return Until(() => Inside("Placed", "Base") == null && Inside("Saved", "Top") == null, "the teammate's deletions");
+                yield return live.UntilSameAsServer(placed.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                Assert.That(teammate.Rows[SharedRow(placed).ObjectId].prefabRemoved, Is.EqualTo(new[] { "0", "1/0", "2" }));
+
+                yield return live.LeaveAndReopen();
+                Assert.That(GameObject.Find("Saved").transform.childCount, Is.EqualTo(3));
+                yield return live.Connect("ci-prefab-parts-b");
+                yield return Until(() => GameObject.Find("Placed") != null && GameObject.Find("Saved").transform.childCount == 1, "the Scene to catch up");
+                yield return live.UntilSameAsServer(GameObject.Find("Placed").scene);
+                placed = GameObject.Find("Placed");
+                Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(placed), Is.EqualTo(asset));
+                Assert.That(PrefabUtility.GetRemovedGameObjects(placed).Count, Is.EqualTo(3));
+                Assert.That(placed.transform.childCount, Is.EqualTo(1));
+                var middle = Inside("Placed", "Middle");
+                Assert.That(middle.transform.childCount, Is.EqualTo(1));
+                Assert.That(middle.GetComponent<TeamForgeComponentEditProbe>() == null && middle.GetComponent<Rigidbody>() == null, Is.True);
+                Assert.That(middle.transform.localPosition, Is.EqualTo(new Vector3(0f, 5f, 0f)));
+                Assert.That(Inside("Placed", "Middle/Lamp").GetComponent<Light>().intensity, Is.EqualTo(4f));
+                Assert.That(Inside("Saved", "Base"), Is.Not.Null);
+                Assert.That(asset.GetComponentsInChildren<Transform>(true).Length, Is.EqualTo(6), "The asset stays as it is.");
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_ObjectsPutInsidePrefabInstancesAreTheSameForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+                new GameObject("Loose");
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-additions-a");
+                yield return Until(() => SharedRow(Inside("Saved", "Middle/Lamp")) != null && teammate.Rows.Count == 7, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Saved")).SceneId;
+
+                // A new instance with an object of its own between its parts, and
+                // one in a part, which has a script.
+                var placed = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+                placed.name = "Placed";
+                var ladder = new GameObject("Ladder");
+                ladder.transform.SetParent(placed.transform);
+                ladder.transform.SetSiblingIndex(1);
+                new GameObject("Bell", typeof(TeamForgeComponentEditProbe)).transform.SetParent(Inside("Placed", "Middle").transform);
+                Undo.RegisterCreatedObjectUndo(placed, "Duplicate");
+                yield return Until(() => SharedRow(ladder) != null && SharedRow(Inside("Placed", "Middle/Bell"))?.ComponentEdits != null, "the instance and what is in it");
+                yield return live.UntilSameAsServer(placed.scene);
+
+                // Into the saved one: something new, something that was elsewhere
+                // and another Prefab instance. And the teammate into either.
+                var sign = new GameObject("Sign");
+                Undo.RegisterCreatedObjectUndo(sign, "Create Sign");
+                Undo.SetTransformParent(sign.transform, GameObject.Find("Saved").transform, "Move");
+                Undo.SetTransformParent(GameObject.Find("Loose").transform, Inside("Saved", "Middle").transform, "Move");
+                var small = (GameObject)PrefabUtility.InstantiatePrefab(asset, Inside("Saved", "Top").transform);
+                small.name = "Small";
+                Undo.RegisterCreatedObjectUndo(small, "Place");
+                teammate.Create("Theirs", SharedRow(placed).ObjectId);
+                teammate.Create("Theirs too", SharedRow(Inside("Saved", "Base")).ObjectId);
+                yield return live.UntilSameAsServer(placed.scene);
+                Assert.That(Inside("Saved", "Top/Small/Middle/Flag"), Is.Not.Null);
+
+                // The parts count as the asset has them, whatever is between.
+                Undo.DestroyObjectImmediate(Inside("Placed", "Middle"));
+                ladder.transform.SetSiblingIndex(0);
+                yield return Until(() => SharedRow(placed).PrefabRemoved.Length == 1 && SharedRow(ladder).SiblingIndex == 0, "the deletion and the new order");
+                Assert.That(SharedRow(placed).PrefabRemoved, Is.EqualTo(new[] { "1" }));
+                ladder.transform.SetSiblingIndex(1);
+                yield return live.UntilSameAsServer(placed.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-prefab-additions-b");
+                yield return Until(() => GameObject.Find("Placed") != null && Inside("Saved", "Top/Small") != null, "the Scene to catch up");
+                yield return live.UntilSameAsServer(GameObject.Find("Placed").scene);
+                placed = GameObject.Find("Placed");
+                Assert.That(Array.ConvertAll(new[] { 0, 1, 2, 3 }, index => placed.transform.GetChild(index).name),
+                    Is.EqualTo(new[] { "Base", "Ladder", "Top", "Theirs" }));
+                Assert.That(PrefabUtility.GetAddedGameObjects(placed).Count, Is.EqualTo(2));
+                Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(Inside("Saved", "Top/Small")), Is.EqualTo(asset));
+                Assert.That(Inside("Saved", "Middle/Loose"), Is.Not.Null);
+                Assert.That(asset.GetComponentsInChildren<Transform>(true).Length, Is.EqualTo(6), "The asset stays as it is.");
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
+        // What a teammate placed while the connection was gone is built with
+        // its parts, and what was put inside an instance here is kept.
+        [UnityTest]
+        public IEnumerator RealServer_PrefabInstancesSurviveADrop()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }, delayMilliseconds: 20))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-drop-a");
+                yield return Until(() => SharedRow(Inside("Saved", "Middle/Lamp")) != null && teammate.Rows.Count == 6, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Saved")).SceneId;
+                var topId = SharedRow(Inside("Saved", "Top")).ObjectId;
+                var flagId = SharedRow(Inside("Saved", "Middle/Flag")).ObjectId;
+
+                yield return live.Drop();
+                teammate.Place("Theirs", asset);
+                teammate.Create("Rope", topId);
+                teammate.Delete(flagId);
+                yield return Until(() => teammate.IsAnswered && teammate.Rows.Count == 6 + 6 + 1 - 1, "the teammate's edits");
+                var mine = new GameObject("Mine");
+                Undo.RegisterCreatedObjectUndo(mine, "Create Mine");
+                mine.transform.SetParent(GameObject.Find("Saved").transform);
+                mine.transform.SetSiblingIndex(1);
+                Undo.DestroyObjectImmediate(Inside("Saved", "Base"));
+
+                yield return live.Connect("ci-prefab-drop-a");
+                yield return Until(() => GameObject.Find("Theirs") != null && Inside("Saved", "Top/Rope") != null, "the Session's changes");
+                yield return live.UntilSameAsServer(mine.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                Assert.That(Inside("Theirs", "Middle/Flag"), Is.Not.Null);
+                Assert.That(Inside("Saved", "Middle/Flag") == null && Inside("Saved", "Base") == null, Is.True);
+                Assert.That(mine.transform.parent, Is.EqualTo(GameObject.Find("Saved").transform));
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+    }
+}

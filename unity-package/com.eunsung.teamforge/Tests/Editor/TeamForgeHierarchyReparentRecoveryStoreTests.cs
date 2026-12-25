@@ -65,6 +65,19 @@ namespace EunSung.TeamForge.Tests
             Assert.That(File.Exists(archivePath), Is.False);
         }
 
+        [Test]
+        public void AMoveSharedAtAnotherPlaceInTheListIsShared()
+        {
+            var desired = NewRow().desired;
+            var shared = NewRow().desired;
+            shared.siblingIndex++;
+            Assert.That(desired.IsSharedAs(shared), Is.True);
+            Assert.That(desired.Matches(shared), Is.False);
+            shared.pose.LocalPosition = Vector3.zero;
+            Assert.That(desired.IsSharedAs(shared), Is.False);
+            Assert.That(desired.IsSharedAs(NewRow().before), Is.False);
+        }
+
         private static TeamForgeHierarchyReparentRecoveryRow NewRow() => new TeamForgeHierarchyReparentRecoveryRow
         {
             scope = new TeamForgeTransformRecoveryScope

@@ -20,19 +20,59 @@ const scannerSha256 = '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c
 const skipped = reason => ({ status: 'not-scanned', reason });
 
 class MetadataError extends Error {
-  constructor(diagnostic, retry = false) {
+  constructor(diagnostic, retry = false, waitMs = undefined) {
     super(diagnostic);
     this.diagnostic = diagnostic;
     this.retry = retry;
+    this.waitMs = waitMs;
   }
 }
 
-async function publicJsonOnce(path, fetchImpl) {
+// Many PR workflows finish together and share the job token's API quota, so
+// a read can meet a rate limit that lifts within seconds. Wait out a limit
+// that GitHub says lifts within a minute, once; anything longer stays a
+// visible no-scan.
+const maxRateLimitWaitMs = 60_000;
+// Which limit GitHub reported and roughly how long it said it lasts, so a
+// no-scan shows whether waiting longer or spending fewer requests would help.
+// Only digits from the two headers are kept; nothing else is echoed.
+export function rateLimitKind(headers, now = Date.now()) {
+  const after = headers.get('retry-after');
+  if (after !== null) return /^\d{1,5}$/u.test(after) ? '-retry-after-' + Number(after) + 's' : '-retry-after';
+  if (headers.get('x-ratelimit-remaining') !== '0') return '';
+  const reset = headers.get('x-ratelimit-reset');
+  if (!/^\d{1,12}$/u.test(reset ?? '')) return '-quota';
+  return '-quota-reset-' + Math.max(0, Math.ceil((Number(reset) * 1000 - now) / 60_000)) + 'm';
+}
+
+export function rateLimitWaitMs(headers, now = Date.now()) {
+  const after = headers.get('retry-after');
+  if (after !== null) {
+    if (!/^\d{1,3}$/u.test(after)) return undefined;
+    const wait = Math.max(1000, Number(after) * 1000);
+    return wait <= maxRateLimitWaitMs ? wait : undefined;
+  }
+  const reset = headers.get('x-ratelimit-reset');
+  if (headers.get('x-ratelimit-remaining') !== '0' || !/^\d{1,12}$/u.test(reset ?? '')) return undefined;
+  const wait = Number(reset) * 1000 - now + 1000;
+  return wait > 0 && wait <= maxRateLimitWaitMs ? wait : undefined;
+}
+
+// Anonymous API reads share a 60-per-hour limit with every job on the same
+// runner address, so PR observations were often not scanned at all. The job's
+// own read-only token raises that to the repository's quota. It is sent only
+// to the fixed api.github.com endpoints above, never to Git or the scanner.
+export function trustedToken(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_.-]{20,255}$/u.test(value) ? value : undefined;
+}
+
+async function publicJsonOnce(path, fetchImpl, token) {
   let response;
   try {
     response = await fetchImpl(apiRoot + path, {
       redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(8000),
-      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'cache-control': 'no-cache' },
+      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'cache-control': 'no-cache',
+        ...(token ? { authorization: 'Bearer ' + token } : {}) },
     });
   } catch (error) {
     throw new MetadataError(error?.name === 'TimeoutError' ? 'timeout' : 'transport', true);
@@ -48,8 +88,9 @@ async function publicJsonOnce(path, fetchImpl) {
     const quotaBlocked = response.headers.get('x-ratelimit-remaining') === '0';
     const rateLimited = status === 429 || (status === 403 && (retryAfter || quotaBlocked));
     await response.body?.cancel().catch(() => {});
-    throw new MetadataError(rateLimited ? 'rate-limited-' + status : 'http-' + status,
-      [500, 502, 503, 504].includes(status) && !retryAfter && !quotaBlocked);
+    throw new MetadataError(rateLimited ? 'rate-limited-' + status + rateLimitKind(response.headers) : 'http-' + status,
+      [500, 502, 503, 504].includes(status) && !retryAfter && !quotaBlocked,
+      rateLimited ? rateLimitWaitMs(response.headers) : undefined);
   }
 
   if (Number(response.headers.get('content-length')) > limit || !response.body) {
@@ -80,14 +121,14 @@ async function publicJsonOnce(path, fetchImpl) {
   }
 }
 
-async function publicJson(path, fetchImpl, sleep) {
+async function publicJson(path, fetchImpl, sleep, token) {
   const endpoint = path === 'branches/main' ? 'base' : 'pull-request';
   try {
-    return await publicJsonOnce(path, fetchImpl);
+    return await publicJsonOnce(path, fetchImpl, token);
   } catch (first) {
-    if (first instanceof MetadataError && first.retry) {
-      await sleep(350);
-      try { return await publicJsonOnce(path, fetchImpl); }
+    if (first instanceof MetadataError && (first.retry || first.waitMs !== undefined)) {
+      await sleep(first.waitMs ?? 350);
+      try { return await publicJsonOnce(path, fetchImpl, token); }
       catch (last) {
         if (last instanceof MetadataError)
           throw new MetadataError(endpoint + '-' + last.diagnostic + '-after-retry');
@@ -100,7 +141,7 @@ async function publicJson(path, fetchImpl, sleep) {
 const diagnosticFailure = (reason, error) =>
   error instanceof MetadataError ? {...skipped(reason), diagnostic: error.diagnostic} : skipped(reason);
 
-export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
+export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), token} = {}) {
   const run = event?.workflow_run;
   const headLink = run?.pull_requests;
   const number = headLink?.[0]?.number;
@@ -115,17 +156,36 @@ export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new
     base: { ...linked.base, repo: {id: policy.repoId, full_name: policy.repository} },
     head: linked.head,
   };
-  if (!selectPrAuditTarget(event, linkedExpectation, policy).ok)
-    return skipped('not-a-trusted-ci-completion');
+  const linkedTarget = selectPrAuditTarget(event, linkedExpectation, policy);
+  // Two refusals of a trusted CI completion are not scan failures. A PR
+  // stacked on another PR's branch is outside this observer, which audits
+  // PRs into main; the mainline scan covers its commits once they land there.
+  // GitHub links a run to its PR's current head, so a run for a head that a
+  // newer push replaced is superseded; that push's own run is observed.
+  if (!linkedTarget.ok && linkedTarget.reason === 'not-a-unique-current-pr') {
+    if (linkedTarget.field === 'base-ref') return { status: 'out-of-scope', number };
+    if (linkedTarget.field === 'linked-head-sha') return { status: 'superseded', number };
+  }
+  if (!linkedTarget.ok)
+    return {...skipped('not-a-trusted-ci-completion'), diagnostic: linkedTarget.reason + '-' + linkedTarget.field};
+  // A PR branch that is behind main keeps, in its own metadata, the base its
+  // CI saw, so it never matched today's main and was never scanned. Its exact
+  // head is still checked against the upstream run; scan it with today's
+  // trusted main (and that main's ignore file) instead. A newer push to the
+  // PR supersedes this run: its own CI completion is observed in turn.
   async function confirm() {
-    const pr = await publicJson('pulls/' + number, fetchImpl, sleep);
-    const branch = await publicJson('branches/main', fetchImpl, sleep);
+    const pr = await publicJson('pulls/' + number, fetchImpl, sleep, token);
+    const branch = await publicJson('branches/main', fetchImpl, sleep, token);
+    if (pr?.state === 'open' && pr?.head?.sha !== run.head_sha) return 'superseded';
     const target = selectPrAuditTarget(event, pr, policy);
-    return target.ok && target.baseSha === branch?.commit?.sha ? target : null;
+    const mainSha = branch?.commit?.sha;
+    return target.ok && typeof mainSha === 'string' && /^[a-f0-9]{40}$/u.test(mainSha)
+      ? { ...target, baseSha: mainSha } : null;
   }
   let target;
   try { target = await confirm(); }
   catch (error) { return diagnosticFailure('github-metadata-unavailable', error); }
+  if (target === 'superseded') return { status: 'superseded', number };
   if (!target) return skipped('head-or-base-not-current');
 
   let status;
@@ -135,7 +195,9 @@ export async function observe(event, {fetchImpl = fetch, scan, sleep = ms => new
     return skipped('scanner-unavailable-or-incomplete');
 
   try {
-    if (!await confirm()) return skipped('head-or-base-moved-during-scan');
+    const again = await confirm();
+    if (!again || again === 'superseded' || again.headSha !== target.headSha || again.baseSha !== target.baseSha)
+      return skipped('head-or-base-moved-during-scan');
   } catch (error) { return diagnosticFailure('github-revalidation-unavailable', error); }
   return { status, number, headSha: target.headSha, baseSha: target.baseSha };
 }
@@ -191,6 +253,10 @@ export async function scanRepository(target, binary) {
 }
 
 function report(result) {
+  if (result.status === 'out-of-scope')
+    return 'Gitleaks observation: out of scope. PR #' + result.number + ' does not target main; the mainline scan covers its commits there.\n';
+  if (result.status === 'superseded')
+    return 'Gitleaks observation: superseded. PR #' + result.number + ' has a newer head; its own CI run is observed instead.\n';
   if (result.status === 'not-scanned') return 'Gitleaks observation: not scanned (' + result.reason + (result.diagnostic ? '; ' + result.diagnostic : '') + '). No PR status written.\n';
   return 'Gitleaks observation: ' + result.status + '. PR #' + result.number +
     ', head ' + result.headSha + ', base ' + result.baseSha + '. No PR status written.\n';
@@ -201,13 +267,14 @@ async function main() {
   try {
     if (!eventPath || !binary || (await stat(eventPath)).size > limit) throw Error();
     const event = JSON.parse(await readFile(eventPath, 'utf8'));
-    outcome = await observe(event, { scan: target => scanRepository(target, binary) });
+    outcome = await observe(event, { scan: target => scanRepository(target, binary),
+      token: trustedToken(process.env.GITHUB_TOKEN) });
   } catch { outcome = skipped('observer-input-unavailable'); }
   const message = report(outcome);
   process.stdout.write(message);
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, message);
   // An observer result is not a commit status. Make findings visible in its own run.
   if (outcome.status === 'findings') process.exitCode = 1;
-  else if (outcome.status !== 'pass') process.exitCode = 3;
+  else if (!['pass', 'superseded', 'out-of-scope'].includes(outcome.status)) process.exitCode = 3;
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main();

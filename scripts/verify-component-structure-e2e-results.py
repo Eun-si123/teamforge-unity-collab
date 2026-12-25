@@ -130,7 +130,7 @@ def verify_durable_sibling(evidence, editor, peer, source_sha, restart, renamed,
             type(deleted.get("serverRevision")) is not int or deleted["serverRevision"] != armed["serverRevision"] + 1 or
             not isinstance(deleted.get("operationId"), str) or not 1 <= len(deleted["operationId"]) <= 128):
         raise ValueError("Concurrent sibling delete evidence is missing or inconsistent")
-    print("PASS: a concurrent deletion kept the surviving native sibling order canonical and preserved the rejected local draft")
+    print("PASS: a concurrent deletion kept the surviving native sibling order canonical while a blocked local move went back")
     verify_durable_delete(evidence, editor, peer, source_sha, restart, deleted["serverRevision"])
 
 

@@ -63,6 +63,8 @@
                 </StackPanel>
                 <ProgressBar x:Name="ReceiveProgress" Height="12" Margin="0,14,0,0" Minimum="0" Maximum="100" />
                 <TextBlock x:Name="StatusText" Margin="0,8,0,0" Text="Checking the bundled TeamForge runtime…" TextWrapping="Wrap" />
+                <TextBlock x:Name="ExistingProjectSummaryText" Margin="0,8,0,0" TextWrapping="Wrap"
+                           Visibility="Collapsed" />
                 <Button x:Name="OpenExistingProjectButton" Content="Open existing verified project (without joining)"
                         Margin="0,8,0,0" HorizontalAlignment="Left" Click="OpenExistingProjectRecovery_Click"
                         Visibility="Collapsed" IsEnabled="False" />
@@ -94,9 +96,15 @@
                 <StackPanel>
                     <TextBlock x:Name="ReadyStageText" Text="Project files received and verified" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock x:Name="ReadySummaryText" Margin="0,5,0,0" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ReadyFolderText" Margin="0,5,0,0" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ReadyEditorText" Margin="0,5,0,0" TextWrapping="Wrap" />
                     <TextBlock x:Name="ReadyNextStepText" Margin="0,5,0,10" TextWrapping="Wrap"
                                Text="Open Unity and wait for loading to finish. Then check the collaboration connection in TeamForge Home." />
-                    <Button x:Name="OpenUnityButton" Content="Open exact Unity version" HorizontalAlignment="Left" Click="OpenUnity_Click" />
+                    <WrapPanel>
+                        <Button x:Name="OpenUnityButton" Content="Open exact Unity version" Click="OpenUnity_Click" />
+                        <Button x:Name="ReadyChooseUnityButton" Content="Select Unity.exe…" Margin="8,0,0,0"
+                                IsEnabled="{Binding IsEnabled, ElementName=OpenUnityButton}" Click="ChooseUnity_Click" />
+                    </WrapPanel>
                 </StackPanel>
             </Border>
 
@@ -113,7 +121,7 @@
                             HorizontalAlignment="Left" Click="ReceiveUsingCopy_Click" IsEnabled="False" />
                     <TextBlock Foreground="#666" Margin="0,5,0,12" TextWrapping="Wrap"
                                Text="Optional. Choose a separate copy of the exact signed Project revision. TeamForge checks and reuses matching files without changing that copy. This choice applies only to the current receive." />
-                    <TextBlock Text="Exact Unity Editor executable" />
+                    <TextBlock Text="Manually verified Unity Editor" />
                     <DockPanel Margin="0,6,0,12">
                         <Button x:Name="ChooseUnityButton" DockPanel.Dock="Right" Content="Select Unity.exe…" Margin="8,0,0,0" Click="ChooseUnity_Click" />
                         <TextBox x:Name="UnityEditorTextBox" IsReadOnly="True" />

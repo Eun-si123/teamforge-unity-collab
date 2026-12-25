@@ -9,10 +9,11 @@ import { createDescriptor } from "../src/descriptor.mjs";
 import { createTransferToken, DirectTransferServer } from "../src/direct-transfer-server.mjs";
 import { sha256 } from "../src/hash.mjs";
 import { generateIdentity } from "../src/identity.mjs";
+import { summarizeCheckpointReview } from "../src/host-checkpoint-preview.mjs";
 import { calculateManifestHash, validateManifest } from "../src/manifest.mjs";
 import { LEGACY_TRANSFER_DEFAULTS } from "../src/policy-profile.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
-import { writePublicationMetadata } from "../src/publication-metadata.mjs";
+import { assertPublicationManifestFits, writePublicationMetadata } from "../src/publication-metadata.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 async function draftFixture(t) {
@@ -61,13 +62,48 @@ test("Seed and Guest refuse a signed Baseline that exceeds the saved metadata li
   }));
   const files = [...extraFiles, ...f.draft.manifest.files];
   const manifest = { ...f.draft.manifest, files, totalFiles: files.length };
+  const limit = LEGACY_TRANSFER_DEFAULTS.maxJsonBytes;
+  // A compact wire response omits the saved newline. Fit the wire exactly,
+  // with bounded multibyte filenames, so refusal must occur on the Guest
+  // before trust review, not as an HTTP response-size failure.
+  const remaining = limit - Buffer.byteLength(JSON.stringify(manifest));
+  assert.ok(remaining > 0 && Math.ceil(remaining / extraFiles.length) < 100);
+  for (const [i, file] of extraFiles.entries()) {
+    const padding = Math.floor(remaining / extraFiles.length) + (i < remaining % extraFiles.length ? 1 : 0);
+    file.path += "x".repeat(padding);
+  }
   manifest.manifestHash = calculateManifestHash(manifest);
   validateManifest(manifest);
+
+  // The one-byte smaller, still-valid revision is publishable and immutable.
+  const fittingFiles = files.map((file, i) => i === 0 ? { ...file, path: file.path.slice(0, -1) } : file);
+  const fitting = { ...manifest, files: fittingFiles };
+  fitting.manifestHash = calculateManifestHash(fitting);
+  validateManifest(fitting);
+  // A unchanged at the exact saved-byte limit can be reused at revision 9.
+  // A changed B would need one extra byte to encode revision 10.
+  const ninth = { ...fitting, baselineRevision: 9 };
+  ninth.manifestHash = calculateManifestHash(ninth);
+  assert.equal(summarizeCheckpointReview(f.engine, ninth, ninth, 10).review.requiresCompactGuest, true);
+  assert.throws(() => summarizeCheckpointReview(f.engine, f.draft.manifest, ninth, 10), { code: "metadata_too_large" });
+  assert.equal(assertPublicationManifestFits(fitting), true);
+  assert.equal(assertPublicationManifestFits(f.draft.manifest), false);
+  const target = path.join(f.root, "exact-fit-manifest.json");
+  // A lookalike record must not silently opt a generic writer into compact storage.
+  await assert.rejects(writePublicationMetadata(target, fitting), { code: "metadata_too_large" });
+  await writePublicationMetadata(target, fitting, { isManifest: true });
+  const written = await readFile(target, "utf8");
+  assert.equal(Buffer.byteLength(written), limit);
+  assert.equal(written, JSON.stringify(fitting) + "\n");
+  validateManifest(JSON.parse(written), { expectedManifestHash: fitting.manifestHash });
+  await assert.rejects(writePublicationMetadata(target, manifest, { isManifest: true }), { code: "metadata_too_large" });
+  assert.equal(await readFile(target, "utf8"), written);
+
   const descriptor = createDescriptor({
     ...f.draft.descriptor, manifestHash: manifest.manifestHash, ownerIdentity: f.draft.ownerIdentity,
   });
-  const limit = LEGACY_TRANSFER_DEFAULTS.maxJsonBytes;
-  assert.ok(Buffer.byteLength(JSON.stringify(manifest)) < limit, "fits on the wire");
+  assert.equal(Buffer.byteLength(JSON.stringify(manifest)), limit, "fits on the wire");
+  assert.equal(Buffer.byteLength(JSON.stringify(manifest) + "\n"), limit + 1);
   assert.ok(Buffer.byteLength(JSON.stringify(manifest, null, 2) + "\n") > limit, "too large when saved");
 
   await t.test("before starting a Seed", async () => {

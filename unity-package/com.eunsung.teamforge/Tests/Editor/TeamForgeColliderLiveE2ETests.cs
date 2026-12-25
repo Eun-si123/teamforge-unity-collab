@@ -15,7 +15,7 @@ namespace EunSung.TeamForge.Tests
 {
     // One real Unity Editor and a Node peer over the production WebSocket
     // transport. This does not constitute two-Unity or physical PC evidence.
-    public sealed class TeamForgeColliderLiveE2ETests
+    public sealed partial class TeamForgeColliderLiveE2ETests
     {
         private const string Folder = "Assets/__TeamForgeM1E2E";
         private CleanupState _cleanup;
@@ -30,6 +30,7 @@ namespace EunSung.TeamForge.Tests
             internal byte[] OriginalDescriptor;
             internal string ScenePath;
             internal string AdditiveScenePath;
+            internal string PrefabPath;
         }
 
         [UnityTest]
@@ -43,12 +44,16 @@ namespace EunSung.TeamForge.Tests
             }
             var enabled = false;
             var exerciseAutomaticReconnect = false;
+            var exercisePrefabPlacement = false;
             foreach (var argument in Environment.GetCommandLineArgs())
             {
                 if (string.Equals(argument, "-teamforgeComponentE2E", StringComparison.OrdinalIgnoreCase)) enabled = true;
                 if (string.Equals(argument, "-teamforgeComponentAutoReconnect", StringComparison.OrdinalIgnoreCase))
                     exerciseAutomaticReconnect = true;
+                if (string.Equals(argument, "-teamforgePrefabPlacementE2E", StringComparison.OrdinalIgnoreCase))
+                    exercisePrefabPlacement = true;
             }
+            exercisePrefabPlacement |= exerciseAutomaticReconnect;
             if (!enabled) Assert.Ignore("Production Collider E2E requires the isolated Node fixture and -teamforgeComponentE2E.");
 
             for (var index = 0; index < SceneManager.sceneCount; index++)
@@ -104,6 +109,11 @@ namespace EunSung.TeamForge.Tests
                 var owner = new GameObject("M1 production Collider target");
                 var box = owner.AddComponent<BoxCollider>();
                 var sphere = owner.AddComponent<SphereCollider>();
+                if (exercisePrefabPlacement)
+                {
+                    _cleanup.PrefabPath = Path.ChangeExtension(scenePath, ".prefab");
+                    PreparePrefabFixture(_cleanup.PrefabPath);
+                }
                 Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
                 AssetDatabase.ImportAsset(scenePath, ImportAssetOptions.ForceSynchronousImport);
                 Assert.That(TeamForgeWp6SceneInventory.TryCapture(scene, out var inventory, out error), Is.True, error);
@@ -111,13 +121,15 @@ namespace EunSung.TeamForge.Tests
 
                 Assert.That(TeamForgeWp6ComponentIdentity.TryCapture(sphere, out var sphereId, out error), Is.True, error);
 
+                if (exercisePrefabPlacement)
+                    Assert.That(AssetDatabase.CopyAsset(scenePath, _cleanup.PrefabPath + ".unity"), Is.True);
                 Directory.CreateDirectory(fixtureRoot);
                 var request = new FixtureRequest
                 {
                     scenePath = scenePath, sceneId = inventory.SceneId,
                     objectId = boxId.ObjectId, componentId = boxId.ComponentId,
                     typeName = boxId.TypeName, unityVersion = Application.unityVersion,
-                    exerciseAutomaticReconnect = exerciseAutomaticReconnect,
+                    exerciseAutomaticReconnect = exerciseAutomaticReconnect, prefabPath = _cleanup.PrefabPath,
                 };
                 var identities = new StringBuilder(); var properties = new StringBuilder();
                 foreach (var observation in inventory.Observations)
@@ -291,6 +303,24 @@ namespace EunSung.TeamForge.Tests
                     "Ordinary Inspector edits continue after retyping");
                 Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 Debug.Log("TeamForge fresh leased Sphere radius retype confirmed after rollback; passive match held.");
+
+                // Another value instead of the kept one is shared as well.
+                Selection.activeObject = null;
+                yield return Wait(() => !TeamForgeAuthorityView.Current.Locks.TryGet(inventory.SceneId, sphereId.ObjectId, out _),
+                    15, "Unity Collider GameObject lock release");
+                TypeRadius(1.5f);
+                yield return Wait(() => TeamForgeColliderSyncService.RecoveryCount == 1 && sphere.radius == 0.5f,
+                    10, "No lock: roll back and preserve the second Inspector edit");
+                Selection.activeGameObject = owner;
+                yield return Wait(OwnsSelectedLock, 15, "Unity Collider GameObject lock again");
+                TypeRadius(1.25f);
+                yield return Wait(() => messages.Count == 3 && !TeamForgeColliderSyncService.Pending, 15,
+                    "Another value with the acquired lock");
+                Assert.That(sphere.radius, Is.EqualTo(1.25f));
+                Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
+                TypeRadius(0.5f);
+                yield return Wait(() => messages.Count == 4 && !TeamForgeColliderSyncService.Pending, 15,
+                    "Ordinary Inspector edits continue after another value");
 
                 // Advance a leased Inspector field again without yielding
                 // to Unity's socket pump. Both values must reach authority
@@ -563,6 +593,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 yield return VerifyAdditiveSceneReturn(box, boxId, messages, saveOther: true, trigger: true);
                 yield return VerifyAdditiveSceneReturn(box, boxId, messages, saveOther: false, trigger: false);
+                if (exercisePrefabPlacement)
+                    yield return ExercisePrefabPlacement(fixtureRoot, _cleanup.PrefabPath);
                 passed = true;
                 WriteAtomic(Path.Combine(fixtureRoot, "result.json"), JsonUtility.ToJson(new FixtureResult
                 { passed = true, unityVersion = Application.unityVersion, editorCount = 1, nodePeerCount = 1,
@@ -685,15 +717,10 @@ namespace EunSung.TeamForge.Tests
                 }
                 else Assert.That(other.path, Is.Empty);
                 if (SceneManager.GetActiveScene() != other) Assert.That(SceneManager.SetActiveScene(other), Is.True);
-                yield return Wait(() => !TeamForgeColliderSyncService.Ready, 10, "Suspend the inactive shared Scene");
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(shared.isLoaded, Is.True);
-                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.False);
-                Assert.That(snapshots, Is.Empty);
-
-                Assert.That(SceneManager.SetActiveScene(shared), Is.True);
-                yield return Wait(() => snapshots.Count > 0 && TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId),
-                    20, "Return to the loaded Scene without manual admission");
-                Assert.That(snapshots[0].sceneId, Is.EqualTo(target.SceneId));
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.True, "Another active Scene changes nothing here.");
+                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True);
                 Assert.That(messages, Has.Count.EqualTo(count));
                 Assert.That(box.isTrigger, Is.EqualTo(!trigger));
                 Selection.activeGameObject = box.gameObject;
@@ -712,8 +739,6 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ack.operationId, Is.Not.Null.And.Not.Empty);
                 Assert.That(ack.replayed, Is.False);
                 Assert.That(ack.userId, Is.EqualTo(TeamForgeConnectionService.Settings.UserId));
-                Assert.That(ack.epoch, Is.EqualTo(snapshots[0].epoch));
-                Assert.That(ack.serverRevision, Is.GreaterThan(snapshots[0].serverRevision));
                 Assert.That(TeamForgeColliderProperty.TryParseRow(messages[count], out var row, out var error), Is.True, error);
                 Assert.That(row.SceneId, Is.EqualTo(target.SceneId));
                 Assert.That(row.ObjectId, Is.EqualTo(target.ObjectId));
@@ -726,15 +751,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
                 Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
-                Assert.That(snapshots, Has.Count.EqualTo(1));
-                Assert.That(other.isLoaded && shared == SceneManager.GetActiveScene(), Is.True);
+                Assert.That(snapshots, Is.Empty);
+                Assert.That(other.isLoaded && other == SceneManager.GetActiveScene(), Is.True);
                 if (!saveOther) Assert.That(other.path, Is.Empty);
                 Assert.That(EditorSceneManager.CloseScene(other, true), Is.True);
                 Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(shared));
                 Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True);
                 _diagnostics += saveOther
-                    ? " | saved additive focus return: one snapshot; Box trigger enabled on same connection"
-                    : " | untitled additive focus return: one snapshot; Box trigger disabled on same connection";
+                    ? " | saved additive Scene active: Box trigger enabled on same connection"
+                    : " | untitled additive Scene active: Box trigger disabled on same connection";
             }
             finally { TeamForgeConnectionService.ComponentMessageReceived -= Capture; }
         }
@@ -809,6 +834,11 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeProjectService.ReloadDescriptor();
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                if (!string.IsNullOrEmpty(cleanup.PrefabPath))
+                {
+                    AssetDatabase.DeleteAsset(cleanup.PrefabPath + ".unity");
+                    AssetDatabase.DeleteAsset(cleanup.PrefabPath);
+                }
                 if (!string.IsNullOrEmpty(cleanup.ScenePath)) AssetDatabase.DeleteAsset(cleanup.ScenePath);
                 if (!string.IsNullOrEmpty(cleanup.AdditiveScenePath)) AssetDatabase.DeleteAsset(cleanup.AdditiveScenePath);
                 if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
@@ -953,7 +983,7 @@ namespace EunSung.TeamForge.Tests
         {
             public string scenePath; public string sceneId; public string objectId;
             public string componentId; public string typeName; public string unityVersion;
-            public bool exerciseAutomaticReconnect;
+            public bool exerciseAutomaticReconnect; public string prefabPath;
         }
         [Serializable] private sealed class IdentityRow
         { public string objectId; public string componentId; public string typeName; }

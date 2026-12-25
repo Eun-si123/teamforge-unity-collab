@@ -14,7 +14,7 @@ import { inspectCompleteSavedColliderObservation, seedCompleteSavedColliderTrans
   from "./component-collider-completeness.mjs";
 import { activateComponentPropertyRuntime, commitComponentPropertyTransaction,
   readComponentPropertyTransaction, retireComponentPropertyTransaction, activateComponentStructureRuntime,
-  commitComponentStructureTransaction, preparePrimitiveTopologyTransaction, hasPrimitiveOwnerIdentity,
+  commitComponentStructureTransaction, preparePrimitiveTopologyTransaction, hasPrimitiveOwnerIdentity, hasColliderOwnedBy,
   captureColliderCheckpoint, restoreColliderCheckpoint, runtimeComponentPropertyFingerprint }
   from "./component-property-transaction.mjs";
 import { componentPropertyFingerprint } from "./component-operation-preflight.mjs";
@@ -319,9 +319,13 @@ export class ComponentCollaboration {
     if (context.error) return context;
     const {session,pin} = context;
     if (this.pending.has(session)) return denied("component_admission_busy", "Signed Scene admission is already in progress. Retry after its result.");
-    if (message.baseRevision !== session.revision)
+    // Only the first join turns this observation into shared state. A later one
+    // receives the current snapshot, so a teammate dragging something is no
+    // reason to refuse it.
+    const recovering = Boolean(context.state && this.enableStructure);
+    if (recovering ? message.baseRevision > session.revision : message.baseRevision !== session.revision)
       return denied("component_property_stale_revision", "Join must observe the current shared Session revision.");
-    if (context.state && this.enableStructure) {
+    if (recovering) {
       if (context.state.scenePath !== message.scenePath ||
           context.state.source.sceneFileSha256 !== message.sceneFileSha256 || context.state.source.sceneMetaSha256 !== message.sceneMetaSha256 ||
           !Array.isArray(message.components) || message.components.length > MAX_COLLIDERS ||
@@ -494,7 +498,10 @@ export class ComponentCollaboration {
       this.enableStructure ? runtimeComponentPropertyFingerprint(intent, connection.userId) :
         componentPropertyFingerprint(intent, message.operationId, connection.userId));
     if (retained) return denied(retained.error, retained.reason);
-    if (!session.operations.has(message.operationId) && message.baseRevision !== session.revision)
+    // expectedRevision and expectedValue below say whether this property
+    // changed. What teammates did elsewhere since is no reason to refuse.
+    if (!session.operations.has(message.operationId) &&
+        (this.enableStructure ? message.baseRevision > session.revision : message.baseRevision !== session.revision))
       return denied("component_property_stale_revision", "New edits must observe the current shared Session revision.");
     // Reuse the bounded receipt sweep. Never reconstruct ownership or a
     // predecessor from a matching value, or carry these links across restart.
@@ -600,7 +607,11 @@ export class ComponentCollaboration {
     }
     const deletesPrimitive = message.kind === "delete_object" && prepared.deletedObjectIds.some(id=>
       isPrimitiveTemplate(session.hierarchyObjects.get(JSON.stringify([message.sceneId.trim(),id]))?.primitiveTemplate));
-    if (!isPrimitiveTemplate(message.primitiveTemplate) && !deletesPrimitive) return null;
+    // An Editor that names its Component epoch deletes shared Colliders with
+    // their objects; one that does not keeps the refusal it always had.
+    const deletesCollider = message.kind === "delete_object" && Boolean(message.componentEpoch) &&
+      hasColliderOwnedBy(session,message.sceneId.trim(),prepared.deletedObjectIds);
+    if (!isPrimitiveTemplate(message.primitiveTemplate) && !deletesPrimitive && !deletesCollider) return null;
     const context = this.primitiveContext(connection,message,session);
     if (context.error) return context;
     const incompatible = message.kind === "create_object" && primitiveRequiresExtendedCollider(message.primitiveTemplate) &&

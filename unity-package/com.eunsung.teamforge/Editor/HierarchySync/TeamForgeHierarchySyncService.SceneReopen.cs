@@ -56,9 +56,6 @@ namespace EunSung.TeamForge
             internal string Digest;
             internal Dictionary<ulong, (bool Active, string Tag, int Layer, int Flags)> Verified;
             internal Dictionary<ulong, string> VerifiedNames;
-            internal TeamForgeTransformRecoveryScope RenameScope;
-            internal string Epoch, Connection;
-            internal Dictionary<TeamForgeHierarchyState, GameObject> StaleNames;
             internal readonly Dictionary<string, (string GlobalId, ulong FileId, bool Active, string Tag, int Layer, int Flags, (string Name, long Created) Baseline)> Rows =
                 new Dictionary<string, (string, ulong, bool, string, int, int, (string, long))>(StringComparer.Ordinal);
         }
@@ -120,12 +117,6 @@ namespace EunSung.TeamForge
                   TeamForgeConnectionService.HierarchyObjectSettingsAvailable)) return;
 
             var receipt = new InspectorReceipt { Path = scene.path };
-            if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && TryRenameScope(out var scope))
-            {
-                receipt.RenameScope = scope;
-                receipt.Epoch = TeamForgeConnectionService.AuthorityEpoch;
-                receipt.Connection = TeamForgeConnectionService.ConnectionId;
-            }
             foreach (var pair in LocalObjectByKey)
             {
                 var target = pair.Value;
@@ -139,7 +130,7 @@ namespace EunSung.TeamForge
                     !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != savedId) continue;
                 receipt.Rows[state.ObjectId] = (savedId, parsed.targetObjectId, target.activeSelf, target.tag, target.layer,
                     TeamForgeHierarchyState.StaticFlagsOf(target),
-                    (target.name == state.Name ? state.Name : null, state.CreatedRevision));
+                    (NameOf(target) == state.Name ? state.Name : null, state.CreatedRevision));
             }
             if (receipt.Rows.Count == 0 || scene.isDirty) return;
             if (CheckInspectorFile(receipt, true)) ClosedInspectorFlags[sceneId] = receipt;
@@ -154,32 +145,21 @@ namespace EunSung.TeamForge
                 state.ObjectSettingsDiffer(target);
             // A name changed between a clean close and this dirty reopen
             // must not lose its value and Undo to a stale Hierarchy row.
-            var nameChanged = target.name != state.Name;
+            var nameChanged = NameOf(target) != state.Name;
             if (!activeChanged && !settingsChanged && !nameChanged) return false;
             if (saved == null || !saved.Rows.TryGetValue(state.ObjectId, out var row))
             {
                 // No clean-close evidence: keep existing behavior outside
-                // this cohort, but never replace another saved name draft.
-                return activeChanged || settingsChanged ||
-                    (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable &&
-                     (!TryRenameScope(out var scope) || RenameRecovery.TryGet(RenameKey(scope, state), out _)));
+                // this cohort.
+                return activeChanged || settingsChanged;
             }
             if (target.scene.path != saved.Path || PrefabUtility.IsPartOfPrefabInstance(target) ||
                 !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != row.GlobalId ||
-                (nameChanged && (target.name != row.Baseline.Name || state.CreatedRevision != row.Baseline.Created)))
+                (nameChanged && (NameOf(target) != row.Baseline.Name || state.CreatedRevision != row.Baseline.Created)))
                 return true;
             // Only hash on the first divergence, not for every object or Update.
             if (saved.Verified == null && !CheckInspectorFile(saved, false)) return true;
-            if (nameChanged)
-            {
-                if (!saved.VerifiedNames.TryGetValue(row.FileId, out var diskName) || diskName != row.Baseline.Name)
-                    return true;
-                if (saved.RenameScope != null || TeamForgeConnectionService.HierarchyRenameRecoveryAvailable)
-                {
-                    if (!CanApplySavedRename(saved, state, target)) return true;
-                    (saved.StaleNames ??= new Dictionary<TeamForgeHierarchyState, GameObject>()).Add(state, target);
-                }
-            }
+            if (nameChanged && (!saved.VerifiedNames.TryGetValue(row.FileId, out var diskName) || diskName != row.Baseline.Name)) return true;
             if (!activeChanged && !settingsChanged) return false;
             if (!saved.Verified.TryGetValue(row.FileId, out var disk) ||
                 disk != (row.Active, row.Tag, row.Layer, row.Flags)) return true;
@@ -191,28 +171,8 @@ namespace EunSung.TeamForge
                         (TeamForgeHierarchyState.StaticFlagsOf(target) != row.Flags || Applied(nameof(state.StaticFlags))))));
         }
 
-        // Only the exact preflighted state instances can identify a stale
-        // disk name. Neither this check nor the receipt grants rename rights.
-        private static InspectorReceipt _applyingReopenNames;
-        private static bool CanApplySavedRename(InspectorReceipt saved, TeamForgeHierarchyState state, GameObject target)
-        {
-            if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || saved.RenameScope == null ||
-                !TryRenameScope(out var scope) || !ReferenceEquals(saved.RenameScope, scope) ||
-                saved.Epoch != TeamForgeConnectionService.AuthorityEpoch ||
-                saved.Connection != TeamForgeConnectionService.ConnectionId ||
-                !TryRenameTarget(state, out var exact) || exact != target ||
-                !Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var current) ||
-                current.CreatedRevision != state.CreatedRevision || current.HierarchyRevision != state.HierarchyRevision ||
-                current.Name != state.Name) return false;
-            // Keep ArchiveRename's lifetime and saved-target checks, even though
-            // this replay must not write a new archive.
-            return !RenameRecovery.TryGet(RenameKey(scope, state), out var prior) ||
-                (prior.createdRevision == state.CreatedRevision && prior.scenePath == target.scene.path);
-        }
-
         // Set only while a reopened Scene read from disk is brought up to the
-        // shared state: its differences are stale file contents, not local
-        // edits, so they are not archived as rename or reparent drafts.
+        // shared state: its differences are stale file contents, not local edits.
         private static bool _reconcilingCleanReopenedScene;
 
         internal static int ReopenedScenesAwaitingReconcile => ReopenedSceneIds.Count;
@@ -246,7 +206,7 @@ namespace EunSung.TeamForge
                 message.deletedObjectIds.Length == 1 && message.deletedObjectIds[0] == message.objectId &&
                 !TeamForgeHierarchyIdentityRegistry.IsLogicalId(message.objectId) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(message.objectId, out var target) && target != null &&
-                target.scene == scene && target.transform.childCount == 0 && !IsUnsafePrefabContext(target) &&
+                target.scene == scene && ChildCountOf(target.transform) == 0 && !IsUnsafePrefabContext(target) &&
                 TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) && id == message.objectId;
         }
 
@@ -282,7 +242,7 @@ namespace EunSung.TeamForge
             // for an affected edit, not for unrelated dirty objects.
             ClosedInspectorFlags.TryGetValue(message.sceneId, out var receipt);
             var saved = receipt?.ForDeletionPreflight();
-            var removedIndex = target.transform.GetSiblingIndex();
+            var removedIndex = SiblingIndexOf(target.transform);
             var index = 0;
             var different = false;
             foreach (var row in Authoritative.SceneSnapshot(message.sceneId))
@@ -293,18 +253,18 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
                     !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var sibling) ||
                     sibling == null || sibling.scene != scene || sibling.transform.parent != parent ||
-                    sibling.transform.GetSiblingIndex() != index || IsUnsafePrefabContext(sibling) ||
+                    SiblingIndexOf(sibling.transform) != index || IsUnsafePrefabContext(sibling) ||
                     !TeamForgeObjectIdentity.TryGetCanonicalObjectId(sibling, null, out var id) || id != row.ObjectId) return false;
                 var shifted = index - removedIndex - 1;
                 if (shifted >= 0 && (shifted >= changed.Count || changed[shifted].ObjectId != id ||
                     !OnlyShiftedSibling(changed[shifted], sibling, -1))) return false;
                 if (!different && index >= removedIndex)
-                    different = sibling.name != row.Name || InspectorConflict(row, sibling, saved) ||
+                    different = NameOf(sibling) != row.Name || InspectorConflict(row, sibling, saved) ||
                         (index == removedIndex && row.Transform != null &&
                          !row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(sibling.transform)));
                 index++;
             }
-            return different && index == (parent == null ? scene.rootCount : parent.childCount);
+            return different && index == ChildCountOf(parent, scene);
         }
 
         private static void NoteReopenedScene(string sceneId)
@@ -386,24 +346,25 @@ namespace EunSung.TeamForge
             var wasDirty = scene.isDirty;
             var loaded = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             var deleted = new List<KeyValuePair<string, string>>();
-            foreach (var root in scene.GetRootGameObjects())
+            foreach (var target in ObjectsIn(scene))
             {
-                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                if (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var objectId)) continue;
+                if (!loaded.TryAdd(objectId, target))
                 {
-                    if (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(transform.gameObject, null, out var objectId)) continue;
-                    if (!loaded.TryAdd(objectId, transform.gameObject))
-                    {
-                        error = "Duplicate identities in the reopened Scene.";
-                        return false;
-                    }
-                    if (Authoritative.IsTombstoned(sceneId, objectId))
-                        deleted.Add(new KeyValuePair<string, string>(sceneId, objectId));
+                    error = "Duplicate identities in the reopened Scene.";
+                    return false;
                 }
+                if (Authoritative.IsTombstoned(sceneId, objectId))
+                    deleted.Add(new KeyValuePair<string, string>(sceneId, objectId));
             }
 
             var states = Authoritative.SceneSnapshot(sceneId);
             if (!CanReplayReopenedPlacement(sceneId, wasDirty, deleted, states, saved, out error)) return false;
             if (!CanReorderReopenedScene(scene, sceneId, states, loaded, wasDirty, out error)) return false;
+            // A known Prefab source mismatch must refuse the reopened batch
+            // before held Transform writes or tombstones destroy unrelated
+            // objects. Keep the later materialization validation for callbacks.
+            if (!TryValidatePrefabRows(states, out error)) return false;
             // Let all sceneOpened callbacks finish before either path writes.
             // A remotely replayed pose must not look like a local edit below.
             TeamForgeTransformSyncService.ApplyClosedSceneTransforms(scene);
@@ -440,13 +401,11 @@ namespace EunSung.TeamForge
                     _suppressLocalChanges = false;
                 }
                 foreach (var objectId in destroyedIds) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(objectId);
-                _applyingReopenNames = saved;
                 if (!ApplyAuthoritativeSnapshot(states, Array.Empty<TeamForgeHierarchyTombstoneRecord>(), false, out error, reopenedScene: true))
                     return false;
             }
             finally
             {
-                _applyingReopenNames = null;
                 _reconcilingCleanReopenedScene = false;
             }
 
@@ -502,7 +461,7 @@ namespace EunSung.TeamForge
                     sparseGroups.Add(destination);
                 }
                 if (exists && parentExists && target.transform.parent == destination &&
-                    target.transform.GetSiblingIndex() == state.SiblingIndex) continue;
+                    SiblingIndexOf(target.transform) == state.SiblingIndex) continue;
                 if (wasDirty)
                 {
                     error = "A shared placement could reorder unsaved work in the reopened Scene.";
@@ -517,19 +476,15 @@ namespace EunSung.TeamForge
             }
 
             if (sparseGroups.Overlaps(affected)) return false;
-            error = "A reopened sibling group contains local-only or Prefab-defined objects.";
+            error = "A reopened sibling group contains local-only objects.";
             foreach (var parent in affected)
             {
-                if (parent != null && (!known.Contains(parent.gameObject) || HasPrefabDefinedPlacement(parent.gameObject)))
+                if (parent != null && (!known.Contains(parent.gameObject) || IsPrefabModeObject(parent.gameObject)))
                     return false;
-                var roots = parent == null ? scene.GetRootGameObjects() : null;
-                var count = parent == null ? roots.Length : parent.childCount;
-                for (var i = 0; i < count; i++)
+                foreach (var child in SharedChildrenOf(parent, scene))
                 {
-                    var child = parent == null ? roots[i] : parent.GetChild(i).gameObject;
-                    if (HasPrefabDefinedPlacement(child)) return false;
-                    if (!known.Contains(child) &&
-                        (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(child, null, out var id) ||
+                    if (!known.Contains(child.gameObject) &&
+                        (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(child.gameObject, null, out var id) ||
                          !Authoritative.IsTombstoned(sceneId, id))) return false;
                 }
             }
@@ -554,7 +509,7 @@ namespace EunSung.TeamForge
                     (!LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ParentObjectId), out parent) || parent == null))
                     return false;
                 if (target.transform.parent != (parent != null ? parent.transform : null)) return false;
-                if (target.transform.GetSiblingIndex() == state.SiblingIndex) continue;
+                if (SiblingIndexOf(target.transform) == state.SiblingIndex) continue;
                 if (initial)
                 {
                     // Correct only placement, never replay Inspector fields or clear
@@ -563,12 +518,12 @@ namespace EunSung.TeamForge
                         !TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId ||
                         !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var exact) || exact != target)
                         return false;
-                    target.transform.SetSiblingIndex(state.SiblingIndex);
+                    SetSiblingIndexOf(target.transform, state.SiblingIndex);
                     RecordPrefabOverride(target.transform, target);
                     EditorSceneManager.MarkSceneDirty(target.scene);
                 }
                 else if (!EnsureAndApplyObject(state, out _, out error, false)) return false;
-                if (target.transform.GetSiblingIndex() != state.SiblingIndex)
+                if (SiblingIndexOf(target.transform) != state.SiblingIndex)
                 {
                     error = initial ? "Unity did not apply the initial sibling order." :
                         "Unity did not apply the reopened sibling order.";

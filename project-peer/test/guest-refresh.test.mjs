@@ -6,7 +6,7 @@ import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import filesystem from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -32,7 +32,8 @@ import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
 import { sha256 } from "../src/hash.mjs";
-import { readGuestTrustPin } from "../src/guest-trust.mjs";
+import { listGuestSavedWork, recoverGuestSavedWork } from "../src/guest-recovery-action.mjs";
+import { readGuestTrustPin, writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { createInvite } from "../src/invite.mjs";
 import { generateIdentity, saveIdentity } from "../src/identity.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
@@ -698,6 +699,19 @@ test("Host checkpoint and signed Guest review agree; refresh reuses chunks and k
     .flatMap((file) => file.chunks.map((chunk) => chunk.hash)).filter((hash) => !oldChunks.has(hash)));
   assert(missingChunks.size > 0, "actual new chunks are required");
   assert.deepEqual(fixture.chunkReads, missingChunks);
+  const sizes = new Map(fixture.revision2.manifest.files.flatMap(file => file.chunks.map(chunk => [chunk.hash, chunk.size])));
+  const totalUniqueBytes = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+  const newlyReceivedBytes = [...fixture.chunkReads].reduce((sum, hash) => sum + sizes.get(hash), 0);
+  const verifiedTransfer = progress.findLast(event => event.state === "Verifying" &&
+    Number.isInteger(event.completedChunks));
+  assert.ok(verifiedTransfer, "completed transfer verification must expose byte counters");
+  assert.equal(verifiedTransfer.totalBytes, totalUniqueBytes);
+  assert.equal(verifiedTransfer.completedBytes, totalUniqueBytes);
+  assert.equal(verifiedTransfer.transferredBytes, newlyReceivedBytes);
+  assert.equal(verifiedTransfer.resumedBytes, totalUniqueBytes - newlyReceivedBytes);
+  assert.ok(verifiedTransfer.resumedBytes > 0 && verifiedTransfer.transferredBytes > 0);
+  assert.ok(copies.every(event => event.resumedBytes === undefined && event.transferredBytes === undefined));
+
   assert.equal(await readFile(path.join(fresh.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
   assert.equal(await readFile(path.join(fresh.activePath, "Assets", "Added.txt.meta"), "utf8"),
     "fileFormatVersion: 2\nguid: 33333333333333333333333333333333\n");
@@ -1044,11 +1058,11 @@ for (const [disconnected, testName] of [
   }
 });
 
-test("real Coordinator changes and disconnects block a reviewed Guest update", { timeout: 95_000 }, async (t) => {
+test("real Coordinator refresh preserves Active on authority, connection or destination failure", { timeout: 110_000 }, async (t) => {
   // Each phase starts and cleans up its own real Coordinator and Guest; don't
   // spend the final phase's timeout on the five earlier setups.
   for (const phase of ["review", "staging", "trust decision", "final saved-work scan",
-    "disconnect after download", "disconnect at activation"]) {
+    "disconnect after download", "disconnect at activation", "destination collision"]) {
     await t.test(phase, { timeout: 15_000 }, async (context) => {
       const root = await temporaryRoot();
       const server = createTeamForgeServer({
@@ -1123,6 +1137,61 @@ test("real Coordinator changes and disconnects block a reviewed Guest update", {
       const { orchestrator, review, completion } = await startUpdate(context,
         { secondSession, managedRoot, stateRoot }, engineFactory);
       assert.equal(review.proposedManifestHash, revision2.manifest.manifestHash);
+      if (phase === "destination collision") {
+        const originalHandoff = await readFile(first.result.handoffPath);
+        const stage = path.join(managedRoot, host.projectUuid, "staging");
+        const before = new Set(await readdir(stage));
+        let collision;
+        orchestrator.on("guestEvent", (event) => {
+          if (collision || event.event !== "progress" || event.state !== "Materializing") return;
+          const fresh = readdirSync(stage).filter(name => !before.has(name));
+          assert.equal(fresh.length, 1);
+          collision = path.join(stage, fresh[0]);
+          mkdirSync(path.join(collision, "project"));
+        });
+        const inspectB = async () => {
+          const observer = new CoordinatorClient({
+            serverAddress, realtimePath, projectId: host.projectId, sessionId,
+            userId: "independent-observer", userName: "Observer",
+          });
+          try {
+            assert.equal((await observer.connect()).baseline.descriptorHash, revision2.descriptor.descriptorHash);
+          } finally { observer.close(); }
+        };
+        const stillA = async () => {
+          assert.deepEqual(await readFile(currentPath), pointerBefore);
+          assert.deepEqual(await readFile(first.result.handoffPath), originalHandoff);
+          assert.equal(await readFile(priorActiveAsset, "utf8"), "locally edited\n");
+          assert.deepEqual(await readdir(path.join(managedRoot, host.projectUuid, "active")),
+            [path.basename(first.result.activePath)]);
+          await inspectB();
+        };
+        await inspectB();
+        orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+        await assert.rejects(completion, { code: "EEXIST" });
+        assert.ok(collision);
+        const status = JSON.parse(await readFile(path.join(collision, "status.json"), "utf8"));
+        assert.equal(status.state, "Rejected");
+        assert.equal(status.code, "EEXIST");
+        await stillA();
+        const retry = await startUpdate(context, { secondSession, managedRoot, stateRoot });
+        assert.equal(retry.review.currentRevision, 1);
+        assert.equal(retry.review.proposedManifestHash, revision2.manifest.manifestHash);
+        assert.notEqual(retry.review.challengeId, review.challengeId);
+        assert.throws(() => retry.orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true }),
+          { code: "invalid_project_update_decision" });
+        await stillA();
+        retry.orchestrator.reviewProjectUpdate({ challengeId: retry.review.challengeId, approved: true });
+        const active = await retry.completion;
+        assert.equal(active.baselineRevision, 2);
+        assert.equal(await readFile(path.join(active.activePath, "Assets", "Guest.txt"), "utf8"), "revision 2\n");
+        assert.equal(await readFile(priorActiveAsset, "utf8"), "locally edited\n");
+        const handoff = JSON.parse(await readFile(active.handoffPath, "utf8"));
+        assert.equal(handoff.baselineRevision, 2);
+        assert.equal(handoff.activeProjectPath, active.activePath);
+        await inspectB();
+        return;
+      }
       if (phase === "review") await advanceHost();
       const originalRead = filesystem.readdir;
       const v1Assets = await realpath(path.dirname(priorActiveAsset));
@@ -1931,4 +2000,63 @@ test("a real Host republish while the selected copy is being read blocks cache r
   await assert.rejects(access(path.join(metadata, "chunks")), { code: "ENOENT" });
   assert.equal(await readFile(sourceAsset, "utf8"), "revision 1\n");
   assert.equal((await stat(sourceAsset)).mtimeMs, sourceBefore.mtimeMs);
+});
+
+test("Guest recovers saved work after each approved Publisher change, but not with a foreign trust pin", { timeout: 30_000 }, async t => {
+  const f = await updateFixture(t, { publisher: generateIdentity("Second Publisher") });
+  const { orchestrator, review, completion } = await startUpdate(t, f);
+  const guestStateRoot = path.join(f.stateRoot, "guest-core");
+  const roots = { managedRoot: f.managedRoot, stateRoot: f.stateRoot };
+  const outputParent = path.join(path.dirname(f.managedRoot), "Recovered");
+  await mkdir(outputParent);
+  const list = async () => {
+    const { revisions, unavailable } = await listGuestSavedWork(roots, []);
+    return { revisions: revisions.map(row => row.previousRevision), unavailable };
+  };
+  const recover = previousProjectPath => recoverGuestSavedWork(
+    { ...roots, type: "recover_saved_work", previousProjectPath, outputParent }, []);
+  const saved = ({ output }, file) => readFile(path.join(output, file), "utf8");
+  const first = f.first.result.activePath;
+
+  // Trusting the new Publisher is not yet activating its revision.
+  assert.deepEqual(await list(), { revisions: [], unavailable: 0 });
+  await assert.rejects(recover(first), { code: "invalid_recovery_selection" });
+  orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+  const second = (await completion).activePath;
+  assert.deepEqual(await list(), { revisions: [1], unavailable: 0 });
+  const draft = await recover(first);
+  assert.equal(await saved(draft, "candidate/Assets/Guest.txt"), "revision 2\n");
+  assert.equal(await saved(draft, "unmerged-local/Assets/Guest.txt"), "guest's unsent local changes\n");
+  assert.equal(await saved(draft, "candidate/Assets/LocalOnly.txt"), "guest's new local asset\n");
+
+  // After another change the pin names neither the current nor the recovered revision's Publisher.
+  await writeFile(path.join(second, "Assets", "SecondLocal.txt"), "saved on revision 2\n");
+  const revision3 = await publish(f.host, 3, "revision 3\n", generateIdentity("Third Publisher"));
+  const session = await sessionFixture(revision3, "session-three");
+  f.seeds.push(session.seed);
+  await receive({ session, managedRoot: f.managedRoot, stateRoot: f.stateRoot });
+  assert.deepEqual(await list(), { revisions: [2, 1], unavailable: 0 });
+  assert.equal(await saved(await recover(second), "candidate/Assets/SecondLocal.txt"), "saved on revision 2\n");
+
+  const { pin } = await readGuestTrustPin(guestStateRoot, f.host.projectUuid);
+  assert.equal(pin.publisherKeyId, f.revision1.descriptor.publisherKeyId, "recovery must not rewrite the pin");
+  const outputs = await readdir(outputParent);
+  const refused = async () => {
+    assert.deepEqual(await list(), { revisions: [], unavailable: 1 });
+    await assert.rejects(recover(first), { code: "recovery_trust_unavailable" });
+    assert.deepEqual(await readdir(outputParent), outputs);
+  };
+  for (const foreign of [{ publisherKeyId: generateIdentity("Never received").keyId },
+    { ownerKeyId: generateIdentity("Other Owner").keyId }]) {
+    await writeGuestTrustPin(guestStateRoot, { ...pin, ...foreign });
+    await refused();
+  }
+  // The history that links the pin to this Project must still carry a valid signature.
+  await writeGuestTrustPin(guestStateRoot, pin);
+  const proof = path.join(f.metadataRoot, "descriptors", `${f.revision1.descriptor.descriptorHash}.json`);
+  const signed = await readFile(proof, "utf8");
+  await writeFile(proof, JSON.stringify({ ...JSON.parse(signed), unityVersion: "6000.0.1f1" }));
+  await refused();
+  await writeFile(proof, signed);
+  assert.deepEqual(await list(), { revisions: [2, 1], unavailable: 0 });
 });

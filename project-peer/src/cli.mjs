@@ -561,6 +561,7 @@ async function main() {
       publishBase.previousPublication?.manifest ?? null,
       publication.embeddedPackages,
     );
+    review.requiresCompactGuest = publication.requiresCompactGuest;
     enforceNoOpPublishPolicy(options, review);
     const fingerprint = launch
       ? createPublishReviewFingerprint({

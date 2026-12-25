@@ -50,6 +50,24 @@ function effectMessages(result) {
   return result.effects.map((effect) => effect.message?.type ?? effect.type);
 }
 
+test("an edit that renumbers more siblings than one message can name is refused, not sent (#1143)", () => {
+  const limited = { ...config, maxMessageBytes: 20_000, maxHierarchySnapshotBytes: 1_000_000, maxHierarchyAssembledBytes: 1_000_000 };
+  const authority = createSessionAuthority(limited), editor = connection({ supportsMessageParts: true });
+  register(authority, editor);
+  const send = (type, fields) => authority.dispatch({ type, connection: editor, nowUnixMs: 2_000,
+    message: { requestId: "request", userId: editor.userId, sceneId: "scene", baseRevision: 0, ...fields } }).effects.at(-1).message;
+  const objects = Array.from({ length: 100 }, (_, index) => ({ objectId: `object-${index}`, name: "Object", parentObjectId: "",
+    siblingIndex: index, ...transformState() }));
+  send("hierarchy_seed", { objects });
+  const reorder = (operationId, siblingIndex) => send("hierarchy_operation",
+    { operationId, kind: "reorder_sibling", objectId: "object-99", siblingIndex });
+  const refused = reorder("to-the-top", 0), session = authority.sessions.get(editor.sessionKey);
+  assert.equal(refused.reason, "hierarchy_snapshot_size_limit", JSON.stringify(refused).slice(0, 300));
+  assert.equal(refused.authoritativeObject.siblingIndex, 99);
+  assert.equal(session.revision, 0);
+  assert.equal(reorder("up-a-little", 90).type, "hierarchy_applied");
+});
+
 test("a Transform that crosses a revision digit still fits a late joiner's snapshot (#672)", () => {
   const editor = connection();
   const nowUnixMs = 1_800_000_000_000;

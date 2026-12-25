@@ -1,3 +1,4 @@
+import { ANY_ROW_VALUES } from "./component-values.mjs";
 import { MAX_INBOUND_MESSAGE_BYTES } from "./policy-profile.mjs";
 import { validateHtmlColor, validateText } from "./protocol.mjs";
 
@@ -21,6 +22,20 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsHierarchyActiveState",
   "supportsHierarchyObjectSettings",
   "supportsRectTransformLayout",
+  "supportsRectTransformCreate",
+  "supportsLightCreate",
+  "supportsLightEdit",
+  "supportsCamera",
+  ...ANY_ROW_VALUES.map(value => value.anyRow.capability),
+  "supportsPrefabInstanceCreate",
+  "supportsPrefabSourceOrder",
+  "supportsPrefabChildScale",
+  "supportsPrefabChildActive",
+  "supportsPrefabOverrides",
+  "supportsAssetEdits",
+  "supportsAssetFiles",
+  "supportsAssetMedia",
+  "supportsAssetMoves",
   "supportsMessageParts",
   "supportsRealtimeBatch",
 ]);
@@ -53,7 +68,7 @@ export function helloValidationError(message, wants, { durable, enablePrimitiveT
     (durable && editor && (!wants.supportsDurableSessionRecovery || !wants.supportsProjectTransfer)
       ? "Durable realtime editing requires the Session recovery capability and Project Transfer." : null) ??
     (wants.supportsStockSurfaces && !wants.supportsPrimitiveTemplateSync
-      ? "Built-in Plane and Quad require primitive template synchronization." : null) ??
+      ? "Stock Plane and Quad require primitive template synchronization." : null) ??
     (wants.supportsPrimitiveTemplateSync && (!wants.supportsComponentStructureSync ||
         !wants.supportsComponentPropertySync || !wants.supportsHierarchySync || !wants.supportsProjectTransfer)
       ? "Primitive template synchronization requires Component property/structure, Hierarchy and Project Transfer capabilities." : null) ??
@@ -70,6 +85,13 @@ export function helloValidationError(message, wants, { durable, enablePrimitiveT
       ? "Transform Sync requires Presence capability." : null) ??
     (wants.supportsHierarchySync && (!wants.supportsPresence || !wants.supportsTransformSync)
       ? "Hierarchy Sync requires Presence and Transform Sync capabilities." : null) ??
+    (wants.supportsPrefabChildScale && (!wants.supportsPrefabSourceOrder || !wants.supportsPrefabInstanceCreate ||
+        !wants.supportsRectTransformLayout || !wants.supportsHierarchySync)
+      ? "Prefab child scale requires witnessed Prefab placement and Hierarchy layout capabilities." : null) ??
+    (wants.supportsPrefabChildActive && (!wants.supportsPrefabChildScale || !wants.supportsHierarchyActiveState)
+      ? "Prefab child activation requires witnessed placement and Hierarchy active-state capabilities." : null) ??
+    (wants.supportsPrefabOverrides && !wants.supportsPrefabChildActive
+      ? "Prefab overrides require the Prefab child activation capability." : null) ??
     (wants.supportsComponentRecoveryPreview && !wants.supportsHierarchySync
       ? "Read-only Component preview requires Hierarchy Sync capability." : null);
   if (dependencyError) return dependencyError;

@@ -1,4 +1,12 @@
+import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
+import { assetMediaOutcome, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
+import { commitAssetMoves, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
+import { commitAssetFile, restoreAssetFiles, validateAssetFile } from "./asset-files.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
+import { CAMERA } from "./camera-settings.mjs";
+import { LIGHT } from "./light-settings.mjs";
+import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
 import {
   PROTOCOL_VERSION,
   errorMessage,
@@ -8,12 +16,15 @@ import {
   validateVector3,
 } from "./protocol.mjs";
 import {
+  HIERARCHY_STRUCTURE_KINDS,
+  isPrefabStructureRow,
   hierarchyOperationFingerprint,
   hierarchyRecordForTransform,
   setHierarchyRecordTransform,
   snapshotAdmissionByteLength,
   hierarchySnapshotAdmissionByteLength,
   hierarchySnapshotMessage,
+  SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
   durableHierarchySnapshot,
   objectKeyForHierarchy,
   prepareHierarchyOperation,
@@ -62,7 +73,21 @@ export function createSessionState() {
     hierarchyObjects: new Map(),
     hierarchyTombstones: new Map(),
     hierarchySceneIds: new Set(),
+    // The revision that last changed which objects exist or their order.
+    hierarchyStructureRevision: 0,
     operations: new Map(),
+    // Project assets have no place in a Scene, so no revision either.
+    assetEdits: new Map(),
+    assetEditBytes: 0,
+    assetFiles: new Map(),
+    assetFileBytes: 0,
+    // By GUID. Their contents are in mediaStore, which the server opens.
+    assetMedia: new Map(),
+    assetMediaStateBytes: 0,
+    mediaStore: null,
+    // By GUID: where one is that was moved.
+    assetMoves: new Map(),
+    assetMoveBytes: 0,
     revision: 0,
   };
 }
@@ -73,7 +98,10 @@ const durableTransformRows = new WeakMap();
 
 export function captureRealtimeCheckpoint(session) {
   return {
-    version: 1,
+    // A v1 Coordinator silently ignores new row fields. Once a marked child
+    // has been committed, retain v2 (scale), v3 (activeSelf) or v4 (any change) after deletion so historical receipts
+    // cannot be replayed by a downgraded Coordinator. Legacy sessions stay v1.
+    version: session.prefabOverridesUsed === true ? 4 : session.prefabChildActiveUsed === true ? 3 : session.prefabChildScaleUsed === true ? 2 : 1,
     revision: session.revision,
     hierarchy: durableHierarchySnapshot(session),
     transforms: Array.from(session.transforms.values(), row => frozenProjection(durableTransformRows, row, {...row,
@@ -83,17 +111,35 @@ export function captureRealtimeCheckpoint(session) {
       localScale: copyVector3(row.localScale),
       ...rectLayoutFieldOf(row),
     })),
+    ...(session.assetEdits.size ? { assetEdits: [...session.assetEdits.values()] } : {}),
+    ...(session.assetFiles.size ? { assetFiles: [...session.assetFiles.values()] } : {}),
+    ...(session.assetMedia.size ? { assetMedia: [...session.assetMedia.values()] } : {}),
+    ...(session.assetMoves.size ? { assetMoves: [...session.assetMoves.values()] } : {}),
   };
 }
 
 export function restoreRealtimeCheckpoint(checkpoint, config) {
-  if (!checkpoint || checkpoint.version !== 1 || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
+  if (!checkpoint || (![1, 2, 3, 4].includes(checkpoint.version)) || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 0 ||
       !Array.isArray(checkpoint.transforms) || checkpoint.transforms.length > config.maxRetainedTransforms)
     throw new Error("The stored realtime Session does not match the supported checkpoint format or limits.");
 
   const revision = checkpoint.revision;
   const hierarchy = restoreHierarchyCheckpoint(checkpoint.hierarchy, revision, config);
-  const session = {...createSessionState(), ...hierarchy, revision};
+  if (checkpoint.version === 1 && [...hierarchy.hierarchyObjects.values()].some(row => row.prefabChildScale === true))
+    throw new Error("The stored realtime Session does not match the supported checkpoint format.");
+  if (checkpoint.version < 3 && [...hierarchy.hierarchyObjects.values()].some(row => row.prefabChildActive === true))
+    throw new Error("The stored realtime Session does not match the supported checkpoint format.");
+  if (checkpoint.version < 4 && [...hierarchy.hierarchyObjects.values()].some(row => row.prefabRemoved !== undefined))
+    throw new Error("The stored realtime Session does not match the supported checkpoint format.");
+  // Each later version requires the earlier capabilities too; retain every fence even after deletion.
+  const session = {...createSessionState(), ...hierarchy, revision, hierarchyStructureRevision: revision,
+    ...(checkpoint.version >= 2 ? {prefabChildScaleUsed:true} : {}),
+    ...(checkpoint.version >= 3 ? {prefabChildActiveUsed:true} : {}),
+    ...(checkpoint.version === 4 ? {prefabOverridesUsed:true} : {})};
+  restoreAssetEdits(session, checkpoint.assetEdits);
+  restoreAssetFiles(session, checkpoint.assetFiles);
+  restoreAssetMedia(session, checkpoint.assetMedia);
+  restoreAssetMoves(session, checkpoint.assetMoves);
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -270,6 +316,18 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
     if (channel === "hierarchy" && !member.supportsHierarchySync) {
       continue;
     }
+    if (channel === "assets" && !member.supportsAssetEdits) {
+      continue;
+    }
+    if (channel === "asset files" && !member.supportsAssetFiles) {
+      continue;
+    }
+    if (channel === "asset media" && !member.supportsAssetMedia) {
+      continue;
+    }
+    if (channel === "asset moves" && !member.supportsAssetMoves) {
+      continue;
+    }
     connectionIds.push(member.connectionId);
   }
   return {
@@ -423,6 +481,56 @@ function objectSettingsNegotiationError(connection, message) {
     : null;
 }
 
+// What a connection must have negotiated to seed a saved object's Component
+// values, or to send an operation that carries them (#1143). A refusal names
+// the capability, and a teammate's Editor without it blocks the operation:
+// it would build an empty GameObject or keep the old values.
+const SEEDED_COMPONENT_VALUES = Object.freeze([
+  { value: LIGHT, capability: "supportsLightEdit", code: "light_edit_not_negotiated",
+    detail: "Saved Scene Light values require the negotiated Light edit capability." },
+  { value: CAMERA, capability: "supportsCamera", code: "camera_not_negotiated",
+    detail: "Saved Scene Camera values require the negotiated Camera capability." },
+  ...ANY_ROW_VALUES.map(value => ({ value, capability: value.anyRow.capability, code: `${value.anyRow.code}_not_negotiated`,
+    detail: `Saved ${value.anyRow.words} require the negotiated ${value.label} capability.` })),
+]);
+const COMPONENT_VALUE_OPERATIONS = Object.freeze([
+  { applies: message => message.kind === LIGHT.kind, capability: "supportsLightEdit",
+    code: "light_edit_not_negotiated", detail: "Changing a shared Light requires the negotiated Light edit capability.",
+    peerCode: "hierarchy_light_edit_peer_unsupported",
+    peerDetail: "Another Editor in this Session cannot apply Light changes yet. Update TeamForge there first." },
+  { applies: message => message.kind === "create_object" && LIGHT.carries(message), capability: "supportsLightCreate",
+    code: "light_create_not_negotiated", detail: "Creating a Light requires the negotiated Light create capability.",
+    peerCode: "hierarchy_light_create_peer_unsupported",
+    peerDetail: "Another Editor in this Session cannot create Lights yet. Update TeamForge there first." },
+  { applies: message => message.kind === CAMERA.kind || (message.kind === "create_object" && CAMERA.carries(message)),
+    capability: "supportsCamera",
+    code: "camera_not_negotiated", detail: "Creating or changing a shared Camera requires the negotiated Camera capability.",
+    peerCode: "hierarchy_camera_peer_unsupported",
+    peerDetail: "Another Editor in this Session cannot apply Cameras yet. Update TeamForge there first." },
+  ...ANY_ROW_VALUES.map(value => ({ applies: message => message.kind === value.kind, capability: value.anyRow.capability,
+    code: `${value.anyRow.code}_not_negotiated`,
+    detail: `Changing ${value.anyRow.words} on a shared object requires the negotiated ${value.label} capability.`,
+    peerCode: `hierarchy_${value.anyRow.code}_peer_unsupported`,
+    peerDetail: `Another Editor in this Session cannot apply changed ${value.anyRow.words} yet. Update TeamForge there first.` })),
+]);
+
+function seededComponentValueError(connection, message) {
+  if (!Array.isArray(message.objects)) return null;
+  const missing = SEEDED_COMPONENT_VALUES.find(rule =>
+    connection[rule.capability] !== true && message.objects.some(rule.value.carries));
+  return missing ? send(connection.connectionId, errorMessage(missing.code, missing.detail, message.requestId ?? "")) : null;
+}
+
+function rectLayoutNegotiationError(connection, message) {
+  return carriesRectLayout(message) && connection.supportsRectTransformLayout !== true
+    ? send(connection.connectionId, errorMessage(
+      "rect_transform_layout_not_negotiated",
+      "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
+      message.requestId ?? "",
+    ))
+    : null;
+}
+
 function hasLegacyHierarchyPeer(session, connection, capability = "supportsHierarchyActiveState") {
   for (const member of session.members.values()) {
     if (member.connectionId !== connection.connectionId &&
@@ -568,6 +676,14 @@ export class SessionAuthority {
         return this.#handleHierarchySeed(command.connection, command.message, command.nowUnixMs);
       case "hierarchy_operation":
         return this.#handleHierarchyOperation(command.connection, command.message, command.nowUnixMs);
+      case "asset_edit":
+        return this.#handleAssetEdit(command.connection, command.message);
+      case "asset_file":
+        return this.#handleAssetFile(command.connection, command.message);
+      case "asset_media":
+        return this.#handleAssetMedia(command.connection, command.message);
+      case "asset_moves":
+        return this.#handleAssetMoves(command.connection, command.message);
       case "lock_request":
         return this.#handleLockRequest(command.connection, command.message, command.nowUnixMs);
       case "lock_release":
@@ -679,6 +795,19 @@ export class SessionAuthority {
       supportsHierarchyActiveState: connection.supportsHierarchyActiveState === true,
       supportsHierarchyObjectSettings: connection.supportsHierarchyObjectSettings === true,
       supportsRectTransformLayout: connection.supportsRectTransformLayout === true,
+      supportsRectTransformCreate: connection.supportsRectTransformCreate === true,
+      supportsLightCreate: connection.supportsLightCreate === true,
+      supportsLightEdit: connection.supportsLightEdit === true,
+      supportsCamera: connection.supportsCamera === true,
+      ...anyRowCapabilitiesOf(connection),
+      supportsPrefabInstanceCreate: connection.supportsPrefabInstanceCreate === true,
+      supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
+      supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
+      supportsPrefabOverrides: connection.supportsPrefabOverrides === true,
+      supportsAssetEdits: connection.supportsAssetEdits === true,
+      supportsAssetFiles: connection.supportsAssetFiles === true,
+      supportsAssetMedia: connection.supportsAssetMedia === true,
+      supportsAssetMoves: connection.supportsAssetMoves === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -713,6 +842,18 @@ export class SessionAuthority {
       serverTimestampUnixMs: timestamp,
     }));
 
+    // Before any file, so that one made during the Session is made where it is now.
+    if (connection.supportsAssetMoves)
+      for (const moves of listsOf(session.assetMoves.values()))
+        effects.push(send(connection.connectionId, { type: "asset_moves_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, moves }));
+    // First, so that nobody uses a new Prefab before the new model in it is there.
+    if (connection.supportsAssetMedia)
+      for (const files of listsOf(session.assetMedia.values()))
+        effects.push(send(connection.connectionId, { type: "asset_media_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, files }));
+    // Before the Hierarchy, whose objects can be instances of a new Prefab.
+    if (connection.supportsAssetFiles)
+      for (const files of listsOf(session.assetFiles.values()))
+        effects.push(send(connection.connectionId, { type: "asset_files_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, files }));
     if (connection.supportsHierarchySync) {
       // This Editor is already a member, so the Session budget is the one it
       // can receive: in parts only when it negotiated them (#1143).
@@ -739,6 +880,12 @@ export class SessionAuthority {
           ? "The retained Transform snapshot exceeds this server's effective message budget."
           : "This Session has more moved objects than fit one message. Update TeamForge to join it.",
       ));
+    }
+    if (connection.supportsAssetEdits) {
+      const lists = assetEditLists(session);
+      for (const [index, assets] of (lists.length ? lists : [[]]).entries())
+        effects.push(send(connection.connectionId, { type: "asset_edits_snapshot", protocolVersion: PROTOCOL_VERSION, requestId,
+          assets, more: index + 1 < lists.length }));
     }
     return { effects, sessionKey: key };
   }
@@ -838,6 +985,79 @@ export class SessionAuthority {
     ));
   }
 
+  // The last value of each property wins, in the order the edits arrive here.
+  // Everyone is told, the sender too, so all apply them in that order.
+  #handleAssetEdit(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetEdits) return refuse("asset_edits_not_negotiated", "Asset values must be enabled in the Hello message.");
+    const invalid = validateAssetEdit(message);
+    if (invalid) return refuse("invalid_asset_edit", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_edit_identity_mismatch", "Asset values can only be sent with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const refused = commitAssetEdit(active.session, message);
+    if (refused) return refuse(refused, refused === "asset_edits_limit"
+      ? "This Session cannot hold more changed asset values." : "The asset is of another type for a teammate.");
+    const { asset, assetType, values } = message;
+    return { effects: [broadcast(active.session, "assets", { type: "asset_edit_applied", protocolVersion: PROTOCOL_VERSION,
+      requestId: message.requestId, userId: connection.userId, connectionId: connection.connectionId, asset, assetType, values })] };
+  }
+
+  #handleAssetFile(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetFiles) return refuse("asset_files_not_negotiated", "New asset files must be enabled in the Hello message.");
+    const invalid = validateAssetFile(message);
+    if (invalid) return refuse("invalid_asset_file", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_file_identity_mismatch", "Asset files can only be sent with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const outcome = commitAssetFile(active.session, message);
+    if (outcome === "asset_files_limit") return refuse(outcome, "This Session cannot hold more new asset files.");
+    if (outcome === "asset_file_outdated") return refuse(outcome, "A teammate changed this file first.");
+    const { asset, path, data } = message;
+    const file = data === "" ? { asset, path: "", data } : outcome === "kept" ? { asset, path, data } : active.session.assetFiles.get(asset.slice(0, 32));
+    const answer = { type: "asset_file_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
+      connectionId: connection.connectionId, ...file, outcome };
+    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, "asset files", answer) : send(connection.connectionId, answer)] };
+  }
+
+  // `wanted` when the contents have to be sent first. Then the same message is handled again.
+  #handleAssetMedia(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetMedia) return refuse("asset_media_not_negotiated", "New media files must be enabled in the Hello message.");
+    const invalid = validateAssetMedia(message);
+    if (invalid) return refuse("invalid_asset_media", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_media_identity_mismatch", "Media files can only be sent with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const outcome = assetMediaOutcome(active.session, message, this.config, true);
+    if (outcome === "wanted") return { effects: [], wanted: true };
+    if (outcome === "asset_media_outdated") return refuse(outcome, "A teammate changed this file first.");
+    if (outcome === "asset_media_too_large") return refuse(outcome, `A media file can be at most ${this.config.maxAssetMediaFileBytes} bytes.`);
+    if (outcome === "asset_media_limit") return refuse(outcome, "This Session cannot hold more media files.");
+    const file = active.session.assetMedia.get(message.asset) ?? { asset: message.asset, path: "", sha256: "", size: 0, meta: "" };
+    const answer = { type: "asset_media_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
+      connectionId: connection.connectionId, ...file, outcome };
+    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, "asset media", answer) : send(connection.connectionId, answer)] };
+  }
+
+  // As with values, the last place of an asset that arrives here counts, and
+  // everyone is told, the sender too, so all move it in that order.
+  #handleAssetMoves(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetMoves) return refuse("asset_moves_not_negotiated", "Moved assets must be enabled in the Hello message.");
+    const invalid = validateAssetMoves(message);
+    if (invalid) return refuse("invalid_asset_moves", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_moves_identity_mismatch", "Assets can only be moved with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const outcome = commitAssetMoves(active.session, message.moves);
+    if (outcome === "asset_moves_limit") return refuse(outcome, "This Session cannot hold more moved assets.");
+    const answer = { type: "asset_moves_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
+      connectionId: connection.connectionId, moves: message.moves.map(({ asset, path }) => ({ asset, path })), outcome };
+    return { effects: [outcome === "moved" ? broadcast(active.session, "asset moves", answer) : send(connection.connectionId, answer)] };
+  }
+
   #handleHierarchySeed(connection, message, timestamp) {
     const missingCapability = this.#requireCapability(connection, "supportsHierarchySync", message.requestId);
     if (missingCapability) return { effects: [missingCapability] };
@@ -850,7 +1070,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? seededComponentValueError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     if (message.userId !== connection.userId) {
       return { effects: [send(connection.connectionId, errorMessage(
@@ -926,7 +1146,7 @@ export class SessionAuthority {
       ))] };
     }
     const activeStateError = activeStateNegotiationError(connection, message) ??
-      objectSettingsNegotiationError(connection, message);
+      objectSettingsNegotiationError(connection, message) ?? rectLayoutNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
     const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
@@ -970,7 +1190,7 @@ export class SessionAuthority {
     if (isStockSurface(message.primitiveTemplate) &&
         (!connection.supportsStockSurfaces || hasLegacyHierarchyPeer(session, connection, "supportsStockSurfaces"))) {
       return { effects: [send(connection.connectionId, errorMessage("stock_surface_editor_required",
-        "Every connected Hierarchy Editor must support Built-in Plane and Quad. The object stays local.", message.requestId))] };
+        "Every connected Hierarchy Editor must support stock Plane and Quad. The object stays local.", message.requestId))] };
     }
     const primitiveOperation = isPrimitiveTemplate(message.primitiveTemplate) || duplicate?.applied.componentTopologyChanged === true;
     if (primitiveOperation) {
@@ -1061,7 +1281,8 @@ export class SessionAuthority {
     }
     // An Editor without the capability would keep showing the old active
     // checkbox, so refuse a change it cannot apply instead of diverging.
-    if ((message.kind === "set_active_state" || message.activeState === "inactive") &&
+    if ((message.kind === "set_active_state" || message.activeState === "inactive" ||
+         (carriesPrefabPlacement(message) && prefabParts(message).some(part => part.activeState === "inactive"))) &&
         hasLegacyHierarchyPeer(session, connection)) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,
@@ -1078,7 +1299,8 @@ export class SessionAuthority {
     // what it cannot apply instead of diverging. Saved Scene seeds and new
     // objects on the defaults are values that Editor already has.
     if ((message.kind === "set_object_settings" ||
-         (message.kind === "create_object" && hasNonDefaultObjectSettings(message))) &&
+         (message.kind === "create_object" && (hasNonDefaultObjectSettings(message) ||
+          (carriesPrefabPlacement(message) && prefabParts(message).some(hasNonDefaultObjectSettings))))) &&
         hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(
         session,
@@ -1089,6 +1311,99 @@ export class SessionAuthority {
         timestamp,
       )));
       return { effects };
+    }
+    // A created UI object needs a RectTransform on every Editor. One without
+    // the capability would build a plain GameObject and diverge.
+    if (message.kind === "create_object" && carriesRectLayout(message)) {
+      if (connection.supportsRectTransformCreate !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "rect_transform_create_not_negotiated",
+          "Creating a UI object requires the negotiated RectTransform create capability.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsRectTransformCreate")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_rect_transform_create_peer_unsupported",
+          "Another Editor in this Session cannot create UI objects yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    for (const rule of COMPONENT_VALUE_OPERATIONS) {
+      if (!rule.applies(message)) continue;
+      if (connection[rule.capability] !== true)
+        return { effects: [send(connection.connectionId, errorMessage(rule.code, rule.detail, message.requestId))] };
+      if (hasLegacyHierarchyPeer(session, connection, rule.capability)) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, rule.peerCode, rule.peerDetail, existingHierarchyRecord, timestamp)));
+        return { effects };
+      }
+    }
+    // Every Editor must instantiate the asset and bind its parts, or it would
+    // build a plain GameObject and diverge.
+    if (carriesPrefabPlacement(message)) {
+      if (connection.supportsPrefabInstanceCreate !== true) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "prefab_instance_create_not_negotiated",
+          "Placing a Prefab instance requires the negotiated Prefab instance capability.",
+          message.requestId,
+        ))] };
+      }
+      if (message.prefabParts?.length &&
+          (connection.supportsPrefabSourceOrder === true) !== (message.prefabSourceOrderHash !== undefined)) {
+        return { effects: [send(connection.connectionId, errorMessage(
+          "prefab_source_order_mismatch",
+          "A Prefab with children must include its source order exactly when negotiated.",
+          message.requestId,
+        ))] };
+      }
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabInstanceCreate")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(
+          session, message, "hierarchy_prefab_instance_peer_unsupported",
+          "Another Editor in this Session cannot place Prefab instances yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp,
+        )));
+        return { effects };
+      }
+    }
+    if (message.prefabChildScaleIds !== undefined) {
+      if (connection.supportsPrefabChildScale !== true) return {effects:[send(connection.connectionId, errorMessage(
+        "prefab_child_scale_not_negotiated", "Prefab child scales require negotiated support.", message.requestId))]};
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabChildScale")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(session,message,
+          "hierarchy_prefab_child_scale_peer_unsupported",
+          "Another Editor cannot apply a placed Prefab child scale. Update TeamForge there first.",
+          existingHierarchyRecord,timestamp)));
+        return {effects};
+      }
+    }
+    if (message.prefabChildActiveIds !== undefined) {
+      if (connection.supportsPrefabChildActive !== true || connection.supportsPrefabChildScale !== true ||
+          connection.supportsHierarchyActiveState !== true) return {effects:[send(connection.connectionId, errorMessage(
+        "prefab_child_active_not_negotiated", "Prefab child activation requires negotiated support.", message.requestId))]};
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabChildActive")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(session,message,
+          "hierarchy_prefab_child_active_peer_unsupported", "Another Editor cannot apply a placed Prefab child checkbox. Update TeamForge there first.",
+          existingHierarchyRecord,timestamp)));
+        return {effects};
+      }
+    }
+    const changesPrefabInstance = message.prefabOverrides === true ||
+      (message.kind === "delete_object" && existingHierarchyRecord?.prefabPart === true) ||
+      ((message.kind === "create_object" || message.kind === "reparent_object") && connection.supportsPrefabOverrides === true &&
+        isPrefabStructureRow(session.hierarchyObjects.get(objectKeyForHierarchy(sceneId, message.parentObjectId?.trim() ?? ""))));
+    if (changesPrefabInstance) {
+      if (message.prefabOverrides === true && connection.supportsPrefabOverrides !== true) return { effects: [send(connection.connectionId, errorMessage(
+        "prefab_overrides_not_negotiated", "Changing what is inside a Prefab instance requires negotiated support.", message.requestId))] };
+      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabOverrides")) {
+        effects.push(send(connection.connectionId, hierarchyConflictMessage(session, message,
+          "hierarchy_prefab_overrides_peer_unsupported",
+          "Another Editor in this Session cannot change what is inside a Prefab instance yet. Update TeamForge there first.",
+          existingHierarchyRecord, timestamp)));
+        return { effects };
+      }
     }
     const prepared = prepareHierarchyOperation(
       session,
@@ -1162,12 +1477,26 @@ export class SessionAuthority {
       kind: message.kind,
       sceneId,
       objectId,
-      baseRevision: message.baseRevision,
+      // The revision it was applied on, which can be newer than the one its
+      // sender had seen. A receiver at this revision has missed nothing.
+      baseRevision: session.revision,
       serverRevision: prepared.serverRevision,
       changedObjects: prepared.changedObjects,
       deletedObjectIds: prepared.deletedObjectIds,
       serverTimestampUnixMs: timestamp,
     };
+    // Moving an object past thousands of siblings renumbers them all. A result
+    // that no Editor can receive in one message would close every connection.
+    const appliedBytes = Buffer.byteLength(JSON.stringify(applied)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+    if (appliedBytes > this.config.maxMessageBytes) {
+      effects.push(send(connection.connectionId, hierarchyConflictMessage(
+        session, message, "hierarchy_snapshot_size_limit",
+        `This edit changes ${prepared.changedObjects.length} objects at once and would need a ${appliedBytes}-byte message, ` +
+          `above the ${this.config.maxMessageBytes}-byte limit. Group the objects under a parent, then retry.`,
+        existingHierarchyRecord, timestamp,
+      )));
+      return { effects };
+    }
     const primitivePlan = this.primitiveLifecycle?.prepare(connection,message,session,prepared,applied,timestamp) ?? null;
     if (primitivePlan?.error) {
       effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
@@ -1187,8 +1516,15 @@ export class SessionAuthority {
     const publicationEffects = [];
     const publishHierarchy = () => {
       session.hierarchyObjects = prepared.nextObjects;
+      if (message.prefabChildScaleIds !== undefined) session.prefabChildScaleUsed = true;
+      if (message.prefabChildActiveIds !== undefined) {
+        session.prefabChildActiveUsed = true;
+        session.prefabChildScaleUsed = true;
+      }
+      if (changesPrefabInstance) session.prefabOverridesUsed = true;
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
+      if (HIERARCHY_STRUCTURE_KINDS.has(message.kind)) session.hierarchyStructureRevision = prepared.serverRevision;
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);
         publicationEffects.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));
@@ -1416,13 +1752,8 @@ export class SessionAuthority {
         message.requestId ?? "",
       ))] };
     }
-    if (carriesRectLayout(message) && connection.supportsRectTransformLayout !== true) {
-      return { effects: [send(connection.connectionId, errorMessage(
-        "rect_transform_layout_not_negotiated",
-        "UI layout (RectTransform anchors, pivot and size) requires the negotiated RectTransform layout capability.",
-        message.requestId ?? "",
-      ))] };
-    }
+    const layoutError = rectLayoutNegotiationError(connection, message);
+    if (layoutError) return { effects: [layoutError] };
     const reviewedRecovery = Object.hasOwn(message,"expectedTransformRevision");
     if (reviewedRecovery && !connection.supportsDurableSessionRecovery) {
       return {effects:[send(connection.connectionId,errorMessage("transform_recovery_not_negotiated",
@@ -1546,6 +1877,7 @@ export class SessionAuthority {
           localPosition: copyVector3(hierarchyRecord.localPosition),
           localRotation: copyQuaternion(hierarchyRecord.localRotation),
           localScale: copyVector3(hierarchyRecord.localScale),
+          ...rectLayoutFieldOf(hierarchyRecord),
         }
       : null;
     session.transforms.set(objectKey, applied);
@@ -1554,6 +1886,7 @@ export class SessionAuthority {
         localPosition: copyVector3(message.localPosition),
         localRotation: normalizedQuaternion(message.localRotation),
         localScale: copyVector3(message.localScale),
+        ...rectLayoutFieldOf(message),
       });
     }
     const transformSnapshotBytes = transformSnapshotAdmissionByteLength(session);

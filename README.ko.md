@@ -39,8 +39,8 @@ Host를 시작했을 때 내부에서 무엇이 일어나고, Fresh Guest가 Pro
 | Windows Path resilience / Managed short execution path | 🟡 구현 / 안정화 중 |
 | Collider 속성 공동 편집 (M1) | 🟡 제한된 속성 공동 편집 구현, Unity Host 흐름에서 기본 켜짐; 배포·검증 범위는 STATUS 참고 |
 | Collider 공동 추가·삭제 (M2) | 🟡 제한된 Component 추가·삭제 구현, Unity Host 흐름에서 기본 켜짐; 검증 범위는 STATUS 참고 |
-| Unity 공유 Primitive (M3) | 🟡 Scene 루트나 공유된 일반 오브젝트 아래에서 Cube·Sphere·Capsule·Cylinder를 만들고 공유할 수 있습니다. Plane·Quad는 미지원이며, 실제 URP·HDRP 프로젝트 검증은 남아 있습니다. |
-| 확정 Session 영속 복구 (M4) | 🟡 SQLite 복구 구현, Unity Host 흐름에서 기본 켜짐; 바뀐 Baseline을 게시하면 이전 Session은 보관됨; 검증 범위는 STATUS 참고 |
+| Unity 공유 Primitive (M3) | 🟡 Scene 루트나 공유된 일반 오브젝트 아래에서 Cube·Sphere·Capsule·Cylinder를 만들고 공유할 수 있습니다. 소스에서는 Built-in, URP(패키지 기본 Lit), HDRP(패키지 기본 DefaultHDMaterial)로 만든 기본 Plane·Quad도 공유합니다. 계층을 동기화하는 모든 Editor가 두 도형을 지원해야 하며 직접 만든 재질·메시는 로컬에 남습니다. 실제 두 PC 검증은 남아 있습니다. |
+| 확정 Session 영속 복구 (M4) | 🟡 SQLite 복구 구현, Unity Host 흐름에서 기본 켜짐; 번들 Host가 바뀐 Baseline을 게시하면 새 저장소를 쓰고 이전 Session은 그대로 둠; 검증 범위는 STATUS 참고 |
 | Project checkpoint / refresh (M5) | 🟡 부분 구현; 통합 범위는 STATUS 참고 |
 | 일반 Component / Inspector / Prefab / Asset 협업 | ⏳ M1–M3 명시 범위 밖의 임의 Component/Inspector/Prefab/Asset 동기화 미지원 |
 | 일반 사용자용 Packaged Alpha | ⏳ 아직 준비되지 않음 |

@@ -1,4 +1,5 @@
 using UnityEditor;
+using UnityEditor.PackageManager;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -10,7 +11,41 @@ namespace EunSung.TeamForge
     {
         internal const string Plane = "plane-v1";
         internal const string Quad = "quad-v1";
-        internal static bool SupportsPipeline => GraphicsSettings.currentRenderPipeline == null;
+        // Keep both SRPs optional. The wire template carries no asset references.
+        // Verify the active pipeline and its own package material before offering it.
+        internal static bool SupportsPipeline
+        {
+            get
+            {
+                var pipeline = GraphicsSettings.currentRenderPipeline;
+                if (pipeline == null) return true;
+                var type = pipeline.GetType();
+                var assembly = type.Assembly.GetName().Name;
+                if (type.FullName == "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset" &&
+                    assembly == "Unity.RenderPipelines.Universal.Runtime")
+                    return UsesPackageMaterial(pipeline,
+                        "Packages/com.unity.render-pipelines.universal/Runtime/Materials/Lit.mat",
+                        "31321ba15b8f8eb4c954353edc038b1d", "Universal Render Pipeline/Lit");
+                if (type.FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset" &&
+                    assembly == "Unity.RenderPipelines.HighDefinition.Runtime")
+                    return UsesPackageMaterial(pipeline,
+                        "Packages/com.unity.render-pipelines.high-definition/Runtime/RenderPipelineResources/Material/DefaultHDMaterial.mat",
+                        "73c176f402d2c2f4d929aa5da7585d17", "HDRP/Lit");
+                return false;
+            }
+        }
+
+        private static bool UsesPackageMaterial(RenderPipelineAsset pipeline, string path, string expectedGuid, string shader)
+        {
+            var material = pipeline.defaultMaterial;
+            if (material == null || AssetDatabase.GetAssetPath(material) != path ||
+                !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(material, out string guid, out long id) ||
+                guid != expectedGuid || id != 2100000 ||
+                material.shader == null || material.shader.name != shader) return false;
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+            return package != null && (package.source == PackageSource.BuiltIn || package.source == PackageSource.Registry);
+        }
+
         internal static bool IsTemplate(string template) => template == Plane || template == Quad;
         internal static PrimitiveType Shape(string template) => template == Plane ? PrimitiveType.Plane :
             template == Quad ? PrimitiveType.Quad : throw new System.ArgumentException(nameof(template));
@@ -50,9 +85,14 @@ namespace EunSung.TeamForge
                 return false;
 
             if (!renderer.enabled || renderer.forceRenderingOff ||
-                renderer.sharedMaterials.Length != 1 || !TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
+                renderer.sharedMaterials.Length != 1 || !TeamForgePrimitiveTemplateRuntime.IsShareableMaterial(renderer) ||
                 renderer.HasPropertyBlock() || renderer.shadowCastingMode != ShadowCastingMode.On ||
                 !renderer.receiveShadows || !renderer.allowOcclusionWhenDynamic ||
+                // A duplicate retains the source's lighting choices. The wire
+                // template can only reconstruct the engine's default probes.
+                renderer.lightProbeUsage != LightProbeUsage.BlendProbes ||
+                renderer.reflectionProbeUsage != ReflectionProbeUsage.BlendProbes ||
+                renderer.lightProbeProxyVolumeOverride != null ||
                 renderer.probeAnchor != null || renderer.additionalVertexStreams != null ||
                 renderer.sortingLayerID != 0 || renderer.sortingOrder != 0 || renderer.renderingLayerMask != 1u)
                 return false;

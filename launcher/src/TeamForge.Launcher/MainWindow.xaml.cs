@@ -306,7 +306,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ImportGuestShare_Click(object sender, RoutedEventArgs e)
+    private void ImportGuestShare_Click(object sender, RoutedEventArgs e) =>
+        ImportGuestShare(Clipboard.GetText, () => MessageBox.Show(this,
+            "This optional share includes a REUSABLE server access code in plaintext, not a single-use/expiring capability. " +
+            "Only import it if you trust the Host and the private channel used to receive it. " +
+            "The signed Project invite will still be verified independently. Continue?",
+            "Import sensitive TeamForge share?", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
+
+    internal void ImportGuestShare(Func<string> readClipboard, Func<bool> confirmImport)
     {
         if (_closing || _receiving || _unityOperation is not null || _readyProject is not null)
             return;
@@ -316,23 +323,23 @@ public partial class MainWindow : Window
         {
             // Only this deliberate action reads the secret-bearing clipboard.
             // Do not display, log, or pass the envelope to the Runtime bridge.
-            package = GuestShareEnvelope.Parse(Clipboard.GetText());
+            package = GuestShareEnvelope.Parse(readClipboard());
         }
-        catch (Exception exception) when (exception is InvalidDataException or System.Runtime.InteropServices.ExternalException)
+        catch (ExternalException)
+        {
+            // Clipboard access failed; we never saw an invite to reject.
+            StatusText.Text = "Windows could not read the clipboard. Try ‘Paste invite + code…’ again.";
+            AppendDiagnostic("shared_invite_clipboard_read_failed");
+            return;
+        }
+        catch (InvalidDataException)
         {
             ShowFailure("No valid TeamForge shared invite package was found on the clipboard.",
                 "shared_invite_invalid", "Clipboard share rejected. Ask the Host for a new share.");
             return;
         }
 
-        if (MessageBox.Show(this,
-            "This optional share includes a REUSABLE server access code in plaintext, not a single-use/expiring capability. " +
-            "Only import it if you trust the Host and the private channel used to receive it. " +
-            "The signed Project invite will still be verified independently. Continue?",
-            "Import sensitive TeamForge share?", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-            return;
-
-        ApplyGuestShare(package);
+        if (confirmImport()) ApplyGuestShare(package);
     }
 
     // Also exercised by the WPF UI regression without reading the real clipboard.
@@ -712,10 +719,11 @@ public partial class MainWindow : Window
             TransferState = "complete",
             PreviousVerifiedActiveAvailable = true,
         };
-        ReadySummaryText.Text = $"Approved project received and activated. Required Unity: {project.UnityVersion}";
+        ReadySummaryText.Text = $"Revision {project.BaselineRevision} requires Unity {project.UnityVersion}.";
+        ReadyFolderText.Text = project.ActivePath;
+        SetChosenUnityEditor(null);
         ReadyBorder.Visibility = Visibility.Visible;
         ClearFailure();
-        UnityEditorTextBox.Text = UnityLaunchPolicy.FindStandardEditor(project.UnityVersion);
         var openAutomatically = !_cancellingReceive;
         StatusText.Text = openAutomatically ? "Project received and verified. Opening the exact Unity version…"
             : "Project received and verified. Automatic Unity opening was cancelled; you can open it when ready.";
@@ -1222,7 +1230,11 @@ public partial class MainWindow : Window
 
     private void UpdateExistingRecoveryAction()
     {
-        var available = _offerExistingRecovery && _existingVerifiedProject is not null;
+        var project = _offerExistingRecovery ? _existingVerifiedProject : null;
+        var available = project is not null;
+        ExistingProjectSummaryText.Text = project is null ? string.Empty
+            : $"Offline copy · Revision {project.BaselineRevision} · Unity {project.UnityVersion}{Environment.NewLine}{project.ActivePath}";
+        ExistingProjectSummaryText.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.IsEnabled = available && !_closing && !_receiving && _unityOperation is null;
         ChooseUnityRecoveryButton.IsEnabled = CanMutateRecovery && (_readyProject is not null || _existingVerifiedProject is not null);
@@ -1244,7 +1256,9 @@ public partial class MainWindow : Window
         _existingVerifiedProject = null;
         _offerExistingRecovery = false;
         _readyResult = null;
-        _explicitlyVerifiedEditor = null;
+        SetChosenUnityEditor(null);
+        ReadySummaryText.Text = string.Empty;
+        ReadyFolderText.Text = string.Empty;
         _verifiedServerHost = null;
         ReadyBorder.Visibility = Visibility.Collapsed;
         UpdateButtons();

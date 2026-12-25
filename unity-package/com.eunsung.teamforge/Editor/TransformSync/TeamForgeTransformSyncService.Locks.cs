@@ -30,7 +30,7 @@ namespace EunSung.TeamForge
             var target = ResolveTransformSelectionIdentity(_selectedObject);
             if (!target.CanTrack || target.SceneId != _selectedSceneId || target.ObjectId != _selectedObjectId ||
                 target.ParentObjectId != _selectedParentObjectId) return;
-            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            var current = OwnPose();
             if (current != null && !_lastConfirmedState.ApproximatelyEquals(current) &&
                 TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState))
                 TeamForgeDiagnostics.Warning("Local Transform edit was restored before selection changed because the lock limit was reached.");
@@ -267,6 +267,7 @@ namespace EunSung.TeamForge
             }
 
             _focus.InitialAdmissionConnection = null;
+            _focus.KeptPose = false;
             _selectedLockGranted = true;
             _pendingLockRequestId = string.Empty;
             _lastConfirmedState = _lastConfirmedState ?? _stateAtLockRequest?.Clone();
@@ -322,14 +323,14 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (HoldKeptPose($"Locked by {message.lockState.ownerDisplayName}.")) return;
             _focus.InitialAdmissionConnection = null;
             _pendingLockRequestId = string.Empty;
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
             if (_selectedObject != null && !SelectedHasUnsavedTransformChoice() &&
                 _lastConfirmedState != null &&
-                !_lastConfirmedState.ApproximatelyEquals(
-                    TeamForgeTransformState.Capture(_selectedObject.transform)))
+                !_lastConfirmedState.ApproximatelyEquals(OwnPose()))
             {
                 TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState);
                 _lastObservedState = _lastConfirmedState.Clone();
@@ -442,6 +443,7 @@ namespace EunSung.TeamForge
 
         private static void HandleSelectedLockLoss(string unlockedStatus)
         {
+            if (HoldKeptPose(unlockedStatus)) return;
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
             _pendingLockRequestId = string.Empty;
@@ -452,7 +454,7 @@ namespace EunSung.TeamForge
             }
             var current = _selectedObject == null
                 ? null
-                : TeamForgeTransformState.Capture(_selectedObject.transform);
+                : OwnPose();
             var foreignOwnerKnown =
                 !string.IsNullOrWhiteSpace(_selectedSceneId) &&
                 !string.IsNullOrWhiteSpace(_selectedObjectId) &&

@@ -206,6 +206,16 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (!TeamForgeBaselineFingerprint.TryActivateCleanLoadedScene(expectedPath, CanReconnect,
+                out var activated, out error)) return false;
+            if (activated)
+            {
+                if (!TryCheckSavedScene(expected, out ready, out error)) return false;
+                if (ready) return true;
+                error = "The collaboration Scene changed while Unity was activating it.";
+                return false;
+            }
+
             var promptedScenes = TeamForgeBaselineFingerprint.CaptureDirtyLoadedScenes();
             if (promptedScenes != null)
             {

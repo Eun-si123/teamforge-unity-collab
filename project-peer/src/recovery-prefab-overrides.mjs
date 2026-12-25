@@ -57,9 +57,34 @@ function readInstance(text, sources, localIds) {
   return {head:lines.slice(0,6).join("\n"),tail:tail.join("\n"),rows};
 }
 
+const geometryTarget = row => row.kind === "BoxCollider" || row.kind === "SphereCollider" || row.kind === "CapsuleCollider";
+function colliderGroup(row) {
+  if(row.reference !== "{fileID: 0}" || row.value.length>64 || !number.test(row.value) ||
+      !Number.isFinite(Math.fround(Number(row.value)))) return null;
+  if(row.property==="m_Enabled") return /^[01]$/u.test(row.value) ? "colliderEnabled" : null;
+  if(/^m_Center\.[xyz]$/u.test(row.property)) return "center";
+  if(row.kind==="CapsuleCollider" && row.property==="m_Direction") return /^[012]$/u.test(row.value) ? "shape" : null;
+  if(Number(row.value)>=0 && (row.kind==="BoxCollider" ? /^m_Size\.[xyz]$/u.test(row.property)
+    : row.property==="m_Radius" || (row.kind==="CapsuleCollider" && row.property==="m_Height"))) return "shape";
+  return null;
+}
+
+// A whole-value or unreadable component override makes independent axes on
+// this exact placed target/vector ambiguous, even when that row is unchanged.
+const transformVectorPath = /^(m_LocalPosition|m_LocalScale|m_LocalRotation|m_LocalEulerAnglesHint)(?:[.\[]|$)/u;
+function transformVector(row) {
+  if (row.kind!=="Transform") return undefined;
+  const key=transformVectorPath.exec(row.property)?.[1];
+  // Unity persists the quaternion and its Inspector Euler hint together.
+  return key==="m_LocalRotation" || key==="m_LocalEulerAnglesHint" ? "rotation" : key;
+}
+
 function overrideGroup(row, stableTagManager) {
-  if (row.kind === "Transform" && row.reference === "{fileID: 0}" && number.test(row.value)) {
-    if (/^m_Local(?:Position|Scale)\.[xyz]$/u.test(row.property)) return row.property;
+  if(geometryTarget(row)) return colliderGroup(row);
+  if (row.kind === "Transform" && row.reference === "{fileID: 0}" && number.test(row.value) &&
+      Number.isFinite(Math.fround(Number(row.value)))) {
+    if (/^m_Local(?:Position|Scale)\.[xyz]$/u.test(row.property))
+      return row.property;
     if (/^(?:m_LocalRotation\.[xyzw]|m_LocalEulerAnglesHint\.[xyz])$/u.test(row.property)) return "rotation";
   }
   if (row.kind === "GameObject" && row.reference === "{fileID: 0}") {
@@ -77,11 +102,26 @@ function overrideGroup(row, stableTagManager) {
   return null;
 }
 
-export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagManager = false) {
-  const group = row => overrideGroup(row, stableTagManager);
+export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagManager = false,
+  tagLayerDonors = {local:stableTagManager,host:stableTagManager}) {
+
   const parsed = [base,local,host].map(text=>readInstance(text,sources,localIds));
   if (parsed.some(row=>!row)) return null;
   const [b,l,h] = parsed;
+  // Do not interpret an axis override in isolation when another row on that
+  // component could override the whole value, even if the other row is unchanged.
+  const opaqueTargets=new Set();
+  const opaqueVectors=new Set();
+  for(const frame of parsed) for(const row of frame.rows.values()) {
+    if(geometryTarget(row) && !colliderGroup(row)) opaqueTargets.add(row.target);
+    const vector=transformVector(row);
+    if(vector && !overrideGroup(row,stableTagManager)) opaqueVectors.add(row.target+"\0"+vector);
+  }
+  const group=row=>{
+    const vector=transformVector(row);
+    if(opaqueTargets.has(row.target) || (vector && opaqueVectors.has(row.target+"\0"+vector))) return null;
+    return overrideGroup(row,stableTagManager);
+  };
   if (l.head!==b.head || h.head!==b.head || l.tail!==b.tail || h.tail!==b.tail) return null;
   const keys = new Set([...b.rows.keys(),...l.rows.keys(),...h.rows.keys()]);
   const changed = new Map();
@@ -94,6 +134,12 @@ export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagM
     if (picked!==null) merged.set(key,entries.find(r=>r?.raw===picked));
     if (left===before && right===before) continue;
     const row = entries.find(Boolean);
+    // An existing numeric layer or tag override can change independently of
+    // an edit on a different target. Its meaning (including a revert to the
+    // source default) must still come from the candidate's project settings.
+    if (picked!==before && row.kind==="GameObject" &&
+        (row.property==="m_TagString" || row.property==="m_Layer") &&
+        !(tagLayerDonors.local && picked===left) && !(tagLayerDonors.host && picked===right)) return null;
     const groups = entries.filter(Boolean).map(group);
     const kind = groups[0] && groups.every(g=>g===groups[0]) ? groups[0] : null;
     if (!changed.has(row.target)) changed.set(row.target,[]);
@@ -103,6 +149,10 @@ export function mergePrefabOverrides(base,local,host,sources,localIds,stableTagM
   // per target/group. Identical edits alone do not cause a conflict.
   for (const rows of changed.values()) {
     const left = rows.filter(r=>r.left&&!r.equal),right = rows.filter(r=>r.right&&!r.equal);
+    // Treat a checkbox-only change (including Revert to source) independently
+    // of the other donor's complete geometry; do not split a compound edit.
+    if (left.length && right.length && [left,right].some(side=>
+        side.length>1 && side.some(r=>r.group==="colliderEnabled"))) return null;
     if (left.length && right.length &&
         (left.some(r=>!r.group)||right.some(r=>!r.group)||
           left.some(r=>right.some(other=>other.group===r.group)))) return null;
