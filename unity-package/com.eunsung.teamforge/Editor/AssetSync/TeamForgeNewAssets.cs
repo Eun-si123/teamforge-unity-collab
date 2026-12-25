@@ -25,7 +25,9 @@ namespace EunSung.TeamForge
         // More at once is an imported package or another folder, not something being made.
         private const int MaximumAtOnce = 20;
         private const int MaximumFileBytes = 49152;
-        private const int MaximumTextBytes = 1048576;
+        // Of a Scene, a Prefab or another file that changes as a whole.
+        private const int MaximumWholeFileBytes = 524288;
+        private const int MaximumTextBytes = 8388608;
         private const int MaximumPathLength = 200;
         private const int HashLength = 32;
         // Unity's own for every Scene.
@@ -719,7 +721,8 @@ namespace EunSung.TeamForge
         {
             text = null;
             if (string.IsNullOrEmpty(asset) || !TeamForgeAssetReference.IsValidOrEmpty(asset) || !IsNewAssetPath(path) || string.IsNullOrEmpty(data) ||
-                Encoding.UTF8.GetByteCount(JsonUtility.ToJson(new TeamForgeAssetFileDto { asset = asset, path = path, data = data })) > MaximumFileBytes) return false;
+                Encoding.UTF8.GetByteCount(JsonUtility.ToJson(new TeamForgeAssetFileDto { asset = asset, path = path, data = data })) >
+                (IsWhole(path) || IsScene(path) ? MaximumWholeFileBytes : MaximumFileBytes)) return false;
             text = Unpack(data);
             if (text == null || !text.StartsWith(Header, StringComparison.Ordinal)) return false;
             foreach (Match match in Patterns.YamlObject.Matches(text))

@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A new Scene or Prefab with thousands of objects is shared too. Before, one with more than about 300 waited for the next Project Baseline. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Unity-owned Host no longer shuts its Coordinator/Seed down on an ordinary script Assembly Reload. The Host bridge keeps the verified runtime, drops the dead Editor pipe and serves a loopback control channel that admits `health`/`snapshot`/`stop` only for the per-run secret recorded in `Library/TeamForge/HostRuntime`; the next Editor domain reattaches the exact recorded runtime (bridge PID/start time, workspace hash, access-code fingerprint, signed invite, Baseline revision) and rejoins the realtime Session. An unproven reattach keeps Stop available and blocks a second Host over the same ports, and the runtime stops itself when its owning Editor exits. Unity Editor CI for this change is pending; no real GUI domain reload, packaged or physical two-Editor evidence exists yet.
 
 ## Unreleased source-only M1/M2/M3 collaboration

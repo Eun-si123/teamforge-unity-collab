@@ -35,6 +35,13 @@ namespace EunSung.TeamForge.Tests
                 var moss = new GameObject("Moss");
                 moss.transform.SetParent(rock.transform, false);
                 var placed = (GameObject)PrefabUtility.InstantiatePrefab(hut, cave);
+                // As many as a level can have.
+                for (var index = 0; index < 600; index++)
+                {
+                    var pebble = new GameObject($"Pebble {index}", typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
+                    SceneManager.MoveGameObjectToScene(pebble, cave);
+                    pebble.transform.position = new Vector3(index * 1.37f, index % 7 * 0.61f, index % 31 * 2.03f);
+                }
                 yield return null;
                 var cavePath = $"{live.Folder}/Cave.unity";
                 Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
@@ -45,6 +52,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Files, Has.Count.EqualTo(2));
                 Assert.That(teammate.Files[1].asset, Is.EqualTo(caveId + ":102900000"));
                 Assert.That(TeamForgeNewAssets.Unpack(teammate.Files[1].data), Is.EqualTo(saved));
+                Assert.That(teammate.Files[1].data.Length, Is.GreaterThan(49152), "more than a Material may have");
                 Assert.That(SharedRow(placed), Is.Not.Null);
                 var (rockId, mossId, groundId) = (SharedRow(rock).ObjectId, SharedRow(moss).ObjectId, SharedRow(ground).ObjectId);
                 Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId(rockId), Is.False, "Everyone finds it in the file.");

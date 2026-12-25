@@ -12,7 +12,9 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 
 const MAXIMUM_FILES = 1_024;
 export const MAXIMUM_FILE_BYTES = 49_152;
-const MAXIMUM_TEXT_BYTES = 1_048_576;
+// A Scene or Prefab of a few hundred objects takes more than that, one of a few thousand no more than this.
+const MAXIMUM_WHOLE_FILE_BYTES = 524_288;
+const MAXIMUM_TEXT_BYTES = 8_388_608;
 export const MAXIMUM_ASSET_FILE_BYTES = 4_194_304;
 const MAXIMUM_PATH_LENGTH = 200;
 const MAXIMUM_REPLACED = 32;
@@ -48,7 +50,7 @@ export const isNewAssetPath = path => isAssetPath(path) && (VALUES.test(path) ||
 
 /** The text of compressed base64, or null. */
 export function textOf(data) {
-  if (typeof data !== "string" || data.length === 0 || data.length > MAXIMUM_FILE_BYTES || !BASE64.test(data)) return null;
+  if (typeof data !== "string" || data.length === 0 || data.length > MAXIMUM_WHOLE_FILE_BYTES || !BASE64.test(data)) return null;
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(gunzipSync(Buffer.from(data, "base64"), { maxOutputLength: MAXIMUM_TEXT_BYTES }));
   } catch {
@@ -62,10 +64,11 @@ export const assetFileHash = data => createHash("sha256").update(textOf(data).re
 function fileError(file) {
   if (typeof file.asset !== "string" || !ASSET_REFERENCE.test(file.asset)) return "asset must name a Project asset by GUID and local file id.";
   if (!isNewAssetPath(file.path)) return "path must be a Material, ScriptableObject, Prefab, Scene, animation or similar file under Assets.";
-  if (bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES) return `A new asset file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
+  const isWhole = WHOLE.test(file.path);
+  const limit = isWhole || isScenePath(file.path) ? MAXIMUM_WHOLE_FILE_BYTES : MAXIMUM_FILE_BYTES;
+  if (bytesOf({ ...file, replaces: undefined }) > limit) return `This new asset file must be at most ${limit} bytes.`;
   const text = textOf(file.data);
   if (!text?.startsWith(HEADER)) return "data must be a compressed Unity text asset.";
-  const isWhole = WHOLE.test(file.path);
   for (const [, id] of text.matchAll(/^--- !u!(\S*)/gm))
     if (!(isWhole || isScenePath(file.path) ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
   if (file.replaces !== undefined && !(isWhole && isReplacedList(file.replaces)))
