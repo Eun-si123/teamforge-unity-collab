@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using UnityEditor;
 using UnityEditorInternal;
 using UnityEngine;
@@ -265,7 +266,7 @@ namespace EunSung.TeamForge
         public bool TracksObjectSettings => !string.IsNullOrEmpty(Tag);
 
         public static bool IsObjectSettings(string tag, int layer, int staticFlags) =>
-            ValidText(tag, 128) && tag == tag.Trim() && layer >= 0 && layer <= 31 && staticFlags >= 0;
+            TeamForgeTagManager.IsName(tag) && layer >= 0 && layer <= 31 && staticFlags >= 0;
 
         public void CaptureObjectSettings(GameObject target)
         {
@@ -288,17 +289,12 @@ namespace EunSung.TeamForge
             return definedTags != null && definedTags.Contains(Tag) ? !target.CompareTag(Tag) : target.tag != Tag;
         }
 
-        // Unity refuses an undefined tag. A Project whose Tag Manager lacks it
-        // must receive the updated Project instead of guessing another tag.
+        // Unity refuses an undefined tag, so one that a teammate added is added
+        // here too. False when it cannot be; another tag is never guessed.
         public bool CanApplyObjectSettings(out string error)
         {
-            if (!TracksObjectSettings || Array.IndexOf(InternalEditorUtility.tags, Tag) >= 0)
-            {
-                error = string.Empty;
-                return true;
-            }
-            error = $"Tag '{Tag}' is not defined in this Project's Tag Manager. Receive the updated Project, then reconnect.";
-            return false;
+            error = string.Empty;
+            return !TracksObjectSettings || TeamForgeTagManager.TryAddTag(Tag, out error);
         }
 
         public void ApplyObjectSettings(GameObject target)
@@ -308,6 +304,26 @@ namespace EunSung.TeamForge
             if (target.layer != Layer) target.layer = Layer;
             if (StaticFlagsOf(target) != StaticFlags)
                 GameObjectUtility.SetStaticEditorFlags(target, (StaticEditorFlags)StaticFlags);
+        }
+
+        // Unity takes any name, a shared row only 1 to 128 printable characters
+        // (#1143). What an object is called in a row then stands for its name
+        // here: every Editor gets the same from the same Scene, and leaves an
+        // object alone whose own name comes down to the shared one.
+        internal static string SharedNameOf(GameObject target)
+        {
+            var name = target.name;
+            if (TeamForgeHierarchyRenameRecoveryRow.ValidName(name)) return name;
+            var text = new StringBuilder();
+            foreach (var character in name)
+            {
+                if (text.Length == 128) break;
+                text.Append(char.IsControl(character) || character == '\u2028' || character == '\u2029' ? ' ' : character);
+            }
+            // Not half of an emoji.
+            if (text.Length == 128 && char.IsHighSurrogate(text[127])) text.Length = 127;
+            var shared = text.ToString();
+            return string.IsNullOrWhiteSpace(shared) ? "(no name)" : shared;
         }
 
         private static bool ValidName(string value, int maximumLength)

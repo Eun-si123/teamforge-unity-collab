@@ -565,6 +565,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(true)]
         public void InitialSnapshotRefusesBeforeRenamingAnotherLoadedScene(bool undefinedTag)
         {
+            using (new FrozenTags())
             using (var scenario = new SceneLifecycleScenario())
             {
                 var first = scenario.FirstRoot.scene;
@@ -2284,6 +2285,7 @@ namespace EunSung.TeamForge.Tests
             var previous = capability.GetValue(null);
             try
             {
+                using (new FrozenTags())
                 using (var scenario = new SceneLifecycleScenario())
                 {
                     capability.SetValue(null, mode != "legacy");
@@ -2391,6 +2393,7 @@ namespace EunSung.TeamForge.Tests
             var saved = new[] { active.GetValue(null), settings.GetValue(null), witnessed.GetValue(null) };
             try
             {
+                using (new FrozenTags())
                 using (var scenario = new SceneLifecycleScenario())
                 {
                     var defaults = mode == "legacy-defaults";
@@ -6262,8 +6265,9 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void UndefinedSharedTagIsRefusedBeforeAnyLocalChange()
+        public void ATagThatCannotBeAddedIsRefusedBeforeAnyLocalChange()
         {
+            using (new FrozenTags())
             using (var scenario = new SceneLifecycleScenario())
             {
                 Field(typeof(TeamForgeConnectionService), "<HierarchyObjectSettingsAvailable>k__BackingField").SetValue(null, true);

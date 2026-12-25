@@ -107,7 +107,7 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyState shared, GameObject target) =>
             PlayEdits.TryGetValue(Key(shared.SceneId, shared.ObjectId), out var held) &&
             (held.Fields & PlayFields.Name) != 0 && ReferenceEquals(held.Scope, scope) && held.Matches(shared) &&
-            held.Path == target.scene.path && held.Before.Name == target.name;
+            held.Path == target.scene.path && held.Before.Name == NameOf(target);
 
         private static bool CanRestorePlayEdit(string key, PlayEdit held, out GameObject target,
             PlayFields requireLatest = PlayFields.None)
@@ -124,8 +124,8 @@ namespace EunSung.TeamForge
                 !TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) || id != row.ObjectId ||
                 !IsPlayEditGroup(held.Fields, held.Before, row)) return false;
             // A pre-Play change outside the accepted group remains local.
-            if ((held.Fields & PlayFields.Name) != 0 && target.name != row.Name &&
-                ((requireLatest & PlayFields.Name) != 0 || target.name != held.Before.Name)) return false;
+            if ((held.Fields & PlayFields.Name) != 0 && NameOf(target) != row.Name &&
+                ((requireLatest & PlayFields.Name) != 0 || NameOf(target) != held.Before.Name)) return false;
             if ((held.Fields & PlayFields.Active) != 0)
             {
                 var active = TeamForgeHierarchyState.ActiveStateOf(target);
@@ -164,7 +164,7 @@ namespace EunSung.TeamForge
                 var target = item.Target;
                 LocalObjectByKey[item.Key] = target;
                 var row = item.Edit.Latest;
-                var rename = (item.Edit.Fields & PlayFields.Name) != 0 && target.name != row.Name;
+                var rename = (item.Edit.Fields & PlayFields.Name) != 0 && NameOf(target) != row.Name;
                 var activation = (item.Edit.Fields & PlayFields.Active) != 0 &&
                     TeamForgeHierarchyState.ActiveStateOf(target) != row.ActiveState;
                 var settings = (item.Edit.Fields & PlayFields.Settings) != 0 && row.ObjectSettingsDiffer(target);

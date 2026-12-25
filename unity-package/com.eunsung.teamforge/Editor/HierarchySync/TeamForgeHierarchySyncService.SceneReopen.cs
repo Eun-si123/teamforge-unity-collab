@@ -139,7 +139,7 @@ namespace EunSung.TeamForge
                     !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != savedId) continue;
                 receipt.Rows[state.ObjectId] = (savedId, parsed.targetObjectId, target.activeSelf, target.tag, target.layer,
                     TeamForgeHierarchyState.StaticFlagsOf(target),
-                    (target.name == state.Name ? state.Name : null, state.CreatedRevision));
+                    (NameOf(target) == state.Name ? state.Name : null, state.CreatedRevision));
             }
             if (receipt.Rows.Count == 0 || scene.isDirty) return;
             if (CheckInspectorFile(receipt, true)) ClosedInspectorFlags[sceneId] = receipt;
@@ -154,7 +154,7 @@ namespace EunSung.TeamForge
                 state.ObjectSettingsDiffer(target);
             // A name changed between a clean close and this dirty reopen
             // must not lose its value and Undo to a stale Hierarchy row.
-            var nameChanged = target.name != state.Name;
+            var nameChanged = NameOf(target) != state.Name;
             if (!activeChanged && !settingsChanged && !nameChanged) return false;
             if (saved == null || !saved.Rows.TryGetValue(state.ObjectId, out var row))
             {
@@ -166,7 +166,7 @@ namespace EunSung.TeamForge
             }
             if (target.scene.path != saved.Path || PrefabUtility.IsPartOfPrefabInstance(target) ||
                 !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != row.GlobalId ||
-                (nameChanged && (target.name != row.Baseline.Name || state.CreatedRevision != row.Baseline.Created)))
+                (nameChanged && (NameOf(target) != row.Baseline.Name || state.CreatedRevision != row.Baseline.Created)))
                 return true;
             // Only hash on the first divergence, not for every object or Update.
             if (saved.Verified == null && !CheckInspectorFile(saved, false)) return true;
@@ -299,7 +299,7 @@ namespace EunSung.TeamForge
                 if (shifted >= 0 && (shifted >= changed.Count || changed[shifted].ObjectId != id ||
                     !OnlyShiftedSibling(changed[shifted], sibling, -1))) return false;
                 if (!different && index >= removedIndex)
-                    different = sibling.name != row.Name || InspectorConflict(row, sibling, saved) ||
+                    different = NameOf(sibling) != row.Name || InspectorConflict(row, sibling, saved) ||
                         (index == removedIndex && row.Transform != null &&
                          !row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(sibling.transform)));
                 index++;

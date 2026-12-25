@@ -1,0 +1,94 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using UnityEditor;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace EunSung.TeamForge
+{
+    // The names of the user Layers. Objects have only the number of theirs, so
+    // a teammate needs the name too (#1143). They are shared like the values of
+    // an asset. No Project has an asset with this reference: an older Editor
+    // takes it for one that is not there yet, and does nothing.
+    internal static class TeamForgeLayerNames
+    {
+        internal const string Reference = "7eaf0e9e1a9e4a3e8d10000000001143:1";
+        private const string PathStart = "layers.Array.data[";
+
+        private static Object _tagManager;
+        // The last name the Session gave each. Only such a name is replaced by another one.
+        private static readonly Dictionary<string, string> FromSession = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
+
+        internal static Object Asset
+        {
+            get
+            {
+                if (_tagManager == null)
+                    foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(TeamForgeTagManager.AssetPath)) _tagManager = asset;
+                return _tagManager;
+            }
+        }
+
+        internal static bool Is(Object asset) => asset is not null && ReferenceEquals(asset, _tagManager);
+
+        internal static void Clear()
+        {
+            FromSession.Clear();
+            Notices.Clear();
+        }
+
+        internal static string PathOf(int layer) => PathStart + layer.ToString(CultureInfo.InvariantCulture) + "]";
+
+        // Unity's own cannot be renamed.
+        private static bool IsUser(int layer) => layer == 3 || (layer >= 6 && layer <= 31);
+
+        internal static Dictionary<string, TeamForgePropertyValue> Read()
+        {
+            var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
+            for (var layer = 0; layer < 32; layer++)
+                if (IsUser(layer) && LayerMask.LayerToName(layer) is { Length: > 0 } name && TeamForgeTagManager.IsName(name))
+                    values[PathOf(layer)] = new TeamForgePropertyValue(TeamForgeComponentEdits.Text, name);
+            return values;
+        }
+
+        // Fills an empty Layer. One with a name of this Project's own keeps it.
+        internal static Dictionary<string, string> Write(Object tagManager, IReadOnlyList<TeamForgeComponentValueDto> values)
+        {
+            var refused = new Dictionary<string, string>(StringComparer.Ordinal);
+            using (var serialized = new SerializedObject(tagManager))
+            {
+                foreach (var value in values)
+                {
+                    var layer = 31;
+                    while (layer >= 0 && !(IsUser(layer) && PathOf(layer) == value.path)) layer--;
+                    var property = layer < 0 ? null : serialized.FindProperty(value.path);
+                    if (property == null || value.kind != TeamForgeComponentEdits.Text || !TeamForgeTagManager.IsName(value.value))
+                    {
+                        refused[value.path] = "is not the name of a Layer";
+                        continue;
+                    }
+                    var own = property.stringValue;
+                    if (own.Length != 0 && !(FromSession.TryGetValue(value.path, out var given) && given == own))
+                    {
+                        refused[value.path] = "has another name here";
+                        if (Notices.Add(value.path + value.value))
+                            TeamForgeDiagnostics.Warning($"Layer {layer} is '{own}' in your Project, but a teammate named it '{value.value}'. " +
+                                "Agree on one name in Project Settings > Tags and Layers, or objects on it work differently for each of you.");
+                        continue;
+                    }
+                    property.stringValue = value.value;
+                    TeamForgeTagManager.TellChanged($"Layer {layer} is now named '{value.value}' in this Project, because a teammate named it.");
+                }
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+            return refused;
+        }
+
+        internal static void NoteShared(IEnumerable<TeamForgeComponentValueDto> values)
+        {
+            foreach (var value in values) FromSession[value.path] = value.value;
+        }
+    }
+}

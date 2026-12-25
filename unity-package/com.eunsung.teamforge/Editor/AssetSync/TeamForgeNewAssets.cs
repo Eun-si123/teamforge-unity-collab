@@ -194,6 +194,7 @@ namespace EunSung.TeamForge
             {
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal) || AssetDatabase.IsValidFolder(path)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(path);
+                TeamForgeAssetEditService.NoteBaseline(path, _startedUtc);
                 if (path == _copy)
                 {
                     _known.Add(guid);
