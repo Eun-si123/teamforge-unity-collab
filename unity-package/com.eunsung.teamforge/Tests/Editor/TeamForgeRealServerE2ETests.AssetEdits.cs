@@ -101,7 +101,7 @@ namespace EunSung.TeamForge.Tests
                 var source = AssetDatabase.GetAssetPath(paint);
                 File.WriteAllText(late + ".meta", File.ReadAllText(source + ".meta").Replace(AssetDatabase.AssetPathToGUID(source), guid));
                 File.WriteAllText(late, File.ReadAllText(source).Replace("m_Name: " + paint.name, "m_Name: Late"));
-                AssetDatabase.Refresh();
+                AssetDatabase.ImportAsset(late);
                 yield return Until(() => tuning.material != null && AssetDatabase.GetAssetPath(tuning.material) == late, "the new Material to be used");
                 Assert.That(tuning.material.GetFloat("_Glossiness"), Is.EqualTo(0.125f));
                 Assert.That(teammate.Refusals, Is.Empty);
