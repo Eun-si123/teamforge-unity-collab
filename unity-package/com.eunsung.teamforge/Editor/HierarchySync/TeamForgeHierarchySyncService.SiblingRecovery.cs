@@ -219,7 +219,7 @@ namespace EunSung.TeamForge
         {
             if (message.kind != "reorder_sibling" || !TeamForgeConnectionService.HierarchySiblingRecoveryAvailable) return false;
             return ownPending ? _siblingPending?.OperationId == message.operationId :
-                Authoritative.TryGet(message.sceneId, message.objectId, out var state) && TryRenameTarget(state, out _) &&
+                Authoritative.TryGet(message.sceneId, message.objectId, out var state) && !IsHeldGroup(state.SceneId, state.ParentObjectId) && TryRenameTarget(state, out _) &&
                 TryFindPlacementParent(state.SceneId, state.ParentObjectId, out _, out _);
         }
 

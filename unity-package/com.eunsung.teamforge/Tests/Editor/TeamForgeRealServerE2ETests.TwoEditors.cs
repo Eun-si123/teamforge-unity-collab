@@ -127,6 +127,71 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Selecting an object locks it. What the other one does to it, or in it,
+        // waits until it is free, and nothing else does.
+        [UnityTest]
+        public IEnumerator RealServer_WhatATeammateHasSelectedWaitsUntilItIsFree()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Shelf");
+                new GameObject("Handle").transform.SetParent(new GameObject("Crate").transform);
+                new GameObject("Stone");
+                new GameObject("Leaf").transform.SetParent(new GameObject("Tree").transform);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-selected-a");
+                var shelf = GameObject.Find("Shelf");
+                var crate = GameObject.Find("Crate");
+                var stone = GameObject.Find("Stone");
+                var tree = GameObject.Find("Tree");
+                yield return Until(() => SharedRow(tree) != null && teammate.Rows.Count == 6, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(shelf).SceneId;
+                var shelfId = SharedRow(shelf).ObjectId;
+                var crateId = SharedRow(crate).ObjectId;
+                var handleId = SharedRow(crate.transform.GetChild(0).gameObject).ObjectId;
+                var stoneId = SharedRow(stone).ObjectId;
+                var treeId = SharedRow(tree).ObjectId;
+                teammate.Select(shelfId);
+                teammate.Select(handleId);
+                yield return Until(() => teammate.IsAnswered && TeamForgeTransformSyncService.Locks.Count == 2, "the teammate's selection");
+
+                var book = new GameObject("Book");
+                Undo.RegisterCreatedObjectUndo(book, "Create");
+                Undo.SetTransformParent(book.transform, shelf.transform, "Move");
+                Undo.DestroyObjectImmediate(crate);
+                var later = new GameObject("Later");
+                Undo.RegisterCreatedObjectUndo(later, "Create");
+                stone.name = "Big stone";
+                // The child comes out and its parent goes, as Undo of Create Empty Parent does.
+                var leaf = tree.transform.GetChild(0);
+                Undo.SetTransformParent(leaf, null, "Move");
+                Undo.DestroyObjectImmediate(tree);
+                yield return Until(() => teammate.Rows[stoneId].name == "Big stone" && SharedRow(later) != null && !teammate.Rows.ContainsKey(treeId),
+                    "everything else to be shared");
+                Assert.That(teammate.Rows.ContainsKey(crateId) && teammate.Rows.ContainsKey(handleId), Is.True);
+                Assert.That(SharedRow(book), Is.Null);
+                Assert.That(leaf != null && SharedRow(leaf.gameObject) != null, Is.True);
+
+                teammate.Rename(crateId, "Heavy crate");
+                teammate.Create("Theirs", string.Empty);
+                yield return Until(() => teammate.IsAnswered && GameObject.Find("Theirs") != null, "the teammate's edits");
+                Assert.That(crate == null && GameObject.Find("Heavy crate") == null, Is.True);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+
+                teammate.Deselect(shelfId);
+                teammate.Deselect(handleId);
+                yield return Until(() => !teammate.Rows.ContainsKey(crateId) && SharedRow(book) != null, "what waited to be shared");
+                yield return live.UntilSameAsServer(stone.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                Assert.That(book.transform.parent, Is.EqualTo(shelf.transform));
+                // Shelf, Book, Stone, Leaf, Later and Theirs.
+                Assert.That(teammate.Rows.Count, Is.EqualTo(6));
+            }
+        }
+
         // What this Editor's Scene shows otherwise than these rows, or null.
         private static string DifferenceFrom(Dictionary<string, TeamForgeHierarchyObjectRecord> rows, UnityEngine.SceneManagement.Scene scene)
         {
