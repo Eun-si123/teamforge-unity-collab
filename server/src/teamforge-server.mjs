@@ -1,11 +1,13 @@
 import { MAXIMUM_ASSET_EDIT_BYTES } from "./asset-edits.mjs";
 import { MAXIMUM_ASSET_FILE_BYTES } from "./asset-files.mjs";
+import { MAXIMUM_ASSET_MEDIA_STATE_BYTES, assetMediaOutcome, isMediaContent, mediaChunkBytes, mediaContents } from "./asset-media.mjs";
+import { MediaStore } from "./media-store.mjs";
 import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { performance } from "node:perf_hooks";
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { configFromEnv } from "./config.mjs";
 import { DurableSessionRuntime } from "./durable-session-runtime.mjs";
@@ -67,14 +69,15 @@ const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 // complete message that may reach it as several frames (#1143).
 const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
-const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file"]);
+const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media"]);
 // Requests that would change shared realtime state, acquire edit authority or
 // seed a signed Scene into the local ledger. A connection whose announced
 // signed Project Baseline is not the published one is refused these while it
 // still keeps its local work (#652). lock_release, snapshots, reports and
 // presence stay allowed so an outdated Editor can always let go of its locks
 // and see how to recover.
-const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "lock_request",
+const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media",
+  "asset_media_chunk", "lock_request",
   "component_scene_join", "component_property_set", "component_structure_set"]);
 const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
 const CLIENT_ROLE = Object.freeze({
@@ -749,7 +752,7 @@ export function createTeamForgeServer(options = {}) {
     const group = durableGroup;
     if (session && (session.revision !== revisionBefore || result.effects.some(effect =>
         effect.message?.type === "asset_edit_applied" ||
-        (effect.message?.type === "asset_file_applied" && effect.message.outcome !== "kept") ||
+        (["asset_file_applied", "asset_media_applied"].includes(effect.message?.type) && effect.message.outcome !== "kept") ||
         (effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent)))) {
       const receipts = session.revision !== revisionBefore
         ? [receiptOf(command.connection, session, command.message.operationId.trim())] : [];
@@ -919,6 +922,7 @@ export function createTeamForgeServer(options = {}) {
     }
 
     const now = performance.now();
+    for (const session of sessions.values()) session.mediaStore?.expire(now);
     for (const socket of clients) {
       const state = socket[CLIENT_STATE];
       if (!state) {
@@ -967,6 +971,89 @@ export function createTeamForgeServer(options = {}) {
   function handleAsset(socket, state, message) {
     const run = () => executeAuthorityCommand({ type: message.type, connection: state, message, nowUnixMs: Date.now() });
     withDurableSource(socket, state, message, message.type === "asset_edit" ? () => inDurableGroup(state, run) : run);
+  }
+
+  // The Session's media files. Opening the store again also clears what a stopped Coordinator left.
+  function mediaSession(state) {
+    const session = authority.activeSession(state)?.session;
+    if (session) session.mediaStore ??= new MediaStore(durable && `${durableSessionDatabasePath}.media/${
+      createHash("sha256").update(state.sessionKey).digest("hex").slice(0, 32)}`, mediaContents(session));
+    return session;
+  }
+
+  const refuseMedia = (socket, message, code, detail) => safeSend(socket, errorMessage(code, detail, message.requestId ?? ""));
+
+  // Someone has a new media file. Its contents are asked for, a chunk at a
+  // time, unless they are here; then it is part of the Session.
+  function handleAssetMedia(socket, state, message) {
+    withDurableSource(socket, state, message, () => {
+      const session = mediaSession(state);
+      const { wanted } = executeAuthorityCommand({ type: "asset_media", connection: state, message, nowUnixMs: Date.now() });
+      const { sha256 } = state.mediaUpload ?? {};
+      state.mediaUpload = wanted ? message : null;
+      // What this Editor sent before is no use any more, unless a teammate sends the same.
+      if (![...clientsByConnectionId.values()].some(client => client.state.mediaUpload?.sha256 === sha256)) session?.mediaStore.drop(sha256);
+      session?.mediaStore.keepOnly(mediaContents(session));
+      if (wanted) askForMedia(socket, session, message);
+    });
+  }
+
+  function askForMedia(socket, session, { requestId, sha256, size }) {
+    const offset = session.mediaStore.begin(sha256, size, performance.now());
+    safeSend(socket, { type: "asset_media_wanted", protocolVersion: PROTOCOL_VERSION, requestId, sha256, offset });
+  }
+
+  function handleAssetMediaChunk(socket, state, chunk) {
+    const message = state.mediaUpload;
+    const session = mediaSession(state);
+    if (!session || !message || chunk.requestId !== message.requestId || chunk.sha256 !== message.sha256) {
+      refuseMedia(socket, chunk, "asset_media_not_wanted", "The Coordinator did not ask for these contents.");
+      return;
+    }
+    const bytes = Buffer.from(typeof chunk.data === "string" ? chunk.data : "", "base64");
+    if (bytes.length === 0 || bytes.length > state.mediaChunkBytes || bytes.toString("base64") !== chunk.data || !Number.isSafeInteger(chunk.offset)) {
+      state.mediaUpload = null;
+      refuseMedia(socket, message, "invalid_asset_media", `A chunk must hold 1-${state.mediaChunkBytes} bytes as base64.`);
+      return;
+    }
+    // Meanwhile a teammate may have been faster, or sent the same.
+    if (assetMediaOutcome(session, message, config) !== "wanted") {
+      handleAssetMedia(socket, state, message);
+      return;
+    }
+    session.mediaStore.append(message.sha256, chunk.offset, bytes, performance.now(), head => isMediaContent(message.path, head)).then(next => {
+      if (state.mediaUpload !== message || !isLiveRealtimeConnection(socket, state)) return;
+      if (next === -1) {
+        state.mediaUpload = null;
+        refuseMedia(socket, message, "invalid_asset_media", "The contents are not what the file's name or its SHA-256 says.");
+      } else if (next === message.size) handleAssetMedia(socket, state, message);
+      else askForMedia(socket, session, message);
+    }).catch(error => {
+      logger.warn(`A media file could not be stored (${typeof error?.code === "string" ? error.code : "unexpected"}).`);
+      if (state.mediaUpload === message) state.mediaUpload = null;
+      refuseMedia(socket, message, "asset_media_unavailable", "The Coordinator could not store this file.");
+    });
+  }
+
+  // One chunk at a time: its receiver asks for the next when this one arrived.
+  function handleAssetMediaGet(socket, state, message) {
+    const session = state.supportsAssetMedia ? mediaSession(state) : null;
+    if (!session || validateText(message.requestId, "requestId", 128) || !Number.isSafeInteger(message.offset) || message.offset < 0 ||
+        !Number.isSafeInteger(message.length) || message.length < 1 || state.mediaReading) {
+      refuseMedia(socket, message, "invalid_asset_media", "One part of one media file can be asked for at a time.");
+      return;
+    }
+    const { requestId, sha256, offset } = message;
+    const file = Array.from(session.assetMedia.values()).find(entry => entry.sha256 === sha256);
+    state.mediaReading = true;
+    (file ? session.mediaStore.read(sha256, offset, Math.min(message.length, state.mediaChunkBytes)) : Promise.resolve(null)).catch(error => {
+      logger.warn(`A media file could not be read (${typeof error?.code === "string" ? error.code : "unexpected"}).`);
+      return null;
+    }).then(bytes => {
+      state.mediaReading = false;
+      if (bytes) safeSend(socket, { type: "asset_media_chunk", protocolVersion: PROTOCOL_VERSION, requestId, sha256, offset, data: bytes.toString("base64") });
+      else refuseMedia(socket, message, "asset_media_unavailable", "The Coordinator does not have this file any more.");
+    });
   }
 
   function registerPresence(_socket, state, helloRequestId) {
@@ -1267,6 +1354,9 @@ export function createTeamForgeServer(options = {}) {
     ["hierarchy_operation", handleHierarchyOperation],
     ["asset_edit", handleAsset],
     ["asset_file", handleAsset],
+    ["asset_media", handleAssetMedia],
+    ["asset_media_chunk", handleAssetMediaChunk],
+    ["asset_media_get", handleAssetMediaGet],
     ["lock_request", handleLockRequest],
     ["lock_release", handleLockRelease],
     ["transform_update", handleTransformUpdate],
@@ -1464,6 +1554,8 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
     state.supportsAssetEdits = wants.supportsPresence && wants.supportsAssetEdits;
     state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
+    state.mediaChunkBytes = mediaChunkBytes(inboundMessageBudget(config), socket[MAX_OUTBOUND_BYTES]);
+    state.supportsAssetMedia = state.supportsAssetFiles && wants.supportsAssetMedia && config.maxAssetMediaFileBytes > 0 && state.mediaChunkBytes > 0;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1479,6 +1571,7 @@ export function createTeamForgeServer(options = {}) {
       socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes + 2 * assembled;
     }
     if (wants.supportsAssetEdits) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_EDIT_BYTES + MAXIMUM_ASSET_FILE_BYTES;
+    if (state.supportsAssetMedia) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_MEDIA_STATE_BYTES + 2 * state.mediaChunkBytes;
     const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
       state.supportsHierarchySiblingRecovery;
     state.userId = wants.supportsPresence || wants.supportsProjectTransfer ? message.userId.trim() : state.connectionId;
@@ -1570,6 +1663,8 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsPrefabOverrides ? { prefabOverridesEnabled: true } : {}),
       ...(state.supportsAssetEdits ? { assetEditsEnabled: true } : {}),
       ...(state.supportsAssetFiles ? { assetFilesEnabled: true } : {}),
+      ...(state.supportsAssetMedia ? { assetMediaEnabled: true, maxAssetMediaFileBytes: config.maxAssetMediaFileBytes,
+        maxAssetMediaChunkBytes: state.mediaChunkBytes } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1713,6 +1808,10 @@ export function createTeamForgeServer(options = {}) {
       supportsPrefabOverrides: false,
       supportsAssetEdits: false,
       supportsAssetFiles: false,
+      supportsAssetMedia: false,
+      mediaChunkBytes: 0,
+      mediaUpload: null,
+      mediaReading: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,

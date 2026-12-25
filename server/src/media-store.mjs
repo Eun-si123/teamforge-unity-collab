@@ -1,0 +1,175 @@
+import { createHash } from "node:crypto";
+import { constants, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { open, rename } from "node:fs/promises";
+import path from "node:path";
+import { HEAD_BYTES } from "./asset-media.mjs";
+
+// The contents of one Session's media files, by SHA-256 (#1143): in memory,
+// or in a directory for a Session that is kept on disk. A file is only here
+// once all of it arrived and matches its name. One that was read from disk by
+// an earlier run is checked again before it is given to anyone.
+
+const CONTENT = /^[0-9a-f]{64}$/;
+const PART = ".part";
+const READ_BYTES = 1_048_576;
+const MAXIMUM_UPLOADS = 32;
+// Someone whose connection dropped goes on where it stopped until then.
+const UPLOAD_KEPT_MS = 120_000;
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+
+function realDirectory(directory) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (!lstatSync(directory).isDirectory()) throw new Error("The media store must be a real directory.");
+}
+
+export class MediaStore {
+  #directory;
+  // SHA-256 to { size, bytes } in memory, or { size, isChecked } on disk.
+  #contents = new Map();
+  // SHA-256 to what arrived so far, for whoever sends it.
+  #uploads = new Map();
+
+  /** `needed` holds what the Session still refers to. Anything else on disk is left over. */
+  constructor(directory = null, needed = new Set()) {
+    this.#directory = directory;
+    if (!directory) return;
+    let names = [];
+    // One that cannot be read holds nothing: its files are asked for again.
+    try { names = lstatSync(directory).isDirectory() ? readdirSync(directory) : []; } catch {}
+    for (const name of names) {
+      const entry = lstatSync(path.join(directory, name), { throwIfNoEntry: false });
+      if (CONTENT.test(name) && needed.has(name) && entry?.isFile()) this.#contents.set(name, { size: entry.size, isChecked: false });
+      else if (CONTENT.test(name.replace(PART, ""))) this.#remove(path.join(directory, name));
+    }
+  }
+
+  has(sha256, size) { return this.#contents.get(sha256)?.size === size; }
+
+  /** Bytes that others are sending, besides `except`. */
+  uploadingBytes(except) {
+    let bytes = 0;
+    for (const [sha256, upload] of this.#uploads) if (sha256 !== except) bytes += upload.size;
+    return bytes;
+  }
+
+  /** Where to go on with these contents. */
+  begin(sha256, size, now) {
+    let upload = this.#uploads.get(sha256);
+    if (upload?.size !== size) {
+      if (upload) this.drop(sha256);
+      if (this.#uploads.size >= MAXIMUM_UPLOADS)
+        this.drop([...this.#uploads].reduce((oldest, other) => other[1].touchedAt < oldest[1].touchedAt ? other : oldest)[0]);
+      upload = { size, received: 0, hash: createHash("sha256"), head: Buffer.alloc(0), parts: [], tail: Promise.resolve() };
+      this.#uploads.set(sha256, upload);
+    }
+    upload.touchedAt = now;
+    return upload.received;
+  }
+
+  /**
+   * Adds the next bytes. Resolves to where to go on, or to the size once all
+   * of it is here; to -1 when it turned out to be something else.
+   */
+  append(sha256, offset, bytes, now, isRightKind) {
+    const upload = this.#uploads.get(sha256);
+    // Two people can send the same file. Only one of them can be next.
+    const task = async () => {
+      if (!upload || this.#uploads.get(sha256) !== upload) return this.#contents.get(sha256)?.size ?? 0;
+      upload.touchedAt = now;
+      if (offset !== upload.received) return upload.received;
+      if (upload.received + bytes.length > upload.size) return this.#fail(sha256);
+      if (upload.head.length < HEAD_BYTES) {
+        upload.head = Buffer.concat([upload.head, bytes.subarray(0, HEAD_BYTES - upload.head.length)]);
+        if (upload.head.length === Math.min(upload.size, HEAD_BYTES) && !isRightKind(upload.head)) return this.#fail(sha256);
+      }
+      if (this.#directory) await this.#write(sha256, offset, bytes, upload.size);
+      else upload.parts.push(bytes);
+      if (this.#uploads.get(sha256) !== upload) return 0;
+      upload.hash.update(bytes);
+      upload.received += bytes.length;
+      if (upload.received < upload.size) return upload.received;
+      if (upload.hash.digest("hex") !== sha256) return this.#fail(sha256);
+      if (this.#directory) await rename(this.#file(sha256) + PART, this.#file(sha256));
+      this.#uploads.delete(sha256);
+      this.#contents.set(sha256, this.#directory ? { size: upload.size, isChecked: true } : { size: upload.size, bytes: Buffer.concat(upload.parts) });
+      return upload.size;
+    };
+    const done = (upload?.tail ?? Promise.resolve()).then(task);
+    if (upload) upload.tail = done.catch(() => { if (this.#uploads.get(sha256) === upload) this.drop(sha256); });
+    return done;
+  }
+
+  /** A part of a file, or null when it is not here any more or was damaged. */
+  async read(sha256, offset, length) {
+    const content = this.#contents.get(sha256);
+    if (!content || offset >= content.size) return null;
+    if (content.bytes) return content.bytes.subarray(offset, offset + length);
+    const file = await open(this.#file(sha256), constants.O_RDONLY | NO_FOLLOW);
+    try {
+      if (!content.isChecked) {
+        const hash = createHash("sha256");
+        const buffer = Buffer.allocUnsafe(READ_BYTES);
+        for (let at = 0, count; (count = (await file.read(buffer, 0, READ_BYTES, at)).bytesRead) > 0; at += count) hash.update(buffer.subarray(0, count));
+        if (hash.digest("hex") !== sha256) {
+          // Whoever has the file can send it again.
+          this.#contents.delete(sha256);
+          return null;
+        }
+        content.isChecked = true;
+      }
+      const bytes = Buffer.allocUnsafe(Math.min(length, content.size - offset));
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+      return bytesRead === bytes.length ? bytes : null;
+    } finally {
+      await file.close();
+    }
+  }
+
+  drop(sha256) {
+    const upload = this.#uploads.get(sha256);
+    if (!upload) return;
+    this.#uploads.delete(sha256);
+    if (this.#directory && upload.received > 0) this.#remove(this.#file(sha256) + PART);
+  }
+
+  /** Forgets what nobody went on sending. */
+  expire(now) {
+    for (const [sha256, upload] of this.#uploads) if (now - upload.touchedAt > UPLOAD_KEPT_MS) this.drop(sha256);
+  }
+
+  /** Forgets the contents the Session has no use for any more. */
+  keepOnly(needed) {
+    for (const sha256 of this.#contents.keys()) {
+      if (needed.has(sha256)) continue;
+      this.#contents.delete(sha256);
+      if (this.#directory) this.#remove(this.#file(sha256));
+    }
+  }
+
+  #file(sha256) { return path.join(this.#directory, sha256); }
+
+  #fail(sha256) {
+    this.drop(sha256);
+    return -1;
+  }
+
+  #remove(file) {
+    // What is still open is removed when the Session is opened again.
+    try { rmSync(file, { force: true }); } catch {}
+  }
+
+  async #write(sha256, offset, bytes, size) {
+    if (offset === 0) {
+      realDirectory(path.dirname(this.#directory));
+      realDirectory(this.#directory);
+    }
+    const file = await open(this.#file(sha256) + PART, constants.O_WRONLY | constants.O_CREAT | NO_FOLLOW | (offset === 0 ? constants.O_TRUNC : 0), 0o600);
+    try {
+      for (let done = 0; done < bytes.length;)
+        done += (await file.write(bytes, done, bytes.length - done, offset + done)).bytesWritten;
+      if (offset + bytes.length === size) await file.sync();
+    } finally {
+      await file.close();
+    }
+  }
+}

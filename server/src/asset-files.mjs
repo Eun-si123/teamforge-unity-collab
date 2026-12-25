@@ -11,7 +11,7 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // which one it was made from. A file travels compressed, as base64.
 
 const MAXIMUM_FILES = 1_024;
-const MAXIMUM_FILE_BYTES = 49_152;
+export const MAXIMUM_FILE_BYTES = 49_152;
 const MAXIMUM_TEXT_BYTES = 1_048_576;
 export const MAXIMUM_ASSET_FILE_BYTES = 4_194_304;
 const MAXIMUM_PATH_LENGTH = 200;
@@ -33,13 +33,17 @@ const WHOLE_CLASS = /^(?!115$)[0-9]{1,10}$/;
 
 const bytesOf = file => Buffer.byteLength(JSON.stringify(file));
 
-export function isNewAssetPath(path) {
-  if (typeof path !== "string" || path.length > MAXIMUM_PATH_LENGTH || !path.isWellFormed() || !(VALUES.test(path) || WHOLE.test(path))) return false;
+/** A path below Assets that every computer takes. */
+export function isAssetPath(path) {
+  if (typeof path !== "string" || path.length > MAXIMUM_PATH_LENGTH || !path.isWellFormed()) return false;
   const [root, ...names] = path.split("/");
   return root === "Assets" && names.length > 0 && names.every(name => SEGMENT.test(name) && !RESERVED.test(name));
 }
 
-function textOf(data) {
+export const isNewAssetPath = path => isAssetPath(path) && (VALUES.test(path) || WHOLE.test(path));
+
+/** The text of compressed base64, or null. */
+export function textOf(data) {
   if (typeof data !== "string" || data.length === 0 || data.length > MAXIMUM_FILE_BYTES || !BASE64.test(data)) return null;
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(gunzipSync(Buffer.from(data, "base64"), { maxOutputLength: MAXIMUM_TEXT_BYTES }));
@@ -60,8 +64,7 @@ function fileError(file) {
   const isWhole = WHOLE.test(file.path);
   for (const [, id] of text.matchAll(/^--- !u!(\S*)/gm))
     if (!(isWhole ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
-  if (file.replaces !== undefined && !(isWhole && Array.isArray(file.replaces) && file.replaces.length > 0 &&
-      file.replaces.length <= MAXIMUM_REPLACED && file.replaces.every(hash => typeof hash === "string" && HASH.test(hash))))
+  if (file.replaces !== undefined && !(isWhole && isReplacedList(file.replaces)))
     return "Only a Prefab or another file that changes as a whole can replace an earlier one, named by its hash.";
   return null;
 }
@@ -77,6 +80,16 @@ export function validateAssetFile(message) {
     (message.replaces === undefined ? null : "replaces is the Coordinator's to say.") ??
     (message.data === "" && typeof message.asset === "string" && ASSET_REFERENCE.test(message.asset) ? null : fileError(fileOf(message)));
 }
+
+/** What a changed file takes the place of, by hash. The first is what the Project Baseline has. */
+export function replacedHashes(prior, was) {
+  const replaced = [...(prior.replaces ?? []).filter(hash => hash !== was), was];
+  if (replaced.length > MAXIMUM_REPLACED) replaced.splice(1, replaced.length - MAXIMUM_REPLACED);
+  return replaced;
+}
+
+export const isReplacedList = value => Array.isArray(value) && value.length > 0 && value.length <= MAXIMUM_REPLACED &&
+  value.every(hash => typeof hash === "string" && HASH.test(hash));
 
 /** "added", "changed", "kept" when nothing changed, or why the Session cannot take it. */
 export function commitAssetFile(session, message) {
@@ -95,10 +108,7 @@ export function commitAssetFile(session, message) {
     if (assetFileHash(message.data) === was) return "kept";
     // Made from another file than everyone has: a teammate was faster.
     if (message.changedFrom !== was || !WHOLE.test(prior.path)) return "asset_file_outdated";
-    const replaced = [...(prior.replaces ?? []).filter(hash => hash !== was), was];
-    // The first is what the Project Baseline has.
-    if (replaced.length > MAXIMUM_REPLACED) replaced.splice(1, replaced.length - MAXIMUM_REPLACED);
-    file = copyOf({ ...message, replaces: replaced });
+    file = copyOf({ ...message, replaces: replacedHashes(prior, was) });
   }
   const bytes = session.assetFileBytes + bytesOf(file) - (prior ? bytesOf(prior) : 0);
   if ((!prior && session.assetFiles.size >= MAXIMUM_FILES) || bytes > MAXIMUM_ASSET_FILE_BYTES) return "asset_files_limit";

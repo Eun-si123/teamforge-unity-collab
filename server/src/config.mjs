@@ -234,6 +234,20 @@ export function profileFromEnv(env = process.env) {
       1,
       10_000,
     ),
+    maxAssetMediaFileBytes: parseInteger(
+      "TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES",
+      env.TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES,
+      DEFAULTS.maxAssetMediaFileBytes,
+      0,
+      1_073_741_824,
+    ),
+    maxAssetMediaSessionBytes: parseInteger(
+      "TEAMFORGE_MAX_ASSET_MEDIA_SESSION_BYTES",
+      env.TEAMFORGE_MAX_ASSET_MEDIA_SESSION_BYTES,
+      DEFAULTS.maxAssetMediaSessionBytes,
+      1,
+      68_719_476_736,
+    ),
   });
 }
 
