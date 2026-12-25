@@ -202,6 +202,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Open();
                 Assert.That(Crate().name, Is.EqualTo("Barrel"));
                 Assert.That(Crate().transform.localPosition.x, Is.EqualTo(3f));
+                yield return Until(() => !TeamForgeAuthorityView.Current.Locks.TryGet(teammate.SceneId, id, out _), "the teammate to let go of it");
                 yield return Rename("Trunk");
 
                 // Saved, and changed again as soon as it is open.
