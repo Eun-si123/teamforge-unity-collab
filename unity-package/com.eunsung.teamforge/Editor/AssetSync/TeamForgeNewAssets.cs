@@ -11,12 +11,13 @@ using UnityEngine;
 
 namespace EunSung.TeamForge
 {
-    // A Material, ScriptableObject, Prefab or similar asset someone makes
+    // A Material, ScriptableObject, Prefab, animation or similar asset someone makes
     // during a Session is made in every teammate's Project too, with the same
     // GUID, so that what uses it works at once (#1143). Anything else that is
     // new, such as a script or a texture, comes with the next Project Baseline.
-    // A Prefab someone changes and saves replaces the same file everywhere, but
-    // never one that was changed there too.
+    // A Prefab, animation or other file whose values are not shared one by one
+    // replaces the same file everywhere when it is changed and saved, but never
+    // one that was changed there too.
     // TeamForgeAssetEditService owns the connection and calls this.
     internal static class TeamForgeNewAssets
     {
@@ -33,7 +34,9 @@ namespace EunSung.TeamForge
         private static class Patterns
         {
             // Mirror server/src/asset-files.mjs.
-            internal static readonly Regex Extension = new Regex(@"\.(?:mat|asset|prefab|physicMaterial|physicsMaterial2D|terrainlayer|lighting)\z",
+            internal static readonly Regex Values = new Regex(@"\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            internal static readonly Regex Whole = new Regex(@"\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture)\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             internal static readonly Regex Segment = new Regex(
                 @"\A[^\s.\\/:*?""<>|\p{Cc}](?:[^\\/:*?""<>|\p{Cc}]*[^\s.~\\/:*?""<>|\p{Cc}])?\z", RegexOptions.CultureInvariant);
@@ -41,7 +44,7 @@ namespace EunSung.TeamForge
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             internal static readonly Regex YamlObject = new Regex(@"^--- !u!(\S*)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
             // Components of any type, but no code.
-            internal static readonly Regex PrefabClass = new Regex(@"\A(?!115\z)[0-9]{1,10}\z", RegexOptions.CultureInvariant);
+            internal static readonly Regex WholeClass = new Regex(@"\A(?!115\z)[0-9]{1,10}\z", RegexOptions.CultureInvariant);
         }
 
         private static readonly HashSet<string> Classes = new HashSet<string>(StringComparer.Ordinal)
@@ -53,12 +56,12 @@ namespace EunSung.TeamForge
         // New assets, and Prefabs changed since, that teammates do not have like this.
         private static readonly HashSet<string> OnlyHere = new HashSet<string>(StringComparer.Ordinal);
         // By GUID, in the order they were made.
-        private static readonly Queue<string> ToSend = new Queue<string>();
+        private static readonly List<string> ToSend = new List<string>();
         private static readonly List<TeamForgeAssetFileDto> ToMake = new List<TeamForgeAssetFileDto>();
         // By GUID: the assets that a teammate who joins later gets.
         private static readonly Dictionary<string, string> Offered = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, (string Guid, string Text)> SentByRequest = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
-        // By GUID: the hash of a Prefab file as everyone has it. Those of the
+        // By GUID: the hash of a file that changes as a whole, as everyone has it. Those of the
         // Project Baseline are read little by little after joining.
         private static readonly Dictionary<string, string> Shared = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Queue<string> ToRead = new Queue<string>();
@@ -81,7 +84,7 @@ namespace EunSung.TeamForge
         // What was not answered is asked again: the Coordinator keeps one file of a GUID.
         internal static void Lost()
         {
-            foreach (var sent in SentByRequest.Values) ToSend.Enqueue(sent.Guid);
+            foreach (var sent in SentByRequest.Values) ToSend.Add(sent.Guid);
             SentByRequest.Clear();
             ToMake.Clear();
         }
@@ -96,11 +99,11 @@ namespace EunSung.TeamForge
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(path);
                 _known.Add(guid);
-                if (IsPrefab(path) && !Shared.ContainsKey(guid)) ToRead.Enqueue(guid);
+                if (IsWhole(path) && !Shared.ContainsKey(guid)) ToRead.Enqueue(guid);
             }
         }
 
-        private static void ReadPrefabs()
+        private static void ReadFiles()
         {
             for (var end = EditorApplication.timeSinceStartup + TickBudgetSeconds; ToRead.Count != 0 && EditorApplication.timeSinceStartup < end;)
             {
@@ -137,6 +140,8 @@ namespace EunSung.TeamForge
             }
         }
 
+        internal static bool IsWhole(string path) => Patterns.Whole.IsMatch(path);
+
         private static bool IsPrefab(string path) => path.EndsWith(PrefabExtension, StringComparison.OrdinalIgnoreCase);
 
         private static void Note(string[] imported, string[] deleted)
@@ -149,11 +154,11 @@ namespace EunSung.TeamForge
                 if (_known.Add(guid))
                 {
                     OnlyHere.Add(guid);
-                    if (Patterns.Extension.IsMatch(path)) made.Add(guid);
+                    if (Patterns.Values.IsMatch(path) || IsWhole(path)) made.Add(guid);
                 }
                 else if (Shared.TryGetValue(guid, out var shared))
                 {
-                    // Unity also imports a Prefab again when something it uses changed.
+                    // Unity also imports a file again when something it uses changed.
                     if (HashOfFile(path) == shared) { OnlyHere.Remove(guid); continue; }
                     OnlyHere.Add(guid);
                     made.Add(guid);
@@ -164,7 +169,7 @@ namespace EunSung.TeamForge
             if (made.Count > MaximumAtOnce)
                 TeamForgeDiagnostics.Warning($"{made.Count} new or changed assets were imported together. Teammates get them with the next Project Baseline.");
             else foreach (var guid in made)
-                if (!ToSend.Contains(guid)) ToSend.Enqueue(guid);
+                if (!ToSend.Contains(guid)) ToSend.Add(guid);
 
             if (deleted.Length == 0 || Offered.Count == 0) return;
             foreach (var guid in new List<string>(Offered.Keys))
@@ -212,12 +217,13 @@ namespace EunSung.TeamForge
         internal static void Update()
         {
             if (EditorApplication.isUpdating) return;
-            if (ToRead.Count != 0) ReadPrefabs();
+            if (ToRead.Count != 0) ReadFiles();
             if (ToMake.Count != 0) Make();
             if (!TeamForgeConnectionService.AssetFilesAvailable) ToSend.Clear();
             // Each can be used by the next, such as a Material by a Prefab.
             if (ToSend.Count == 0 || SentByRequest.Count != 0) return;
-            var guid = ToSend.Dequeue();
+            var guid = ToSend[0];
+            ToSend.RemoveAt(0);
             // Deleted again before it was sent.
             if (!IsHere(guid)) return;
             var path = AssetDatabase.GUIDToAssetPath(guid);
@@ -225,7 +231,7 @@ namespace EunSung.TeamForge
             if (!CanSend(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) return;
             if (IsPrefab(path) && NestedOnlyHere(path) is { } nested)
             {
-                if (ToSend.Contains(AssetDatabase.AssetPathToGUID(nested))) ToSend.Enqueue(guid);
+                if (ToSend.Contains(AssetDatabase.AssetPathToGUID(nested))) ToSend.Add(guid);
                 else NotShared(path, $"it uses '{nested}', which teammates do not have yet");
                 return;
             }
@@ -248,14 +254,15 @@ namespace EunSung.TeamForge
                 return;
             }
             if (TeamForgeConnectionService.SendAssetFile(message)) SentByRequest[message.requestId] = (guid, hash);
-            else ToSend.Enqueue(guid);
+            else ToSend.Add(guid);
         }
 
         private static void NotShared(string path, string reason) =>
             TeamForgeDiagnostics.Warning($"'{path}' is not shared yet: {reason}. Teammates get it with the next Project Baseline.");
 
         private static bool CanSend(UnityEngine.Object asset) => TeamForgeAssetEdits.IsShareable(asset) ||
-            (asset is GameObject && PrefabUtility.GetPrefabAssetType(asset) is PrefabAssetType.Regular or PrefabAssetType.Variant);
+            (asset is GameObject ? PrefabUtility.GetPrefabAssetType(asset) is PrefabAssetType.Regular or PrefabAssetType.Variant
+                : asset != null && IsWhole(AssetDatabase.GetAssetPath(asset)));
 
         internal static void OnMessage(string type, string json, string connection)
         {
@@ -272,11 +279,11 @@ namespace EunSung.TeamForge
                 {
                     SentByRequest.Remove(applied.requestId);
                     Offered[sent.Guid] = applied.asset;
-                    if (IsPrefab(applied.path)) Shared[sent.Guid] = sent.Text;
+                    if (IsWhole(applied.path)) Shared[sent.Guid] = sent.Text;
                     // Saved again while it was on its way.
-                    if (IsPrefab(applied.path) && HashOfFile(AssetDatabase.GUIDToAssetPath(sent.Guid)) is { } now && now != sent.Text)
+                    if (IsWhole(applied.path) && HashOfFile(AssetDatabase.GUIDToAssetPath(sent.Guid)) is { } now && now != sent.Text)
                     {
-                        if (!ToSend.Contains(sent.Guid)) ToSend.Enqueue(sent.Guid);
+                        if (!ToSend.Contains(sent.Guid)) ToSend.Add(sent.Guid);
                     }
                     else OnlyHere.Remove(sent.Guid);
                     TeamForgeHierarchySyncService.NotePrefabsChanged();
@@ -313,13 +320,13 @@ namespace EunSung.TeamForge
             foreach (var file in files)
             {
                 var guid = GuidOf(file.asset);
-                var isPrefab = IsPrefab(file.path);
-                if (!isPrefab && Offered.ContainsKey(guid)) continue;
+                var isWhole = IsWhole(file.path);
+                if (!isWhole && Offered.ContainsKey(guid)) continue;
                 var text = Unpack(file.data).Replace("\r\n", "\n");
                 Offered[guid] = file.asset;
-                if (isPrefab) Shared[guid] = HashOf(text);
+                if (isWhole) Shared[guid] = HashOf(text);
                 _known?.Add(guid);
-                if (IsHere(guid) && !isPrefab) continue;
+                if (IsHere(guid) && !isWhole) continue;
                 try
                 {
                     if (IsHere(guid))
@@ -330,7 +337,9 @@ namespace EunSung.TeamForge
                         else if (Array.IndexOf(file.replaces ?? Array.Empty<string>(), own) < 0)
                         {
                             OnlyHere.Add(guid);
-                            TeamForgeDiagnostics.Warning($"A teammate changed the Prefab '{here}', which you changed too. Yours was kept here. " +
+                            // Only a save after this message replaces theirs.
+                            ToSend.Remove(guid);
+                            TeamForgeDiagnostics.Warning($"A teammate changed '{here}', which you changed too. Yours was kept here. " +
                                 "Save it again to share yours in place of theirs.");
                         }
                         else
@@ -338,7 +347,7 @@ namespace EunSung.TeamForge
                             File.WriteAllText(here, text);
                             OnlyHere.Remove(guid);
                             paths.Add(here);
-                            replaced = true;
+                            replaced |= IsPrefab(here);
                         }
                         continue;
                     }
@@ -364,8 +373,14 @@ namespace EunSung.TeamForge
         }
 
         // Unity would ask what to do with the unsaved changes.
-        private static bool IsBeingEdited(TeamForgeAssetFileDto file) => PrefabStageUtility.GetCurrentPrefabStage() is { } stage &&
-            stage.scene.isDirty && AssetDatabase.AssetPathToGUID(stage.assetPath) == GuidOf(file.asset);
+        private static bool IsBeingEdited(TeamForgeAssetFileDto file)
+        {
+            if (PrefabStageUtility.GetCurrentPrefabStage() is { } stage && stage.scene.isDirty &&
+                AssetDatabase.AssetPathToGUID(stage.assetPath) == GuidOf(file.asset)) return true;
+            var path = AssetDatabase.GUIDToAssetPath(GuidOf(file.asset));
+            return IsWhole(file.path) && !IsPrefab(file.path) && !string.IsNullOrEmpty(path) &&
+                Array.Exists(AssetDatabase.LoadAllAssetsAtPath(path), part => part != null && EditorUtility.IsDirty(part));
+        }
 
         private static void EnsureFolder(string folder)
         {
@@ -421,13 +436,13 @@ namespace EunSung.TeamForge
             text = Unpack(data);
             if (text == null || !text.StartsWith(Header, StringComparison.Ordinal)) return false;
             foreach (Match match in Patterns.YamlObject.Matches(text))
-                if (!(IsPrefab(path) ? Patterns.PrefabClass.IsMatch(match.Groups[1].Value) : Classes.Contains(match.Groups[1].Value))) return false;
+                if (!(IsWhole(path) ? Patterns.WholeClass.IsMatch(match.Groups[1].Value) : Classes.Contains(match.Groups[1].Value))) return false;
             return true;
         }
 
         internal static bool IsNewAssetPath(string path)
         {
-            if (string.IsNullOrEmpty(path) || path.Length > MaximumPathLength || !Patterns.Extension.IsMatch(path)) return false;
+            if (string.IsNullOrEmpty(path) || path.Length > MaximumPathLength || !(Patterns.Values.IsMatch(path) || IsWhole(path))) return false;
             var names = path.Split('/');
             if (names.Length < 2 || names[0] != "Assets") return false;
             for (var index = 1; index < names.Length; index++)

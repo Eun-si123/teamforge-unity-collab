@@ -20,7 +20,8 @@ test("a new asset file is a small data asset of Unity's own, at a path every com
   assert.equal(validateAssetFile(file(1, { path: "", data: "" })), null, "taking it back needs no path");
   assert.equal(validateAssetFile(file(1, { path: "Assets/Lamp.prefab",
     data: packed(`${header}--- !u!1 &1\nGameObject:\n--- !u!4 &2 stripped\nTransform:\n--- !u!1001 &3\nPrefabInstance:\n`) })), null);
-  for (const path of ["Assets/A.mat", "Assets/재질/빨강 (1).mat", "Assets/_x/y.z.asset", "Assets/a/b.physicsMaterial2D", "Assets/a-1/b.terrainlayer", "Assets/Lamp.prefab"])
+  assert.equal(validateAssetFile(file(1, { path: "Assets/Walk.anim", changedFrom: guid(1), data: packed(`${header}--- !u!74 &7400000\nAnimationClip:\n`) })), null);
+  for (const path of ["Assets/A.controller", "Assets/A.overrideController", "Assets/A.playable", "Assets/A.mask", "Assets/A.mixer", "Assets/A.renderTexture", "Assets/A.mat", "Assets/재질/빨강 (1).mat", "Assets/_x/y.z.asset", "Assets/a/b.physicsMaterial2D", "Assets/a-1/b.terrainlayer", "Assets/Lamp.prefab"])
     assert.equal(isNewAssetPath(path), true, path);
   for (const path of ["A.mat", "Assets/../A.mat", "Assets//A.mat", "Assets/.git/A.mat", "Assets/A.cs", "Assets/A.mat.meta", "Assets/Hidden~/A.mat",
     "Assets/A\\..\\B.mat", "Assets/C:/A.mat", "Assets/CON/A.mat", "Assets/nul.mat", "Assets/dir /A.mat", "Assets/dir./A.mat", "/Assets/A.mat",

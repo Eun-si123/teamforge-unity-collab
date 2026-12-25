@@ -3,12 +3,12 @@ import { gunzipSync } from "node:zlib";
 import { ASSET_REFERENCE } from "./component-value-field.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
-// Asset files someone made during this Session, such as a new Material or
-// Prefab, so that teammates have them before the next Project Baseline
+// Asset files someone made during this Session, such as a new Material,
+// Prefab or Animator Controller, so that teammates have them before the next Project Baseline
 // (#1143). Only text files of Unity's own that hold data: no scripts, no
-// importers. The first file of a GUID stays: the values of one that is not a
-// Prefab change through asset edits, and a changed Prefab says which file it
-// was made from. A file travels compressed, as base64.
+// importers. The first file of a GUID stays: the values of a Material or
+// ScriptableObject change through asset edits, and any other changed file says
+// which one it was made from. A file travels compressed, as base64.
 
 const MAXIMUM_FILES = 1_024;
 const MAXIMUM_FILE_BYTES = 49_152;
@@ -16,24 +16,25 @@ const MAXIMUM_TEXT_BYTES = 1_048_576;
 const MAXIMUM_SESSION_BYTES = 4_194_304;
 const MAXIMUM_PATH_LENGTH = 200;
 const MAXIMUM_REPLACED = 32;
-const EXTENSION = /\.(?:mat|asset|prefab|physicMaterial|physicsMaterial2D|terrainlayer|lighting)$/i;
+// Those whose values change one by one, and those that change as a whole.
+const VALUES = /\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting)$/i;
+const WHOLE = /\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture)$/i;
 // Letters every file system takes, and nothing Unity hides or ignores.
 const SEGMENT = /^[^\s.\\/:*?"<>|\p{Cc}](?:[^\\/:*?"<>|\p{Cc}]*[^\s.~\\/:*?"<>|\p{Cc}])?$/u;
 const RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 const HEADER = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!";
-const PREFAB = /\.prefab$/i;
 const HASH = /^[0-9a-f]{32}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 // Material, MonoBehaviour (a ScriptableObject), the two physics materials,
 // Terrain Layer and Lighting Settings.
 const CLASSES = new Set(["21", "114", "134", "62", "1953259897", "850595691"]);
-// A Prefab holds Components of any type, but never code.
-const PREFAB_CLASS = /^(?!115$)[0-9]{1,10}$/;
+// A Prefab, for one, holds Components of any type, but never code.
+const WHOLE_CLASS = /^(?!115$)[0-9]{1,10}$/;
 
 const bytesOf = file => Buffer.byteLength(JSON.stringify(file));
 
 export function isNewAssetPath(path) {
-  if (typeof path !== "string" || path.length > MAXIMUM_PATH_LENGTH || !path.isWellFormed() || !EXTENSION.test(path)) return false;
+  if (typeof path !== "string" || path.length > MAXIMUM_PATH_LENGTH || !path.isWellFormed() || !(VALUES.test(path) || WHOLE.test(path))) return false;
   const [root, ...names] = path.split("/");
   return root === "Assets" && names.length > 0 && names.every(name => SEGMENT.test(name) && !RESERVED.test(name));
 }
@@ -52,22 +53,22 @@ export const assetFileHash = data => createHash("sha256").update(textOf(data).re
 
 function fileError(file) {
   if (typeof file.asset !== "string" || !ASSET_REFERENCE.test(file.asset)) return "asset must name a Project asset by GUID and local file id.";
-  if (!isNewAssetPath(file.path)) return "path must be a Material, ScriptableObject, Prefab or similar file under Assets.";
+  if (!isNewAssetPath(file.path)) return "path must be a Material, ScriptableObject, Prefab, animation or similar file under Assets.";
   if (bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES) return `A new asset file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
   const text = textOf(file.data);
   if (!text?.startsWith(HEADER)) return "data must be a compressed Unity text asset.";
-  const isPrefab = PREFAB.test(file.path);
+  const isWhole = WHOLE.test(file.path);
   for (const [, id] of text.matchAll(/^--- !u!(\S*)/gm))
-    if (!(isPrefab ? PREFAB_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
-  if (file.replaces !== undefined && !(isPrefab && Array.isArray(file.replaces) && file.replaces.length > 0 &&
+    if (!(isWhole ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
+  if (file.replaces !== undefined && !(isWhole && Array.isArray(file.replaces) && file.replaces.length > 0 &&
       file.replaces.length <= MAXIMUM_REPLACED && file.replaces.every(hash => typeof hash === "string" && HASH.test(hash))))
-    return "Only a Prefab can replace an earlier file, named by its hash.";
+    return "Only a Prefab or another file that changes as a whole can replace an earlier one, named by its hash.";
   return null;
 }
 
 const guidOf = asset => asset.slice(0, 32);
 const copyOf = ({ asset, path, data, replaces }) => Object.freeze({ asset, path, data, ...(replaces === undefined ? {} : { replaces }) });
-// `changedFrom` names the file a changed Prefab was made from.
+// `changedFrom` names the file a changed one was made from.
 const fileOf = message => copyOf({ ...message, replaces: !message.changedFrom ? undefined : [message.changedFrom] });
 
 /** Empty data takes the file back: whoever joins later does not get it. */
@@ -93,7 +94,7 @@ export function commitAssetFile(session, message) {
     const was = assetFileHash(prior.data);
     if (assetFileHash(message.data) === was) return "kept";
     // Made from another file than everyone has: a teammate was faster.
-    if (message.changedFrom !== was || !PREFAB.test(prior.path)) return "asset_file_outdated";
+    if (message.changedFrom !== was || !WHOLE.test(prior.path)) return "asset_file_outdated";
     const replaced = [...(prior.replaces ?? []).filter(hash => hash !== was), was];
     // The first is what the Project Baseline has.
     if (replaced.length > MAXIMUM_REPLACED) replaced.splice(1, replaced.length - MAXIMUM_REPLACED);

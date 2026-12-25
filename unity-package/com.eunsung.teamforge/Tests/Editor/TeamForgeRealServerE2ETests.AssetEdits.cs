@@ -197,6 +197,52 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-animation");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var clip = NewAsset(new AnimationClip { frameRate = 60f }, "Walk.anim");
+                var clipPath = AssetDatabase.GetAssetPath(clip);
+                var clipId = TeamForgeAssetReference.Of(clip);
+                var controllerPath = $"{live.Folder}/Walker.controller";
+                var controller = UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
+                var controllerId = TeamForgeAssetReference.Of(controller);
+                string TeammatesText(string id) => teammate.Files.FindLast(file => file.asset == id) is { } last ? TeamForgeNewAssets.Unpack(last.data) : string.Empty;
+                yield return Until(() => TeammatesText(clipId).Contains("m_SampleRate: 60") && TeammatesText(controllerId).Length != 0, "both new files");
+
+                // Edited in its window, and saved.
+                controller.AddMotion(clip);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => TeammatesText(controllerId).Contains(clipId.Substring(0, 32)), "the state with the clip");
+
+                // A teammate changes the clip, then once more while it has unsaved changes here.
+                var shared = TeammatesText(clipId);
+                var theirs = shared.Replace("m_SampleRate: 60", "m_SampleRate: 30");
+                teammate.MakeAsset(clipId, clipPath, theirs, TeamForgeNewAssets.HashOf(shared));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath).frameRate == 30f, "the teammate's change");
+                Assert.That(File.ReadAllText(clipPath), Is.EqualTo(theirs));
+                clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+                clip.frameRate = 24f;
+                EditorUtility.SetDirty(clip);
+                teammate.MakeAsset(clipId, clipPath, theirs.Replace("m_SampleRate: 30", "m_SampleRate: 12"), TeamForgeNewAssets.HashOf(theirs));
+                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(clip.frameRate, Is.EqualTo(24f), "Unsaved changes stay.");
+                AssetDatabase.SaveAssets();
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath).frameRate, Is.EqualTo(24f));
+                Assert.That(TeammatesText(clipId), Is.EqualTo(shared), "What the teammate did is not replaced unseen.");
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var path in new[] { controllerPath, clipPath }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_ANewPrefabIsThereBeforeItsInstances()
         {
             GameObject hut = null;

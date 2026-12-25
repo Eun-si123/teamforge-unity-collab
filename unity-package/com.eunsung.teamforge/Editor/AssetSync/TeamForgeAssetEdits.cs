@@ -22,7 +22,9 @@ namespace EunSung.TeamForge
             asset is RenderSettings ||
             asset != null && (asset is Material || asset is ScriptableObject || OtherTypes.Contains(asset.GetType().FullName)) &&
             EditorUtility.IsPersistent(asset) && (asset.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) == 0 &&
-            AssetDatabase.GetAssetPath(asset).StartsWith("Assets/", StringComparison.Ordinal) && !AssetDatabase.IsForeignAsset(asset);
+            AssetDatabase.GetAssetPath(asset) is { } path && path.StartsWith("Assets/", StringComparison.Ordinal) && !AssetDatabase.IsForeignAsset(asset) &&
+            // A Timeline, or a script in an Animator Controller, changes with its file.
+            !TeamForgeNewAssets.IsWhole(path);
 
         // Null when it has more values than can be shared.
         internal static Dictionary<string, TeamForgePropertyValue> Read(Object asset) =>
