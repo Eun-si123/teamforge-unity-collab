@@ -316,6 +316,32 @@ namespace EunSung.TeamForge
             return refused.Count == 0 ? null : refused;
         }
 
+        // Someone painted in a square of a Tilemap that this Editor has sent and
+        // that will replace it for everyone. Theirs is taken in here, and goes
+        // out again with the next edit.
+        internal void MergeWhileSent(Edit edit, TeamForgeComponentEditDto shared, Action<Component> beforeWrite)
+        {
+            if (edit.Component == null || edit.Values.whole || !TeamForgeTilemapValues.Is(edit.Component)) return;
+            Dictionary<string, TeamForgePropertyValue> current = null;
+            var write = new List<TeamForgeComponentValueDto>();
+            foreach (var value in edit.Values.values)
+            {
+                if (!TeamForgeTilemapValues.IsCells(value.path) || !(Array.Find(shared.values, other => other.path == value.path)?.value is { } theirs)) continue;
+                var before = edit.Before[value.path] is { IsLocal: false } known ? known.Text : string.Empty;
+                if (theirs == before) continue;
+                current ??= Read(edit.Component, shared: shared);
+                if (current == null) return;
+                if (!current.TryGetValue(value.path, out var now) || now.IsLocal) continue;
+                edit.Before[value.path] = new TeamForgePropertyValue(value.kind, theirs);
+                var both = TeamForgeTilemapValues.Merge(before, now.Text, theirs);
+                if (both != now.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
+            }
+            if (write.Count == 0) return;
+            beforeWrite(edit.Component);
+            TeamForgeComponentProperties.Write(edit.Component, write, _objectOf);
+            NoteChanged(edit.Component);
+        }
+
         private const string ArraySize = ".Array.size";
 
         // Others have fewer elements now. When this Editor's longer list goes
