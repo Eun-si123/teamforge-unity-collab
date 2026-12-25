@@ -2,7 +2,7 @@
 import { lstat, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { sha256 } from "./hash.mjs";
-import { indexPlainPrefabSource, mergeUnityText, UNITY_TEXT_MERGE_BYTES } from "./recovery-unity-text-merge.mjs";
+import { indexPlainPrefabSource, isSettingsIndependentNewScene, mergeUnityText, UNITY_TEXT_MERGE_BYTES } from "./recovery-unity-text-merge.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import { SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
@@ -230,7 +230,45 @@ function draftFiles(baseManifest, localManifest, hostManifest, identityReview, d
   const sameCandidateSettings = map => Boolean(candidateSettings?.size > 0 &&
     bytesEqual(candidateSettings,map.get(candidateSettings.path)));
   const tagLayerDonors = { local:sameCandidateSettings(local), host:sameCandidateSettings(host) };
-  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, stablePrefabSources,
+  // A changed Host TagManager can reinterpret a Guest-only edit even if
+  // Host never touched the Scene itself. Screen existing same-identity
+  // Scenes before accepting the exact Guest bytes. Neither missing settings
+  // on both sides nor a Guest-supplied candidate changes that mapping.
+  const settingsScreens = [];
+  if (!bytesEqual(candidateSettings,local.get("ProjectSettings/TagManager.asset"))) {
+    const appliedPaths=new Set(applied.map(row=>row.path));
+    for (const {path:name} of applied) {
+      if (!/^Assets\/.*\.unity$/iu.test(name)) continue;
+      const b=base.get(name),l=local.get(name),h=host.get(name),meta=name+".meta",m=base.get(meta);
+      // Also recognize an ordinary same-folder rename from unique, unchanged
+      // GUID metadata. The added and removed pairs form one atomic operation.
+      if (!b && !h && l && !base.has(meta) && !host.has(meta)) {
+        const guid=snapshots.local.identities.get(meta);
+        const prior=indexed.base.get(guid), retained=indexed.host.get(guid);
+        if (guid && !prior && !retained && indexed.local.get(guid)?.length===1 &&
+            appliedPaths.has(meta) && (groups.get(rootOf(unit(name)))?.length===1)) {
+          settingsScreens.push({name,local:l,meta:local.get(meta),settingsScreen:true,newScene:true});
+        }
+        if (guid && prior?.length===1 && retained?.length===1 && retained[0]===prior[0] &&
+            indexed.local.get(guid)?.length===1 && indexed.local.get(guid)[0]===meta) {
+          const oldMeta=prior[0],old=oldMeta.slice(0,-5),before=base.get(old),signed=host.get(old);
+          if (/\.unity$/iu.test(old) && unit(old)!==unit(name) && path.posix.dirname(old)===path.posix.dirname(name) &&
+              (groups.get(rootOf(unit(name)))?.length===2) && before && signed && !bytesEqual(before,l) &&
+              bytesEqual(before,signed) && bytesEqual(base.get(oldMeta),host.get(oldMeta)) &&
+              bytesEqual(base.get(oldMeta),local.get(meta)) && !local.has(old) && !local.has(oldMeta) &&
+              [old,oldMeta,meta].every(p=>appliedPaths.has(p))) {
+            settingsScreens.push({name,base:before,local:l,host:signed,meta:local.get(meta),sceneGuid:guid,
+              settingsScreen:true,rename:{old,oldMeta,retainedMeta:host.get(oldMeta)}});
+          }
+        }
+        continue;
+      }
+      if (!b || !l || !h || !bytesEqual(b,h) || !m || !bytesEqual(m,local.get(meta)) ||
+          !bytesEqual(m,host.get(meta)) || !snapshots.base.identities.has(meta)) continue;
+      settingsScreens.push({name,base:b,local:l,host:h,meta:m,settingsScreen:true});
+    }
+  }
+  return { files, recovery: [...recovery.values()], applied, alreadyEqual, conflicts, mergeCandidates, settingsScreens, stablePrefabSources,
     stableTagManager, tagLayerDonors,
     reviewRoot:rootOf,reviewAliases:root=>groups.get(root) };
 }
@@ -281,18 +319,50 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
   const merged = [], unresolved = [];
   const replacements = new Map(), recovered = new Set();
   const prefabCache = new Map();
-  for (const entry of plan.mergeCandidates) {
+  const withheld = new Set();
+  function decline(entry,reason) {
+    unresolved.push({path:entry.name,reason});
+    if (!entry.settingsScreen) return;
+    if (entry.newScene) {
+      for (const name of [entry.name,entry.meta.path]) {
+        withheld.add(name);
+        replacements.set(name,null);
+        plan.conflicts.push({path:name,localDeleted:false,reason});
+      }
+    } else if (entry.rename) {
+      const {old,oldMeta,retainedMeta}=entry.rename;
+      replacements.set(old,entry.host);
+      replacements.set(oldMeta,retainedMeta);
+      replacements.set(entry.name,null);
+      replacements.set(entry.meta.path,null);
+      for (const [name,deleted] of [[old,true],[oldMeta,true],[entry.name,false],[entry.meta.path,false]]) {
+        withheld.add(name);
+        plan.conflicts.push({path:name,localDeleted:deleted,reason});
+      }
+    } else {
+      withheld.add(entry.name);
+      replacements.set(entry.name,entry.host);
+      plan.conflicts.push({path:entry.name,localDeleted:false,reason});
+    }
+    plan.recovery.push(entry.local,entry.meta);
+  }
+  for (const entry of [...plan.mergeCandidates,...plan.settingsScreens]) {
     throwIfDownloadCancelled(signal);
     let inputs;
     try {
       inputs = [];
+      if (entry.newScene) {
+        const bytes=await readMergeInput(entry.local,store,signal);
+        if (!isSettingsIndependentNewScene(bytes)) decline(entry,"settings_review_required");
+        continue;
+      }
       for (const file of [entry.base, entry.local, entry.host]) inputs.push(await readMergeInput(file, store, signal));
     }
     catch (error) {
       // Old chunks can be pruned. Do not mistake absent base bytes for a
       // successful merge; other paths can still be recovered.
       if (error.code !== "chunk_unavailable" && error.code !== "invalid_stored_chunk") throw error;
-      unresolved.push({ path: entry.name, reason: "merge_input_unavailable" });
+      decline(entry,"merge_input_unavailable");
       continue;
     }
     const prefabSources = new Map();
@@ -334,7 +404,13 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       mergeUnityText(...inputs, { sceneGuid: entry.sceneGuid, prefabSources, stableTagManager: plan.stableTagManager,
         tagLayerDonors: plan.tagLayerDonors });
     if (result.state !== "merged") {
-      unresolved.push({ path: entry.name, reason: result.state });
+      decline(entry,result.state);
+      continue;
+    }
+    // This is a dependency check, never a synthesized one-sided rewrite.
+    // Do not claim a semantic merge or change the Guest serialization.
+    if (entry.settingsScreen) {
+      if (!result.bytes.equals(inputs[1])) decline(entry,"settings_review_required");
       continue;
     }
     if (result.remappedFileIds?.length &&
@@ -361,8 +437,17 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
       ...(result.remappedFileIds?.length ? {remappedFileIds:result.remappedFileIds,localReviewCopy:true,
         identityIntentUnverified:true,externalReferenceScreen:"literal_scene_guid_in_captured_guest_files"} : {}) });
   }
-  plan.files = plan.files.map(file => replacements.get(file.path) ?? file);
-  plan.conflicts = plan.conflicts.filter(row => !replacements.has(row.path));
+  if (replacements.size) {
+    const final=new Map(plan.files.map(file=>[file.path,file]));
+    for (const [name,file] of replacements) {
+      if (file) final.set(name,file);
+      else final.delete(name);
+    }
+    plan.files=[...final.values()].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+    assertPortableSourceTree(plan.files);
+  }
+  plan.conflicts = plan.conflicts.filter(row => !replacements.has(row.path) || withheld.has(row.path));
+  if (withheld.size) plan.applied = plan.applied.filter(row => !withheld.has(row.path));
   plan.recovery = plan.recovery.filter(file => !recovered.has(file.path));
   return { merged, unresolved };
 }
@@ -538,7 +623,7 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
       }])),
     };
     const referenceReview = await reviewRecoveryReferences({files:plan.files,candidateIdentities,
-      inputSnapshots:identityReview.snapshots,store:combinedStore,signal});
+      inputSnapshots:identityReview.snapshots,identitiesByHash:identityReview.byHash,store:combinedStore,signal});
     const materializationReader = createRecoveryMaterializationReader(combinedStore,
       [...plan.files,...plan.recovery,...selectionReview.replacedHost],signal);
     try {

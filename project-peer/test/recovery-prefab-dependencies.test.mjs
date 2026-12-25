@@ -170,3 +170,32 @@ test("file-planner withholding can be propagated repeatedly without reading the 
   assert.equal(result.report.omittedSamples,0);
   assert.equal(reads,originalReads);
 });
+
+test("unreferenced FBX edits do not imply a serialized Prefab tag/layer conflict",async()=>{
+  const base={"Assets/Model.FBX":"model-v1","Assets/Model.FBX.meta":meta,
+    "Assets/Room.unity":refScene(guidFor(42)),"ProjectSettings/TagManager.asset":"settings-A"};
+  const local={...base,"Assets/Model.FBX":"model-v2","Assets/Room.unity":refScene(guidFor(42),"7")};
+  const host={...base,"ProjectSettings/TagManager.asset":"settings-B"};
+  const result=await inspectPrefabDependencyConflicts(fixture(base,local,host));
+  assert.equal(result.isDivergentSourceUnit("assets/model.fbx"),true);
+  assert.equal(result.blocked.size,0);
+});
+
+test("a separated source comment cannot replace the pointer, and malformed suffixes stay partial",async()=>{
+  const genuine=scene("2"), moved=prefabSource().replace("m_Name: Child","m_Name: Changed");
+  const pointer="  m_SourcePrefab: {fileID: 100100000, guid: "+prefabGuid+", type: 3}";
+  assert.ok(genuine.includes(pointer));
+  const run=async text=>inspectPrefabDependencyConflicts(fixture(initial,{...initial,"Assets/Scene.unity":text},
+    {...initial,"Assets/Root.prefab":moved}));
+  for(const trailing of ["   ","\t# retained reference", " # m_SourcePrefab: {guid: "+guidFor(42)+"}"]) {
+    const result=await run(genuine.replace(pointer,pointer+trailing).replaceAll("\n","\r\n"));
+    assert.equal(result.blocked.get("assets/scene.unity").sourceGuid,prefabGuid);
+    assert.equal(result.report.coverage.partial,0);
+  }
+  for(const invalid of [pointer+"#joined",pointer+" !!invalid",pointer+" unexpected # note",
+    "  m_SourcePrefab: {fileID: 0} # "+pointer]) {
+    const result=await run(genuine.replace(pointer,invalid));
+    assert.equal(result.blocked.size,0);
+    assert.equal(result.report.coverage.partial,1);
+  }
+});
