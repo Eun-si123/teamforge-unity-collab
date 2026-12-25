@@ -17,6 +17,7 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         private const double ConversionRetrySeconds = 1.0;
+        private const double RenewalSeconds = 5.0;
 
         private static class PrefabLinks
         {
@@ -28,8 +29,12 @@ namespace EunSung.TeamForge
             // By asset path: what of a Prefab the rows of an instance repeat.
             internal static readonly Dictionary<string, (string Shape, string Order)> Shapes =
                 new Dictionary<string, (string, string)>(StringComparer.Ordinal);
-            // A teammate has one of the objects selected.
+            // A teammate has one of the objects selected, or it is not their turn yet.
             internal static bool Waiting;
+            // Gone for teammates until it is shared again. One at a time, so
+            // that a connection that ends here leaves no more than one so.
+            internal static GameObject Renewing;
+            internal static double RenewingSince;
             internal static double NextTry;
             // A teammate changed a Prefab, and is about to say what that did to
             // its instances here.
@@ -46,6 +51,7 @@ namespace EunSung.TeamForge
                 ByKey.Clear();
                 Retired.Clear();
                 Shapes.Clear();
+                Renewing = null;
                 LeftToTeammateSince = double.NegativeInfinity;
             }
         }
@@ -54,6 +60,12 @@ namespace EunSung.TeamForge
         {
             PrefabLinks.Shapes.Clear();
             if (_wasConnected) _scanScheduled = true;
+        }
+
+        // Still at it.
+        private static void NoteTeammatesChange(string kind)
+        {
+            if (!double.IsInfinity(PrefabLinks.LeftToTeammateSince) && (kind == "create_object" || kind == "delete_object")) NoteTeammatesPrefab();
         }
 
         internal static void NoteTeammatesPrefab() => PrefabLinks.LeftToTeammateSince = EditorApplication.timeSinceStartup;
@@ -158,6 +170,12 @@ namespace EunSung.TeamForge
             }
             PrefabLinks.Waiting = false;
             if (converted == null) return;
+            if (PrefabLinks.Renewing != null && !TryFindSharedRow(PrefabLinks.Renewing, out _) &&
+                EditorApplication.timeSinceStartup < PrefabLinks.RenewingSince + RenewalSeconds)
+            {
+                PrefabLinks.Waiting = true;
+                return;
+            }
             foreach (var root in converted)
             {
                 // Until teammates can have the asset, they keep the objects as they were.
@@ -187,6 +205,10 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
                     renewed.Add(target);
                 }
+                PrefabLinks.Renewing = root;
+                PrefabLinks.RenewingSince = EditorApplication.timeSinceStartup;
+                PrefabLinks.Waiting = true;
+                return;
             }
         }
 

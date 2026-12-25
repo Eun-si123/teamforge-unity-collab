@@ -53,6 +53,8 @@ namespace EunSung.TeamForge
         // Every asset under Assets this Project had, or got since. Null outside a Session.
         private static HashSet<string> _known;
         private static DateTime _startedUtc;
+        // One that is made here right now for this user alone.
+        private static string _copy;
         // New assets, and Prefabs changed since, that teammates do not have like this.
         private static readonly HashSet<string> OnlyHere = new HashSet<string>(StringComparer.Ordinal);
         // By GUID, in the order they were made.
@@ -89,56 +91,52 @@ namespace EunSung.TeamForge
             ToMake.Clear();
         }
 
-        // Compiling a script ends the connection and forgets everything here,
-        // but the Session goes on with what teammates still do not have.
+        // Compiling a script forgets everything here, but the Session goes on.
         [Serializable]
-        private sealed class Kept
+        internal sealed class Kept
         {
-            public string session;
             public long startedUtcTicks;
+            public List<string> known = new List<string>();
             public List<string> onlyHere = new List<string>();
             public List<string> toSend = new List<string>();
+            public List<string> toRead = new List<string>();
             public List<string> shared = new List<string>();
             public List<string> hashes = new List<string>();
         }
 
-        private const string KeptKey = "TeamForge.NewAssets.Kept";
-
-        internal static void KeepForReload(string session)
+        internal static Kept Keep()
         {
-            if (_known == null || string.IsNullOrEmpty(session)) return;
-            var kept = new Kept { session = session, startedUtcTicks = _startedUtc.Ticks, onlyHere = new List<string>(OnlyHere), toSend = new List<string>(ToSend) };
+            var kept = new Kept();
+            if (_known == null) return kept;
+            kept.startedUtcTicks = _startedUtc.Ticks;
+            kept.known.AddRange(_known);
+            kept.onlyHere.AddRange(OnlyHere);
             foreach (var sent in SentByRequest.Values) kept.toSend.Add(sent.Guid);
-            foreach (var guid in OnlyHere)
-            {
-                if (!Shared.TryGetValue(guid, out var hash)) continue;
-                kept.shared.Add(guid);
-                kept.hashes.Add(hash);
-            }
-            SessionState.SetString(KeptKey, JsonUtility.ToJson(kept));
+            kept.toSend.AddRange(ToSend);
+            kept.toRead.AddRange(ToRead);
+            kept.shared.AddRange(Shared.Keys);
+            kept.hashes.AddRange(Shared.Values);
+            return kept;
         }
 
-        private static void Restore(string session)
+        // Before anything is imported, so that nothing made meanwhile is missed.
+        internal static void Restore(Kept kept)
         {
-            var kept = JsonUtility.FromJson<Kept>(SessionState.GetString(KeptKey, "{}"));
-            SessionState.EraseString(KeptKey);
-            if (kept == null || kept.session != session) return;
+            Clear();
+            if (kept == null || kept.known.Count == 0) return;
+            _known = new HashSet<string>(kept.known, StringComparer.Ordinal);
             _startedUtc = new DateTime(kept.startedUtcTicks, DateTimeKind.Utc);
-            for (var index = 0; index < kept.shared.Count; index++)
-                if (!Shared.ContainsKey(kept.shared[index])) Shared.Add(kept.shared[index], kept.hashes[index]);
-            foreach (var guid in kept.onlyHere)
-                if (!Shared.TryGetValue(guid, out var hash) || HashOfFile(AssetDatabase.GUIDToAssetPath(guid)) != hash) OnlyHere.Add(guid);
-            // What came with the snapshot was compared with the file already.
-            foreach (var guid in kept.toSend)
-                if (OnlyHere.Contains(guid) && !Offered.ContainsKey(guid) && !ToSend.Contains(guid)) ToSend.Add(guid);
+            OnlyHere.UnionWith(kept.onlyHere);
+            ToSend.AddRange(kept.toSend);
+            foreach (var guid in kept.toRead) ToRead.Enqueue(guid);
+            for (var index = 0; index < kept.shared.Count; index++) Shared[kept.shared[index]] = kept.hashes[index];
         }
 
-        internal static void Start(string session)
+        internal static void Start()
         {
             if (_known != null) return;
             _known = new HashSet<string>(StringComparer.Ordinal);
             _startedUtc = DateTime.UtcNow;
-            Restore(session);
             foreach (var path in AssetDatabase.GetAllAssetPaths())
             {
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal)) continue;
@@ -196,6 +194,12 @@ namespace EunSung.TeamForge
             {
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal) || AssetDatabase.IsValidFolder(path)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(path);
+                if (path == _copy)
+                {
+                    _known.Add(guid);
+                    OnlyHere.Add(guid);
+                    continue;
+                }
                 if (_known.Add(guid))
                 {
                     OnlyHere.Add(guid);
@@ -343,7 +347,7 @@ namespace EunSung.TeamForge
         {
             if (error?.requestId == null || !SentByRequest.TryGetValue(error.requestId, out var sent)) return;
             SentByRequest.Remove(error.requestId);
-            // For the second, the teammate's file came first and said so.
+            // For the other, the teammate's file came first and took its place.
             if (error.code != "asset_file_outdated") NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), "the Coordinator did not take it");
         }
 
@@ -355,9 +359,10 @@ namespace EunSung.TeamForge
 
         private static string GuidOf(string asset) => asset.Substring(0, 32);
 
-        private static void Make()
+        // `now` also takes one that has unsaved changes here.
+        private static void Make(bool now = false)
         {
-            var files = ToMake.FindAll(file => !IsBeingEdited(file));
+            var files = now ? new List<TeamForgeAssetFileDto>(ToMake) : ToMake.FindAll(file => !IsBeingEdited(file));
             if (files.Count == 0) return;
             ToMake.RemoveAll(files.Contains);
             var paths = new List<string>();
@@ -368,8 +373,10 @@ namespace EunSung.TeamForge
                 var isWhole = IsWhole(file.path);
                 if (!isWhole && Offered.ContainsKey(guid)) continue;
                 var text = Unpack(file.data).Replace("\r\n", "\n");
+                var hash = HashOf(text);
+                var isNews = !Shared.TryGetValue(guid, out var before) || before != hash;
                 Offered[guid] = file.asset;
-                if (isWhole) Shared[guid] = HashOf(text);
+                if (isWhole) Shared[guid] = hash;
                 _known?.Add(guid);
                 if (IsHere(guid) && !isWhole) continue;
                 try
@@ -377,23 +384,23 @@ namespace EunSung.TeamForge
                     if (IsHere(guid))
                     {
                         var here = AssetDatabase.GUIDToAssetPath(guid);
+                        if (!here.StartsWith("Assets/", StringComparison.Ordinal) ||
+                            !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase))
+                        {
+                            TeamForgeDiagnostics.Warning($"Rejected a file for '{here}', which is another kind of asset.");
+                            continue;
+                        }
                         var own = HashOf(ReadText(here));
-                        if (own == Shared[guid]) OnlyHere.Remove(guid);
-                        else if (Array.IndexOf(file.replaces ?? Array.Empty<string>(), own) < 0)
-                        {
-                            OnlyHere.Add(guid);
-                            // Only a save after this message replaces theirs.
-                            ToSend.Remove(guid);
-                            TeamForgeDiagnostics.Warning($"A teammate changed '{here}', which you changed too. Yours was kept here. " +
-                                "Save it again to share yours in place of theirs.");
-                        }
-                        else
-                        {
-                            File.WriteAllText(here, text);
-                            OnlyHere.Remove(guid);
-                            paths.Add(here);
-                            replaced |= IsPrefab(here);
-                        }
+                        // What differs from what everyone has already was changed here, and is still to be sent.
+                        if (own != hash && !isNews) continue;
+                        OnlyHere.Remove(guid);
+                        ToSend.Remove(guid);
+                        var isEdited = IsBeingEdited(file);
+                        if (own == hash && !isEdited) continue;
+                        if (isEdited || Array.IndexOf(file.replaces ?? Array.Empty<string>(), own) < 0) KeepCopy(here, isEdited);
+                        File.WriteAllText(here, text);
+                        paths.Add(here);
+                        replaced |= IsPrefab(here);
                         continue;
                     }
                     EnsureFolder(file.path.Substring(0, file.path.LastIndexOf('/')));
@@ -415,6 +422,44 @@ namespace EunSung.TeamForge
             finally { AssetDatabase.StopAssetEditing(); }
             if (replaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        // Everyone has the teammate's file then, and what was changed here is
+        // not lost. The copy stays in this Project.
+        private static void KeepCopy(string path, bool isEdited)
+        {
+            var copy = AssetDatabase.GenerateUniqueAssetPath(path.Insert(path.LastIndexOf('.'), " (mine)"));
+            _copy = copy;
+            try
+            {
+                var stage = PrefabStageUtility.GetCurrentPrefabStage();
+                if (isEdited && stage != null && stage.assetPath == path)
+                {
+                    PrefabUtility.SaveAsPrefabAsset(stage.prefabContentsRoot, copy);
+                    stage.ClearDirtiness();
+                }
+                else
+                {
+                    if (isEdited) AssetDatabase.SaveAssetIfDirty(new GUID(AssetDatabase.AssetPathToGUID(path)));
+                    File.Copy(path, copy);
+                    AssetDatabase.ImportAsset(copy);
+                }
+            }
+            finally { _copy = null; }
+            TeamForgeDiagnostics.Warning($"A teammate changed '{path}', which you changed too. It has their version now, and yours is in '{copy}'.");
+        }
+
+        // A shared instance was made from a version that waits for unsaved
+        // changes here. It cannot wait any longer.
+        internal static bool TakeWaiting(string guid)
+        {
+            if (ToMake.Count == 0) return false;
+            var needed = new HashSet<string>(StringComparer.Ordinal) { guid };
+            var path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!string.IsNullOrEmpty(path)) foreach (var other in AssetDatabase.GetDependencies(path, true)) needed.Add(AssetDatabase.AssetPathToGUID(other));
+            if (!ToMake.Exists(file => needed.Contains(GuidOf(file.asset)))) return false;
+            Make(now: true);
+            return true;
         }
 
         // Unity would ask what to do with the unsaved changes.

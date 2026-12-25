@@ -11,7 +11,7 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 
 const MAXIMUM_ASSETS = 1_024;
 const MAXIMUM_ASSET_BYTES = 49_152;
-const MAXIMUM_SESSION_BYTES = 4_194_304;
+export const MAXIMUM_ASSET_EDIT_BYTES = 4_194_304;
 const KIND_IS_FINE = value => value.kind === "gone" ? value.value === ""
   : value.kind !== "reference" || value.value === "" || value.value.startsWith("asset:");
 
@@ -40,7 +40,7 @@ export function commitAssetEdit(session, { asset, assetType, values }) {
   if (prior && prior.assetType !== assetType) return "asset_type_changed";
   const next = frozen(asset, assetType, prior ? mergedValues(prior.values, values) : values);
   const bytes = session.assetEditBytes - (prior ? bytesOf(prior) : 0) + bytesOf(next);
-  if (bytesOf(next.values) > MAXIMUM_ASSET_BYTES || bytes > MAXIMUM_SESSION_BYTES || (!prior && session.assetEdits.size >= MAXIMUM_ASSETS))
+  if (bytesOf(next.values) > MAXIMUM_ASSET_BYTES || bytes > MAXIMUM_ASSET_EDIT_BYTES || (!prior && session.assetEdits.size >= MAXIMUM_ASSETS))
     return "asset_edits_limit";
   session.assetEdits.set(asset, next);
   session.assetEditBytes = bytes;

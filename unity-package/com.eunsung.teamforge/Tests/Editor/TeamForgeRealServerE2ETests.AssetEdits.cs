@@ -235,10 +235,13 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(clip.frameRate, Is.EqualTo(24f), "Unsaved changes stay.");
                 AssetDatabase.SaveAssets();
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath).frameRate, Is.EqualTo(24f));
+                Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath).frameRate, Is.EqualTo(12f), "Everyone has the same.");
+                var copyPath = clipPath.Insert(clipPath.LastIndexOf('.'), " (mine)");
+                Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath).frameRate, Is.EqualTo(24f), "Nothing is lost.");
+                Assert.That(teammate.Files.Exists(file => file.path == copyPath), Is.False);
                 Assert.That(TeammatesText(clipId), Is.EqualTo(shared), "What the teammate did is not replaced unseen.");
                 Assert.That(teammate.Refusals, Is.Empty);
-                foreach (var path in new[] { controllerPath, clipPath }) AssetDatabase.DeleteAsset(path);
+                foreach (var path in new[] { controllerPath, clipPath, copyPath }) AssetDatabase.DeleteAsset(path);
             }
         }
 
@@ -345,26 +348,29 @@ namespace EunSung.TeamForge.Tests
         [Test]
         public void WhatTeammatesDoNotHaveIsStillKnownAfterScriptsCompiled()
         {
-            string path = null;
+            string path = null, second = null;
             try
             {
                 if (!AssetDatabase.IsValidFolder(TemporaryFolder)) AssetDatabase.CreateFolder("Assets", TemporaryFolder.Substring("Assets/".Length));
                 TeamForgeNewAssets.Clear();
-                TeamForgeNewAssets.Start("session");
+                TeamForgeNewAssets.Start();
                 path = AssetDatabase.GetAssetPath(SaveTower());
                 Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.True);
-                foreach (var (session, expected) in new[] { ("session", true), ("another", false) })
-                {
-                    TeamForgeNewAssets.KeepForReload("session");
-                    TeamForgeNewAssets.Clear();
-                    TeamForgeNewAssets.Start(session);
-                    Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.EqualTo(expected), session);
-                }
+                var kept = JsonUtility.FromJson<TeamForgeNewAssets.Kept>(JsonUtility.ToJson(TeamForgeNewAssets.Keep()));
+                TeamForgeNewAssets.Clear();
+                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.False);
+                TeamForgeNewAssets.Restore(kept);
+                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.True);
+                // Made before the connection is back.
+                second = AssetDatabase.GetAssetPath(SaveTower());
+                TeamForgeNewAssets.Start();
+                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(second), Is.True);
             }
             finally
             {
                 TeamForgeNewAssets.Clear();
                 if (path != null) AssetDatabase.DeleteAsset(path);
+                if (second != null) AssetDatabase.DeleteAsset(second);
             }
         }
 

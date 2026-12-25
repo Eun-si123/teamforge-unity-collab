@@ -629,6 +629,7 @@ namespace EunSung.TeamForge
                 return;
             }
             if (message.componentTopologyChanged && message.serverRevision < _appliedHierarchyRevision) return;
+            if (!ownPending) NoteTeammatesChange(message.kind);
             if (message.replayed && ((message.kind == "rename_object" && TeamForgeConnectionService.HierarchyRenameRecoveryAvailable) ||
                 (message.kind == "reparent_object" && TeamForgeConnectionService.HierarchyReparentRecoveryAvailable) ||
                 (message.kind == "reorder_sibling" && TeamForgeConnectionService.HierarchySiblingRecoveryAvailable)))
@@ -2488,10 +2489,21 @@ namespace EunSung.TeamForge
             var live = new HashSet<string>(StringComparer.Ordinal);
             foreach (var state in states)
                 if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) live.Add(Key(state.SceneId, state.ObjectId));
-            if (live.Count == 0) return tombstones;
-            return Array.FindAll(tombstones, row => row == null || TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.objectId) ||
-                !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) ||
-                !TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var id) || !live.Contains(Key(row.sceneId, id)));
+            var deleted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in tombstones)
+                if (row != null) deleted.Add(Key(row.sceneId, row.objectId));
+            return Array.FindAll(tombstones, row =>
+            {
+                if (row == null || TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.objectId) ||
+                    !TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) ||
+                    !TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var id)) return true;
+                if (live.Contains(Key(row.sceneId, id))) return false;
+                // Or it was about to be shared under that identity when the
+                // connection ended: neither is there, and the next scan does it.
+                if (deleted.Contains(Key(row.sceneId, id)) || LastShared.Rows.ContainsKey(Key(row.sceneId, row.objectId))) return true;
+                LastShared.BroughtBack.Add(target);
+                return false;
+            });
         }
 
         private static bool TryApplyAuthoritativeTombstones(

@@ -63,7 +63,62 @@ namespace EunSung.TeamForge
             EditorApplication.projectChanged += RetryWaiting;
             EditorApplication.playModeStateChanged += change => { if (change == PlayModeStateChange.EnteredEditMode) RetryWaiting(); };
             EditorApplication.update += Update;
-            AssemblyReloadEvents.beforeAssemblyReload += () => TeamForgeNewAssets.KeepForReload(_session);
+            AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
+            RestoreAfterReload();
+        }
+
+        // Compiling a script ends the connection and forgets all of this, while
+        // the Session goes on and the user may go on editing.
+        [Serializable]
+        private sealed class Kept
+        {
+            public string session;
+            public List<KeptEntry> entries = new List<KeptEntry>();
+            public TeamForgeNewAssets.Kept files;
+        }
+
+        [Serializable]
+        private sealed class KeptEntry
+        {
+            public string reference;
+            public bool changed;
+            public bool isKnown;
+            public List<TeamForgeComponentValueDto> shared = new List<TeamForgeComponentValueDto>();
+        }
+
+        private const string KeptKey = "TeamForge.AssetEdits.Kept";
+
+        private static void KeepForReload()
+        {
+            if (_session.Length == 0) return;
+            if (_inFlight != null) MarkChanged(_inFlight.Reference);
+            var kept = new Kept { session = _session, files = TeamForgeNewAssets.Keep() };
+            foreach (var pair in Entries)
+            {
+                if (pair.Value.Shared == null && !pair.Value.Changed) continue;
+                var entry = new KeptEntry { reference = pair.Key, changed = pair.Value.Changed, isKnown = pair.Value.Shared != null };
+                if (entry.isKnown) foreach (var value in pair.Value.Shared)
+                    entry.shared.Add(new TeamForgeComponentValueDto { path = value.Key, kind = value.Value.Kind, value = value.Value.Text });
+                kept.entries.Add(entry);
+            }
+            SessionState.SetString(KeptKey, JsonUtility.ToJson(kept));
+        }
+
+        private static void RestoreAfterReload()
+        {
+            var text = SessionState.GetString(KeptKey, string.Empty);
+            SessionState.EraseString(KeptKey);
+            if (text.Length == 0 || !(JsonUtility.FromJson<Kept>(text) is { } kept) || string.IsNullOrEmpty(kept.session)) return;
+            _session = kept.session;
+            TeamForgeNewAssets.Restore(kept.files);
+            foreach (var entry in kept.entries)
+            {
+                var values = new Values(StringComparer.Ordinal);
+                foreach (var value in entry.shared) values[value.path] = new TeamForgePropertyValue(value.kind, value.value);
+                // The asset is found when it is needed.
+                Entries[entry.reference] = new Entry { Shared = entry.isKnown ? values : null, Changed = entry.changed };
+                _anyChanged |= entry.changed;
+            }
         }
 
         internal static bool IsReady => _ready;
@@ -162,7 +217,9 @@ namespace EunSung.TeamForge
                 _environment = environment;
                 _environmentReference = reference;
                 if (environment == null) return;
-                if (!Entries.TryGetValue(reference, out var known) || known.Asset != environment)
+                // Before scripts were compiled, it was the same one.
+                if (Entries.TryGetValue(reference, out var known) && known.Asset is null) known.Asset = environment;
+                else if (known == null || known.Asset != environment)
                     Entries[reference] = new Entry { Asset = environment, Shared = TeamForgeAssetEdits.Read(environment) };
                 if (Environments.TryGetValue(reference, out var changed)) Apply(changed, false);
             }
@@ -197,6 +254,7 @@ namespace EunSung.TeamForge
         // False when there is nothing to send.
         private static bool TrySend(string reference, Entry entry)
         {
+            if (entry.Asset is null && TeamForgeAssetReference.TryLoad(reference, out Object asset)) entry.Asset = asset;
             if (entry.Asset == null) return false;
             var now = TeamForgeAssetEdits.Read(entry.Asset);
             var values = now == null ? null : ChangedValues(entry, now);
@@ -261,7 +319,7 @@ namespace EunSung.TeamForge
                 foreach (var edit in snapshot?.assets ?? Array.Empty<TeamForgeAssetEditDto>()) Apply(edit, true);
                 if (snapshot == null || snapshot.more) return;
                 _ready = true;
-                if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start(_session);
+                if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start();
                 ObserveSelected();
                 return;
             }

@@ -170,17 +170,28 @@ namespace EunSung.TeamForge.Tests
                     SharedRow(saved.transform.Find("Antenna").gameObject)?.Name == "Antenna", "the renewed instance");
                 yield return live.UntilSameAsServer(scene);
 
-                // Both at once: whoever is later keeps their own, until saved again.
+                // Both at once: the first one counts, and the later one is kept beside it.
                 shared = shared.Replace("m_Name: Chimney", "m_Name: Antenna");
                 teammate.MakeAsset(reference, path, shared.Replace("title: two", "title: theirs"), TeamForgeNewAssets.HashOf(shared));
                 using (var edit = new PrefabUtility.EditPrefabContentsScope(path))
                     edit.prefabContentsRoot.transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "mine";
-                yield return Until(() => teammate.IsAnswered && !TeamForgeNewAssets.HasUnsent, "both answers");
-                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                Assert.That(Probe().title, Is.EqualTo("mine"));
-                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.True);
-                yield return Change(root => root.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "mine again");
+                yield return Until(() => teammate.IsAnswered && !TeamForgeNewAssets.HasUnsent && Probe().title == "theirs", "the teammate's version");
                 Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(path), Is.False);
+                var copy = path.Replace(".prefab", " (mine).prefab");
+                Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(copy).transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("mine"));
+                Assert.That(TeamForgeNewAssets.IsPrefabOnlyHere(copy), Is.True);
+                AssetDatabase.DeleteAsset(copy);
+                yield return Change(root => root.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "mine again");
+                yield return live.UntilSameAsServer(scene);
+
+                // Saved while the connection was gone.
+                yield return live.Drop();
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(path))
+                    edit.prefabContentsRoot.transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title = "offline";
+                yield return live.Connect("ci-change-prefab");
+                yield return Until(TeammateHasThis, "the Prefab saved without a connection");
+                Assert.That(Probe().title, Is.EqualTo("offline"));
+                yield return live.UntilSameAsServer(scene);
 
                 // Someone else joins later, with the Project Baseline's Prefab.
                 yield return live.LeaveAndReopen();
@@ -188,7 +199,7 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.ImportAsset(path);
                 TeamForgeNewAssets.Clear();
                 yield return live.Connect("ci-change-prefab-late");
-                yield return Until(() => GameObject.Find("Saved") is { } back && back.transform.Find("Antenna") != null && Probe().title == "mine again", "the changed Prefab");
+                yield return Until(() => GameObject.Find("Saved") is { } back && back.transform.Find("Antenna") != null && Probe().title == "offline", "the changed Prefab");
                 yield return live.UntilSameAsServer(scene = GameObject.Find("Ground").scene);
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path);

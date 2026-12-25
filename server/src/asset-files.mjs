@@ -13,7 +13,7 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 const MAXIMUM_FILES = 1_024;
 const MAXIMUM_FILE_BYTES = 49_152;
 const MAXIMUM_TEXT_BYTES = 1_048_576;
-const MAXIMUM_SESSION_BYTES = 4_194_304;
+export const MAXIMUM_ASSET_FILE_BYTES = 4_194_304;
 const MAXIMUM_PATH_LENGTH = 200;
 const MAXIMUM_REPLACED = 32;
 // Those whose values change one by one, and those that change as a whole.
@@ -101,7 +101,7 @@ export function commitAssetFile(session, message) {
     file = copyOf({ ...message, replaces: replaced });
   }
   const bytes = session.assetFileBytes + bytesOf(file) - (prior ? bytesOf(prior) : 0);
-  if ((!prior && session.assetFiles.size >= MAXIMUM_FILES) || bytes > MAXIMUM_SESSION_BYTES) return "asset_files_limit";
+  if ((!prior && session.assetFiles.size >= MAXIMUM_FILES) || bytes > MAXIMUM_ASSET_FILE_BYTES) return "asset_files_limit";
   session.assetFiles.set(guid, file);
   session.assetFileBytes = bytes;
   return prior ? "changed" : "added";

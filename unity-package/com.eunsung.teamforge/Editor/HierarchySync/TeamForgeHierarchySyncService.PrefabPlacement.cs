@@ -613,6 +613,10 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             PrefabParts.Sources.Clear();
+            foreach (var row in rows)
+                if (!string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
+                    PrefabSourceOrderHash(AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid))) != row.PrefabSourceOrderHash &&
+                    TeamForgeNewAssets.TakeWaiting(row.PrefabAssetGuid)) break;
             if (!TryValidateMarkedPrefabOverrides(rows, out error)) return false;
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
             // Before any materialization or sibling mutation, refuse unknown
