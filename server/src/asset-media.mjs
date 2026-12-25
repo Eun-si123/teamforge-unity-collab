@@ -11,7 +11,7 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // that was made from the same is refused.
 
 const MAXIMUM_FILES = 1_024;
-// Small beside the 24 MiB a stored Session can have.
+// Small beside the 32 MiB a stored Session can have.
 export const MAXIMUM_ASSET_MEDIA_STATE_BYTES = 2_097_152;
 export const MAXIMUM_CHUNK_BYTES = 524_288;
 const MINIMUM_CHUNK_BYTES = 16_384;

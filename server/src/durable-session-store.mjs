@@ -260,14 +260,14 @@ CREATE TABLE operation_results (
 
 // A checkpoint holds the Hierarchy and Transform snapshots, the Collider
 // snapshot and the Collider's saved and primitive owner IDs. The Hierarchy and
-// Transform snapshots may each reach the 4 MiB assembled budget by default when
+// Transform snapshots may each reach the 8 MiB assembled budget by default when
 // Editors exchange them in parts; the Collider snapshot stays within 1 MiB, and
 // the owner lists add at most about 1.2 MiB more. Changed assets and new asset
 // files may take 4 MiB each. A checkpoint above this limit
 // stops every Editor's realtime editing, so the default leaves room for all of
 // them at their default limits. At 2 MiB, a large Scene after a long Session
 // reached it (#1143).
-export const DEFAULT_MAX_CHECKPOINT_BYTES = 24 * 1024 * 1024;
+export const DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 
 // How many of a Session's latest operations the store remembers. Their number
 // and size decide how long the Coordinator takes to start, and an hour of

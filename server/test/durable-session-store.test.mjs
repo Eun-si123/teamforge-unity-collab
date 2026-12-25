@@ -276,7 +276,7 @@ test("the default checkpoint limit holds a Session at every snapshot budget (#11
     objectId: `GlobalObjectId_V1-2-${"d".repeat(32)}-${9_223_372_036_854_770_000n + BigInt(index)}-0`,
     name: `${prefix} ${index} `.padEnd(128, "x"), detail: "y".repeat(300),
   }));
-  const large = { formatVersion: 1, hierarchy: rows(8_000, "Object"), transforms: rows(2_000, "Moved"),
+  const large = { formatVersion: 1, hierarchy: rows(16_000, "Object"), transforms: rows(2_000, "Moved"),
     colliders: rows(2_000, "Collider"), owners: rows(2_500, "Owner"), assets: rows(22_500, "Asset") };
   const bytes = Buffer.byteLength(JSON.stringify(large));
   assert.ok(bytes > worst, `${bytes} bytes`);
