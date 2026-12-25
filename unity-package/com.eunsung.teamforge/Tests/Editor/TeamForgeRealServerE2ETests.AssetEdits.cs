@@ -189,38 +189,64 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AChangedTerrainSaysOnceThatItIsNotSent()
+        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
             if (type == null) Assert.Ignore("This Editor has no Terrain module.");
-            UnityEngine.Object hills = null;
+            string path = null;
             using (var live = new SavedSceneSession(() =>
             {
-                hills = NewAsset((UnityEngine.Object)Activator.CreateInstance(type), "Hills.asset");
+                path = AssetDatabase.GetAssetPath(NewAsset((UnityEngine.Object)Activator.CreateInstance(type), "Hills.asset"));
                 new GameObject("Ground");
             }, delayMilliseconds: 60))
             {
+                var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-terrain");
                 yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
-                var path = AssetDatabase.GetAssetPath(hills);
-                int Notices() => TeamForgeDiagnostics.Snapshot().Split(new[] { $"'{path}' is not sent" }, StringSplitOptions.None).Length - 1;
-                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                Assert.That(Notices(), Is.Zero, "Nobody changed it.");
-                hills = AssetDatabase.LoadMainAssetAtPath(path);
-                for (var round = 1; round <= 2; round++)
+                // The file is read before anyone would start to paint.
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                float WidthAt(string place) => ((Vector3)type.GetProperty("size").GetValue(AssetDatabase.LoadMainAssetAtPath(place))).x;
+                void Paint(float width)
                 {
-                    type.GetProperty("size").SetValue(hills, new Vector3(100f * round, 50f, 100f));
+                    var hills = AssetDatabase.LoadMainAssetAtPath(path);
+                    type.GetProperty("size").SetValue(hills, new Vector3(width, 50f, 100f));
                     EditorUtility.SetDirty(hills);
-                    AssetDatabase.SaveAssets();
-                    yield return Until(() => Notices() == 1, "the notice");
                 }
-                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
-                Assert.That(Notices(), Is.EqualTo(1));
-                Assert.That(live.Teammate.Files, Is.Empty);
-                Assert.That(live.Teammate.Refusals, Is.Empty);
-                AssetDatabase.DeleteAsset(path);
+                bool HasMine() => teammate.ContentsOf(guid) is { } bytes && TeamForgeMediaFiles.Sha256Of(new MemoryStream(bytes)) == TeamForgeMediaFiles.Read(path).Sha256;
+
+                Paint(100f);
+                AssetDatabase.SaveAssets();
+                yield return Until(HasMine, "the Terrain to be shared");
+                var first = File.ReadAllBytes(path);
+                var firstHash = TeamForgeMediaFiles.Read(path).Hash;
+                Paint(200f);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => HasMine() && teammate.ContentsOf(guid).Length != 0 && TeamForgeMediaFiles.Read(path).Hash != firstHash, "the next version");
+                var second = File.ReadAllBytes(path);
+
+                // A teammate saves another version, and once more while this one is being painted.
+                var meta = TeamForgeMediaFiles.ReadMeta(path);
+                teammate.MakeMedia(guid, path, first, meta, TeamForgeMediaFiles.Read(path).Hash);
+                yield return Until(() => WidthAt(path) == 100f, "the teammate's Terrain");
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(first));
+                Paint(300f);
+                teammate.MakeMedia(guid, path, second, meta, firstHash);
+                for (var end = EditorApplication.timeSinceStartup + 2.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(WidthAt(path), Is.EqualTo(300f), "It waits until this one is saved.");
+                AssetDatabase.SaveAssets();
+                yield return Until(() => WidthAt(path) == 200f, "the teammate's next version");
+                var copy = path.Insert(path.LastIndexOf('.'), " (mine)");
+                Assert.That(WidthAt(copy), Is.EqualTo(300f), "Nothing is lost.");
+
+                // A new one, as making a Terrain in the Scene does.
+                var made = AssetDatabase.GetAssetPath(NewAsset((UnityEngine.Object)Activator.CreateInstance(type), "Valley.asset"));
+                yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(made)) != null, "the new Terrain to be shared");
+                Assert.That(teammate.Files, Is.Empty);
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var place in new[] { path, copy, made }) AssetDatabase.DeleteAsset(place);
             }
         }
 

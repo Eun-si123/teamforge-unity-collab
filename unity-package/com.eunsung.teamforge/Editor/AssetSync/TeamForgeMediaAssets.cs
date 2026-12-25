@@ -13,7 +13,8 @@ namespace EunSung.TeamForge
     // place with the same GUID and settings in every teammate's Project (#1143).
     // Only what a file is travels with the shared state. Its contents go up and
     // come down in chunks, one at a time, so that moves and other edits go in
-    // between. As with Prefabs, the first version made from another stays, and
+    // between. Terrain and NavMesh data goes the same way each time it is saved.
+    // As with Prefabs, the first version made from another stays, and
     // a file that was changed here too is kept as a copy.
     // TeamForgeNewAssets notices the files and calls this.
     internal static class TeamForgeMediaAssets
@@ -119,6 +120,13 @@ namespace EunSung.TeamForge
         private static double _nextImport;
         // One arrived or never will, so what waited for it can go on.
         private static bool _isReleaseDue;
+
+        private static readonly HashSet<string> DataTypes = new HashSet<string>(StringComparer.Ordinal) { "TerrainData", "NavMeshData" };
+
+        // By name: a Project can be without the modules of these.
+        private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path));
+
+        internal static bool IsData(string path) => AssetDatabase.GetMainAssetTypeAtPath(path) is { } type && DataTypes.Contains(type.Name);
 
         internal static bool IsAnyInSession => InSession.Count != 0;
         internal static bool IsInSession(string guid) => InSession.Contains(guid);
@@ -249,7 +257,7 @@ namespace EunSung.TeamForge
         // little, so that a change can say what it was made from.
         internal static void Track(string guid, string path)
         {
-            if (!_isOn || Shared.ContainsKey(guid) || !TeamForgeMediaFiles.IsMedia(path)) return;
+            if (!_isOn || Shared.ContainsKey(guid) || !IsMedia(path)) return;
             Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
             ToRead.Add(guid);
         }
@@ -257,8 +265,8 @@ namespace EunSung.TeamForge
         // False for a file that is none of these.
         internal static bool Note(string guid, string path, bool isNew)
         {
-            if (!TeamForgeMediaFiles.IsMedia(path)) return false;
             if (Importing.Contains(guid)) return true;
+            if (!IsMedia(path)) return false;
             if (!_isOn) return false;
             // Unity also imports a file again for another platform, for example.
             var stamp = TeamForgeMediaFiles.StampOf(path);
@@ -274,7 +282,10 @@ namespace EunSung.TeamForge
         // As a teammate did.
         internal static void NoteMoved(string guid, string path, string stampBefore)
         {
-            if (Stamps.TryGetValue(guid, out var stamp) && stamp == stampBefore) Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
+            if (!Stamps.TryGetValue(guid, out var stamp) || stamp != stampBefore) return;
+            Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
+            // Unity writes the new name into such a file.
+            if (Shared.TryGetValue(guid, out var shared) && TeamForgeMediaFiles.IsData(path) && TeamForgeMediaFiles.Read(path) is { } version) shared.Here = version.Hash;
         }
 
         internal static void SendNoted()
@@ -684,7 +695,7 @@ namespace EunSung.TeamForge
             if (ToGet.Count == 0 || now < _nextImport || GUIUtility.hotControl != 0 || EditorApplication.isPlayingOrWillChangePlaymode ||
                 EditorApplication.isCompiling || EditorApplication.isUpdating) return;
             var ready = new List<Wanted>();
-            foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedSettings(wanted)) ready.Add(wanted);
+            foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedChanges(wanted)) ready.Add(wanted);
             if (ready.Count == 0) return;
             _nextImport = now + RetrySeconds;
             var paths = new List<string>();
@@ -741,8 +752,13 @@ namespace EunSung.TeamForge
         }
 
         // Unity would ask what to do with them. An object that waits for a model cannot wait longer.
-        private static bool HasUnsavedSettings(Wanted wanted) => !TeamForgeMediaFiles.IsModel(wanted.File.path) && TeamForgeNewAssets.IsHere(wanted.File.asset) &&
-            AssetImporter.GetAtPath(AssetDatabase.GUIDToAssetPath(wanted.File.asset)) is { } importer && EditorUtility.IsDirty(importer);
+        private static bool HasUnsavedChanges(Wanted wanted)
+        {
+            if (TeamForgeMediaFiles.IsModel(wanted.File.path) || !TeamForgeNewAssets.IsHere(wanted.File.asset)) return false;
+            var here = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
+            return (AssetImporter.GetAtPath(here) is { } importer && EditorUtility.IsDirty(importer)) ||
+                (TeamForgeMediaFiles.IsData(here) && Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part)));
+        }
 
         // False when it has to wait or cannot be. Adds to `paths` what Unity has to import.
         private static bool TryWrite(Wanted wanted, string here, List<string> paths)
@@ -759,7 +775,7 @@ namespace EunSung.TeamForge
                 }
             }
             else if (!here.StartsWith("Assets/", StringComparison.Ordinal) ||
-                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase))
+                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !IsMedia(here))
             {
                 GiveUp(wanted, $"'{here}' has the same GUID and is another kind of asset");
                 return false;

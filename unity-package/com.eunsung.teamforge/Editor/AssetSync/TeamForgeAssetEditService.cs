@@ -195,6 +195,11 @@ namespace EunSung.TeamForge
                 !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) || !BaselineTypes.Contains(type.Name) ||
                 // Unity also imports a file again that nobody changed.
                 (changedSince != DateTime.MinValue && File.GetLastWriteTimeUtc(path) <= changedSince)) return;
+            if (TeamForgeConnectionService.AssetMediaAvailable && TeamForgeMediaAssets.IsData(path))
+            {
+                if (changedSince == DateTime.MinValue) Notice(path, $"'{path}' goes to teammates each time you save the Project.");
+                return;
+            }
             Notice(path, $"'{path}' is not sent to teammates while you change it. They get it with the next Project Baseline.");
         }
 

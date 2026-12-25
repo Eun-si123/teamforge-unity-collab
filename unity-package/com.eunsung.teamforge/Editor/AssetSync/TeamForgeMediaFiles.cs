@@ -6,8 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace EunSung.TeamForge
 {
-    // What TeamForge takes for an image, sound, model or font, and how it reads
-    // one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
+    // What TeamForge takes for an image, sound, model, font, Terrain or NavMesh, and
+    // how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
     // large files can be read on another thread.
     internal static class TeamForgeMediaFiles
     {
@@ -21,6 +21,10 @@ namespace EunSung.TeamForge
             internal static readonly Regex Texture = new Regex(@"\.(?:png|jpe?g|tiff?|psd|exr|hdr|bmp|gif|tga)\z", Options);
             internal static readonly Regex Audio = new Regex(@"\.(?:wav|ogg|aiff?|flac|mp3)\z", Options);
             internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj)\z", Options);
+            // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
+            internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
+            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:28|156|238) &", RegexOptions.CultureInvariant);
+            internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
             internal static readonly Regex Font = new Regex(@"\.[to]tf\z", Options);
             // The Project Baseline leaves these folders out.
             internal static readonly Regex PrivateFolder = new Regex(@"/(?:secrets|node_modules)/", Options);
@@ -45,11 +49,13 @@ namespace EunSung.TeamForge
         // Null for any other file.
         private static string ImporterOf(string path) =>
             string.IsNullOrEmpty(path) ? null : Patterns.Texture.IsMatch(path) ? "TextureImporter" : Patterns.Audio.IsMatch(path) ? "AudioImporter"
-                : IsModel(path) ? "ModelImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter" : null;
+                : IsModel(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter" : null;
 
         internal static bool IsMedia(string path) => ImporterOf(path) != null;
 
         internal static bool IsModel(string path) => Patterns.Model.IsMatch(path);
+
+        internal static bool IsData(string path) => Patterns.Data.IsMatch(path);
 
         internal static bool IsMediaPath(string path) => IsMedia(path) && TeamForgeNewAssets.IsAssetPath(path) && IsPortablePath(path);
 
@@ -164,6 +170,9 @@ namespace EunSung.TeamForge
                     return IsSound(head) || (extension == ".mp3" && IsMp3(head));
                 case "ModelImporter":
                     return extension == ".obj" ? Array.IndexOf(head, (byte)0) < 0 : Starts(head, "Kaydara FBX Binary") || Starts(head, "; FBX");
+                case "NativeFormatImporter":
+                    return Patterns.DataText.IsMatch(Encoding.ASCII.GetString(head, 0, Math.Min(head.Length, 128))) ||
+                        (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
                 default:
                     return Starts(head, "\0\u0001\0\0") || Starts(head, "true") || Starts(head, "OTTO") || Starts(head, "ttcf");
             }
