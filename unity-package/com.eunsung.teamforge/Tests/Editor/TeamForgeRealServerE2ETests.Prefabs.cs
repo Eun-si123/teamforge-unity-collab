@@ -46,7 +46,8 @@ namespace EunSung.TeamForge.Tests
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-convert");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Manager")) != null && teammate.Rows.Count == 4,
+                    "the saved Scene to be shared");
                 var player = GameObject.Find("Player");
                 var arm = player.transform.Find("Arm").gameObject;
                 var managerRow = SharedRow(GameObject.Find("Manager"));
