@@ -69,6 +69,7 @@ namespace EunSung.TeamForge
             InitializePrimitiveDeleteRecovery();
             InitializeComponentValues();
             InitializeComponentEdits();
+            InitializeKeptScenes();
         }
 
         public static event Action Changed;
@@ -296,7 +297,7 @@ namespace EunSung.TeamForge
 
         private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
-            if (!_wasConnected && TryGetSceneId(scene, out var openedId)) ForgetLastShared(openedId);
+            if (!_receivedSnapshot && TryGetSceneId(scene, out var openedId)) ForgetLastShared(openedId);
             if (ComponentEdits.Kept != null && TryGetSceneId(scene, out var reopenedId)) ComponentEdits.Kept.Forget(reopenedId);
             if (_wasConnected)
             {
@@ -2292,11 +2293,15 @@ namespace EunSung.TeamForge
                 }
                 // A pose Play Mode left has a check of its own.
                 var rejoins = witness.fence == null && LastShared.SceneIds.Contains(sceneId);
-                if (rejoins && !TryPlanRejoin(scene, sceneId, states, out error)) return false;
+                var priorPlayRow = protectedPlayRow;
                 if (!rejoins && edited.Contains(sceneId) && !DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, witness, ref protectedPlayRow, out error))
                 {
-                    return false;
+                    // More changed meanwhile than that pose, so all of it is merged.
+                    if (!LastShared.SceneIds.Contains(sceneId)) return false;
+                    protectedPlayRow = priorPlayRow;
+                    rejoins = true;
                 }
+                if (rejoins && !TryPlanRejoin(scene, sceneId, states, out error)) return false;
 
                 var authoritativeIds = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var state in states)
