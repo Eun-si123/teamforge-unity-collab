@@ -50,6 +50,7 @@ namespace EunSung.TeamForge.Tests
                 var ground = GameObject.Find("Ground").GetComponent<Tilemap>();
                 yield return Until(() => SharedRow(ground.gameObject) != null && TeamForgeAssetEditService.IsReady, "the Session");
                 var id = SharedRow(ground.gameObject).ObjectId;
+                teammate.SceneId = SharedRow(ground.gameObject).SceneId;
                 TeamForgeComponentValueDto[] Shared(string of) => teammate.Rows[of].componentEdits is { } edits &&
                     Array.Find(edits, edit => edit.type.Contains("Tilemap,")) is { } map ? map.values : Array.Empty<TeamForgeComponentValueDto>();
                 string Square(string of, string path) => Array.Find(Shared(of), value => value.path == path)?.value;
