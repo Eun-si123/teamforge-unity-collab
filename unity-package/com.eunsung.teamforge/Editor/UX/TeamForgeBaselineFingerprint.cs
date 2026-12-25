@@ -113,6 +113,46 @@ namespace EunSung.TeamForge
                 out error, out failureCode, expected);
         }
 
+        // Activate in place: the global save dialog is for paths that might close Scenes.
+        // A failed activation must never fall through to a destructive Single open.
+        internal static bool TryActivateCleanLoadedScene(string path, Func<bool> canActivate,
+            out bool activated, out string error)
+        {
+            activated = false;
+            error = string.Empty;
+            Scene match = default;
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.IsValid() || !scene.isLoaded ||
+                    !string.Equals(NormalizeAssetPath(scene.path), path, StringComparison.Ordinal)) continue;
+                if (match.IsValid())
+                {
+                    error = "Multiple loaded Scenes match the collaboration Scene. Select the intended Scene first.";
+                    return false;
+                }
+                match = scene;
+            }
+            if (!match.IsValid() || match.isDirty) return true; // Normal consent/reopen path.
+            try
+            {
+                if ((canActivate != null && !canActivate()) || !match.IsValid() || !match.isLoaded ||
+                    match.isDirty || !string.Equals(NormalizeAssetPath(match.path), path, StringComparison.Ordinal) ||
+                    !SceneManager.SetActiveScene(match) || SceneManager.GetActiveScene().handle != match.handle)
+                {
+                    error = "Could not activate the loaded collaboration Scene. Other Scenes were not closed.";
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                error = $"Could not activate the loaded collaboration Scene ({e.GetType().Name}).";
+                return false;
+            }
+            activated = true;
+            return true;
+        }
+
         private static bool TryCheckJoinScene(TeamForgeSceneBaseline expected, out bool ready,
             out string error, out string failureCode)
         {
@@ -175,6 +215,24 @@ namespace EunSung.TeamForge
             out string failureCode,
             TeamForgeSceneBaseline expected = null)
         {
+            if (expected != null)
+            {
+                if (!TryActivateCleanLoadedScene(NormalizeAssetPath(expected.scenePath), canOpenScene,
+                    out var activated, out error))
+                {
+                    failureCode = "scene_open_failed";
+                    return false;
+                }
+                if (activated)
+                {
+                    if (!TryCheckJoinScene(expected, out var readyAfterActivation, out error, out failureCode))
+                        return false;
+                    if (readyAfterActivation) return true;
+                    error = "The collaboration Scene changed while Unity was activating it.";
+                    failureCode = "scene_not_open";
+                    return false;
+                }
+            }
             var promptedScenes = expected == null ? null : CaptureDirtyLoadedScenes();
             if (!confirmSceneSave())
             {
