@@ -10,6 +10,8 @@
 
 이후 [#1608](https://github.com/Eun-si123/teamforge-unity-collab/pull/1608)가 병합되어 지원 범위의 새 Scene 첫 저장·Tilemap 페인팅, 일반 활성 Scene 전환 및 재열기 후 재접속이 소스에 반영됐습니다. 새 Scene 파일 메시지는 49,152바이트, Tilemap 행은 64 KiB 상한이 남아 있습니다. [해당 PR Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51807214393) 8/8 통과; main CI 결과는 이 기록에서 아직 확인되지 않았습니다. 로컬 Scene 파일 제거로 늦게 참가한 사용자가 공유 Scene을 받지 못하는 문제가 발견됐으며 서버 재시작 검증을 통과한 수정안은 아직 미병합입니다. 새 패키지나 물리 PC 2대 검증은 아닙니다.
 
+**2026-12-25 UTC 후속 소스 체크포인트:** [#1609](https://github.com/Eun-si123/teamforge-unity-collab/pull/1609) · [#1610](https://github.com/Eun-si123/teamforge-unity-collab/pull/1610) · [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51829849791). #1610 병합 후 main Unity CI 8개가 모두 통과했습니다. 지원 Tilemap과 Play Mode 후 재접속 처리, 공유 그룹을 삭제할 때 남은 자식 보존, TerrainData·NavMeshData 등 지원 Unity 데이터 에셋의 저장 공유가 확대됐습니다. 조건에 맞는 대형 ScriptableObject는 미디어 경로로 최초 한 번 전송할 수 있으며, 이후 편집은 지원 속성·파일 제한을 따릅니다. 소스와 자동 검증 근거일 뿐 모든 에셋 호환, 새 Windows 패키지, 물리 PC 두 대 검증은 아닙니다. Scene 파일 제거 수정안은 아직 미병합이며 FIELD BLOCKED 상태는 그대로입니다.
+
 _게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 r11이 게시되었고 정확한 ZIP 자동 검증을 통과했습니다. 과거 r9/r10 두 PC 보고는 그대로 유지되지만 신규 M1–M4 기능을 두 물리 Editor에서 검증한 결과는 아닙니다. 전체 Readiness는 FIELD BLOCKED입니다._
 
 > [!WARNING]

@@ -8,6 +8,8 @@
 
 随后 [#1608](https://github.com/Eun-si123/teamforge-unity-collab/pull/1608) 合并，扩展了符合条件的新建 Scene 首次保存共享、Tilemap 绘制、Scene 切换及重新连接。[PR 的 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51807214393) 8/8 通过。大小限制和本地删除 Scene 时尚未合并的修复见[英文 STATUS](STATUS.md)。并非新发布包或两台物理 PC 验证。
 
+2026-12-25 UTC 源码更新：以下 PR 已合并，main 的 Unity CI 八项全部通过。扩展了 Tilemap、Play Mode 后重新连接、删除共享组时保留剩余对象，以及保存时共享受支持的 Unity 数据资源。不代表新安装包或两台实体 PC 的验证。参见 [STATUS](STATUS.md)。 [#1609](https://github.com/Eun-si123/teamforge-unity-collab/pull/1609) · [#1610](https://github.com/Eun-si123/teamforge-unity-collab/pull/1610) · [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51829849791)
+
 **发布前的实地验证：** r11 ZIP 已通过自动验证，只能验证该版本内的 M1–M4。它不包含之后的源码修复或新的 [Test Lab 编辑对比](TEST_LAB.md#compare-selected-edits-between-editors)。如需一次完成包含编辑对比的实地验证，请待包含该功能且通过 ZIP 核验的新 Windows 候选版本发布后，在两台电脑上使用同一版本。核对两端 ZIP 的 SHA-256，并按[实地检查清单](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)实际检查常规编辑、保存后重新打开、重新连接、Coordinator 重启及保留原有 Active 副本。不要合并不同候选版本的观察结果。发布仍处于 **FIELD BLOCKED**。
 
 **2026-12-11 后续源码检查点（不是发布版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍处于开放状态。当前源码与测试证据涵盖以下不同的工作流程：

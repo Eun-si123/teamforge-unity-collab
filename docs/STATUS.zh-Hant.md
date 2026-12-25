@@ -8,6 +8,8 @@
 
 隨後 [#1608](https://github.com/Eun-si123/teamforge-unity-collab/pull/1608) 合併，擴展了符合條件的新建 Scene 首次儲存共享、Tilemap 繪製、Scene 切換及重新連線。[PR 的 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51807214393) 8/8 通過。大小限制和本機刪除 Scene 時尚未合併的修正見[英文 STATUS](STATUS.md)。並非新發行套件或兩台實體 PC 驗證。
 
+2026-12-25 UTC 原始碼更新：以下 PR 已合併，main 的 Unity CI 八項全部通過。擴充了 Tilemap、Play Mode 後重新連線、刪除共享群組時保留剩餘物件，以及儲存時共享受支援的 Unity 資料資產。不代表新安裝套件或兩台實體 PC 的驗證。參見 [STATUS](STATUS.md)。 [#1609](https://github.com/Eun-si123/teamforge-unity-collab/pull/1609) · [#1610](https://github.com/Eun-si123/teamforge-unity-collab/pull/1610) · [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51829849791)
+
 **發行前待完成的實機驗證：** 已發佈的 r11 ZIP 通過自動驗證，但只能用來測試 r11 本身包含的 M1–M4。它不包含後續原始碼修正或新版的 [Test Lab 編輯比對](TEST_LAB.md#compare-selected-edits-between-editors)。若要在同一輪實機測試中納入編輯比對，請等到包含該功能、且 ZIP 已通過驗證的新版 Windows 候選版本可用後，再於兩台實體電腦上使用同一候選版本。核對兩台電腦上的 ZIP SHA-256，並依[實機檢查清單](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)實際檢查一般編輯、儲存後重新開啟、重新連線、Coordinator 重新啟動，以及保留原有的 Active 副本。不要合併不同候選版本的觀察結果。發行狀態仍為 **FIELD BLOCKED**。
 
 **2026-12-12 UTC:** 原始碼更新（未納入 r11）。[#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) 新增透過 Unity 原生操作建立 Capsule 和 Cylinder，並支援相應的 Collider 類型。三個 Unity 版本的自動測試驗證了建立、沿用原有的 CapsuleCollider，以及透過 TeamForge 共享刪除。尚未驗證兩種形狀各自編輯、儲存及重新開啟的完整流程、所有原生刪除動作、實際 URP/HDRP 專案或兩台實體電腦。M5 仍為部分實作：[#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) 在 Host 預覽中顯示可能移動的資產；[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) 在比對成功時向 Guest 顯示已儲存的本機變更數量。啟用前若檢查到檔案變動，會保留原專案並要求重新審查。尚不支援自動合併、執行中的持久化 M4 工作階段就地切換基準版本，以及一般 Prefab 的即時配置共享。最新發佈的 ZIP 仍是 r11，狀態維持 **FIELD BLOCKED**。 不支援此類型的舊版外掛不會收到不相容的狀態。
