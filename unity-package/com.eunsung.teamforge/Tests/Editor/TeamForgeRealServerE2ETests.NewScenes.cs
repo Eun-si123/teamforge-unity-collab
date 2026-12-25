@@ -111,7 +111,8 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation, "nothing more to send");
                 Assert.That(cave.rootCount, Is.EqualTo(2));
                 box = GameObject.Find("Boulder").GetComponent<BoxCollider>();
-                Assert.That((box.size.x, box.isTrigger), Is.EqualTo((2.5f, true)));
+                // Component values come after everything else of the Hierarchy.
+                yield return Until(() => box.size.x == 2.5f && box.isTrigger, "the values of its Collider");
                 Assert.That(SharedRow(GameObject.Find("Boulder"))?.ObjectId, Is.EqualTo(rockId));
                 Assert.That(PrefabUtility.IsAnyPrefabInstanceRoot(cave.GetRootGameObjects()[1]), Is.True);
                 Assert.That(teammate.Files, Has.Count.EqualTo(2), "Nobody sends it again.");
