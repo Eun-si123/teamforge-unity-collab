@@ -56,6 +56,7 @@ namespace EunSung.TeamForge
             public string key;
             public List<string> types = new List<string>();
             public List<int> counts = new List<int>();
+            public bool hasNewScript;
         }
 
         // The shared row of an object, and the kinds of values of which it
@@ -113,11 +114,16 @@ namespace EunSung.TeamForge
         {
             if (Authoritative.TryPeekByKey(key, out var row) && UnsentValueKinds(row, target) is var kinds && kinds.Count != 0)
                 kept.rows.Add(new KeptRow { shared = row.ToRecord(), kinds = kinds });
-            // A new script is not a Component before it is compiled.
-            if (!ComponentEdits.Structure.IsRecorded(key, target) ||
-                (!ComponentEdits.StructureChanged.Contains(target) && !ComponentEdits.Structure.HasNewScript(key, target))) return;
-            var structure = new KeptStructure { key = key };
-            foreach (var known in ComponentEdits.Structure.Counts(key))
+            if (!ComponentEdits.Structure.IsRecorded(key, target)) return;
+            // One that was refused is unsent too. A new script is not a
+            // Component before it is compiled.
+            var changed = ComponentEdits.Structure.ChangedTypes(key, target);
+            var structure = new KeptStructure { key = key, hasNewScript = ComponentEdits.Structure.HasNewScript(key, target) };
+            if (changed.Count == 0 && !structure.hasNewScript) return;
+            var counts = ComponentEdits.Structure.Counts(key);
+            foreach (var type in changed)
+                if (!counts.ContainsKey(type)) counts[type] = 0;
+            foreach (var known in counts)
             {
                 structure.types.Add(known.Key);
                 structure.counts.Add(known.Value);
@@ -131,7 +137,7 @@ namespace EunSung.TeamForge
         {
             var kinds = new List<string>();
             foreach (var type in ComponentValueTypes.All)
-                if ((type.OnRow(row) != null || type.EditAvailable()) && ExpectedValues(type, row, target) is { } expected &&
+                if ((type.AnyRow || type.OnRow(row) != null || type.EditAvailable()) && ExpectedValues(type, row, target) is { } expected &&
                     type.Read(target) is { } current && !expected.SameAs(current)) kinds.Add(type.Kind);
             return kinds;
         }
@@ -149,7 +155,7 @@ namespace EunSung.TeamForge
                 if (entry.key != key) continue;
                 var counts = new Dictionary<string, int>(StringComparer.Ordinal);
                 for (var index = 0; index < entry.types.Count; index++) counts[entry.types[index]] = entry.counts[index];
-                ComponentEdits.Structure.Record(key, target, counts);
+                ComponentEdits.Structure.Record(key, target, counts, entry.hasNewScript);
                 if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
             }
             foreach (var entry in kept.components)

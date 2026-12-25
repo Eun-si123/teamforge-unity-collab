@@ -332,6 +332,33 @@ namespace EunSung.TeamForge.Tests
         private static HierarchyConflictMessage Refused(HierarchyOperationMessage sent) => new HierarchyConflictMessage
             { requestId = sent.requestId, sceneId = sent.sceneId, objectId = sent.objectId, reason = "refused" };
 
+        // Nobody looked at it before a tool changed it, so all of it is sent.
+        [Test]
+        public void ADelayedEditOfAnUnseenComponentKeepsATeammatesOtherValue()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                probe.speed = 2f;
+                EditTracker.NoteChanged(probe);
+                Settle(scenario);
+                var delayed = Refused(scenario.SentOperations.Single());
+                delayed.reason = "locked_by_other_user";
+                InvokeHierarchy("HandleHierarchyConflict", delayed);
+                ComponentEditScope.Wait();
+                ReceiveComponentEdits(scenario, Value("title", "text", "theirs"));
+                var again = Sent(scenario.SentOperations.Last());
+                Assert.That(again, Has.Member("speed=2"));
+                Assert.That(again.Any(value => value.StartsWith("title=")), Is.False);
+                InvokeHierarchy("HandleHierarchyConflict", Refused(scenario.SentOperations.Last()));
+                ComponentEditScope.Wait();
+                Settle(scenario);
+                Assert.That(probe.title, Is.EqualTo("theirs"));
+                Assert.That(probe.speed, Is.EqualTo(2f));
+            }
+        }
+
         [Test]
         public void ARefusedValueStaysHereUntilATeammateChangesTheSameOne()
         {
@@ -385,6 +412,13 @@ namespace EunSung.TeamForge.Tests
                 EditTracker.NoteChanged(probe);
                 Assert.That(SendAndRefuse(), Is.EqualTo(new[] { ProbeType }));
                 Assert.That(SendAndRefuse(), Is.Empty);
+
+                // What a teammate adds does not make the refused ones shared.
+                ReceiveComponentEdits(scenario, new[] { Whole(typeof(TeamForgeComponentEditDependent), 0, 1) });
+                probe.speed = 3f;
+                EditTracker.NoteChanged(probe);
+                Assert.That(SendAndRefuse(), Is.EqualTo(new[] { ProbeType }));
+                Assert.That(scenario.SentOperations.Last().componentEdits.Single().whole, Is.True);
             }
         }
 
@@ -395,11 +429,14 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 var structure = new TeamForgeComponentStructure();
-                structure.Record("key", target, new Dictionary<string, int> { ["Game.Gone, Assembly-CSharp"] = 1, [ProbeType] = 1 });
+                structure.Record("key", target, new Dictionary<string, int> { ["Game.Gone, Assembly-CSharp"] = 1, [ProbeType] = 1 }, false);
                 Assert.That(structure.ChangedTypes("key", target), Is.Empty);
-                structure.Record("key", target, new Dictionary<string, int>());
+                // Others have it already: only its script was missing here.
+                structure.Record("key", target, new Dictionary<string, int>(), hasNewScript: false);
+                Assert.That(structure.ChangedTypes("key", target), Is.Empty);
+                structure.Record("key", target, new Dictionary<string, int>(), hasNewScript: true);
                 Assert.That(structure.ChangedTypes("key", target), Is.EqualTo(new[] { ProbeType }));
-                structure.Record("key", target, structure.Counts("key"));
+                structure.Record("key", target, structure.Counts("key"), hasNewScript: false);
                 Assert.That(structure.ChangedTypes("key", target), Is.EqualTo(new[] { ProbeType }));
             }
             finally { Object.DestroyImmediate(target); }
@@ -513,6 +550,8 @@ namespace EunSung.TeamForge.Tests
                 root.AddComponent<TeamForgeComponentEditOther>();
                 NoteStructure(root);
                 body.mass = 7f;
+                // The shared row says nothing about one yet.
+                root.AddComponent<AudioSource>();
                 Field(EditState, "Session").SetValue(null, "session");
                 try
                 {
@@ -520,6 +559,7 @@ namespace EunSung.TeamForge.Tests
                     InvokeHierarchy("KeepEditsForReload");
                     using (new ComponentEditScope())
                     using (new NegotiatedCapability("RigidbodyAvailable"))
+                    using (new NegotiatedCapability("AudioSourceAvailable"))
                     {
                         var kept = Field(EditState, "Kept");
                         kept.SetValue(null, JsonUtility.FromJson(SessionState.GetString(saved, string.Empty), kept.FieldType));
@@ -527,6 +567,8 @@ namespace EunSung.TeamForge.Tests
                         var arrived = row.Clone();
                         InvokeHierarchy("ApplySharedComponentValues", arrived, root, true);
                         Assert.That(body.mass, Is.EqualTo(7f), "an unsent value is not put back");
+                        arrived.Rigidbody = TeamForgeRigidbodyValues.Read(root);
+                        Assert.That(InvokeHierarchy("ComponentValueEditKind", arrived, root), Is.EqualTo("set_audio_source"));
                         scenario.Registry.Upsert(arrived);
                         InvokeHierarchy("RestoreKeptEdits", key, root);
                         kept.SetValue(null, null);

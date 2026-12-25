@@ -20,6 +20,8 @@ namespace EunSung.TeamForge
             internal Component Component;
             internal TeamForgeComponentEditDto Values;
             internal Dictionary<string, TeamForgePropertyValue?> Before;
+            // False when nothing said which of the values changed here.
+            internal bool HadBaseline;
         }
 
         private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue>> _baselines =
@@ -131,7 +133,7 @@ namespace EunSung.TeamForge
                 foreach (var value in shared.values)
                     if (current.TryGetValue(value.path, out var shown)) baseline[value.path] = shown;
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
-            var edit = new Edit { Component = component, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
+            var edit = new Edit { Component = component, HadBaseline = known, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
             var values = new List<TeamForgeComponentValueDto>();
             var defaults = whole ? TeamForgeComponentDefaults.Of(component.GetType()) : null;
             foreach (var pair in candidates)
@@ -167,6 +169,14 @@ namespace EunSung.TeamForge
         internal void PutBack(Edit edit)
         {
             if (edit.Component == null || !_baselines.TryGetValue(edit.Component, out var baseline)) return;
+            if (!edit.HadBaseline)
+            {
+                // Else all of them would count as changed here, and replace
+                // what a teammate changes meanwhile.
+                _baselines.Remove(edit.Component);
+                NoteChanged(edit.Component);
+                return;
+            }
             foreach (var value in edit.Values.values)
             {
                 // A newer shared value already replaced this one.

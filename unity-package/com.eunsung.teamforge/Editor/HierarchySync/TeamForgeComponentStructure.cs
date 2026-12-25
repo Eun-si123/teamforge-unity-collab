@@ -34,8 +34,10 @@ namespace EunSung.TeamForge
             return counts;
         }
 
-        // Records the object, with what others had of it then.
-        internal void Record(string key, GameObject target, Dictionary<string, int> counts)
+        // Records the object, with what others had of it then. A type not named
+        // was added here only if a new script was: others can have it already,
+        // and only this Project did not have its script.
+        internal void Record(string key, GameObject target, Dictionary<string, int> counts, bool hasNewScript)
         {
             Record(key, target);
             var differing = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -45,7 +47,7 @@ namespace EunSung.TeamForge
                 if ((now.TryGetValue(pair.Key, out var count) ? count : 0) != pair.Value && Type.GetType(pair.Key, throwOnError: false) != null)
                     differing[pair.Key] = pair.Value;
             foreach (var type in now.Keys)
-                if (!counts.ContainsKey(type)) differing[type] = 0;
+                if (hasNewScript && !counts.ContainsKey(type)) differing[type] = 0;
             _differing[key] = differing;
         }
 

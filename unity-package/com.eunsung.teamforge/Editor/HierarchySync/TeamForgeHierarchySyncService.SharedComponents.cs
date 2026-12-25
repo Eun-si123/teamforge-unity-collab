@@ -145,6 +145,12 @@ namespace EunSung.TeamForge
                 // One added for another that requires it is not an edit either.
                 var known = ComponentEdits.Structure.ChangedTypes(key, target);
                 known.ExceptWith(pending);
+                // A refused one is still only here, unless everyone has that type now.
+                if (ComponentEdits.Refused.TryGetValue(key, out var refused))
+                {
+                    refused.RemoveWhere(entry => counts.ContainsKey(entry.Type));
+                    foreach (var (type, _) in refused) known.Remove(type);
+                }
                 ComponentEdits.Structure.Accept(key, target, known);
                 // A new Renderer starts without the Materials the row has.
                 if (state.Materials is ITeamForgeComponentValues materials && materials.FindOn(target) != null)
