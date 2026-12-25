@@ -127,6 +127,11 @@ namespace EunSung.TeamForge
             PrefabUtility.prefabInstanceUpdated += ForgetPrefabInstance;
             EditorApplication.projectChanged += RetryWaitingComponentEdits;
             InitializeKeptEdits();
+            // A stroke of a brush is one edit for Undo. Only what is known can be told from what teammates have.
+            TeamForgeTilemapValues.Listen(map =>
+            {
+                if (TracksComponentEdits && !TeamForgeRemoteApplyScope.IsActive && ComponentEdits.Tracker.IsKnown(map)) ComponentEdits.Tracker.NoteChanged(map);
+            });
         }
 
         private static void NoteComponentChanges(ref ObjectChangeEventStream stream)
@@ -264,7 +269,10 @@ namespace EunSung.TeamForge
             while (ComponentEdits.ToRecord.Count != 0 && (minimum-- > 0 || EditorApplication.timeSinceStartup < end))
             {
                 var key = ComponentEdits.ToRecord.Dequeue();
-                if (LocalObjectByKey.TryGetValue(key, out var target) && target != null &&
+                // The one that is painted is not always the one that is selected.
+                if (LocalObjectByKey.TryGetValue(key, out var target) && target != null && TeamForgeTilemapValues.On(target) is { } map)
+                    ComponentEdits.Tracker.Observe(map);
+                if (target != null &&
                     !ComponentEdits.StructureChanged.Contains(target) && !ComponentEdits.Structure.IsRecorded(key, target))
                     ComponentEdits.Structure.Record(key, target);
             }

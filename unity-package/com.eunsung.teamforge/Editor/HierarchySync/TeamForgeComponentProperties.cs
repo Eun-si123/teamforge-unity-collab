@@ -103,6 +103,8 @@ namespace EunSung.TeamForge
             Object component, GameObject owner, Func<GameObject, string> sharedIdOf, bool onlyOverrides, bool materials)
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
+            var isTilemap = TeamForgeTilemapValues.Is(component);
+            var isComposite = component.GetType().FullName == "UnityEngine.CompositeCollider2D";
             using (var serialized = new SerializedObject(component))
             {
                 // Hidden values too: a custom Inspector edits them, as Unity's
@@ -113,6 +115,9 @@ namespace EunSung.TeamForge
                 while (property.Next(enter))
                 {
                     enter = false;
+                    if (property.depth == 0 && isTilemap && TeamForgeTilemapValues.IsDerived(property.propertyPath)) continue;
+                    // Every Editor builds these from the Colliders it is made of.
+                    if (property.depth == 0 && isComposite && (property.propertyPath == "m_ColliderPaths" || property.propertyPath == "m_CompositePaths")) continue;
                     if (property.depth == 0 && (IsInternal(property.propertyPath) ||
                         (!materials && property.propertyPath == "m_Materials" && component is Renderer) ||
                         (managedReferences && property.propertyPath == "references"))) continue;
@@ -123,6 +128,8 @@ namespace EunSung.TeamForge
                         values[property.propertyPath] = Describe(property, owner, sharedIdOf);
                     if (values.Count > MaximumValues) return null;
                 }
+                if (isTilemap && (!onlyOverrides || serialized.FindProperty("m_Tiles")?.prefabOverride != false) &&
+                    !TeamForgeTilemapValues.Read(component, values)) return null;
             }
             return values;
         }
@@ -251,9 +258,12 @@ namespace EunSung.TeamForge
                 var ordered = new List<TeamForgeComponentValueDto>(values);
                 ordered.Sort((left, right) => SizeRank(left).CompareTo(SizeRank(right)));
                 foreach (var value in ordered)
-                    if (!TryWrite(serialized, value, objectOf, out var reason)) refused[value.path] = reason;
+                    if (!(TeamForgeTilemapValues.IsCells(value.path) && TeamForgeTilemapValues.Is(component)) && !TryWrite(serialized, value, objectOf, out var reason)) refused[value.path] = reason;
                 serialized.ApplyModifiedPropertiesWithoutUndo();
             }
+            if (TeamForgeTilemapValues.Is(component))
+                foreach (var value in values)
+                    if (TeamForgeTilemapValues.IsCells(value.path) && !TeamForgeTilemapValues.TryWrite(component, value, out var reason)) refused[value.path] = reason;
             return refused;
         }
 
