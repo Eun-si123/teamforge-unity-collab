@@ -455,7 +455,7 @@ namespace EunSung.TeamForge
                 RejectSnapshot("Hierarchy snapshot envelope is invalid.");
                 return;
             }
-            if (IsPlayScene)
+            if (IsPlayScene && (snapshot.objects.Length != 0 || snapshot.tombstones.Length != 0))
             {
                 KeptScenes.RejoinsAfterPlay = true;
                 return;
