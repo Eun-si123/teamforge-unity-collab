@@ -6,8 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace EunSung.TeamForge
 {
-    // What TeamForge takes for an image, sound, model, font, Terrain or NavMesh, and
-    // how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
+    // What TeamForge takes for an image, sound, model, font or data such as a Terrain,
+    // and how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
     // large files can be read on another thread.
     internal static class TeamForgeMediaFiles
     {
@@ -23,7 +23,7 @@ namespace EunSung.TeamForge
             internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj)\z", Options);
             // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
             internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
-            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:28|156|238) &", RegexOptions.CultureInvariant);
+            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &", RegexOptions.CultureInvariant);
             internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
             internal static readonly Regex Font = new Regex(@"\.[to]tf\z", Options);
             // The Project Baseline leaves these folders out.

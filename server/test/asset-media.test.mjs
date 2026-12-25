@@ -53,10 +53,11 @@ test("what a file begins with has to fit its extension", () => {
     ["a.fbx", head("Kaydara FBX Binary  ")], ["a.fbx", head("; FBX 7.4.0 project file")], ["a.obj", Buffer.from("# Blender\nv 0 0 0\n")],
     ["a.asset", head(`${"\0".repeat(48)}6000.3.21f1\0`)], ["a.asset", head(`${"\0".repeat(20)}2022.3.1f1\0`)],
     ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!156 &15600000\nTerrainData:\n")],
+    ["a.asset", head("%YAML 1.1\r\n%TAG !u! tag:unity3d.com,2011:\r\n--- !u!114 &11400000\r\nMonoBehaviour:\r\n")],
     ["a.ttf", head("\0\x01\0\0")], ["a.otf", head("OTTO")]])
     assert.equal(isMediaContent(name, start), true, name);
   for (const [name, start] of [["a.png", head("MZ")], ["a.wav", head("RIFF\0\0\0\0AVI ")], ["a.fbx", head("BLENDER")], ["a.obj", head("MZ")], ["a.asset", head("MZ")],
-    ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &11400000\nMonoBehaviour:\n")], ["a.ttf", head("PK")], ["a.tga", head("MZ")], ["a.mp3", head("PK")]])
+    ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!115 &11500000\nMonoScript:\n")], ["a.ttf", head("PK")], ["a.tga", head("MZ")], ["a.mp3", head("PK")]])
     assert.equal(isMediaContent(name, start), false, name);
   assert.deepEqual([mediaChunkBytes(1_048_576, 1_048_576), mediaChunkBytes(131_072, 1_048_576), mediaChunkBytes(16_384, 1_048_576)], [524_288, 96_768, 0]);
 });

@@ -244,9 +244,23 @@ namespace EunSung.TeamForge.Tests
                 // A new one, as making a Terrain in the Scene does.
                 var made = AssetDatabase.GetAssetPath(NewAsset((UnityEngine.Object)Activator.CreateInstance(type), "Valley.asset"));
                 yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(made)) != null, "the new Terrain to be shared");
+
+                // Settings with too much in them for a message, both ways.
+                var noise = new byte[90000];
+                new System.Random(7).NextBytes(noise);
+                var large = ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>();
+                large.title = Convert.ToBase64String(noise);
+                var largePath = AssetDatabase.GetAssetPath(NewAsset(large, "Large.asset"));
+                var largeGuid = AssetDatabase.AssetPathToGUID(largePath);
+                yield return Until(() => teammate.ContentsOf(largeGuid) != null, "the large settings to be shared");
+                var theirGuid = Guid.NewGuid().ToString("N");
+                var theirPath = largePath.Insert(largePath.LastIndexOf('.'), " of theirs");
+                teammate.MakeMedia(theirGuid, theirPath, teammate.ContentsOf(largeGuid), TeamForgeMediaFiles.ReadMeta(largePath).Replace(largeGuid, theirGuid));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(theirPath) != null, "the teammate's settings");
+                Assert.That(AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(theirPath).title, Is.EqualTo(large.title));
                 Assert.That(teammate.Files, Is.Empty);
                 Assert.That(teammate.Refusals, Is.Empty);
-                foreach (var place in new[] { path, copy, made }) AssetDatabase.DeleteAsset(place);
+                foreach (var place in new[] { path, copy, made, largePath, theirPath }) AssetDatabase.DeleteAsset(place);
             }
         }
 

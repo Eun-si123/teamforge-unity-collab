@@ -13,7 +13,7 @@ namespace EunSung.TeamForge
     // place with the same GUID and settings in every teammate's Project (#1143).
     // Only what a file is travels with the shared state. Its contents go up and
     // come down in chunks, one at a time, so that moves and other edits go in
-    // between. Terrain and NavMesh data goes the same way each time it is saved.
+    // between. A Terrain, NavMesh or other data goes the same way each time it is saved.
     // As with Prefabs, the first version made from another stays, and
     // a file that was changed here too is kept as a copy.
     // TeamForgeNewAssets notices the files and calls this.
@@ -121,7 +121,9 @@ namespace EunSung.TeamForge
         // One arrived or never will, so what waited for it can go on.
         private static bool _isReleaseDue;
 
-        private static readonly HashSet<string> DataTypes = new HashSet<string>(StringComparer.Ordinal) { "TerrainData", "NavMeshData" };
+        // Those that change as a whole.
+        private static readonly HashSet<string> DataTypes = new HashSet<string>(StringComparer.Ordinal)
+            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap" };
 
         // By name: a Project can be without the modules of these.
         private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path));
@@ -276,6 +278,17 @@ namespace EunSung.TeamForge
             TeamForgeNewAssets.SetOnlyHere(guid, true);
             if (Fresh.Contains(guid) || Shared.ContainsKey(guid) || ToGet.ContainsKey(guid)) Noted.Add(guid);
             else if (Unknown.Add(guid)) NotShared(guid, path, "it was changed before TeamForge had read what it replaces");
+            return true;
+        }
+
+        // A new ScriptableObject too large for a message, such as a font for TextMesh Pro. Only
+        // this first file goes: its values change one by one after that.
+        internal static bool ShareOnce(string guid, string path)
+        {
+            if (!_isOn || !TeamForgeMediaFiles.IsData(path) || Shared.ContainsKey(guid)) return false;
+            Fresh.Add(guid);
+            Changed.Add(guid);
+            ToRead.Add(guid);
             return true;
         }
 
@@ -774,6 +787,8 @@ namespace EunSung.TeamForge
                     return false;
                 }
             }
+            // One whose values are shared one by one is here already.
+            else if (TeamForgeMediaFiles.IsData(file.path) && TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(here))) return true;
             else if (!here.StartsWith("Assets/", StringComparison.Ordinal) ||
                 !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !IsMedia(here))
             {

@@ -33,9 +33,10 @@ const isTga = head => head.length > 18 && head[1] <= 1 && [1, 2, 3, 9, 10, 11].i
 const isMp3 = head => startsWith("ID3")(head) || head.some((byte, index) => byte === 0xff && (head[index + 1] & 0xe0) === 0xe0);
 const isSound = head => chunkFile(["RIFF", "RF64"], "WAVE")(head) || chunkFile(["FORM"], "AIFF", "AIFC")(head) || startsWith("OggS", "fLaC")(head);
 
-// Unity's own file with a Terrain, its texture or a NavMesh in it: as text, or
-// binary, where the version of Unity follows a header of one of two lengths.
-const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:28|156|238) &/;
+// Unity's own file of a Terrain, NavMesh, Mesh, texture or, when it is too large
+// for an asset file, a ScriptableObject: as text, or binary, where the version of
+// Unity follows a header of one of two lengths.
+const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &/;
 const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
 const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
   (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
@@ -90,7 +91,7 @@ const copyOf = ({ asset, path, sha256, size, meta, replaces }) =>
 
 function mediaError(file) {
   if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
-  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font, Terrain or NavMesh file under Assets.";
+  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font or .asset file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
   if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES)
