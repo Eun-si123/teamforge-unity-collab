@@ -75,7 +75,8 @@ and retained revision from a verified local list, then a separate output parent.
 The listed signed historical and current identities are rechecked at recovery;
 if a new revision was activated, refresh the list. Manual folder browsing remains
 available, including for entries omitted by the bridge response budget.
-Its verified runtime derives the exact revision and hashes and checks existing Guest trust. It can cancel the
+Its verified runtime derives the exact revision and hashes and checks existing Guest trust. An approved
+Publisher change does not block recovery: the verified current revision records that approval. It can cancel the
 operation without overwriting either original. For advanced source use, choose
 the exact revision, manifest hash and descriptor hash from
 ProjectSettings/TeamForgeProject.json and a private directory outside the

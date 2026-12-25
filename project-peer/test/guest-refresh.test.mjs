@@ -32,7 +32,8 @@ import { DirectTransferClient } from "../src/direct-transfer-client.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "../src/guest-orchestrator.mjs";
 import { sha256 } from "../src/hash.mjs";
-import { readGuestTrustPin } from "../src/guest-trust.mjs";
+import { listGuestSavedWork, recoverGuestSavedWork } from "../src/guest-recovery-action.mjs";
+import { readGuestTrustPin, writeGuestTrustPin } from "../src/guest-trust.mjs";
 import { createInvite } from "../src/invite.mjs";
 import { generateIdentity, saveIdentity } from "../src/identity.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
@@ -1999,4 +2000,63 @@ test("a real Host republish while the selected copy is being read blocks cache r
   await assert.rejects(access(path.join(metadata, "chunks")), { code: "ENOENT" });
   assert.equal(await readFile(sourceAsset, "utf8"), "revision 1\n");
   assert.equal((await stat(sourceAsset)).mtimeMs, sourceBefore.mtimeMs);
+});
+
+test("Guest recovers saved work after each approved Publisher change, but not with a foreign trust pin", { timeout: 30_000 }, async t => {
+  const f = await updateFixture(t, { publisher: generateIdentity("Second Publisher") });
+  const { orchestrator, review, completion } = await startUpdate(t, f);
+  const guestStateRoot = path.join(f.stateRoot, "guest-core");
+  const roots = { managedRoot: f.managedRoot, stateRoot: f.stateRoot };
+  const outputParent = path.join(path.dirname(f.managedRoot), "Recovered");
+  await mkdir(outputParent);
+  const list = async () => {
+    const { revisions, unavailable } = await listGuestSavedWork(roots, []);
+    return { revisions: revisions.map(row => row.previousRevision), unavailable };
+  };
+  const recover = previousProjectPath => recoverGuestSavedWork(
+    { ...roots, type: "recover_saved_work", previousProjectPath, outputParent }, []);
+  const saved = ({ output }, file) => readFile(path.join(output, file), "utf8");
+  const first = f.first.result.activePath;
+
+  // Trusting the new Publisher is not yet activating its revision.
+  assert.deepEqual(await list(), { revisions: [], unavailable: 0 });
+  await assert.rejects(recover(first), { code: "invalid_recovery_selection" });
+  orchestrator.reviewProjectUpdate({ challengeId: review.challengeId, approved: true });
+  const second = (await completion).activePath;
+  assert.deepEqual(await list(), { revisions: [1], unavailable: 0 });
+  const draft = await recover(first);
+  assert.equal(await saved(draft, "candidate/Assets/Guest.txt"), "revision 2\n");
+  assert.equal(await saved(draft, "unmerged-local/Assets/Guest.txt"), "guest's unsent local changes\n");
+  assert.equal(await saved(draft, "candidate/Assets/LocalOnly.txt"), "guest's new local asset\n");
+
+  // After another change the pin names neither the current nor the recovered revision's Publisher.
+  await writeFile(path.join(second, "Assets", "SecondLocal.txt"), "saved on revision 2\n");
+  const revision3 = await publish(f.host, 3, "revision 3\n", generateIdentity("Third Publisher"));
+  const session = await sessionFixture(revision3, "session-three");
+  f.seeds.push(session.seed);
+  await receive({ session, managedRoot: f.managedRoot, stateRoot: f.stateRoot });
+  assert.deepEqual(await list(), { revisions: [2, 1], unavailable: 0 });
+  assert.equal(await saved(await recover(second), "candidate/Assets/SecondLocal.txt"), "saved on revision 2\n");
+
+  const { pin } = await readGuestTrustPin(guestStateRoot, f.host.projectUuid);
+  assert.equal(pin.publisherKeyId, f.revision1.descriptor.publisherKeyId, "recovery must not rewrite the pin");
+  const outputs = await readdir(outputParent);
+  const refused = async () => {
+    assert.deepEqual(await list(), { revisions: [], unavailable: 1 });
+    await assert.rejects(recover(first), { code: "recovery_trust_unavailable" });
+    assert.deepEqual(await readdir(outputParent), outputs);
+  };
+  for (const foreign of [{ publisherKeyId: generateIdentity("Never received").keyId },
+    { ownerKeyId: generateIdentity("Other Owner").keyId }]) {
+    await writeGuestTrustPin(guestStateRoot, { ...pin, ...foreign });
+    await refused();
+  }
+  // The history that links the pin to this Project must still carry a valid signature.
+  await writeGuestTrustPin(guestStateRoot, pin);
+  const proof = path.join(f.metadataRoot, "descriptors", `${f.revision1.descriptor.descriptorHash}.json`);
+  const signed = await readFile(proof, "utf8");
+  await writeFile(proof, JSON.stringify({ ...JSON.parse(signed), unityVersion: "6000.0.1f1" }));
+  await refused();
+  await writeFile(proof, signed);
+  assert.deepEqual(await list(), { revisions: [2, 1], unavailable: 0 });
 });
