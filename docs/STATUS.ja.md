@@ -1,5 +1,7 @@
 # TeamForge の現在の状況
 
+**2026-12-25 UTC:** ソース更新（新しい配布版ではありません）：#1615 が統合され、ローカルで削除しても共有 Hierarchy に残る Scene の元ファイルを途中参加時に取得できます。 #1569 は参加後に作成・保存したオブジェクトへの他メンバーの編集を個別 Play Mode から戻る際に保持します。 新しいパッケージや物理 PC 2 台の検証ではありません。詳細と制限は [STATUS](STATUS.md) を参照してください。FIELD BLOCKED。
+
 **2026-12-25 UTC ソースの確認（新しい配布版ではありません）：** M5 の復旧・切り替え実装と Guest 引き継ぎ（[#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)、[#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)）は main に統合され、関連する Unity/Windows ソース CI が通過しました。標準 Prefab 配置、Component の追加・削除、インスタンス内の変更も一部統合済みです。任意のコンポーネント・アセットや物理 PC 2 台での完全な Unity 切り替えは未検証です。以下は日付時点の記録です。r11 は不変で **FIELD BLOCKED** のままです。[最新の根拠](STATUS.md)。
 
 2026-12-25 の追加更新：#1598 と #1602 が main に統合されました。対応する Material・設定アセットの値、Scene Environment、Unity YAML アセットの作成、Prefab・アニメーション関連ファイルの保存変更を、機能を交渉した接続で共有します。エンコード済みアセットファイルメッセージの上限は 49,152 バイトで、大きいファイルや非対応ファイルは Project Baseline を待ちます。3 つのリアルタイム Editor CI で指定された 7 ケースがすべて成功しました（21/21）。任意のアセット、実際のスクリプト再コンパイル、新しい ZIP、物理 PC 2 台の検証ではありません。 [#1598](https://github.com/Eun-si123/teamforge-unity-collab/pull/1598) · [#1602](https://github.com/Eun-si123/teamforge-unity-collab/pull/1602) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51773504411).
