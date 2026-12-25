@@ -10,7 +10,7 @@ import { ChunkStore } from "../../project-peer/src/content-store.mjs";
 import { publicationFixture } from "../../project-peer/test/helpers.mjs";
 import { assetMediaHash, assetMediaOutcome, isMediaContent, isMediaPath, mediaChunkBytes, validateAssetMedia } from "../src/asset-media.mjs";
 import { DEFAULTS, configFromEnv } from "../src/config.mjs";
-import { MediaStore } from "../src/media-store.mjs";
+import { MediaStore, mediaFolderOf } from "../src/media-store.mjs";
 import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 
@@ -146,6 +146,21 @@ for (const kind of ["memory", "disk"])
     assert.equal(store.uploadingBytes(""), 0);
     for (let index = 0; index < 40; index++) store.begin(sha(Buffer.from([index])), 1, index);
     assert.equal(store.uploadingBytes(""), 32);
+    // Dropped while a chunk is written, and begun again at once with what the file really is.
+    const sent = png(9_000);
+    store.begin(sha(sent), 9_000, 0);
+    const wrong = add(sha(sent), 0, Buffer.concat([sent.subarray(0, 100), Buffer.alloc(5_000)]));
+    await new Promise(setImmediate);
+    store.drop(sha(sent));
+    store.begin(sha(sent), 9_000, 0);
+    assert.deepEqual(await Promise.all([wrong, add(sha(sent), 0, sent.subarray(0, 4_000)), add(sha(sent), 4_000, sent.subarray(4_000))]), [directory ? 0 : 5_100, 4_000, 9_000]);
+    assert.deepEqual(await store.read(sha(sent), 0, 9_000), sent);
+    store.begin(sha(other), 50, 0);
+    const late = add(sha(other), 0, other.subarray(0, 20));
+    await new Promise(setImmediate);
+    store.drop(sha(other));
+    assert.equal(await late, directory ? 0 : 20);
+    store.keepOnly(new Set([sha(bytes)]));
     if (directory) {
       assert.deepEqual(await readdir(directory), [sha(bytes)]);
       const again = new MediaStore(directory, new Set([sha(bytes)]));
@@ -169,6 +184,12 @@ for (const kind of ["memory", "disk"])
     assert.equal(store.has(sha(bytes), bytes.length), false);
     if (directory) assert.deepEqual(await readdir(directory), []);
   });
+
+test("the contents are beside the database, but never in a Host's generation", () => {
+  const generation = path.join("root", ".teamforge-coordinator", "generations", "ab".repeat(32));
+  assert.equal(mediaFolderOf(path.join(generation, "durable-sessions.sqlite")), path.join("root", ".teamforge-coordinator", "media", "ab".repeat(32)));
+  assert.equal(mediaFolderOf(path.join("data", "sessions.sqlite")), path.join("data", "sessions.sqlite.media"));
+});
 
 function connector(t, url, { projectId = "p", durable = false } = {}) {
   return async (userId, hello = {}) => {
@@ -292,6 +313,16 @@ test("a transfer goes on after a disconnect, and nobody gets half of it", async 
   assert.deepEqual(await (await connect("c")).fetch(told), bytes);
   again.send({ type: "asset_media_chunk", requestId: "r1", sha256: sha(bytes), offset: 0, data: "AAAA" });
   assert.equal((await again.next(message => message.type === "error")).code, "asset_media_not_wanted");
+  // Only the chunk that was asked for is taken, however many come.
+  const other = png(300_000);
+  const flood = await connect("d");
+  flood.send(media(4, other));
+  await flood.next(message => message.type === "asset_media_wanted");
+  const part = { type: "asset_media_chunk", requestId: "r4", sha256: sha(other), offset: 0, data: other.subarray(0, 100_000).toString("base64") };
+  for (let count = 0; count < 5; count++) flood.send(part);
+  assert.equal((await flood.next(message => message.type === "asset_media_wanted")).offset, 100_000);
+  await flood.close();
+  assert.equal((await again.share(media(4, other), other)).outcome, "added");
   const fake = Buffer.concat([Buffer.from("MZ"), randomBytes(200)]);
   assert.equal((await again.share(media(2, fake), fake)).code, "invalid_asset_media");
   assert.equal((await again.share(media(2, bytes, { sha256: sha(fake) }), bytes)).code, "invalid_asset_media");

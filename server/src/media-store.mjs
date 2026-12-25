@@ -17,6 +17,18 @@ const MAXIMUM_UPLOADS = 32;
 const UPLOAD_KEPT_MS = 120_000;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 
+/**
+ * Where the contents of the Sessions in this database are: beside it. Whoever
+ * replaces a Host's generation refuses its folder when anything but the
+ * database is in there, so those are beside the folder of all generations.
+ */
+export function mediaFolderOf(databasePath) {
+  const generation = path.dirname(databasePath);
+  const generations = path.dirname(generation);
+  return CONTENT.test(path.basename(generation)) && path.basename(generations) === "generations"
+    ? path.join(path.dirname(generations), "media", path.basename(generation)) : `${databasePath}.media`;
+}
+
 function realDirectory(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!lstatSync(directory).isDirectory()) throw new Error("The media store must be a real directory.");
@@ -28,6 +40,9 @@ export class MediaStore {
   #contents = new Map();
   // SHA-256 to what arrived so far, for whoever sends it.
   #uploads = new Map();
+  // Writes one chunk after the other, also when an upload begins again while a
+  // chunk of the one before is still being written into the same file.
+  #tail = Promise.resolve();
 
   /** `needed` holds what the Session still refers to. Anything else on disk is left over. */
   constructor(directory = null, needed = new Set()) {
@@ -59,7 +74,7 @@ export class MediaStore {
       if (upload) this.drop(sha256);
       if (this.#uploads.size >= MAXIMUM_UPLOADS)
         this.drop([...this.#uploads].reduce((oldest, other) => other[1].touchedAt < oldest[1].touchedAt ? other : oldest)[0]);
-      upload = { size, received: 0, hash: createHash("sha256"), head: Buffer.alloc(0), parts: [], tail: Promise.resolve() };
+      upload = { size, received: 0, hash: createHash("sha256"), head: Buffer.alloc(0), parts: [] };
       this.#uploads.set(sha256, upload);
     }
     upload.touchedAt = now;
@@ -84,7 +99,11 @@ export class MediaStore {
       }
       if (this.#directory) await this.#write(sha256, offset, bytes, upload.size);
       else upload.parts.push(bytes);
-      if (this.#uploads.get(sha256) !== upload) return 0;
+      if (this.#uploads.get(sha256) !== upload) {
+        // Dropped while it was written. Nobody else would remove it.
+        if (this.#directory && !this.#uploads.has(sha256)) this.#remove(this.#file(sha256) + PART);
+        return 0;
+      }
       upload.hash.update(bytes);
       upload.received += bytes.length;
       if (upload.received < upload.size) return upload.received;
@@ -94,8 +113,8 @@ export class MediaStore {
       this.#contents.set(sha256, this.#directory ? { size: upload.size, isChecked: true } : { size: upload.size, bytes: Buffer.concat(upload.parts) });
       return upload.size;
     };
-    const done = (upload?.tail ?? Promise.resolve()).then(task);
-    if (upload) upload.tail = done.catch(() => { if (this.#uploads.get(sha256) === upload) this.drop(sha256); });
+    const done = this.#tail.then(task);
+    this.#tail = done.catch(() => { if (this.#uploads.get(sha256) === upload) this.drop(sha256); });
     return done;
   }
 
@@ -111,8 +130,8 @@ export class MediaStore {
         const buffer = Buffer.allocUnsafe(READ_BYTES);
         for (let at = 0, count; (count = (await file.read(buffer, 0, READ_BYTES, at)).bytesRead) > 0; at += count) hash.update(buffer.subarray(0, count));
         if (hash.digest("hex") !== sha256) {
-          // Whoever has the file can send it again.
-          this.#contents.delete(sha256);
+          // Whoever has the file can send it again, or has while this was read.
+          if (this.#contents.get(sha256) === content) this.#contents.delete(sha256);
           return null;
         }
         content.isChecked = true;
@@ -126,10 +145,8 @@ export class MediaStore {
   }
 
   drop(sha256) {
-    const upload = this.#uploads.get(sha256);
-    if (!upload) return;
-    this.#uploads.delete(sha256);
-    if (this.#directory && upload.received > 0) this.#remove(this.#file(sha256) + PART);
+    // Also what a first chunk left when the disk was full.
+    if (this.#uploads.delete(sha256) && this.#directory) this.#remove(this.#file(sha256) + PART);
   }
 
   /** Forgets what nobody went on sending. */

@@ -1,10 +1,11 @@
 import { MAXIMUM_ASSET_EDIT_BYTES } from "./asset-edits.mjs";
 import { MAXIMUM_ASSET_FILE_BYTES } from "./asset-files.mjs";
 import { MAXIMUM_ASSET_MEDIA_STATE_BYTES, assetMediaOutcome, isMediaContent, mediaChunkBytes, mediaContents } from "./asset-media.mjs";
-import { MediaStore } from "./media-store.mjs";
+import { MediaStore, mediaFolderOf } from "./media-store.mjs";
 import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { performance } from "node:perf_hooks";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
@@ -976,8 +977,8 @@ export function createTeamForgeServer(options = {}) {
   // The Session's media files. Opening the store again also clears what a stopped Coordinator left.
   function mediaSession(state) {
     const session = authority.activeSession(state)?.session;
-    if (session) session.mediaStore ??= new MediaStore(durable && `${durableSessionDatabasePath}.media/${
-      createHash("sha256").update(state.sessionKey).digest("hex").slice(0, 32)}`, mediaContents(session));
+    if (session) session.mediaStore ??= new MediaStore(durable && path.join(mediaFolderOf(durableSessionDatabasePath),
+      createHash("sha256").update(state.sessionKey).digest("hex").slice(0, 32)), mediaContents(session));
     return session;
   }
 
@@ -993,7 +994,8 @@ export function createTeamForgeServer(options = {}) {
       state.mediaUpload = wanted ? message : null;
       // What this Editor sent before is no use any more, unless a teammate sends the same.
       if (![...clientsByConnectionId.values()].some(client => client.state.mediaUpload?.sha256 === sha256)) session?.mediaStore.drop(sha256);
-      session?.mediaStore.keepOnly(mediaContents(session));
+      // The checkpoint on disk still names the replaced contents when it could not be saved.
+      if (!durableFaulted) session?.mediaStore.keepOnly(mediaContents(session));
       if (wanted) askForMedia(socket, session, message);
     });
   }
@@ -1006,7 +1008,8 @@ export function createTeamForgeServer(options = {}) {
   function handleAssetMediaChunk(socket, state, chunk) {
     const message = state.mediaUpload;
     const session = mediaSession(state);
-    if (!session || !message || chunk.requestId !== message.requestId || chunk.sha256 !== message.sha256) {
+    // One at a time, so that chunks nobody asked for cannot pile up while the disk is slow.
+    if (!session || !message || chunk.requestId !== message.requestId || chunk.sha256 !== message.sha256 || state.mediaStoring === message) {
       refuseMedia(socket, chunk, "asset_media_not_wanted", "The Coordinator did not ask for these contents.");
       return;
     }
@@ -1021,9 +1024,14 @@ export function createTeamForgeServer(options = {}) {
       handleAssetMedia(socket, state, message);
       return;
     }
-    session.mediaStore.append(message.sha256, chunk.offset, bytes, performance.now(), head => isMediaContent(message.path, head)).then(next => {
+    state.mediaStoring = message;
+    session.mediaStore.append(message.sha256, chunk.offset, bytes, performance.now(), head => isMediaContent(message.path, head)).finally(() => {
+      if (state.mediaStoring === message) state.mediaStoring = null;
+    }).then(next => {
       if (state.mediaUpload !== message || !isLiveRealtimeConnection(socket, state)) return;
-      if (next === -1) {
+      // The Project can be paused or replaced since the chunk came.
+      if (!admitRealtimeRequest(socket, state, message)) state.mediaUpload = null;
+      else if (next === -1) {
         state.mediaUpload = null;
         refuseMedia(socket, message, "invalid_asset_media", "The contents are not what the file's name or its SHA-256 says.");
       } else if (next === message.size) handleAssetMedia(socket, state, message);
@@ -1811,6 +1819,7 @@ export function createTeamForgeServer(options = {}) {
       supportsAssetMedia: false,
       mediaChunkBytes: 0,
       mediaUpload: null,
+      mediaStoring: null,
       mediaReading: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
