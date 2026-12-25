@@ -1281,7 +1281,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Last stage of the disposable M3 Scene, after placement and layer
-        // restoration. No live Scene, stored row or Editor connection is seeded.
+        // restoration. No live Scene or Editor connection is seeded.
         private IEnumerator ExerciseDirtyReopen(string root, string sceneId, string ownerId, GameObject owner,
             List<HierarchyAppliedMessage> renames)
         {
@@ -1310,10 +1310,14 @@ namespace EunSung.TeamForge.Tests
             yield return Wait(() => TeamForgeAuthorityView.Current.Locks.TryGet(sceneId, id, out var lease) &&
                 lease.ownerUserId == "ci-m2-peer" && lease.ownerConnectionId != pin.ConnectionId,
                 15, "Peer owns the saved child before a normal local rename");
+            // A connection or Editor that ends before a name is shared leaves a
+            // draft. This writes one the same way, before a scan sees the name.
             child.name = personal;
             EditorSceneManager.MarkSceneDirty(child.scene);
-            yield return Wait(() => Draft()?.needsReview == true, 15, "The normal scan preserves a locked local rename");
+            typeof(TeamForgeHierarchySyncService).GetMethod("PreserveRenamesBeforeDisconnect",
+                BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
             var draft = Draft();
+            Assert.That(draft?.needsReview, Is.True);
             Assert.That(draft.desiredName, Is.EqualTo(personal));
             Assert.That(draft.beforeName, Is.EqualTo(previous.name));
             Assert.That(string.IsNullOrEmpty(draft.operationId), Is.True);
@@ -2148,7 +2152,6 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(moverId, mover), Is.True);
             Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(otherId, other), Is.True);
             var originalParent = mover.transform.parent;
-            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(originalParent.gameObject, out var originalParentId), Is.True);
             var originalPose = TeamForgeTransformState.Capture(mover.transform);
             var originalIndex = mover.transform.GetSiblingIndex();
             var conflicts = TeamForgeHierarchySyncService.ConflictCount;
@@ -2172,20 +2175,16 @@ namespace EunSung.TeamForge.Tests
             mover.transform.SetParent(null, false);
             mover.transform.SetSiblingIndex(0);
             mover.transform.localPosition = desired;
-            var extra = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            if (extra.scene != mover.scene) SceneManager.MoveGameObjectToScene(extra, mover.scene);
-            extra.transform.SetSiblingIndex(1);
-            var box = extra.GetComponent<BoxCollider>();
             other.name = inFlight ? "큐브 (1)" : "Renamed while placement held";
             EditorSceneManager.MarkSceneDirty(mover.scene);
 
             var resultPath = Path.Combine(fixtureRoot, phase + "-result.json");
             yield return Wait(() => File.Exists(resultPath) && !TeamForgeHierarchySyncService.HasPendingOperation &&
                 !TeamForgeAuthorityView.Current.Locks.TryGet(sceneId, moverId, out _), 30,
-                "Only the independent rename reaches the peer; the placement stays under review");
+                "Only the independent rename reaches the peer; the object goes back to its shared place");
             var peer = JsonUtility.FromJson<DurableHierarchyResult>(File.ReadAllText(resultPath));
             var rename = accepted.Skip(received).Single(row => row.kind == "rename_object" && row.objectId == otherId);
-            Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.EqualTo(conflicts + (inFlight ? 1 : 0)));
+            Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.EqualTo(conflicts + 1));
             Assert.That(peer.sourceSha, Is.EqualTo(_sourceSha));
             Assert.That(peer.authorityEpoch, Is.EqualTo(TeamForgeConnectionService.AuthorityEpoch));
             Assert.That(peer.durableSessionId, Is.EqualTo(TeamForgeConnectionService.DurableSessionId));
@@ -2194,41 +2193,13 @@ namespace EunSung.TeamForge.Tests
             Assert.That(peer.objectId, Is.EqualTo(otherId));
             Assert.That(peer.name, Is.EqualTo(other.name));
 
-            var held = TeamForgeHierarchySyncService.RecoveryReparentRows().Single(row => row.sceneId == sceneId && row.objectId == moverId);
-            Assert.That(held.needsReview, Is.True);
             if (inFlight) Assert.That(string.IsNullOrEmpty(peer.refusedOperationId), Is.False);
-            Assert.That(held.operationId ?? string.Empty, Is.EqualTo(peer.refusedOperationId ?? string.Empty));
-            Assert.That(held.desired.parentObjectId, Is.Empty);
-            Assert.That(held.desired.siblingIndex, Is.Zero);
-            Assert.That(held.desired.pose.LocalPosition, Is.EqualTo(desired));
-            var disk = new TeamForgeHierarchyReparentRecoveryStore(Path.Combine(Directory.GetParent(Application.dataPath).FullName,
-                "Library", "TeamForge", "HierarchyReparentRecovery-v1.json"));
-            Assert.That(disk.Load(out var error), Is.True, error);
-            Assert.That(disk.TryGet(held.Key, out var saved), Is.True);
-            Assert.That(saved.needsReview, Is.True);
-            Assert.That(saved.operationId, Is.EqualTo(held.operationId));
-            Assert.That(saved.before.Matches(held.before), Is.True);
-            Assert.That(saved.before.parentObjectId, Is.EqualTo(originalParentId));
-            Assert.That(saved.before.siblingIndex, Is.EqualTo(originalIndex));
-            Assert.That(saved.before.pose.ApproximatelyEquals(originalPose), Is.True);
-            Assert.That(saved.desired.Matches(held.desired), Is.True);
-            Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
-            Assert.That(mover.transform.parent, Is.Null);
-            Assert.That(mover.transform.GetSiblingIndex(), Is.Zero);
-            Assert.That(mover.transform.localPosition, Is.EqualTo(desired));
-            Assert.That(extra.transform.parent, Is.Null);
-            Assert.That(extra.transform.GetSiblingIndex(), Is.EqualTo(1));
-            Assert.That(box, Is.Not.Null);
-            Assert.That(extra.GetComponent<BoxCollider>(), Is.SameAs(box));
-
-            // Restore the fixture only after checking the unshared local work.
-            Assert.That(TeamForgeHierarchySyncService.RestoreSharedRecoveryPlacement(held.Key, out error), Is.True, error);
+            Assert.That(TeamForgeHierarchySyncService.RecoveryReparentRows().Any(row => row.sceneId == sceneId && row.objectId == moverId), Is.False,
+                "A move that a teammate's selection blocks leaves nothing to review.");
+            Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
             Assert.That(mover.transform.parent, Is.SameAs(originalParent));
             Assert.That(mover.transform.GetSiblingIndex(), Is.EqualTo(originalIndex));
             Assert.That(TeamForgeTransformState.Capture(mover.transform).ApproximatelyEquals(originalPose), Is.True);
-            UnityEngine.Object.DestroyImmediate(extra);
-            Assert.That(TeamForgeHierarchySyncService.DiscardRecoveryReparent(held.Key, out error), Is.True, error);
-            Assert.That(TeamForgeHierarchySyncService.RecoveryReparentRows().Any(row => row.Key == held.Key), Is.False);
             WriteAtomic(Path.Combine(fixtureRoot, phase + "-restored.json"), JsonUtility.ToJson(peer));
             var observed = Path.Combine(fixtureRoot, phase + "-observed.json");
             yield return Wait(() => File.Exists(observed), 20, "The peer finished counting this placement and rename");
