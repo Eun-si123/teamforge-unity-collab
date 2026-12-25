@@ -61,6 +61,11 @@ namespace EunSung.TeamForge.Tests
 
                 // And the other way.
                 watch.Restart();
+                TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+                Debug.Log($"[Measured] Looking up every new object: {watch.Elapsed.TotalMilliseconds:F1} ms.");
+                var frame = Time.frameCount;
+                before = (int)looks.GetValue(null);
+                watch.Restart();
                 for (var index = 0; index < 50; index++)
                 {
                     teammate.SceneId = SharedRow(room).SceneId;
@@ -68,7 +73,7 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => teammate.IsAnswered, "the answer");
                 }
                 yield return Until(() => GameObject.Find("Theirs 49") != null, "the teammate's objects");
-                Debug.Log($"[Measured] 50 objects of a teammate arrived after {watch.Elapsed.TotalSeconds:F1} s.");
+                Debug.Log($"[Measured] 50 objects of a teammate arrived after {watch.Elapsed.TotalSeconds:F1} s, {Time.frameCount - frame} frames and {(int)looks.GetValue(null) - before} looks.");
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }

@@ -2688,7 +2688,7 @@ namespace EunSung.TeamForge
             {
                 _suppressLocalChanges = false;
             }
-            TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
+            TeamForgeHierarchyIdentityRegistry.RefreshAndPersist(afterEdit: true);
             error = string.Empty;
             return true;
         }
