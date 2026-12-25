@@ -1014,7 +1014,9 @@ namespace EunSung.TeamForge
                 var target = transform.gameObject;
                 if (!IsPrefabModeObject(target) &&
                     (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) && ids.Contains(id) ||
-                     IsPreservedNativeDeletion(target, ids))) continue;
+                     IsPreservedNativeDeletion(target, ids) ||
+                     // Nobody made it here: it came with a changed Prefab asset.
+                     (IsNewInAsset(target) && !TryFindSharedRow(target, out _)))) continue;
                 error = "A shared deletion would also remove a local or Prefab object outside the committed subtree. Preserve that object before reconnecting.";
                 return false;
             }

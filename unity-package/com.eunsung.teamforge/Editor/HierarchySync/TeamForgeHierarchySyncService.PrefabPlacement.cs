@@ -666,8 +666,9 @@ namespace EunSung.TeamForge
                     // from placement, so a same-GUID reorder still fails closed.
                     if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
                     var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+                    // One changed during this Session is about to be renewed.
                     if (existingAsset == null ||
-                        PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash)
+                        (PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash && !TeamForgeNewAssets.IsChangedInSession(existingPath)))
                     {
                         error = $"The source order of the shared Prefab '{existing.name}' differs in this Project. " +
                             "Keep a copy of local edits, then restore the matching Prefab before rejoining.";
@@ -752,6 +753,9 @@ namespace EunSung.TeamForge
             foreach (var row in rows)
             {
                 if (!row.PrefabChildScale && !row.PrefabChildActive) continue;
+                // Already built here, from the Prefab before someone changed it.
+                if (TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var built) && PrefabUtility.IsPartOfPrefabInstance(built) &&
+                    TeamForgeNewAssets.IsChangedInSession(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(PrefabUtility.GetOutermostPrefabInstanceRoot(built)))) continue;
                 error = row.PrefabChildActive ? "Shared Prefab child checkbox does not match its witnessed ordinary GameObject." :
                     "Shared Prefab child scale does not match its witnessed ordinary Transform.";
                 if (!row.PrefabPart || row.Transform == null || row.Transform.HasRectLayout || !row.Transform.IsValidPose()) return false;

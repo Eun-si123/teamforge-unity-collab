@@ -376,7 +376,7 @@ namespace EunSung.TeamForge
             // Their answers give rows a newer revision, which an edit sent
             // before them would not have seen. An asset made just now has to
             // be there before what uses it.
-            if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent) return;
+            if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent || LeavesPrefabToTeammate()) return;
 
             _scanScheduled = false;
             ProcessOneLocalDifference();

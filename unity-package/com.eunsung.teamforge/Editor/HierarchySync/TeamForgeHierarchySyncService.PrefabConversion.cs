@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -11,20 +12,28 @@ namespace EunSung.TeamForge
     // unpacked (#1143). For Unity it is the same object with another origin,
     // which a shared row cannot change. It is shared as a new object in place
     // of the old one, so teammates get an instance, or plain objects, too.
+    // The same goes for an instance whose Prefab someone changed so that its
+    // rows no longer say what it has.
     public static partial class TeamForgeHierarchySyncService
     {
         private const double ConversionRetrySeconds = 1.0;
 
         private static class PrefabLinks
         {
-            // The Prefab asset each shared object is the outermost instance of,
-            // or empty, as of the last scan.
+            // The Prefab asset each shared object is the outermost instance of
+            // and its shape, or empty, as of the last scan.
             internal static readonly Dictionary<string, string> ByKey = new Dictionary<string, string>(StringComparer.Ordinal);
             // Rows whose object already has a new identity here.
             internal static readonly HashSet<string> Retired = new HashSet<string>(StringComparer.Ordinal);
+            // By asset path: what of a Prefab the rows of an instance repeat.
+            internal static readonly Dictionary<string, (string Shape, string Order)> Shapes =
+                new Dictionary<string, (string, string)>(StringComparer.Ordinal);
             // A teammate has one of the objects selected.
             internal static bool Waiting;
             internal static double NextTry;
+            // A teammate changed a Prefab, and is about to say what that did to
+            // its instances here.
+            internal static double LeftToTeammateSince = double.NegativeInfinity;
 
             internal static void Forget(string key)
             {
@@ -36,8 +45,85 @@ namespace EunSung.TeamForge
             {
                 ByKey.Clear();
                 Retired.Clear();
+                Shapes.Clear();
+                LeftToTeammateSince = double.NegativeInfinity;
             }
         }
+
+        internal static void NotePrefabsChanged()
+        {
+            PrefabLinks.Shapes.Clear();
+            if (_wasConnected) _scanScheduled = true;
+        }
+
+        internal static void NoteTeammatesPrefab() => PrefabLinks.LeftToTeammateSince = EditorApplication.timeSinceStartup;
+
+        // Whoever changed the Prefab renews its instances. When that Editor
+        // does not have the Scene open, the others do, one after the other.
+        private static bool LeavesPrefabToTeammate()
+        {
+            var passed = EditorApplication.timeSinceStartup - PrefabLinks.LeftToTeammateSince;
+            if (double.IsInfinity(passed)) return false;
+            var turn = Math.Max(0, TeamForgePresenceService.Registry.Snapshot().FindIndex(member => member.userId == TeamForgeConnectionService.Settings.UserId.Trim()));
+            if (passed < 1.5 + turn) return true;
+            if (passed < 4 + 3 * turn)
+                foreach (var pair in LocalObjectByKey)
+                    if (pair.Value != null && Authoritative.TryPeekByKey(pair.Key, out var row) && NeedsRenewal(pair.Key, row, PrefabLinkOf(pair.Value))) return true;
+            PrefabLinks.LeftToTeammateSince = double.NegativeInfinity;
+            return false;
+        }
+
+        private static bool NeedsRenewal(string key, TeamForgeHierarchyState row, string link) => link != null &&
+            ((PrefabLinks.ByKey.TryGetValue(key, out var before) && before != link) ||
+             (link.Length != 0 && TeamForgeConnectionService.AssetFilesAvailable && !string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
+              ShapeOf(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid)).Order != row.PrefabSourceOrderHash));
+
+        // Teammates who have that Scene open could not tell which part is which.
+        internal static bool IsPlacedInClosedScene(string changed)
+        {
+            foreach (var sceneId in AuthoritativeSceneIds)
+            {
+                if (TryFindLoadedScene(sceneId, out _)) continue;
+                foreach (var row in Authoritative.SceneSnapshot(sceneId))
+                {
+                    if (string.IsNullOrEmpty(row.PrefabSourceOrderHash)) continue;
+                    var path = AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid);
+                    if (!string.IsNullOrEmpty(path) && ShapeOf(path).Order != row.PrefabSourceOrderHash &&
+                        Array.IndexOf(AssetDatabase.GetDependencies(path, true), changed) >= 0) return true;
+                }
+            }
+            return false;
+        }
+
+        private static (string Shape, string Order) ShapeOf(string path)
+        {
+            if (PrefabLinks.Shapes.TryGetValue(path, out var known)) return known;
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            var text = new StringBuilder();
+            void Visit(Transform node)
+            {
+                AssetDatabase.TryGetGUIDAndLocalFileIdentifier(node.gameObject, out var guid, out long id);
+                var target = node.gameObject;
+                text.Append(guid).Append(id).Append('|').Append(target.activeSelf).Append(target.tag).Append('|').Append(target.layer).Append('|')
+                    .Append(TeamForgeHierarchyState.StaticFlagsOf(target)).Append(node.localScale.ToString("R"));
+                // Every instance has its own name and place.
+                if (node != asset.transform)
+                {
+                    text.Append(target.name).Append(node.localPosition.ToString("R")).Append(node.localRotation.ToString("R"));
+                    if (node is RectTransform rect)
+                        text.Append(rect.anchorMin.ToString("R")).Append(rect.anchorMax.ToString("R")).Append(rect.sizeDelta.ToString("R")).Append(rect.pivot.ToString("R"));
+                }
+                text.Append('(');
+                foreach (Transform child in node) Visit(child);
+                text.Append(')');
+            }
+            if (asset != null) Visit(asset.transform);
+            return PrefabLinks.Shapes[path] = (TeamForgeNewAssets.HashOf(text.ToString()), PrefabSourceOrderHash(asset) ?? string.Empty);
+        }
+
+        // Nothing is taken from teammates that could not be given back.
+        private static bool CanPlaceAgain(GameObject instance, string path) => AssetDatabase.LoadAssetAtPath<GameObject>(path) is { } asset &&
+            TeamForgeConnectionService.PrefabOverridesAvailable && TryDescribeOverrides(instance, asset, out _);
 
         private static bool WaitsForConversion()
         {
@@ -51,7 +137,8 @@ namespace EunSung.TeamForge
         {
             if (!PrefabUtility.IsOutermostPrefabInstanceRoot(target)) return string.Empty;
             var path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(target);
-            return string.IsNullOrEmpty(path) ? null : AssetDatabase.AssetPathToGUID(path);
+            return string.IsNullOrEmpty(path) ? null : AssetDatabase.AssetPathToGUID(path) +
+                (TeamForgeConnectionService.AssetFilesAvailable ? ShapeOf(path).Shape : string.Empty);
         }
 
         private static void RenewConvertedObjects(Scene scene, string sceneId, HashSet<GameObject> renewed)
@@ -61,9 +148,9 @@ namespace EunSung.TeamForge
             foreach (var pair in LocalObjectByKey)
             {
                 var target = pair.Value;
-                if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out _) || !(PrefabLinkOf(target) is { } link)) continue;
-                if (!PrefabLinks.ByKey.TryGetValue(pair.Key, out var before)) PrefabLinks.ByKey[pair.Key] = link;
-                else if (before != link)
+                if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var shared) || !(PrefabLinkOf(target) is { } link)) continue;
+                if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = link;
+                if (NeedsRenewal(pair.Key, shared, link))
                 {
                     var root = PrefabUtility.GetOutermostPrefabInstanceRoot(target);
                     (converted ??= new List<GameObject>()).Add(root != null ? root : target);
@@ -77,7 +164,8 @@ namespace EunSung.TeamForge
                 if (PrefabUtility.IsPartOfPrefabInstance(root))
                 {
                     var path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root);
-                    if (!path.StartsWith("Assets/", StringComparison.Ordinal) || TeamForgeNewAssets.IsPrefabOnlyHere(path)) continue;
+                    if (!path.StartsWith("Assets/", StringComparison.Ordinal) || TeamForgeNewAssets.IsPrefabOnlyHere(path) ||
+                        !CanPlaceAgain(root, path)) continue;
                 }
                 var members = new List<string>();
                 var locked = false;

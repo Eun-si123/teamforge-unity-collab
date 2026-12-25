@@ -236,9 +236,17 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(GameObject.Find("Ground").scene);
                 Assert.That(teammate.Rows.Count, Is.EqualTo(13));
 
-                // Changed since: teammates could not build the same instance.
+                // Changed in a way that is not shared: teammates could not build the same instance.
                 var placedBefore = teammate.Prefabs.Count;
-                using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath)) new GameObject("Chimney").transform.SetParent(edit.prefabContentsRoot.transform);
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath))
+                {
+                    var large = new byte[90000];
+                    new System.Random(1).NextBytes(large);
+                    var chimney = new GameObject("Chimney", typeof(TeamForgeComponentEditProbe));
+                    chimney.GetComponent<TeamForgeComponentEditProbe>().title = Convert.ToBase64String(large);
+                    chimney.transform.SetParent(edit.prefabContentsRoot.transform);
+                }
+                Assert.That(placed.transform.Find("Chimney"), Is.Not.Null);
                 var changed = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(towerPath));
                 changed.name = "Changed";
                 Undo.RegisterCreatedObjectUndo(changed, "Place");
@@ -247,14 +255,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, "Everything else is still shared.");
                 Assert.That(teammate.Prefabs, Has.Count.EqualTo(placedBefore));
                 Undo.DestroyObjectImmediate(changed);
-                Assert.That(placed.transform.Find("Chimney"), Is.Not.Null);
                 placed.transform.Find("Base").name = "Cellar";
                 yield return Until(() => SharedRow(placed.transform.Find("Cellar").gameObject)?.Name == "Cellar", "an edit next to the new part");
-                using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath))
-                {
-                    UnityEngine.Object.DestroyImmediate(edit.prefabContentsRoot.transform.Find("Chimney").gameObject);
-                    UnityEngine.Object.DestroyImmediate(edit.prefabContentsRoot.transform.Find("Top").gameObject);
-                }
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath)) UnityEngine.Object.DestroyImmediate(edit.prefabContentsRoot.transform.Find("Top").gameObject);
                 Assert.That(placed.transform.Find("Top"), Is.Null);
                 var after = new GameObject("After");
                 Undo.RegisterCreatedObjectUndo(after, "Create");

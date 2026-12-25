@@ -323,10 +323,11 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(JsonUtility.ToJson(message));
             }
 
-            internal void MakeAsset(string asset, string path, string text)
+            internal void MakeAsset(string asset, string path, string text, string changedFrom = null)
             {
                 var message = new AssetFileMessage { type = "asset_file", protocolVersion = TeamForgeProtocol.Version,
-                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, asset = asset, path = path, data = TeamForgeNewAssets.Pack(text) };
+                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, asset = asset, path = path, data = TeamForgeNewAssets.Pack(text),
+                    changedFrom = changedFrom ?? string.Empty };
                 _unanswered[message.requestId] = () => { };
                 _ = SendText(JsonUtility.ToJson(message));
             }

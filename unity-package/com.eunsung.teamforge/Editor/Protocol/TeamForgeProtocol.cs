@@ -855,6 +855,8 @@ namespace EunSung.TeamForge
         public string asset;
         public string path;
         public string data;
+        // For a changed Prefab: the files it took the place of, by hash.
+        public string[] replaces;
     }
 
     // Empty data takes the file back.
@@ -865,6 +867,8 @@ namespace EunSung.TeamForge
         public string asset;
         public string path;
         public string data;
+        // The file a changed Prefab was made from, by hash. Empty for a new one.
+        public string changedFrom;
     }
 
     [Serializable]
@@ -872,6 +876,7 @@ namespace EunSung.TeamForge
     {
         public string connectionId;
         public string outcome;
+        public string[] replaces;
     }
 
     [Serializable]

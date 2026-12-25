@@ -979,10 +979,12 @@ export class SessionAuthority {
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
     const outcome = commitAssetFile(active.session, message);
     if (outcome === "asset_files_limit") return refuse(outcome, "This Session cannot hold more new asset files.");
+    if (outcome === "asset_file_outdated") return refuse(outcome, "A teammate changed this Prefab first.");
     const { asset, path, data } = message;
+    const file = data === "" ? { asset, path: "", data } : outcome === "kept" ? { asset, path, data } : active.session.assetFiles.get(asset.slice(0, 32));
     const answer = { type: "asset_file_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
-      connectionId: connection.connectionId, asset, path: data === "" ? "" : path, data, outcome };
-    return { effects: [outcome === "added" ? broadcast(active.session, "asset files", answer) : send(connection.connectionId, answer)] };
+      connectionId: connection.connectionId, ...file, outcome };
+    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, "asset files", answer) : send(connection.connectionId, answer)] };
   }
 
   #handleHierarchySeed(connection, message, timestamp) {

@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { WebSocket } from "ws";
-import { commitAssetFile, isNewAssetPath, validateAssetFile } from "../src/asset-files.mjs";
+import { assetFileHash, commitAssetFile, isNewAssetPath, validateAssetFile } from "../src/asset-files.mjs";
 import { DEFAULTS } from "../src/config.mjs";
 import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
@@ -53,6 +53,29 @@ test("a Session keeps the first file of a GUID, forgets one taken back and survi
   assert.ok(count > 95 && count < 110, String(count));
 });
 
+test("a changed Prefab replaces the file it was made from, and no other (#1143)", () => {
+  const prefab = (name, changes = {}) => file(1, { path: "Assets/Lamp.prefab", data: packed(`${header}--- !u!1 &1\nGameObject:\n  m_Name: ${name}\n`), ...changes });
+  const hash = name => assetFileHash(prefab(name).data);
+  assert.equal(assetFileHash(packed("a\r\nb\n")), assetFileHash(packed("a\nb\n")));
+  assert.equal(validateAssetFile(prefab("B", { changedFrom: hash("A") })), null);
+  for (const changes of [{ changedFrom: "x" }, { changedFrom: hash("A"), path: "Assets/Lamp.mat", data: packed(material("Red")) }, { replaces: [hash("A")] }])
+    assert.match(validateAssetFile(prefab("B", changes)), /replace/);
+  const session = createSessionState();
+  // The Project Baseline has the first one.
+  assert.equal(commitAssetFile(session, prefab("B", { changedFrom: hash("A") })), "added");
+  assert.equal(commitAssetFile(session, prefab("C", { changedFrom: hash("A") })), "asset_file_outdated");
+  assert.equal(commitAssetFile(session, prefab("C")), "kept");
+  assert.equal(commitAssetFile(session, prefab("B", { changedFrom: hash("A") })), "kept");
+  assert.equal(commitAssetFile(session, prefab("C", { changedFrom: hash("B") })), "changed");
+  assert.deepEqual(session.assetFiles.get(guid(1)).replaces, [hash("A"), hash("B")]);
+  for (let count = 0, last = "C"; count < 50; last = `N${count++}`)
+    assert.equal(commitAssetFile(session, prefab(`N${count}`, { changedFrom: hash(last) })), "changed");
+  const { replaces } = session.assetFiles.get(guid(1));
+  assert.deepEqual([replaces.length, replaces[0], replaces.at(-1)], [32, hash("A"), hash("N48")]);
+  const restored = restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))), DEFAULTS);
+  assert.deepEqual([[...restored.assetFiles], restored.assetFileBytes], [[...session.assetFiles], session.assetFileBytes]);
+});
+
 test("everyone gets a new file once, and who joins later before its values", async t => {
   const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
   const endpoint = await server.start();
@@ -94,6 +117,17 @@ test("everyone gets a new file once, and who joins later before its values", asy
   assert.equal((await older.settle())[0].code, "asset_files_not_negotiated");
   a.send(file(4, { path: "Assets/Run.cs" }));
   assert.equal((await a.settle())[0].code, "invalid_asset_file");
+
+  const lamp = (name, changes) => file(5, { path: "Assets/Lamp.prefab", data: packed(`${header}--- !u!1 &1\nGameObject:\n  m_Name: ${name}\n`), ...changes });
+  const base = assetFileHash(lamp("A").data);
+  b.send(lamp("B", { changedFrom: base }));
+  a.send(lamp("C", { changedFrom: base }));
+  const [first, second] = [(await b.settle()).filter(message => message.asset === file(5).asset || message.code), (await a.settle()).filter(message => message.asset === file(5).asset || message.code)];
+  const winner = first.some(message => message.code) ? second : first;
+  assert.deepEqual([...first, ...second].filter(message => message.code).map(message => message.code), ["asset_file_outdated"]);
+  assert.deepEqual(winner[0].replaces, [base]);
+  a.send(lamp("", { path: "", data: "" }));
+  await a.settle();
 
   a.send(file(2));
   await a.settle();
