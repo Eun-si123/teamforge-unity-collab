@@ -196,6 +196,7 @@ namespace EunSung.TeamForge
         internal static bool PrefabSourceOrderAvailable { get; private set; }
         internal static bool PrefabChildScaleAvailable { get; private set; }
         internal static bool PrefabChildActiveAvailable { get; private set; }
+        internal static bool PrefabOverridesAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
@@ -744,6 +745,7 @@ namespace EunSung.TeamForge
                 (acknowledgement.prefabSourceOrderEnabled && !acknowledgement.prefabInstanceCreateEnabled) ||
                 (acknowledgement.prefabChildScaleEnabled && !acknowledgement.prefabSourceOrderEnabled) ||
                 (acknowledgement.prefabChildActiveEnabled && (!acknowledgement.prefabChildScaleEnabled || !acknowledgement.hierarchyActiveStateEnabled)) ||
+                (acknowledgement.prefabOverridesEnabled && !acknowledgement.prefabChildActiveEnabled) ||
                 (acknowledgement.rectTransformCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
@@ -828,6 +830,7 @@ namespace EunSung.TeamForge
             PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
             PrefabChildScaleAvailable = PrefabSourceOrderAvailable && acknowledgement.prefabChildScaleEnabled;
             PrefabChildActiveAvailable = PrefabChildScaleAvailable && HierarchyActiveStateAvailable && acknowledgement.prefabChildActiveEnabled;
+            PrefabOverridesAvailable = PrefabChildActiveAvailable && acknowledgement.prefabOverridesEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
@@ -1134,6 +1137,7 @@ namespace EunSung.TeamForge
             PrefabSourceOrderAvailable = false;
             PrefabChildScaleAvailable = false;
             PrefabChildActiveAvailable = false;
+            PrefabOverridesAvailable = false;
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;
             ServerRateLimitPerSecond = 0;

@@ -732,10 +732,10 @@ namespace EunSung.TeamForge
                     // parent's children) membership/order plus its exact before
                     // image instead of treating the single expected extra
                     // GameObject as an unrelated sibling-order draft.
-                    var nativeChanges = changed;
+                    var nativeChanges = WithoutChangedInstance(message, changed);
                     var canApply = IsPendingNativeCreationReceipt(message)
                         ? ValidateNativeCreationSiblingReceipt(message, changed, out nativeChanges, out var preserveError)
-                        : PreserveSiblingBeforeRemoteApply(message, changed, out restoredSiblingGroup, out preserveError);
+                        : PreserveSiblingBeforeRemoteApply(message, nativeChanges, out restoredSiblingGroup, out preserveError);
                     if (!canApply)
                     {
                         PauseHierarchyRecovery(preserveError);
@@ -1123,7 +1123,7 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
-                    if (UnsafePrefabKeys.Contains(Key(sceneId, state.ObjectId)))
+                    if (UnsafePrefabKeys.Contains(Key(sceneId, state.ObjectId)) && !IsRemovedFromInstance(state))
                     {
                         RevertUnsafeLocalChange(
                             "An object inside a Prefab instance was deleted. Only a whole Prefab instance can be deleted from a shared Scene; undo the deletion or delete the instance from its root.",
@@ -1568,7 +1568,9 @@ namespace EunSung.TeamForge
                     PauseHierarchyRecovery("Deletions were not shared because another editor holds a lock on an affected object or parent.");
                     return;
                 }
-                SendOperation(CreateOperation("delete_object", pendingDelete, null));
+                var deletion = CreateOperation("delete_object", pendingDelete, null);
+                deletion.prefabOverrides = UnsafePrefabKeys.Contains(Key(pendingDelete.SceneId, pendingDelete.ObjectId));
+                SendOperation(deletion);
             }
         }
 
@@ -2457,7 +2459,8 @@ namespace EunSung.TeamForge
                 if (!HasPrefabDefinedPlacement(target)) continue;
                 var covered = false;
                 for (var ancestor = target.transform.parent; ancestor != null && !covered; ancestor = ancestor.parent)
-                    covered = named.Contains(ancestor.gameObject) && !HasPrefabDefinedPlacement(ancestor.gameObject);
+                    covered = named.Contains(ancestor.gameObject) && CanDeleteAlone(ancestor.gameObject);
+                if (!covered && CanDeleteAlone(target)) continue;
                 if (!covered || IsPrefabModeObject(target))
                 {
                     error = InnerPrefabDeletionRefusal;
@@ -2495,7 +2498,13 @@ namespace EunSung.TeamForge
                 if (!ValidateNativeDeletion(target, deletionIdsByScene[sceneId], out error)) return false;
             }
             foreach (var target in targets)
-                if (target != null && !removedWithAncestor.Contains(target)) DestroyAuthoritativeTarget(target);
+            {
+                if (target == null || removedWithAncestor.Contains(target)) continue;
+                DestroyAuthoritativeTarget(target);
+                if (target == null) continue;
+                error = InnerPrefabDeletionRefusal;
+                return false;
+            }
             error = string.Empty;
             return true;
         }
@@ -2614,7 +2623,8 @@ namespace EunSung.TeamForge
                         if (KeepsUnsentPlacement(message, state)) continue;
                         var applyTransform =
                             (message.kind == "create_object" || message.kind == "reparent_object") &&
-                            state.ObjectId == message.objectId;
+                            (state.ObjectId == message.objectId ||
+                             (state.PrefabPart && message.kind == "create_object" && TeamForgeConnectionService.PrefabOverridesAvailable));
                         var liveRename = message.kind == "rename_object" && !message.replayed &&
                             !message.componentTopologyChanged && message.deletedObjectIds.Length == 0 &&
                             changed.Count == 1 && state.SceneId == message.sceneId;

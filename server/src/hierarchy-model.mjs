@@ -19,6 +19,7 @@ import {
   prefabFieldsOf,
   prefabParts,
   prefabPlacementFingerprintOf,
+  prefabRemovedAfter,
   validatePrefabPlacement,
 } from "./prefab-placement.mjs";
 import {
@@ -1026,8 +1027,8 @@ function authoritativeObject(objects, sceneId, objectId) {
 }
 
 // Unity builds the inside of a Prefab instance from its asset. Its parts
-// cannot move or be deleted alone, and an object added inside it would shift
-// the order every Editor binds the parts by, so both stay local for now.
+// cannot move, and an object added inside it would shift the order every
+// Editor binds the parts by, so both stay local for now.
 function isPrefabStructureRow(record) {
   return Boolean(record) && (record.prefabPart === true || typeof record.prefabAssetGuid === "string");
 }
@@ -1275,7 +1276,16 @@ export function prepareHierarchyOperation(
       break;
     }
     case "delete_object": {
-      if (existing.prefabPart === true) return prefabStructureConflict(existing);
+      if (existing.prefabPart === true) {
+        const after = state.supportsPrefabOverrides === true &&
+          prefabRemovedAfter(existing, id => authoritativeObject(nextObjects, sceneId, id));
+        if (!after) return prefabStructureConflict(existing);
+        const rootKey = objectKey(sceneId, after.root.objectId);
+        const root = writable(rootKey);
+        root.prefabRemoved = after.removed;
+        root.hierarchyRevision = operationRevision;
+        changedKeys.add(rootKey);
+      }
       const oldParent = existing.parentObjectId;
       affectedParentIds.add(oldParent);
       deletedObjectIds = descendantsIncluding(nextObjects, sceneId, objectId);

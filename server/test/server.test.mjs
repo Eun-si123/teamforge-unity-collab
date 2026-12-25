@@ -4034,6 +4034,38 @@ test("witnessed Prefab child scale requires modern peers and fences late legacy 
   }
 });
 
+test("an Editor that cannot change what is inside a Prefab instance is not let into a Session that did (#1143)", async t => {
+  const connect = async (userId, supportsPrefabOverrides) => {
+    const socket = await openWebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+    const inbox = createJsonInbox(socket);
+    t.after(async () => { inbox.dispose(); await closeWebSocket(socket); });
+    socket.send(JSON.stringify(hierarchyHello({ requestId: userId + "-hello", sessionId: "prefab-overrides-session", userId,
+      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true, supportsPrefabChildScale: true,
+      supportsHierarchyActiveState: true, supportsPrefabChildActive: true, supportsPrefabOverrides })));
+    const next = async type => {
+      for (;;) {
+        const message = await inbox.next();
+        if (message.type === type) return message;
+        assert.notEqual(message.type, "error", JSON.stringify(message));
+      }
+    };
+    return { inbox, next, send: message => socket.send(JSON.stringify(message)) };
+  };
+  const a = await connect("editor-a", true);
+  assert.equal((await a.next("hello_ack")).prefabOverridesEnabled, true);
+  a.send(hierarchySeed({ objects: [hierarchyRecord()] }));
+  const seeded = await a.next("hierarchy_seed_accepted");
+  a.send(hierarchyOperation("create_object", { requestId: "changed", operationId: "changed", baseRevision: seeded.serverRevision,
+    name: "Fixture", objectId: "tf:" + "1".repeat(32), prefabAssetGuid: "0123456789abcdef0123456789abcdef", prefabParts: [],
+    prefabSourceOrderHash: "a6".repeat(32), prefabOverrides: true, prefabRemoved: ["0"] }));
+  assert.deepEqual((await a.next("hierarchy_applied")).changedObjects[0].prefabRemoved, ["0"]);
+
+  const older = await connect("editor-b", undefined);
+  assert.equal((await older.inbox.next()).code, "prefab_overrides_upgrade_required");
+  const later = await connect("editor-c", true);
+  assert.deepEqual((await later.next("hierarchy_snapshot")).objects.find(row => row.prefabAssetGuid).prefabRemoved, ["0"]);
+});
+
 test("witnessed Prefab child active requires modern peers and fences late legacy Editors", async () => {
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;
   const sessionId = "prefab-child-active-session";

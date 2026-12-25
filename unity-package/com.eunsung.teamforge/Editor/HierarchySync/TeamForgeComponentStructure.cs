@@ -17,8 +17,13 @@ namespace EunSung.TeamForge
         // False too when the object was built again, as in a reopened Scene.
         internal bool IsRecorded(string key, GameObject target) => _shared.TryGetValue(key, out var record) && record.Target == target;
 
-        internal void Record(string key, GameObject target, Predicate<Component> isShared = null) =>
-            _shared[key] = (target, Array.FindAll(KnownOn(target), isShared ?? (_ => true)));
+        // `removed` has Components that others still show on this object.
+        internal void Record(string key, GameObject target, Predicate<Component> isShared = null, IEnumerable<Component> removed = null)
+        {
+            var components = new List<Component>(Array.FindAll(KnownOn(target), isShared ?? (_ => true)));
+            if (removed != null) components.AddRange(removed);
+            _shared[key] = (target, components.ToArray());
+        }
 
         internal bool Contains(string key, Component component) =>
             _shared.TryGetValue(key, out var record) && Array.IndexOf(record.Components, component) >= 0;

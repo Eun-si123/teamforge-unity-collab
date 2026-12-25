@@ -23,6 +23,8 @@ namespace EunSung.TeamForge
             internal TeamForgePrefabPartDto[] Parts;
             internal string[] ChildScaleIds;
             internal string[] ChildActiveIds;
+            // Null for an instance that is as its asset has it.
+            internal List<string> Removed;
         }
 
         // The new outermost Prefab instance roots in one Scene that can be
@@ -52,15 +54,18 @@ namespace EunSung.TeamForge
                 if (asset == null) continue;
                 List<Transform> childScales = null;
                 GameObject activeChild = null;
-                if ((PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) || PrefabRootSettingsDifference(instance, asset) != 0 ||
-                    instance.activeSelf != asset.activeSelf || HasChildPlacementDifference(instance.transform, asset.transform)) &&
-                    !HasOnlySupportedPlacementOverrides(instance, asset, added, out childScales, out activeChild)) continue;
+                List<string> removed = null;
+                var changed = PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) || PrefabRootSettingsDifference(instance, asset) != 0 ||
+                    instance.activeSelf != asset.activeSelf || HasChildPlacementDifference(instance.transform, asset.transform);
+                if (changed && !(TeamForgeConnectionService.PrefabOverridesAvailable
+                        ? TryDescribeOverrides(instance, asset, out removed)
+                        : HasOnlySupportedPlacementOverrides(instance, asset, added, out childScales, out activeChild))) continue;
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
                     continue;
                 string order = null;
-                if (parts.Count > 0 && TeamForgeConnectionService.PrefabSourceOrderAvailable)
+                if ((parts.Count > 0 || removed?.Count > 0) && TeamForgeConnectionService.PrefabSourceOrderAvailable)
                 {
                     order = PrefabSourceOrderHash(asset);
                     if (order == null) continue;
@@ -80,7 +85,8 @@ namespace EunSung.TeamForge
                     activeIds = new[] { id };
                 }
                 (placements ??= new Dictionary<string, PrefabPlacement>(StringComparer.Ordinal))[added.ObjectId] =
-                    new PrefabPlacement { AssetGuid = guid, Parts = parts.ToArray(), SourceOrderHash = order, ChildScaleIds = scaleIds, ChildActiveIds = activeIds };
+                    new PrefabPlacement { AssetGuid = guid, Parts = parts.ToArray(), SourceOrderHash = order, ChildScaleIds = scaleIds, ChildActiveIds = activeIds,
+                        Removed = removed };
             }
             return placements;
         }
@@ -356,6 +362,85 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // What the rows of an instance do not say by themselves: which objects
+        // of the asset it lacks. False when it has something that does not
+        // travel yet, such as an object added inside it.
+        private static bool TryDescribeOverrides(GameObject instance, GameObject asset, out List<string> removed)
+        {
+            removed = null;
+            if (PrefabUtility.GetAddedGameObjects(instance).Count != 0 ||
+                !PrefabUtility.GetAddedComponents(instance).TrueForAll(added => IsAddableComponent(added.instanceComponent)) ||
+                !PrefabUtility.GetRemovedComponents(instance).TrueForAll(gone => CanShareRemovalOf(gone.assetComponent))) return false;
+            var missing = new List<string>();
+            bool Visit(Transform node, Transform source, string path)
+            {
+                var next = 0;
+                for (var index = 0; index < source.childCount; index++)
+                {
+                    var original = source.GetChild(index);
+                    var child = next < node.childCount ? node.GetChild(next) : null;
+                    if (child == null || PrefabUtility.GetCorrespondingObjectFromSource(child) != original)
+                    {
+                        missing.Add(path + index);
+                        continue;
+                    }
+                    if (!Visit(child, original, path + index + "/")) return false;
+                    next++;
+                }
+                return next == node.childCount;
+            }
+            if (!Visit(instance.transform, asset.transform, string.Empty)) return false;
+            removed = missing;
+            return true;
+        }
+
+        private static bool CanShareRemovalOf(Component component) =>
+            component is Light || component is Camera || component is Rigidbody || component is AudioSource ||
+            TeamForgeComponentProperties.IsShareable(component);
+
+        // Finds them all first: removing one moves those after it.
+        private static bool TryRemoveFromInstance(GameObject instance, string[] places)
+        {
+            var targets = new List<GameObject>();
+            foreach (var place in places)
+            {
+                var target = instance.transform;
+                foreach (var step in place.Split('/'))
+                {
+                    if (!int.TryParse(step, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || index >= target.childCount) return false;
+                    target = target.GetChild(index);
+                }
+                targets.Add(target.gameObject);
+            }
+            foreach (var target in targets)
+            {
+                UnityEngine.Object.DestroyImmediate(target);
+                if (target != null) return false;
+            }
+            return true;
+        }
+
+        // Someone deleted an object inside a Prefab instance here. When it went
+        // with a change of the Prefab asset, the asset has to travel instead.
+        private static bool IsRemovedFromInstance(TeamForgeHierarchyState state)
+        {
+            if (!TeamForgeConnectionService.PrefabOverridesAvailable ||
+                !TeamForgeObjectIdentity.TryResolveGameObject(state.ParentObjectId, out var parent) || parent == null) return false;
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(parent);
+            return root != null && PrefabUtility.GetRemovedGameObjects(root).Exists(gone => gone.parentOfRemovedGameObjectInInstance == parent);
+        }
+
+        // Unity takes an object out of an instance as an override of its own.
+        private static bool CanDeleteAlone(GameObject target) => !HasPrefabDefinedPlacement(target) ||
+            (TeamForgeConnectionService.PrefabOverridesAvailable && !IsPrefabModeObject(target));
+
+        // The row of an instance also says what it lacks. Nothing else of it
+        // changed when an object inside it was deleted.
+        private static List<TeamForgeHierarchyState> WithoutChangedInstance(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed) =>
+            message.kind != "delete_object" ? changed : changed.FindAll(row => string.IsNullOrEmpty(row.PrefabAssetGuid) ||
+                !Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var shared) || shared.PrefabRemoved.Length == row.PrefabRemoved.Length &&
+                Array.TrueForAll(row.PrefabRemoved, place => Array.IndexOf(shared.PrefabRemoved, place) >= 0));
+
         // The objects Unity built inside the instance, parent first and in
         // sibling order, the same order the server and every receiver use.
         private static bool TryCollectPrefabParts(string sceneId, Transform owner, string ownerId,
@@ -444,6 +529,8 @@ namespace EunSung.TeamForge
             message.prefabSourceOrderHash = placement.SourceOrderHash;
             message.prefabChildScaleIds = placement.ChildScaleIds;
             message.prefabChildActiveIds = placement.ChildActiveIds;
+            message.prefabOverrides = placement.Removed != null;
+            message.prefabRemoved = placement.Removed?.ToArray();
             message.prefabParts = placement.Parts;
             return message;
         }
@@ -537,7 +624,7 @@ namespace EunSung.TeamForge
                         "Update the Project to the Session's version before rejoining.";
                     return false;
                 }
-                if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent) ||
+                if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty) ||
                     (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
                      PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash))
                 {
@@ -614,10 +701,18 @@ namespace EunSung.TeamForge
                 }
                 var source = tree.Source;
                 var native = tree.Local;
+                var place = string.Empty;
                 foreach (var index in indices)
                 {
-                    if (index >= source.childCount || (native != null && index >= native.childCount)) return false;
-                    source = source.GetChild(index);
+                    var sourceIndex = 0;
+                    for (var left = index; ; sourceIndex++)
+                    {
+                        if (sourceIndex >= source.childCount) return false;
+                        if (Array.IndexOf(root.PrefabRemoved, place + sourceIndex) < 0 && left-- == 0) break;
+                    }
+                    if (native != null && index >= native.childCount) return false;
+                    source = source.GetChild(sourceIndex);
+                    place += sourceIndex + "/";
                     if (native != null)
                     {
                         native = native.GetChild(index);
@@ -633,17 +728,19 @@ namespace EunSung.TeamForge
         }
 
         private static bool PrefabShapeMatches(Transform node, string objectId,
-            Dictionary<string, List<TeamForgeHierarchyState>> partsByParent)
+            Dictionary<string, List<TeamForgeHierarchyState>> partsByParent, string[] removed, string path)
         {
             partsByParent.TryGetValue(objectId, out var children);
-            var count = children?.Count ?? 0;
-            if (count != node.childCount) return false;
-            for (var index = 0; index < count; index += 1)
+            var next = 0;
+            for (var index = 0; index < node.childCount; index += 1)
             {
-                if (children[index].SiblingIndex != index ||
-                    !PrefabShapeMatches(node.GetChild(index), children[index].ObjectId, partsByParent)) return false;
+                var place = path + index;
+                if (Array.IndexOf(removed, place) >= 0) continue;
+                if (children == null || next >= children.Count || children[next].SiblingIndex != next ||
+                    !PrefabShapeMatches(node.GetChild(index), children[next].ObjectId, partsByParent, removed, place + "/")) return false;
+                next += 1;
             }
-            return true;
+            return next == (children?.Count ?? 0);
         }
 
         // Build a missing placed root from the asset, or bind a missing part
@@ -661,6 +758,13 @@ namespace EunSung.TeamForge
                 if (target == null)
                 {
                     error = $"Prefab {ShortId(state.PrefabAssetGuid)} could not be placed from this Project.";
+                    return false;
+                }
+                if (!TryRemoveFromInstance(target, state.PrefabRemoved))
+                {
+                    UnityEngine.Object.DestroyImmediate(target);
+                    target = null;
+                    error = $"Prefab {ShortId(state.PrefabAssetGuid)} could not be changed the way the shared one was.";
                     return false;
                 }
             }

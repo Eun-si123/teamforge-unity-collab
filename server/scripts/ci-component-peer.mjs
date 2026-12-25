@@ -89,7 +89,7 @@ async function connectPeer(url, session = sessionId) {
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
     ...(session === sessionId ? {} : {
-      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true, supportsPrefabChildScale: true, supportsPrefabChildActive: true,
+      supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true, supportsPrefabChildScale: true, supportsPrefabChildActive: true, supportsPrefabOverrides: true,
     }),
   }));
   assert.equal(ack.componentPropertySyncEnabled, true);

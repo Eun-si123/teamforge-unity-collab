@@ -28,6 +28,9 @@ namespace EunSung.TeamForge
         public bool PrefabPart;
         public bool PrefabChildScale;
         public bool PrefabChildActive;
+        // The objects of its asset this instance no longer has, each as child
+        // indices in the asset; empty for the usual instance. Read only.
+        internal string[] PrefabRemoved = Array.Empty<string>();
         // A Light created in this Session, or a saved Scene Light whose values
         // are shared, or null (#1143).
         internal TeamForgeLightSettings Light;
@@ -67,6 +70,7 @@ namespace EunSung.TeamForge
                 PrefabPart = PrefabPart,
                 PrefabChildScale = PrefabChildScale,
                 PrefabChildActive = PrefabChildActive,
+                PrefabRemoved = PrefabRemoved,
                 Light = Light?.Clone(),
                 Camera = Camera?.Clone(),
                 Materials = Materials,
@@ -115,6 +119,7 @@ namespace EunSung.TeamForge
                 prefabPart = PrefabPart,
                 prefabChildScale = PrefabChildScale,
                 prefabChildActive = PrefabChildActive,
+                prefabRemoved = PrefabRemoved,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
             };
@@ -142,6 +147,7 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrEmpty(record.prefabSourceOrderHash) &&
                  (string.IsNullOrEmpty(record.prefabAssetGuid) ||
                   !TeamForgeProjectValidation.TryValidateSha256(record.prefabSourceOrderHash, "Prefab source order", out _))) ||
+                (record.prefabRemoved != null && record.prefabRemoved.Length != 0 && string.IsNullOrEmpty(record.prefabSourceOrderHash)) ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
             {
@@ -217,6 +223,7 @@ namespace EunSung.TeamForge
                 PrefabPart = record.prefabPart,
                 PrefabChildScale = record.prefabChildScale,
                 PrefabChildActive = record.prefabChildActive,
+                PrefabRemoved = record.prefabRemoved ?? Array.Empty<string>(),
                 Light = light,
                 Camera = camera,
                 Materials = materials,

@@ -389,7 +389,11 @@ namespace EunSung.TeamForge
         {
             if (!TracksComponentEdits) return;
             var key = Key(state.SceneId, state.ObjectId);
-            ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component));
+            ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component),
+                PrefabUtility.IsPartOfPrefabInstance(target)
+                    ? PrefabUtility.GetRemovedComponents(PrefabUtility.GetOutermostPrefabInstanceRoot(target))
+                        .FindAll(gone => gone.containingInstanceGameObject == target && TeamForgeComponentProperties.IsShareable(gone.assetComponent))
+                        .ConvertAll(gone => gone.assetComponent) : null);
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
             // Of a placed Prefab, only what this instance overrides is sent.
             if (state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid))

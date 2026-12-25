@@ -34,6 +34,8 @@ namespace EunSung.TeamForge
         [Serializable] private sealed class PrefabSourceField { public string prefabSourceOrderHash; }
         [Serializable] private sealed class PrefabChildScaleField { public string[] prefabChildScaleIds; }
         [Serializable] private sealed class PrefabChildActiveField { public string[] prefabChildActiveIds; }
+        [Serializable] private sealed class PrefabOverridesField { public bool prefabOverrides = true; }
+        [Serializable] private sealed class PrefabRemovedField { public string[] prefabRemoved; }
         [Serializable] private sealed class LegacyRecord
         {
             public string sceneId, objectId, name, parentObjectId;
@@ -96,6 +98,9 @@ namespace EunSung.TeamForge
                 json = Append(json, new PrefabChildScaleField { prefabChildScaleIds = message.prefabChildScaleIds });
             if (message.prefabChildActiveIds != null && message.prefabChildActiveIds.Length > 0)
                 json = Append(json, new PrefabChildActiveField { prefabChildActiveIds = message.prefabChildActiveIds });
+            if (message.prefabOverrides) json = Append(json, new PrefabOverridesField());
+            if (message.prefabRemoved != null && message.prefabRemoved.Length > 0)
+                json = Append(json, new PrefabRemovedField { prefabRemoved = message.prefabRemoved });
             return json;
         }
 

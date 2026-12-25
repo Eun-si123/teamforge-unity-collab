@@ -82,4 +82,6 @@ test("Prefab child checkbox requires witnessed scale and active-state negotiatio
   for (const field of ["supportsPrefabChildScale","supportsHierarchyActiveState"])
     assert.match(check({...capable,[field]:false}),/^Prefab child activation requires/);
   assert.equal(check({...capable,supportsPrefabChildActive:undefined,supportsHierarchyActiveState:false}),null);
+  assert.equal(check({...capable,supportsPrefabOverrides:true}),null);
+  assert.match(check({...capable,supportsPrefabOverrides:true,supportsPrefabChildActive:false}),/^Prefab overrides require/);
 });
