@@ -178,6 +178,8 @@ namespace EunSung.TeamForge.Tests
             // By asset and then property, as the Coordinator put them in order.
             internal readonly Dictionary<string, Dictionary<string, string>> Assets = new Dictionary<string, Dictionary<string, string>>();
             internal readonly List<TeamForgeAssetFileDto> Files = new List<TeamForgeAssetFileDto>();
+            // Prefab assets by GUID, as "file" and "instance" of them came.
+            internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
             internal string SceneId;
@@ -324,7 +326,7 @@ namespace EunSung.TeamForge.Tests
             internal void MakeAsset(string asset, string path, string text)
             {
                 var message = new AssetFileMessage { type = "asset_file", protocolVersion = TeamForgeProtocol.Version,
-                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, asset = asset, path = path, text = text };
+                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, asset = asset, path = path, data = TeamForgeNewAssets.Pack(text) };
                 _unanswered[message.requestId] = () => { };
                 _ = SendText(JsonUtility.ToJson(message));
             }
@@ -416,13 +418,19 @@ namespace EunSung.TeamForge.Tests
                     case "hierarchy_applied":
                         var applied = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
                         foreach (var id in applied.deletedObjectIds) Rows.Remove(id);
-                        foreach (var row in applied.changedObjects) Rows[row.objectId] = row;
+                        foreach (var row in applied.changedObjects)
+                        {
+                            if (!Rows.ContainsKey(row.objectId) && !string.IsNullOrEmpty(row.prefabAssetGuid)) Prefabs.Add("instance " + row.prefabAssetGuid);
+                            Rows[row.objectId] = row;
+                        }
                         Revision = applied.serverRevision;
                         _unanswered.Remove(applied.requestId ?? string.Empty);
                         break;
                     case "asset_file_applied":
                         var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
-                        if (!_unanswered.Remove(made.requestId)) Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, text = made.text });
+                        if (_unanswered.Remove(made.requestId)) break;
+                        Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
+                        if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
                         break;
                     case "asset_edit_applied":
                         var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);

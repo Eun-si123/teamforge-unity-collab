@@ -848,23 +848,23 @@ namespace EunSung.TeamForge
         public bool more;
     }
 
-    // A small text asset someone made during the Session (#1143).
+    // A text asset someone made during the Session, compressed, as base64 (#1143).
     [Serializable]
     public sealed class TeamForgeAssetFileDto
     {
         public string asset;
         public string path;
-        public string text;
+        public string data;
     }
 
-    // An empty text takes the file back.
+    // Empty data takes the file back.
     [Serializable]
     public class AssetFileMessage : ProtocolEnvelope
     {
         public string userId;
         public string asset;
         public string path;
-        public string text;
+        public string data;
     }
 
     [Serializable]

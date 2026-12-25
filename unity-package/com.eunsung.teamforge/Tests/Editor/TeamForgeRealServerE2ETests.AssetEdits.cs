@@ -167,7 +167,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Files.Count == 1, "the new Material to be shared");
                 Assert.That(teammate.Files[0].asset, Is.EqualTo(freshId));
                 Assert.That(teammate.Files[0].path, Is.EqualTo(freshPath));
-                Assert.That(teammate.Files[0].text, Is.EqualTo(File.ReadAllText(freshPath)));
+                Assert.That(TeamForgeNewAssets.Unpack(teammate.Files[0].data), Is.EqualTo(File.ReadAllText(freshPath)));
 
                 var guid = Guid.NewGuid().ToString("N");
                 var path = $"{live.Folder}/Team {guid.Substring(0, 6)}/Theirs.asset";
@@ -196,8 +196,74 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator RealServer_ANewPrefabIsThereBeforeItsInstances()
+        {
+            GameObject hut = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                hut = SaveTower();
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-new-prefab");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                teammate.SceneId = SharedRow(GameObject.Find("Ground")).SceneId;
+
+                // A new Prefab with a new Material, placed at once.
+                var paint = NewAsset(new Material(Shader.Find("Standard")), "Fresh.mat");
+                var tower = SaveTower();
+                var towerPath = AssetDatabase.GetAssetPath(tower);
+                var towerGuid = AssetDatabase.AssetPathToGUID(towerPath);
+                var placed = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                placed.name = "Mine";
+                Undo.RegisterCreatedObjectUndo(placed, "Place");
+                yield return Until(() => SharedRow(placed)?.PrefabAssetGuid == towerGuid && teammate.Rows.Count == 7, "the instance of the new Prefab");
+                Assert.That(teammate.Prefabs, Is.EqualTo(new[] { "file " + towerGuid, "instance " + towerGuid }));
+                Assert.That(teammate.Files, Has.Count.EqualTo(2));
+
+                // A teammate does the same. This Editor never had the asset.
+                var hutPath = AssetDatabase.GetAssetPath(hut);
+                var hutGuid = AssetDatabase.AssetPathToGUID(hutPath);
+                teammate.MakeAsset(TeamForgeAssetReference.Of(hut), hutPath, File.ReadAllText(hutPath));
+                teammate.Place("Theirs", hut);
+                AssetDatabase.DeleteAsset(hutPath);
+                Assert.That(File.Exists(hutPath), Is.False);
+                yield return Until(() => GameObject.Find("Theirs") != null, "the teammate's instance");
+                Assert.That(AssetDatabase.AssetPathToGUID(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(GameObject.Find("Theirs"))), Is.EqualTo(hutGuid));
+                yield return live.UntilSameAsServer(GameObject.Find("Ground").scene);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(13));
+
+                // Changed since: teammates could not build the same instance.
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath)) new GameObject("Chimney").transform.SetParent(edit.prefabContentsRoot.transform);
+                var changed = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(towerPath));
+                changed.name = "Changed";
+                Undo.RegisterCreatedObjectUndo(changed, "Place");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(SharedRow(changed), Is.Null);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, "Everything else is still shared.");
+                Assert.That(teammate.Prefabs, Has.Count.EqualTo(2));
+                Undo.DestroyObjectImmediate(changed);
+
+                // Someone else joins later, without either asset.
+                yield return live.LeaveAndReopen();
+                foreach (var path in new[] { towerPath, hutPath, AssetDatabase.GetAssetPath(paint) }) AssetDatabase.DeleteAsset(path);
+                TeamForgeNewAssets.Clear();
+                yield return live.Connect("ci-new-prefab-late");
+                yield return Until(() => GameObject.Find("Mine") != null && GameObject.Find("Theirs") != null, "both instances");
+                yield return live.UntilSameAsServer(GameObject.Find("Ground").scene);
+                Assert.That(AssetDatabase.AssetPathToGUID(towerPath), Is.EqualTo(towerGuid));
+                Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(GameObject.Find("Mine")), Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var path in new[] { towerPath, hutPath, $"{live.Folder}/Fresh.mat" }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         // The Coordinator checks the same.
         [TestCase("Assets/A.mat", ExpectedResult = true)]
+        [TestCase("Assets/Lamp.prefab", ExpectedResult = true)]
         [TestCase("Assets/\uC7AC\uC9C8/Red (1).mat", ExpectedResult = true)]
         [TestCase("Assets/_x/y.z.asset", ExpectedResult = true)]
         [TestCase("Assets/../A.mat", ExpectedResult = false)]

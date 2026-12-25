@@ -816,6 +816,10 @@ export class SessionAuthority {
       serverTimestampUnixMs: timestamp,
     }));
 
+    // Before the Hierarchy, whose objects can be instances of a new Prefab.
+    if (connection.supportsAssetFiles)
+      for (const files of listsOf(session.assetFiles.values()))
+        effects.push(send(connection.connectionId, { type: "asset_files_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, files }));
     if (connection.supportsHierarchySync) {
       // This Editor is already a member, so the Session budget is the one it
       // can receive: in parts only when it negotiated them (#1143).
@@ -843,9 +847,6 @@ export class SessionAuthority {
           : "This Session has more moved objects than fit one message. Update TeamForge to join it.",
       ));
     }
-    if (connection.supportsAssetFiles)
-      for (const files of listsOf(session.assetFiles.values()))
-        effects.push(send(connection.connectionId, { type: "asset_files_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, files }));
     if (connection.supportsAssetEdits) {
       const lists = assetEditLists(session);
       for (const [index, assets] of (lists.length ? lists : [[]]).entries())
@@ -978,9 +979,9 @@ export class SessionAuthority {
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
     const outcome = commitAssetFile(active.session, message);
     if (outcome === "asset_files_limit") return refuse(outcome, "This Session cannot hold more new asset files.");
-    const { asset, path, text } = message;
+    const { asset, path, data } = message;
     const answer = { type: "asset_file_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
-      connectionId: connection.connectionId, asset, path: text === "" ? "" : path, text, outcome };
+      connectionId: connection.connectionId, asset, path: data === "" ? "" : path, data, outcome };
     return { effects: [outcome === "added" ? broadcast(active.session, "asset files", answer) : send(connection.connectionId, answer)] };
   }
 
