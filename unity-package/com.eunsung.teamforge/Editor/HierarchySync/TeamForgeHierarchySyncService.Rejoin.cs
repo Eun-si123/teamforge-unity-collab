@@ -236,8 +236,8 @@ namespace EunSung.TeamForge
             if (before == null) return row;
 
             var overruled = false;
-            if (state.Name != before.Name) overruled |= target.name != before.Name && target.name != state.Name;
-            else if (!IsSavedRename(state, target)) row.Name = target.name;
+            if (state.Name != before.Name) overruled |= NameOf(target) != before.Name && NameOf(target) != state.Name;
+            else if (!IsSavedRename(state, target)) row.Name = NameOf(target);
 
             if (TeamForgeConnectionService.HierarchyActiveStateAvailable && state.ActiveState == before.ActiveState &&
                 !string.IsNullOrEmpty(state.ActiveState)) row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
@@ -252,7 +252,7 @@ namespace EunSung.TeamForge
             var parentId = string.Empty;
             if (parent != null && !idOf.TryGetValue(parent.gameObject, out parentId))
                 parentId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(parent.gameObject); // Shared after this.
-            var pose = TeamForgeTransformState.Capture(target.transform);
+            var pose = OwnPose(target, before);
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId &&
                 !TeamForgeConnectionService.HierarchyReparentRecoveryAvailable)
             {
