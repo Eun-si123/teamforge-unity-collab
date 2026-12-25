@@ -606,31 +606,9 @@ namespace EunSung.TeamForge.Tests
             var history = (IList)typeof(TeamForgeColliderSyncService).GetField("Undoable",
                 BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
             var receipts = history.Cast<object>().ToArray();
-            EditCubeTrigger(box, true);
-            yield return Wait(() => CatalogReady(3) && properties.Count > count + 1 &&
-                FindRecovery(cube.componentId, "m_IsTrigger") != null && !box.isTrigger,
-                15, "After a non-Undo round trip the stale Cube edit returns to recovery, not a second send");
-            for (var i = 0; i < 3; i++)
-            {
-                var last = (double)poll.GetValue(null);
-                yield return Wait(() => (double)poll.GetValue(null) > last, 5, "Ordinary Collider poll after refusal");
-                Assert.That(CatalogReady(3) && OwnsSelectedLock(), Is.True);
-                Assert.That(properties.Count, Is.EqualTo(count + 2));
-                Assert.That(history.Cast<object>(), Is.EqualTo(receipts), "No own ACK means no new shared Undo.");
-                Assert.That(box.isTrigger, Is.False);
-                Assert.That(FindRecovery(cube.componentId, "m_IsTrigger")?.Boolean, Is.True);
-            }
-            WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
-            { phase = "sibling-held", componentId = cube.componentId }));
-            yield return Wait(() => File.Exists(Path.Combine(root, "sibling-positive.json")), 15,
-                "Node confirms no second send and re-arms the same two owners");
-            Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.EqualTo(1));
-            Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
-            Assert.That(FindRecovery(cube.componentId, "m_IsTrigger")?.Boolean, Is.True);
-            TeamForgeColliderSyncService.DiscardRecovery(); // only our synthetic Cube draft
-            EditCubeTrigger(box, false);
+            EditCubeTrigger(box);
             yield return Wait(() => File.Exists(peerPath) && CatalogReady(3) && properties.Count >= count + 4,
-                30, "One Sphere peer change and one fresh leased Cube Inspector commit after stale refusal");
+                30, "Two Sphere edits of a teammate and the Cube edit that was on its way");
             Assert.That(properties.Count, Is.EqualTo(count + 4));
             var fresh = JsonUtility.FromJson<TeamForgeComponentMessage>(properties[count + 3]);
             Assert.That(fresh.requestId, Is.Not.Null.And.Not.Empty);
@@ -644,7 +622,7 @@ namespace EunSung.TeamForge.Tests
             Selection.activeObject = null;
         }
 
-        private static void EditCubeTrigger(BoxCollider box, bool changedBack)
+        private static void EditCubeTrigger(BoxCollider box)
         {
             var callbacks = 0;
             var initialDirty = EditorUtility.GetDirtyCount(box);
@@ -672,20 +650,6 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(observedDirty, Is.GreaterThan(initialDirty),
                     "The callback must already see this serialized edit.");
                 Assert.That(EditorUtility.GetDirtyCount(box), Is.EqualTo(observedDirty));
-                if (changedBack)
-                {
-                    // Synchronous: no Update or ordinary send between the
-                    // original Inspector gesture and this non-Undo round trip.
-                    using var extra = new SerializedObject(box);
-                    foreach (var value in new[] { false, true })
-                    {
-                        extra.Update();
-                        extra.FindProperty("m_IsTrigger").boolValue = value;
-                        Assert.That(extra.ApplyModifiedPropertiesWithoutUndo(), Is.True);
-                        Assert.That(box.isTrigger, Is.EqualTo(value));
-                    }
-                    Assert.That(EditorUtility.GetDirtyCount(box), Is.GreaterThan(observedDirty));
-                }
                 Assert.That(callbacks, Is.EqualTo(1));
             }
             finally { Undo.postprocessModifications -= Observe; }

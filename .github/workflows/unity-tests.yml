@@ -300,6 +300,11 @@ jobs:
             --token '${{ steps.clone-init.outputs.token }}' \
             --source-results '${{ steps.clone-init.outputs.sourceResultsPath }}' >> "$GITHUB_OUTPUT"
 
+      - name: Show why a Component fixture stopped
+        if: failure()
+        shell: bash
+        run: tail -n 40 test-results/component-e2e/peer.log test-results/component-structure-e2e/peer.log || true
+
       - name: Stop E2E processes
         if: always()
         shell: bash
