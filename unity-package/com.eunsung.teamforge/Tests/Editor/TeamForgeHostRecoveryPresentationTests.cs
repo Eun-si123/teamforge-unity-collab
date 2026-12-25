@@ -14,19 +14,33 @@ namespace EunSung.TeamForge
         [TestCase(true)]
         public void HostPublishLeavesUnsavedComponentInItsSceneUntilTheOwnerSaves(bool editActive)
         {
-            // Only add/remove Scenes created by this test; never replace the user's workspace.
+            // Only replace an empty pristine untitled Scene (Unity cannot add to it).
+            // Never replace a user Scene or discard user objects.
             if (TeamForgeConnectionService.ConnectionDesired ||
                 TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 TeamForgeBaselineFingerprint.HasDirtyLoadedScenes())
                 Assert.Ignore("Keep existing unsaved or collaborating Scenes untouched.");
             var previous = SceneManager.GetActiveScene();
             if (!previous.IsValid() || !previous.isLoaded) Assert.Ignore("No original Scene to restore.");
+            var replaceUntitled = string.IsNullOrWhiteSpace(previous.path);
+            if (replaceUntitled && (SceneManager.sceneCount != 1 || previous.rootCount != 0))
+            {
+                Assert.Ignore("Keep nonempty or multi-Scene untitled Editor state untouched.");
+            }
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var existing = SceneManager.GetSceneAt(i);
+                if (existing.handle != previous.handle && existing.isLoaded &&
+                    string.IsNullOrWhiteSpace(existing.path))
+                    Assert.Ignore("Save other untitled Scenes before running this fixture.");
+            }
             var path = "Assets/__TeamForgePublishSave_" + Guid.NewGuid().ToString("N") + ".unity";
             var anchorPath = path.Replace(".unity", "_anchor.unity");
             Scene anchor = default, edited = default;
             try
             {
-                anchor = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                anchor = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,
+                    replaceUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
                 Assert.That(EditorSceneManager.SaveScene(anchor, anchorPath), Is.True);
                 edited = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
                 Assert.That(SceneManager.SetActiveScene(edited), Is.True);
@@ -62,9 +76,18 @@ namespace EunSung.TeamForge
             }
             finally
             {
-                if (previous.IsValid() && previous.isLoaded) SceneManager.SetActiveScene(previous);
                 if (edited.IsValid() && edited.isLoaded) EditorSceneManager.CloseScene(edited, true);
-                if (anchor.IsValid() && anchor.isLoaded) EditorSceneManager.CloseScene(anchor, true);
+                if (replaceUntitled)
+                {
+                    // Restore the original empty untitled workspace, not a saved user Scene.
+                    if (anchor.IsValid() && anchor.isLoaded)
+                        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                }
+                else
+                {
+                    if (previous.IsValid() && previous.isLoaded) SceneManager.SetActiveScene(previous);
+                    if (anchor.IsValid() && anchor.isLoaded) EditorSceneManager.CloseScene(anchor, true);
+                }
                 AssetDatabase.DeleteAsset(path);
                 AssetDatabase.DeleteAsset(anchorPath);
             }
