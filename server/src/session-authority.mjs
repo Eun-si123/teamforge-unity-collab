@@ -454,10 +454,16 @@ function countLocksForConnection(session, connectionId) {
   return count;
 }
 
-function registerRecentOperation(session, operationId, fingerprint, applied, maximumOperations) {
-  session.operations.set(operationId, { fingerprint, applied });
-  while (session.operations.size > maximumOperations) {
-    session.operations.delete(session.operations.keys().next().value);
+// `bytes` is the size of a result that can be large: one deletion among 2,000
+// siblings renumbers them all, and thousands of those took over 1 GiB (#1143).
+const MAX_RECENT_RESULT_BYTES = 64 * 1024 * 1024;
+function registerRecentOperation(session, operationId, fingerprint, applied, maximumOperations, bytes = 0) {
+  session.operations.set(operationId, { fingerprint, applied, bytes });
+  session.recentResultBytes = (session.recentResultBytes ?? 0) + bytes;
+  while (session.operations.size > maximumOperations || session.recentResultBytes > MAX_RECENT_RESULT_BYTES) {
+    const [oldest, entry] = session.operations.entries().next().value;
+    session.operations.delete(oldest);
+    session.recentResultBytes -= entry.bytes ?? 0;
   }
 }
 
@@ -1533,7 +1539,7 @@ export class SessionAuthority {
       if (nextRetainedTransform) {
         session.transforms.set(objectKey, nextRetainedTransform);
       }
-      registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations);
+      registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations, appliedBytes);
       publicationEffects.push(broadcast(session, "hierarchy", applied));
       if (prepared.deletedObjectIds.length > 0) {
         this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, publicationEffects);
@@ -1805,19 +1811,17 @@ export class SessionAuthority {
     if (retained) {
       return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
     }
-    if (!session.durableEpoch) {
-      // Memory-only Sessions retain receipts in commit order. A request that
-      // observed less than the last evicted revision could be a delayed
-      // duplicate. A genuine edit can still proceed from any retained base.
-      const oldest = session.operations.values().next().value;
-      const minimumBaseRevision = (oldest?.applied.serverRevision ?? 1) - 1;
-      if (message.baseRevision < minimumBaseRevision) {
-        return { effects: [send(connection.connectionId, errorMessage(
-          "transform_refresh_required",
-          "This Transform predates the retained operation history. Refresh shared state and review local work before retrying.",
-          message.requestId,
-        ))] };
-      }
+    // Receipts are retained in commit order. A request that observed less than
+    // the last evicted revision could be a delayed duplicate. A genuine edit
+    // can still proceed from any retained base.
+    const minimumBaseRevision = session.durableEpoch ? session.durableForgottenRevision ?? 0
+      : (session.operations.values().next().value?.applied.serverRevision ?? 1) - 1;
+    if (message.baseRevision < minimumBaseRevision) {
+      return { effects: [send(connection.connectionId, errorMessage(
+        "transform_refresh_required",
+        "This Transform predates the retained operation history. Refresh shared state and review local work before retrying.",
+        message.requestId,
+      ))] };
     }
     const effects = this.#expireSessionLocks(session, timestamp);
     const lockState = session.locks.get(objectKey);

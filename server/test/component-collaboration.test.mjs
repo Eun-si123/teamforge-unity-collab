@@ -1121,9 +1121,17 @@ test("M5 a ledger stranded by an authority-verified baseline replacement is reti
   const collaboration = new ComponentCollaboration({coordinator,authority,managedRoot,
     maximumBytes:1024*1024,maximumOperations:4096});
   collaboration.connections = new Map();
-  const joined = await collaboration.join(connection,{type:"component_scene_join",protocolVersion:1,
+  const join = () => collaboration.join(connection,{type:"component_scene_join",protocolVersion:1,
     requestId:"join-1",sceneId,scenePath,sceneFileSha256:sha(sceneBytes),
     sceneMetaSha256:sha(metaBytes),baseRevision:0,components,properties},()=>true);
+  // Not where someone shared a saved Collider with the other Components before.
+  const {hierarchyObjects} = authority.activeSession(connection).session;
+  const [key,row] = [...hierarchyObjects].find(([,value])=>value.objectId===gid(10));
+  hierarchyObjects.set(key,{...row,componentEdits:[{type:"UnityEngine.BoxCollider, UnityEngine.PhysicsModule",
+    index:0,count:1,values:[{path:"m_Enabled",kind:"boolean",value:"0"}]}]});
+  assert.equal((await join()).error,"component_scene_shared_otherwise");
+  hierarchyObjects.set(key,row);
+  const joined = await join();
   assert.equal(joined.type,"component_snapshot",JSON.stringify(joined));
   const locked = authority.dispatch({type:"lock_request",connection,nowUnixMs:4000,
     message:{type:"lock_request",protocolVersion:1,requestId:"lock",userId:"editor-a",sceneId,objectId:gid(10)}});

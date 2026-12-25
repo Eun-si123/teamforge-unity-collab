@@ -167,12 +167,15 @@ namespace EunSung.TeamForge.Tests
                     TeamForgeConnectionService.ComponentPropertySyncAvailable && TeamForgeProjectService.RegistrySnapshotReceived &&
                     TeamForgeHierarchySyncService.SnapshotReady, 30, "Production M1 connection and Project/Hierarchy registry");
                 Assert.That(TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out error), Is.True, error);
-                // Ordinary users never open the Collider window: the connected
-                // Editor admits its clean saved active Scene by itself.
+                // Nothing joins by itself in a new Session, whose Colliders are
+                // shared with the other Components. This one begins as those of
+                // earlier versions did.
+                Assert.That(TeamForgeColliderSyncService.SharesWithOtherComponents, Is.True);
+                Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out error), Is.True, error);
                 yield return Wait(() => TeamForgeColliderSyncService.Ready, 30,
-                    "Automatic signed Collider Scene admission and Editor snapshot apply");
+                    "Signed Collider Scene admission and Editor snapshot apply");
                 Assert.That(TeamForgeColliderSyncService.SceneId, Is.EqualTo(inventory.SceneId));
-                // No manual join or new Scene seed. Exercise the production
+                // No other join or new Scene seed. Exercise the production
                 // Play callbacks before the first real Inspector commit.
                 var connection = TeamForgeConnectionService.ConnectionId;
                 Assert.That(connection, Is.Not.Empty);

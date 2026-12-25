@@ -356,7 +356,7 @@ namespace EunSung.TeamForge.Tests
                 _settings.SaveSettings();
                 TeamForgeConnectionService.Connect();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
-                if (_packaged != null) yield return PackagedProject.JoinColliders();
+                if (_packaged != null) PackagedProject.Confirm();
             }
 
             // As a Wi-Fi that drops.

@@ -204,6 +204,11 @@ test("Unity matrix failures cannot cancel sibling evidence or increase per-flow 
     /concurrent Editors/u);
 });
 
+test("Unity jobs of all branches take turns, and none that waits is canceled", () => {
+  for (const lane of ["realtime", "lock-contention"])
+    assert.ok(unityWorkflow.includes(`    concurrency:\n      group: unity-license-seat-${lane}\n      queue: max\n`), lane);
+});
+
 test("Unity matrices cannot collide artifact names or change baseline check names", () => {
   assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace("unity-realtime-e2e-results${{ matrix.artifactSuffix }}", "unity-realtime-e2e-results")),
     /isolate matrix artifacts/u);

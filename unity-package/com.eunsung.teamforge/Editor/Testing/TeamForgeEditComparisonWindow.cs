@@ -605,8 +605,19 @@ namespace EunSung.TeamForge
         internal static string ColliderFingerprint(GameObject selected, string sceneId = null, string objectId = null)
         {
             var colliders = selected.GetComponents<Collider>();
+            // Those of a Plane or Quad, which have a Mesh.
+            if (TeamForgeColliderSyncService.SharesWithOtherComponents && colliders.Length == 1 &&
+                TeamForgeStockSurface.TryIdentify(selected, out var stock)) return TeamForgeEditComparison.Fingerprint("stock-surface", stock);
+            // The order of those of one type is what everyone has in common.
+            if (TeamForgeColliderSyncService.SharesWithOtherComponents && colliders.Length > 1)
+            {
+                var values = colliders.Select(ColliderValue).ToArray();
+                return Array.IndexOf(values, "-") >= 0 ? "-" : TeamForgeEditComparison.Fingerprint("colliders-by-type",
+                    TeamForgeEditComparison.Fingerprint(colliders.Select((collider, index) => (collider.GetType().Name, Value: values[index]))
+                        .OrderBy(row => row.Name, StringComparer.Ordinal).Select(row => row.Value).ToArray()));
+            }
             // Standalone and property-only observations have no negotiated topology.
-            if (!TeamForgeConnectionService.ComponentStructureSyncAvailable ||
+            if (!TeamForgeConnectionService.ComponentStructureSyncAvailable || TeamForgeColliderSyncService.SharesWithOtherComponents ||
                 string.IsNullOrEmpty(sceneId) || string.IsNullOrEmpty(objectId))
                 return colliders.Length == 0 ? TeamForgeEditComparison.Fingerprint("none") :
                     colliders.Length == 1 ? ColliderValue(colliders[0]) : "-";

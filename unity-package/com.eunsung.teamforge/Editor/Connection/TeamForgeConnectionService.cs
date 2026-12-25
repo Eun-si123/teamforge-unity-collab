@@ -25,7 +25,9 @@ namespace EunSung.TeamForge
     public static class TeamForgeConnectionService
     {
         private const int MaximumMainThreadActionsPerUpdate = 256;
-        private const int MaximumQueuedMainThreadActions = 4096;
+        // A teammate who drags 20 objects sends about 200 a second, and an
+        // import or a build can take a minute.
+        private const int MaximumQueuedMainThreadActions = 16384;
 
         private static readonly ConcurrentQueue<Action> MainThreadActions = new ConcurrentQueue<Action>();
         private static readonly Dictionary<string, PingProbe> PendingPings = new Dictionary<string, PingProbe>();
@@ -2063,8 +2065,9 @@ namespace EunSung.TeamForge
                     HandleConnectionLoss(
                         _connectionEpoch,
                         transport,
-                        "Inbound callback queue exceeded its safety limit.",
-                        false);
+                        "This Editor was busy for so long that it missed what teammates did. It connects again to get it.",
+                        true,
+                        true);
                 }
             }
 

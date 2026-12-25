@@ -94,6 +94,12 @@ namespace EunSung.TeamForge
         {
             if (!TeamForgePrimitiveTemplateRuntime.IsTemplate(template))
             { error = "Choose a supported Cube, Sphere, Capsule, Cylinder, Plane or Quad template."; return false; }
+            if (TeamForgeColliderSyncService.SharesWithOtherComponents)
+            {
+                error = string.Empty;
+                TeamForgePrimitiveTemplateRuntime.CreateLikeUnity(template, parent);
+                return true;
+            }
             if (!TryPrimitiveContext(out var sceneId, out var epoch, out error)) return false;
             if (!TryGetSceneId(SceneManager.GetActiveScene(), out var activeId) || activeId != sceneId)
             { error = "Make the Scene with the shared Colliders the active Scene first."; return false; }
@@ -468,6 +474,8 @@ namespace EunSung.TeamForge
             if (!TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out error)) return false;
             if (_pendingOperation != null || PendingSeeds.Count > 0 || TeamForgeColliderSyncService.Pending)
             { error = "Wait for the pending shared Scene edit before changing its primitives."; return false; }
+            if (TeamForgeColliderSyncService.SharesWithOtherComponents)
+            { error = "Objects are shared by themselves in this Session. Create and delete them as usual in Unity."; return false; }
             sceneId = TeamForgeColliderSyncService.SceneId ?? string.Empty;
             if (PrefabStageUtility.GetCurrentPrefabStage() != null || !AuthoritativeSceneIds.Contains(sceneId) ||
                 string.IsNullOrEmpty(epoch = TeamForgeColliderSyncService.CurrentStructureEpoch))

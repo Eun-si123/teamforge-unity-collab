@@ -260,14 +260,19 @@ CREATE TABLE operation_results (
 
 // A checkpoint holds the Hierarchy and Transform snapshots, the Collider
 // snapshot and the Collider's saved and primitive owner IDs. The Hierarchy and
-// Transform snapshots may each reach the 4 MiB assembled budget by default when
+// Transform snapshots may each reach the 8 MiB assembled budget by default when
 // Editors exchange them in parts; the Collider snapshot stays within 1 MiB, and
 // the owner lists add at most about 1.2 MiB more. Changed assets and new asset
 // files may take 4 MiB each. A checkpoint above this limit
 // stops every Editor's realtime editing, so the default leaves room for all of
 // them at their default limits. At 2 MiB, a large Scene after a long Session
 // reached it (#1143).
-export const DEFAULT_MAX_CHECKPOINT_BYTES = 24 * 1024 * 1024;
+export const DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
+
+// How many of a Session's latest operations the store remembers. Their number
+// and size decide how long the Coordinator takes to start, and an hour of
+// dragging makes hundreds of thousands (#1143).
+export const DEFAULT_MAX_OPERATIONS = 8192;
 
 const CREATE_GENERATION_BINDING = `
 CREATE TABLE generation_binding (
@@ -574,6 +579,11 @@ function openStore(options,reservedEmpty) {
   const maxDatabaseBytes = integer(options.maxDatabaseBytes ?? 1024 * 1024 * 1024,
     'database byte limit', 32768, 64 * 1024 * 1024 * 1024);
   const maxSessions = integer(options.maxSessions ?? 128, 'session limit', 1, 4096);
+  const maxOperations = integer(options.maxOperations ?? DEFAULT_MAX_OPERATIONS, 'operation limit', 1, 1024 * 1024);
+  // Forgetting looks at every operation of a Session, so it is done now and then.
+  const forgetEvery = Math.ceil(maxOperations / 8);
+  // By Session: the last revision without its operation, and how many came since.
+  const forgotten = new Map();
   let db;
   let closed = false;
   let lastCheckpoint;
@@ -691,6 +701,12 @@ function openStore(options,reservedEmpty) {
       maxResultBytes, ...scopeArgs(scope), epoch, operationId);
   }
 
+  function forgetOperations(scope, revision) {
+    const until = revision - maxOperations;
+    if (until > 0) db.prepare(`DELETE FROM operation_results WHERE ${SCOPE_COLUMNS} AND revision <= ?`).run(...scopeArgs(scope), until);
+    return Math.max(0, until);
+  }
+
   function decodeOperation(row) {
     if (!row) return null;
     try {
@@ -791,7 +807,9 @@ function openStore(options,reservedEmpty) {
               refuse('REVISION_CONFLICT', 'A restored checkpoint changed before epoch rotation.');
             if (current.epoch !== previousEpoch)
               refuse('EPOCH_CONFLICT', 'A restored Session epoch changed before rotation.');
-            if (rotate) update.run(epoch, checkpointChecksum(scope, epoch, revision, row.checkpoint_json), ...scopeArgs(scope));
+            if (!rotate) continue;
+            update.run(epoch, checkpointChecksum(scope, epoch, revision, row.checkpoint_json), ...scopeArgs(scope));
+            forgetOperations(scope, revision);
           }
           db.exec('COMMIT;');
         } catch (error) {
@@ -902,7 +920,12 @@ function openStore(options,reservedEmpty) {
           for (const row of nextOperations) insertOperation.run(
             ...scopeArgs(scope), epoch, row.operation_id, row.user_id,
             row.fingerprint, row.base_revision, row.revision, row.result_json, checksum, row.checksum);
+          const scopeKey = JSON.stringify(scopeArgs(scope));
+          const memory = { until: 0, since: 0, ...forgotten.get(scopeKey) };
+          memory.since += nextOperations.length;
+          if (memory.since >= forgetEvery) Object.assign(memory, { until: forgetOperations(scope, revision), since: 0 });
           db.exec('COMMIT;'); transaction = false;
+          forgotten.set(scopeKey, memory);
           // Up to two receipts, bounded together to one checkpoint's byte limit.
           // A Scene near the Editor limits writes a checkpoint of 1 MiB or more on
           // every confirmed edit; re-validating the stored copy doubled that cost
@@ -916,7 +939,7 @@ function openStore(options,reservedEmpty) {
           priorCheckpoint = other && bytes + other.bytes <= maxCheckpointBytes ? other : undefined;
           lastCheckpoint = bytes <= maxCheckpointBytes
             ? { ...scope, epoch, revision, checksum, json: checkpointJson, bytes } : undefined;
-          return withCheckpoint({ scope, epoch, revision, checksum, replayed: false }, checkpointJson);
+          return withCheckpoint({ scope, epoch, revision, checksum, replayed: false, forgottenRevision: memory.until }, checkpointJson);
         } catch (error) {
           if (transaction) rollback();
           throw error;
@@ -930,12 +953,14 @@ function openStore(options,reservedEmpty) {
     },
   };
   // Validate every checkpoint and journal before making restored state available.
-  // A corrupt obsolete outcome must not silently become an uncommitted operation.
+  // A corrupt outcome must not silently become an uncommitted operation. Older
+  // ones than the store remembers are never asked for.
   try {
-    store.loadAll();
-    const rows = db.prepare('SELECT project_id, session_id, project_uuid, epoch, operation_id FROM operation_results').iterate();
-    for (const row of rows) decodeOperation(operationRow({ projectId: row.project_id,
-      sessionId: row.session_id, projectUuid: row.project_uuid }, row.epoch, row.operation_id));
+    for (const { scope, revision } of store.loadAll()) {
+      const rows = db.prepare(`SELECT epoch, operation_id FROM operation_results
+        WHERE ${SCOPE_COLUMNS} AND revision > ?`).iterate(...scopeArgs(scope), revision - maxOperations);
+      for (const row of rows) decodeOperation(operationRow(scope, row.epoch, row.operation_id));
+    }
     if (db.prepare('PRAGMA foreign_key_check').get())
       refuse('INTEGRITY_ERROR', 'Durable operation results have no matching checkpoint.');
     if (db.prepare(`SELECT 1 FROM operation_results AS operation

@@ -349,3 +349,30 @@ test("every possible move of every subtree gets the same verdict as a full paren
   }
   assert.ok(refusedForDepth > 10 && accepted > 30, `refused ${refusedForDepth}, accepted ${accepted}`);
 });
+
+test("the oldest records of what a Session made and deleted make room for the next edit (#1143)", () => {
+  const settings = config({ maxHierarchyTombstones: 64 }), state = seededState([saved("gone"), saved("live", "", 1)], settings);
+  const apply = (message, limits = settings) => {
+    const prepared = prepareHierarchyOperation(state, message, editor, limits, false);
+    if (!prepared.conflict) commit(state, prepared);
+    return prepared;
+  };
+  const made = (n) => `tf:${String(n).padStart(32, "0")}`;
+  apply(operation(state, "delete_object", "gone"));
+  for (let n = 0; n < 20; n++) {
+    apply(operation(state, "create_object", made(n), { name: `Tile ${n}`, parentObjectId: "", siblingIndex: 1, ...transform() }));
+    apply(operation(state, "delete_object", made(n)));
+  }
+  const full = config({ maxHierarchyTombstones: 64, maxHierarchySnapshotBytes: measuredFresh(state) });
+  const before = [...state.hierarchyTombstones.keys()];
+  const rename = apply(operation(state, "rename_object", "live", { name: "a longer name" }), full);
+  assert.equal(rename.conflict, undefined, rename.reason);
+  const after = [...state.hierarchyTombstones.keys()];
+  // Teammates who still have it in their Scene file are told of the first one for good.
+  assert.equal(after[0], key("gone"));
+  assert.ok(after.length < before.length && after.length > 15);
+  assert.deepEqual(after.slice(1), before.slice(before.length - after.length + 1));
+  assert.equal(hierarchySnapshotAdmissionByteLength(state), measuredFresh(state));
+  assert.equal(apply(operation(state, "rename_object", "live", { name: "x".repeat(120) }),
+    config({ maxHierarchySnapshotBytes: 300 })).conflict, "hierarchy_snapshot_size_limit");
+});

@@ -163,6 +163,9 @@ namespace EunSung.TeamForge.Tests
                 teammate.Select(shelfId);
                 teammate.Select(handleId);
                 yield return Until(() => teammate.IsAnswered && TeamForgeTransformSyncService.Locks.Count == 2, "the teammate's selection");
+                yield return Until(() => TeamForgeHierarchyMarks.TryGet(shelf, out var mark) && mark.IsEdited &&
+                    TeamForgeHierarchyMarks.TryGet(crate, out var above) && !above.IsEdited, "both in the Hierarchy window");
+                Assert.That(TeamForgeHierarchyMarks.TryGet(stone, out _), Is.False);
 
                 var book = new GameObject("Book");
                 Undo.RegisterCreatedObjectUndo(book, "Create");
@@ -413,10 +416,10 @@ namespace EunSung.TeamForge.Tests
 
             internal void Delete(string id) => Operate("delete_object", id, _ => { });
 
-            internal void SetText(string id, Type type, string path, string text) => EditComponents(id, new TeamForgeComponentEditDto
+            internal void SetText(string id, Type type, string path, string text, string kind = TeamForgeComponentEdits.Text) => EditComponents(id, new TeamForgeComponentEditDto
             {
                 type = TeamForgeComponentProperties.TypeNameOf(type), index = 0, count = 1,
-                values = new[] { new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = text } },
+                values = new[] { new TeamForgeComponentValueDto { path = path, kind = kind, value = text } },
             });
 
             internal void RemoveComponent(string id, Type type) =>
@@ -613,6 +616,9 @@ namespace EunSung.TeamForge.Tests
                     case "asset_edit_applied":
                         var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
                         if (!Assets.TryGetValue(edited.asset, out var held)) Assets[edited.asset] = held = new Dictionary<string, string>();
+                        foreach (var type in edited.values)
+                            foreach (var old in new List<string>(held.Keys))
+                                if (TeamForgeManagedReferences.IsType(type.path) && TeamForgeManagedReferences.IsPartOf(type.path, old)) held.Remove(old);
                         foreach (var value in edited.values)
                             if (value.kind == TeamForgeAssetEdits.Gone) held.Remove(value.path);
                             else held[value.path] = value.value;

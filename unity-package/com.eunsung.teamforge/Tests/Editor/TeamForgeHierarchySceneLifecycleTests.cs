@@ -1744,11 +1744,11 @@ namespace EunSung.TeamForge.Tests
             private readonly FieldInfo _field;
             private readonly object _before;
 
-            internal NegotiatedCapability(string property, bool available = true)
+            internal NegotiatedCapability(string property, object value = null)
             {
                 _field = Field(typeof(TeamForgeConnectionService), "<" + property + ">k__BackingField");
                 _before = _field.GetValue(null);
-                _field.SetValue(null, available);
+                _field.SetValue(null, value ?? true);
             }
 
             public void Dispose() => _field.SetValue(null, _before);

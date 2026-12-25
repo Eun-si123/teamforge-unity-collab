@@ -125,7 +125,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/a.cs", ExpectedResult = false)]
         [TestCase("Assets/a.asmdef", ExpectedResult = false)]
         [TestCase("Assets/a.dll", ExpectedResult = false)]
-        [TestCase("Assets/a.shader", ExpectedResult = false)]
+        [TestCase("Assets/a.shader", ExpectedResult = true)]
         [TestCase("Assets/a.unity", ExpectedResult = false)]
         [TestCase("Assets/a.mat.meta", ExpectedResult = false)]
         [TestCase("Assets/../a.mat", ExpectedResult = false)]

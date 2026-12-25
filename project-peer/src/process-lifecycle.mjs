@@ -15,6 +15,8 @@ import { windowsPrivateSuccessorReviewBinding } from "./windows-private-checkpoi
 const CHANNEL = "teamforge-lifecycle-v1";
 const MAXIMUM_HEALTH_BYTES = 65_536;
 const DEFAULT_TIMEOUT_MILLISECONDS = 5_000;
+// It checks everything it stored before it is ready, which takes longer after a long Session.
+const COORDINATOR_START_MILLISECONDS = 30_000;
 
 export class TeamForgeLifecycleError extends Error {
   constructor(code, message, details = undefined) {
@@ -451,6 +453,7 @@ export class TeamForgeProcessLifecycleManager {
     wsPath = "/ws",
     authToken = "",
     timeoutMilliseconds = DEFAULT_TIMEOUT_MILLISECONDS,
+    startMilliseconds = timeoutMilliseconds === DEFAULT_TIMEOUT_MILLISECONDS ? COORDINATOR_START_MILLISECONDS : timeoutMilliseconds,
     environment = {},
     requireOwnedStore = false,
     ownedProjectId = "",
@@ -634,7 +637,7 @@ export class TeamForgeProcessLifecycleManager {
         (message) => message?.channel === CHANNEL &&
           (message.type === "ready" || (message.type === "failure" && ["durable_store_busy","durable_generation_fence_unverified"].includes(message.code))) &&
           message.kind === "coordinator" && message.instanceId === instanceId,
-        timeoutMilliseconds,
+        startMilliseconds,
         "coordinator_start_timeout",
       );
       if (record.startupCancelled) fail("operation_cancelled", "Coordinator startup was stopped before readiness.");

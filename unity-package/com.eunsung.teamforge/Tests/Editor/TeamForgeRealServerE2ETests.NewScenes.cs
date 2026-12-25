@@ -30,7 +30,7 @@ namespace EunSung.TeamForge.Tests
                 var hut = PrefabUtility.SaveAsPrefabAsset(template, hutPath);
                 UnityEngine.Object.DestroyImmediate(template);
                 var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                var rock = new GameObject("Rock", typeof(MeshRenderer));
+                var rock = new GameObject("Rock", typeof(MeshRenderer), typeof(BoxCollider));
                 SceneManager.MoveGameObjectToScene(rock, cave);
                 var moss = new GameObject("Moss");
                 moss.transform.SetParent(rock.transform, false);
@@ -56,6 +56,26 @@ namespace EunSung.TeamForge.Tests
                 ground.name = "Soil";
                 yield return Until(() => rock.name == "Boulder" && teammate.Rows[mossId].name == "Fern" && teammate.Rows[groundId].name == "Soil", "what each did");
 
+                // The Colliders of every Scene, with all their values, and also when they are new.
+                Selection.activeGameObject = ground;
+                yield return Until(() => IsLocked(ground), "the lock on it");
+                var ball = Undo.AddComponent<SphereCollider>(ground);
+                Edit(ball, "m_Enabled", property => property.boolValue = false);
+                yield return Until(() => HasShared(SharedRow(ground).SceneId, groundId, "m_Enabled", "0"), "a Collider added in the first Scene");
+                Undo.DestroyObjectImmediate(ball);
+                yield return Until(() => !HasShared(SharedRow(ground).SceneId, groundId, "m_Enabled", "0"), "that it was removed");
+                Selection.activeGameObject = rock;
+                for (var frame = 0; frame < 10; frame++) yield return null;
+                var box = rock.GetComponent<BoxCollider>();
+                Edit(box, "m_Size.x", property => property.floatValue = 2.5f);
+                yield return Until(() => HasShared(caveId, rockId, "m_Size.x", "2.5"), "the size of its Collider");
+                Selection.activeObject = null;
+                yield return Until(() => !IsLocked(rock), "the lock on it to end");
+                teammate.SetText(rockId, typeof(BoxCollider), "m_IsTrigger", "1", TeamForgeComponentEdits.Boolean);
+                yield return Until(() => box.isTrigger, "what the teammate changed in it");
+                Assert.That(box.size.x, Is.EqualTo(2.5f));
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(rock, caveId, rockId), Is.Not.EqualTo("-"), "Compare Edits covers it.");
+
                 // Someone shares another Scene while something is on its way.
                 using (var third = new ProtocolTeammate("ci-third"))
                 {
@@ -77,7 +97,6 @@ namespace EunSung.TeamForge.Tests
                     ground.name = name;
                     yield return Until(() => teammate.Rows[groundId].name == name, "an edit in the first Scene again");
                 }
-                if (IsPackagedHost) yield return Until(() => TeamForgeColliderSyncService.Ready, "its Colliders");
 
                 // Who joins later has neither file.
                 yield return live.LeaveAndReopen();
@@ -91,6 +110,9 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => GameObject.Find("Boulder") != null && GameObject.Find("Boulder/Fern") != null, "the Scene as it is now");
                 yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation, "nothing more to send");
                 Assert.That(cave.rootCount, Is.EqualTo(2));
+                box = GameObject.Find("Boulder").GetComponent<BoxCollider>();
+                // Component values come after everything else of the Hierarchy.
+                yield return Until(() => box.size.x == 2.5f && box.isTrigger, "the values of its Collider");
                 Assert.That(SharedRow(GameObject.Find("Boulder"))?.ObjectId, Is.EqualTo(rockId));
                 Assert.That(PrefabUtility.IsAnyPrefabInstanceRoot(cave.GetRootGameObjects()[1]), Is.True);
                 Assert.That(teammate.Files, Has.Count.EqualTo(2), "Nobody sends it again.");

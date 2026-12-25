@@ -71,6 +71,7 @@ const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 // complete message that may reach it as several frames (#1143).
 const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
+const MAX_STORED_RESULT_BYTES = 4096;
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves"]);
 // Requests that would change shared realtime state, acquire edit authority or
 // seed a signed Scene into the local ledger. A connection whose announced
@@ -468,7 +469,10 @@ export function createTeamForgeServer(options = {}) {
   function receiptOf(connection, session, operationId, result = null) {
     const entry = session.operations.get(operationId);
     if (!entry) throw new Error("An accepted operation is missing its authoritative result and fingerprint.");
-    return {operationId,userId:connection.userId,fingerprint:entry.fingerprint,result:result ?? entry.applied};
+    // The store is asked only whether it has the operation, and a large result would slow its next start.
+    const kept = entry.bytes > MAX_STORED_RESULT_BYTES
+      ? {type:entry.applied.type,kind:entry.applied.kind,objectId:entry.applied.objectId,serverRevision:entry.applied.serverRevision} : entry.applied;
+    return {operationId,userId:connection.userId,fingerprint:entry.fingerprint,result:result ?? kept};
   }
 
   // A deferred realtime batch of the same Session is saved first in the same

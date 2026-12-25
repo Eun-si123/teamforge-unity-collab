@@ -214,8 +214,9 @@ namespace EunSung.TeamForge
 
         // True for a Light or Camera whose values are in the row's own field, and
         // for Colliders of Collider collaboration, which gives each its own
-        // identity: Box, Sphere and Capsule Colliders saved in a Scene and those
-        // of a shared primitive. Every Editor can tell this from the row alone.
+        // identity: those of a shared primitive, and Box, Sphere and Capsule
+        // Colliders saved in the one Scene that a Session can have it for. Every
+        // Editor can tell this alone.
         internal static bool IsSharedApart(GameObject target, Type type)
         {
             var isCollider = typeof(Collider).IsAssignableFrom(type);
@@ -223,6 +224,7 @@ namespace EunSung.TeamForge
             if (!isCollider) return type == typeof(Light) ? row.Light != null : row.Camera != null;
             if (!string.IsNullOrEmpty(row.PrimitiveTemplate)) return true;
             return TeamForgeConnectionService.ComponentPropertySyncAvailable && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) &&
+                TeamForgeConnectionService.RequiredComponentSceneId == row.SceneId &&
                 (type == typeof(BoxCollider) || type == typeof(SphereCollider) || type == typeof(CapsuleCollider));
         }
 
@@ -234,6 +236,9 @@ namespace EunSung.TeamForge
 
         private static GameObject SharedObject(string objectId) =>
             TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) && TryFindSharedRow(target, out _) ? target : null;
+
+        internal static GameObject FindShared(string sceneId, string objectId) =>
+            LocalObjectByKey.TryGetValue(Key(sceneId, objectId), out var target) ? target : null;
 
         // The row of an object that is shared and open here. Read only.
         private static bool TryFindSharedRow(GameObject target, out TeamForgeHierarchyState state)
