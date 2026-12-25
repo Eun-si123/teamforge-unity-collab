@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -200,6 +201,9 @@ namespace EunSung.TeamForge
         internal static bool PrefabOverridesAvailable { get; private set; }
         internal static bool AssetEditsAvailable { get; private set; }
         internal static bool AssetFilesAvailable { get; private set; }
+        internal static bool AssetMediaAvailable { get; private set; }
+        internal static long MaxAssetMediaFileBytes { get; private set; }
+        internal static int MaxAssetMediaChunkBytes { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
@@ -608,6 +612,7 @@ namespace EunSung.TeamForge
                                 "Server sent Collider data before capability negotiation.", false);
                             return;
                         }
+                        if (HoldForAssets(envelope.type, text)) break;
                         ComponentMessageReceived?.Invoke(envelope.type, text);
                         break;
                     case "presence_snapshot":
@@ -640,6 +645,7 @@ namespace EunSung.TeamForge
                                 false);
                             return;
                         }
+                        if (HoldForAssets(envelope.type, text)) break;
                         TransformMessageReceived?.Invoke(envelope.type, text);
                         break;
                     case "hierarchy_snapshot":
@@ -655,10 +661,15 @@ namespace EunSung.TeamForge
                                 false);
                             return;
                         }
+                        if (HoldForAssets(envelope.type, text)) break;
                         HierarchyMessageReceived?.Invoke(envelope.type, text);
                         break;
                     case "asset_files_snapshot":
                     case "asset_file_applied":
+                    case "asset_media_snapshot":
+                    case "asset_media_applied":
+                    case "asset_media_wanted":
+                    case "asset_media_chunk":
                     case "asset_edits_snapshot":
                     case "asset_edit_applied":
                         if (State != TeamForgeConnectionState.Connected || !AssetEditsAvailable)
@@ -847,6 +858,9 @@ namespace EunSung.TeamForge
             PrefabOverridesAvailable = PrefabChildActiveAvailable && acknowledgement.prefabOverridesEnabled;
             AssetEditsAvailable = acknowledgement.assetEditsEnabled;
             AssetFilesAvailable = AssetEditsAvailable && acknowledgement.assetFilesEnabled;
+            AssetMediaAvailable = AssetFilesAvailable && acknowledgement.assetMediaEnabled && acknowledgement.maxAssetMediaChunkBytes > 0;
+            MaxAssetMediaFileBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaFileBytes : 0;
+            MaxAssetMediaChunkBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaChunkBytes : 0;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
@@ -1010,8 +1024,10 @@ namespace EunSung.TeamForge
                     "A stale edit targeted an object that was already deleted. " +
                     "The authoritative deletion was kept and the stale edit was discarded.");
             }
-            else if (protocolError != null && protocolError.code == "asset_file_outdated")
+            else if (protocolError != null && (protocolError.code == "asset_file_outdated" ||
+                (protocolError.code != null && protocolError.code.Contains("asset_media"))))
             {
+                // For a media file, TeamForgeMediaAssets says what it means.
                 // Two people changed one file at once. The user hears of it
                 // with the teammate's file, which is on its way or here already.
                 TeamForgeDiagnostics.Info(protocolError.message);
@@ -1132,6 +1148,50 @@ namespace EunSung.TeamForge
         internal static bool SendAssetFile(AssetFileMessage message) => State == TeamForgeConnectionState.Connected &&
             AssetFilesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "New asset file");
 
+        internal static bool SendAssetMedia(ProtocolEnvelope message) => State == TeamForgeConnectionState.Connected &&
+            AssetMediaAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Media file");
+
+        // A shared object can be an instance of a model, or of a Prefab with one
+        // in it, that is still on its way here. What the Hierarchy does from
+        // then on waits for it, in order. Moves of other objects go on.
+        private static class HeldForAssets
+        {
+            internal static readonly List<(string Type, string Json)> Messages = new List<(string, string)>();
+            internal static readonly Regex ObjectId = new Regex("\"objectId\":\"([^\"\\\\]+)\"", RegexOptions.CultureInvariant);
+            internal static bool Releasing;
+        }
+
+        private static bool HoldForAssets(string type, string json)
+        {
+            if (HeldForAssets.Releasing) return false;
+            var isHierarchy = type.StartsWith("hierarchy_", StringComparison.Ordinal);
+            var held = HeldForAssets.Messages;
+            if (held.Count == 0)
+            {
+                if (!isHierarchy || !TeamForgeNewAssets.IsWaitingFor(json)) return false;
+            }
+            else if (!isHierarchy && !type.StartsWith("component_", StringComparison.Ordinal) && !held.Exists(message => message.Type == "hierarchy_snapshot"))
+            {
+                var match = HeldForAssets.ObjectId.Match(json);
+                if (!match.Success || !held.Exists(message => message.Json.Contains(match.Groups[1].Value))) return false;
+            }
+            held.Add((type, json));
+            return true;
+        }
+
+        internal static void ReleaseHeldForAssets()
+        {
+            var held = HeldForAssets.Messages;
+            while (held.Count != 0 && !(held[0].Type.StartsWith("hierarchy_", StringComparison.Ordinal) && TeamForgeNewAssets.IsWaitingFor(held[0].Json)))
+            {
+                var json = held[0].Json;
+                held.RemoveAt(0);
+                HeldForAssets.Releasing = true;
+                try { DispatchReceivedText(_connectionEpoch, _transport, json); }
+                finally { HeldForAssets.Releasing = false; }
+            }
+        }
+
         internal static bool TryPrepareAuthorityCommand(string json, out string prepared)
         {
             if (TeamForgeDurableSessionWire.TryPrepare(json, DurableSessionRecoveryAvailable, AuthorityEpoch,
@@ -1168,6 +1228,10 @@ namespace EunSung.TeamForge
             PrefabOverridesAvailable = false;
             AssetEditsAvailable = false;
             AssetFilesAvailable = false;
+            AssetMediaAvailable = false;
+            MaxAssetMediaFileBytes = 0;
+            MaxAssetMediaChunkBytes = 0;
+            HeldForAssets.Messages.Clear();
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;
             ServerRateLimitPerSecond = 0;

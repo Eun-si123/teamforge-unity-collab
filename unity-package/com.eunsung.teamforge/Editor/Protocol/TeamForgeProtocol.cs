@@ -104,6 +104,8 @@ namespace EunSung.TeamForge
         // Inspector values of Materials and other Project assets (#1143).
         public bool supportsAssetEdits = true;
         public bool supportsAssetFiles = true;
+        // Get an image, sound, model or font a teammate put into the Project (#1143).
+        public bool supportsAssetMedia = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -174,6 +176,10 @@ namespace EunSung.TeamForge
         public bool prefabOverridesEnabled;
         public bool assetEditsEnabled;
         public bool assetFilesEnabled;
+        // The two limits are sent only with assetMediaEnabled.
+        public bool assetMediaEnabled;
+        public long maxAssetMediaFileBytes;
+        public int maxAssetMediaChunkBytes;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -857,6 +863,8 @@ namespace EunSung.TeamForge
         public string data;
         // For a changed Prefab: the files it took the place of, by hash.
         public string[] replaces;
+        // What data holds, once it was checked.
+        [NonSerialized] public string text;
     }
 
     // Empty data takes the file back.
@@ -883,6 +891,67 @@ namespace EunSung.TeamForge
     public sealed class AssetFilesSnapshotMessage : ProtocolEnvelope
     {
         public TeamForgeAssetFileDto[] files;
+    }
+
+    // An image, sound, model or font: what it is, without its contents. An
+    // empty sha256 takes the file back.
+    [Serializable]
+    public class TeamForgeAssetMediaDto
+    {
+        // The asset's GUID.
+        public string asset;
+        public string path;
+        public string sha256;
+        public long size;
+        // The .meta file with its import settings, compressed.
+        public string meta;
+        // The versions it took the place of, by hash.
+        public string[] replaces;
+    }
+
+    [Serializable]
+    public class AssetMediaMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public string asset;
+        public string path;
+        public string sha256;
+        public long size;
+        public string meta;
+        // The version a changed one was made from, by hash. Empty for a new file.
+        public string changedFrom;
+    }
+
+    [Serializable]
+    public sealed class AssetMediaAppliedMessage : AssetMediaMessage
+    {
+        public string connectionId;
+        public string outcome;
+        public string[] replaces;
+    }
+
+    [Serializable]
+    public sealed class AssetMediaSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetMediaDto[] files;
+    }
+
+    // The Coordinator asks for the contents from `offset` on with
+    // asset_media_wanted, an Editor for `length` bytes with asset_media_get.
+    [Serializable]
+    public sealed class AssetMediaPartMessage : ProtocolEnvelope
+    {
+        public string sha256;
+        public long offset;
+        public int length;
+    }
+
+    [Serializable]
+    public sealed class AssetMediaChunkMessage : ProtocolEnvelope
+    {
+        public string sha256;
+        public long offset;
+        public string data;
     }
 
     // Project Coordinator messages contain discovery and trust metadata only.
