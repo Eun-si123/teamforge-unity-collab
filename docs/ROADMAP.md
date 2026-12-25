@@ -26,6 +26,10 @@ TeamForge is being developed in this order:
 4. **Simple common path, inspectable advanced path** — normal Host/Guest collaboration should become easier without hiding important networking, trust, or recovery boundaries.
 5. **Distribution follows validation** — installer polish does not substitute for exact-artifact field evidence.
 
+**Release focus: Unity 6.3 LTS first.** Prioritize ordinary Unity editing, reconnect and recovery, and exact Windows candidate validation on two PCs with Unity 6.3 LTS. Defer expanding coverage to other Unity versions until those core workflows are verified. This is a prioritization decision, not a change to existing required checks, compatibility claims, or release readiness.
+
+**Maintain the code while expanding it.** Prefer small changes that reuse the existing collaboration and recovery paths. Where new work exposes duplicated rules, unclear ownership, or hard-to-test coupling, clean up that seam with a regression test before it spreads. Keep broad rewrites separate unless there is evidence they are needed. See the [engineering guide](ENGINEERING_GUIDE.md#maintainability-and-decomposition) for review criteria.
+
 ## Balanced outcomes across environments — engineering principle (2026-10-14)
 
 **Design intent, not a newly implemented feature or change in release priority:** TeamForge should work usefully and predictably across supported environments by considering **performance/latency, reliability/recovery, security and project integrity, network/OS compatibility, ease of use and expert control, and CPU/RAM/network/hosting cost together**. No single protocol (WebSocket, H2/H3, QUIC, P2P, relay) or speed metric is the objective. **Balanced does not mean all concerns have equal priority at every instant**: authorization, identity, data integrity, explicit consent and project-preservation are hard requirements that cannot be traded for speed.
