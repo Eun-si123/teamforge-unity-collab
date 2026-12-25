@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -172,7 +171,7 @@ namespace EunSung.TeamForge.Tests
                 var path = Crate().scene.path;
                 yield return Until(() => SharedRow(Crate()) != null, "the saved Scene to be shared");
                 var id = SharedRow(Crate()).ObjectId;
-                var old = File.ReadAllText(path);
+                teammate.SceneId = SharedRow(Crate()).SceneId;
                 IEnumerator Rename(string name)
                 {
                     Crate().name = name;
@@ -193,13 +192,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Crate().name, Is.EqualTo("Box"));
                 yield return Rename("Chest");
 
-                // Saved, but the file is from before what is shared now, as after a teammate's change.
+                // Saved, and a teammate goes on in it meanwhile.
                 Assert.That(EditorSceneManager.SaveScene(Crate().scene), Is.True);
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                File.WriteAllText(path, old);
-                AssetDatabase.ImportAsset(path);
+                teammate.Rename(id, "Barrel");
+                teammate.Move(id, new Vector3(3f, 0f, 1f));
+                yield return Until(() => teammate.Rows[id].name == "Barrel" && teammate.Rows[id].localPosition.x == 3f && teammate.IsAnswered, "what the teammate did");
                 yield return Open();
-                Assert.That(Crate().name, Is.EqualTo("Chest"));
+                Assert.That(Crate().name, Is.EqualTo("Barrel"));
+                Assert.That(Crate().transform.localPosition.x, Is.EqualTo(3f));
                 yield return Rename("Trunk");
 
                 // Saved, and changed again as soon as it is open.
@@ -208,6 +209,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Open();
                 yield return Rename("Case");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(1));
+                Assert.That(teammate.Refusals, Is.Empty);
             }
         }
 

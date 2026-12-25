@@ -40,8 +40,6 @@ namespace EunSung.TeamForge.Tests
                 var ground = new GameObject("Ground", typeof(Tilemap), typeof(TilemapRenderer));
                 ground.transform.SetParent(new GameObject("Grid", typeof(Grid)).transform);
                 Fill(ground.GetComponent<Tilemap>(), 0, 100, grass);
-                // Collider collaboration leaves such a Scene alone, and the teammate here has none.
-                PrefabUtility.InstantiatePrefab(SaveTower());
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
