@@ -288,7 +288,7 @@ namespace EunSung.TeamForge
         internal static void RefreshSavedSceneAliases(Scene scene)
         {
             if (!scene.IsValid() || !scene.isLoaded || scene.isDirty || string.IsNullOrEmpty(scene.path)) return;
-            TeamForgeSavedIdentityOwners.SceneSaved(AssetDatabase.AssetPathToGUID(scene.path));
+            TeamForgeSavedIdentityOwners.SceneRead(scene);
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())
             {
