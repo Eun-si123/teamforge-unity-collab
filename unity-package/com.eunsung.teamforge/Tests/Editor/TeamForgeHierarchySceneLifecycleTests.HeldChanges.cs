@@ -363,6 +363,29 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ALaterSnapshotDoesNotUndoWhatWasJustDone()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var rows = scenario.Registry.SceneSnapshot(scenario.FirstSceneId);
+                scenario.FirstRoot.name = "Mine";
+                scenario.FirstRoot.transform.localPosition = new Vector3(1f, 2f, 3f);
+                var child = rows.Find(row => row.ObjectId == scenario.FirstChildId);
+                child.Name = "Theirs";
+                child.HierarchyRevision = 5;
+                ReceiveSnapshot(scenario, 5, rows);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.FirstRoot.name, Is.EqualTo("Mine"));
+                Assert.That(scenario.FirstRoot.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
+                Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("Theirs"));
+                AcceptAll(scenario);
+                Assert.That(Kinds(scenario), Is.EqualTo("rename_object"));
+                Assert.That(scenario.SentOperations[0].name, Is.EqualTo("Mine"));
+            }
+        }
+
+        [Test]
         public void WhatWaitsIsStillSharedAfterAShortDrop()
         {
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))

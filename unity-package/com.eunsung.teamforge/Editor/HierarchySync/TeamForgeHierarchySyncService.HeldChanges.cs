@@ -479,8 +479,17 @@ namespace EunSung.TeamForge
                 if (pair.Value == null) gone.Add(pair.Key, pair.Value);
             var rows = new List<TeamForgeHierarchyState>();
             foreach (var row in states)
-                if (!KeepsUnsentDeletion(row)) rows.Add(WithUnsentPlacement(row));
+                if (!IsSharedLikeThis(row) && !KeepsUnsentDeletion(row)) rows.Add(WithUnsentPlacement(row));
             return rows;
+        }
+
+        // Writing it once more would only undo what was done here since, and not sent yet.
+        private static bool IsSharedLikeThis(TeamForgeHierarchyState row)
+        {
+            if (!Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var shared)) return false;
+            var (before, now) = (shared.ToRecord(), row.ToRecord());
+            before.hierarchyRevision = now.hierarchyRevision;
+            return JsonUtility.ToJson(before) == JsonUtility.ToJson(now);
         }
 
         // Its object is not here to change, or its parent is not here to hold it.

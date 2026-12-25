@@ -335,7 +335,9 @@ namespace EunSung.TeamForge.Tests
 
             private string ProjectId => _packaged?.Id ?? "ci-e2e-project";
 
-            internal IEnumerator JoinTeammate() => Teammate.Join(ProjectId, _sessionId);
+            internal IEnumerator JoinTeammate() => Join(Teammate);
+
+            internal IEnumerator Join(ProtocolTeammate teammate) => teammate.Join(ProjectId, _sessionId);
 
             internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 

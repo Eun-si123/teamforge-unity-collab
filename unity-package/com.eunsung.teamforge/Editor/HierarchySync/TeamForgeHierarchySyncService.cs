@@ -36,6 +36,9 @@ namespace EunSung.TeamForge
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
         private static bool _retrySeedScanInEditMode;
+        // One made in this Session is shared once what it uses is.
+        private static bool _newSceneSaved;
+        private static bool _newSceneWaits;
         private static bool _seedReplyDelayed;
         private static bool _activeStateCheckScheduled;
         private static bool _colliderSceneReady = true;
@@ -194,6 +197,8 @@ namespace EunSung.TeamForge
             CarryLastShared(connected);
             CarryComponentEdits(connected);
             _retrySeedScanInEditMode = false;
+            _newSceneSaved = false;
+            _newSceneWaits = false;
             ResetPrimitiveOperations();
             RetriedSeedSceneIds.Clear();
             RejectedSeedSceneIds.Clear();
@@ -329,7 +334,11 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
             // Unity can publish final saved file IDs after the save callback.
-            EditorApplication.delayCall += () => TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
+            EditorApplication.delayCall += () =>
+            {
+                TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
+                NoteNewScene(scene);
+            };
             if (_wasConnected)
             {
                 _scanScheduled = true;
@@ -378,6 +387,13 @@ namespace EunSung.TeamForge
             // before them would not have seen. An asset made just now has to
             // be there before what uses it.
             if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent || LeavesPrefabToTeammate()) return;
+
+            if (_newSceneSaved)
+            {
+                _newSceneSaved = false;
+                TrySeedMissingCleanScenes();
+                if (PendingSeeds.Count != 0) return;
+            }
 
             _scanScheduled = false;
             ProcessOneLocalDifference();
@@ -579,6 +595,7 @@ namespace EunSung.TeamForge
             PendingSeeds.Remove(message.requestId);
             RetriedSeedSceneIds.Remove(pending.SceneId);
             AuthoritativeSceneIds.Add(pending.SceneId);
+            if (pending.NewSceneText != null) TeamForgeNewAssets.ShareScene(pending.SceneId, pending.NewSceneText);
             foreach (var state in pending.States)
             {
                 Authoritative.Upsert(state);
@@ -2070,11 +2087,17 @@ namespace EunSung.TeamForge
                     continue;
                 }
                 if (SeedWaitsForPreview(scene.name)) return;
+                string newSceneText = null;
+                if (TeamForgeNewAssets.IsNewScene(sceneId, scene.path) && !TryReadNewScene(scene, sceneId, out newSceneText)) continue;
                 if (!TryCaptureScene(scene, true, out var states, out var objects, out var error))
                 {
                     TeamForgeDiagnostics.Warning($"Hierarchy baseline seed skipped for '{scene.name}': {error}");
                     continue;
                 }
+                // Everyone knows an object of a saved Scene by its file.
+                if (newSceneText != null)
+                    foreach (var target in objects.Values)
+                        if (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var logicalId)) TeamForgeHierarchyIdentityRegistry.Forget(logicalId);
                 var requestId = Guid.NewGuid().ToString("N");
                 var message = new HierarchySeedMessage
                 {
@@ -2091,7 +2114,7 @@ namespace EunSung.TeamForge
                     return;
                 }
                 PendingSeeds[requestId] = new SeedRequest(
-                    sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup);
+                    sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup) { NewSceneText = newSceneText };
                 SetStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
             }
         }
@@ -3619,6 +3642,8 @@ namespace EunSung.TeamForge
             }
 
             public string SceneId { get; }
+            // Of a Scene that teammates do not have, as the States were read from it.
+            public string NewSceneText { get; set; }
             public long BaseRevision { get; }
             public double SentAt { get; }
             public List<TeamForgeHierarchyState> States { get; }

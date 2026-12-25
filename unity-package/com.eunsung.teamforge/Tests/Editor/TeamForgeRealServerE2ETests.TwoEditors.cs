@@ -288,6 +288,21 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            // One with a single object, as opening it does.
+            internal void ShareScene(string sceneId, string name)
+            {
+                var message = new HierarchySeedMessage
+                {
+                    type = "hierarchy_seed", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                    sceneId = sceneId, baseRevision = Revision, objects = new[] { new TeamForgeHierarchyState
+                    {
+                        SceneId = sceneId, ObjectId = "tf:" + Guid.NewGuid().ToString("N"), Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                    }.ToRecord() },
+                };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
             internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null)
             {
                 var id = "tf:" + Guid.NewGuid().ToString("N");
@@ -519,6 +534,9 @@ namespace EunSung.TeamForge.Tests
                         foreach (var row in snapshot.objects) Rows[row.objectId] = row;
                         Revision = snapshot.serverRevision;
                         HasSnapshot = true;
+                        break;
+                    case "hierarchy_seed_accepted":
+                        _unanswered.Remove(envelope.requestId);
                         break;
                     case "transform_applied":
                         var moved = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);

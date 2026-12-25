@@ -19,6 +19,9 @@ const MAXIMUM_REPLACED = 32;
 // Those whose values change one by one, and those that change as a whole.
 const VALUES = /\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting)$/i;
 const WHOLE = /\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture)$/i;
+// One made here goes with the objects it was first shared with. What changes in it
+// after that is shared as those objects change.
+const SCENE = /\.unity$/i;
 // Letters every file system takes, and nothing Unity hides or ignores.
 const SEGMENT = /^[^\s.\\/:*?"<>|\p{Cc}](?:[^\\/:*?"<>|\p{Cc}]*[^\s.~\\/:*?"<>|\p{Cc}])?$/u;
 const RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
@@ -40,7 +43,7 @@ export function isAssetPath(path) {
   return root === "Assets" && names.length > 0 && names.every(name => SEGMENT.test(name) && !RESERVED.test(name));
 }
 
-export const isNewAssetPath = path => isAssetPath(path) && (VALUES.test(path) || WHOLE.test(path));
+export const isNewAssetPath = path => isAssetPath(path) && (VALUES.test(path) || WHOLE.test(path) || SCENE.test(path));
 
 /** The text of compressed base64, or null. */
 export function textOf(data) {
@@ -57,13 +60,13 @@ export const assetFileHash = data => createHash("sha256").update(textOf(data).re
 
 function fileError(file) {
   if (typeof file.asset !== "string" || !ASSET_REFERENCE.test(file.asset)) return "asset must name a Project asset by GUID and local file id.";
-  if (!isNewAssetPath(file.path)) return "path must be a Material, ScriptableObject, Prefab, animation or similar file under Assets.";
+  if (!isNewAssetPath(file.path)) return "path must be a Material, ScriptableObject, Prefab, Scene, animation or similar file under Assets.";
   if (bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES) return `A new asset file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
   const text = textOf(file.data);
   if (!text?.startsWith(HEADER)) return "data must be a compressed Unity text asset.";
   const isWhole = WHOLE.test(file.path);
   for (const [, id] of text.matchAll(/^--- !u!(\S*)/gm))
-    if (!(isWhole ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
+    if (!(isWhole || SCENE.test(file.path) ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
   if (file.replaces !== undefined && !(isWhole && isReplacedList(file.replaces)))
     return "Only a Prefab or another file that changes as a whole can replace an earlier one, named by its hash.";
   return null;

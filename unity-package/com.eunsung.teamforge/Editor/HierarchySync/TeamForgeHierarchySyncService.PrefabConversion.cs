@@ -59,6 +59,8 @@ namespace EunSung.TeamForge
         internal static void NotePrefabsChanged()
         {
             PrefabLinks.Shapes.Clear();
+            _newSceneSaved |= _newSceneWaits;
+            _newSceneWaits = false;
             if (_wasConnected) _scanScheduled = true;
         }
 
