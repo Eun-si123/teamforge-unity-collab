@@ -1,5 +1,7 @@
 # TeamForge 当前状态
 
+**2026-12-25 UTC 源码检查点（不是新发行版）：** M5 恢复与版本切换实现、Guest 交接 ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)、[#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) 已合入 main，相关 Unity 和 Windows 源码 CI 通过。原生 Prefab 放置、Component 增删及 Prefab 实例内部改动也已有合并实现。任意组件与资源兼容性、两台实体 PC 上的完整 Unity 切换仍未验证。下方旧日期为历史检查点；r11 未改变，发布仍为 **FIELD BLOCKED**。最新证据见 [STATUS.md](STATUS.md)。
+
 **发布前的实地验证：** r11 ZIP 已通过自动验证，只能验证该版本内的 M1–M4。它不包含之后的源码修复或新的 [Test Lab 编辑对比](TEST_LAB.md#compare-selected-edits-between-editors)。如需一次完成包含编辑对比的实地验证，请待包含该功能且通过 ZIP 核验的新 Windows 候选版本发布后，在两台电脑上使用同一版本。核对两端 ZIP 的 SHA-256，并按[实地检查清单](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)实际检查常规编辑、保存后重新打开、重新连接、Coordinator 重启及保留原有 Active 副本。不要合并不同候选版本的观察结果。发布仍处于 **FIELD BLOCKED**。
 
 **2026-12-11 后续源码检查点（不是发布版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍处于开放状态。当前源码与测试证据涵盖以下不同的工作流程：

@@ -2,6 +2,8 @@
 
 [English](STATUS.md) | **한국어** | [简体中文](STATUS.zh-Hans.md)
 
+**2026-12-25 UTC 소스 체크포인트(새 배포판 아님):** M5의 복구·전환 구현 및 Guest 인계가 [#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)와 [#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)를 통해 main에 병합됐습니다. M5 통합 PR의 정확한 소스에서 [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51332798335)와 [Windows 소스 CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51332798390)가 통과했고, Launcher PR의 정확한 소스에서도 [Windows Launcher CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51569455669)가 통과했습니다. P0에는 검토된 Unity 기본 Prefab 배치, Component 추가·제거, Prefab 인스턴스 내부 변경도 병합됐습니다([#1574](https://github.com/Eun-si123/teamforge-unity-collab/pull/1574), [#1588](https://github.com/Eun-si123/teamforge-unity-collab/pull/1588), [#1596](https://github.com/Eun-si123/teamforge-unity-collab/pull/1596)). 이는 지원되는 소스 경로에 대한 근거이며, 모든 Component·에셋 호환 또는 실제 PC 두 대에서 실행 중인 Host부터 Guest까지 Unity 전환 전체를 검증했다는 뜻은 아닙니다. 아래 날짜별 체크포인트는 당시의 기록입니다. r11은 그대로이며 출시 준비는 **FIELD BLOCKED**입니다.
+
 _게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 r11이 게시되었고 정확한 ZIP 자동 검증을 통과했습니다. 과거 r9/r10 두 PC 보고는 그대로 유지되지만 신규 M1–M4 기능을 두 물리 Editor에서 검증한 결과는 아닙니다. 전체 Readiness는 FIELD BLOCKED입니다._
 
 > [!WARNING]
@@ -164,9 +166,9 @@ Linux/macOS Project identity stale-lock recovery는 Windows 전용 구현 범위
 | Diagnostics / recovery UX | 🟡 구현 / 안정화 중 | r7에 이후 Diagnostics/recovery 개선과 Privacy-safe support-bundle path 포함; 더 넓은 Field usability 검증은 유용 |
 | Windows path resilience / Execution Alias | 🟡 구현 / 안정화 중 | Exact r5 실제 Long/Deep-path handoff PASS; Exact r7 Windows path/junction automation PASS; 악성/무관 Alias 거부는 Fail-closed coverage 유지 |
 | Collider 및 기본 Primitive 공동 작업 | 🟡 M1/M2/M3 main 병합; #1124부터 `main`의 번들 Host 흐름에서 기본 켜짐; #1144에서 파이프라인 기본 머티리얼·부모 아래 생성·자동 참가 추가; #1151·#1218·#1219에서 기본 도형 생성·복제 확대 | Collider 속성(값 ±100,000까지)·Box/SphereCollider 추가/삭제·기본 Cube/Sphere/Capsule/Cylinder 생성 및 TeamForge 공유 삭제(공유 부모 아래 기본 도형 포함) 구현, 연결된 Editor는 저장된 활성 Scene에 자동 참가. Editor 1개/Node CI 통과; r11 정확한 ZIP 자동 검증 PASS(단, r11은 #1124·#1144 이전); 물리 Editor 2대·현장 검증 NOT RUN. 비활성 사본과 지원되는 내장 Tag/Layer 및 Static 설정은 main에서 지원. 변경된 머티리얼·Collider, 다른 Primitive 형태, 일반 Inspector/Prefab/Asset 동기화는 이 범위에 포함되지 않음. 파이프라인 기본 머티리얼은 최소 Scriptable Render Pipeline으로 검증했으며 실제 URP/HDRP 프로젝트는 미검증 |
-| Prefab / 일반 Asset collaboration | 🟡 초기 Project 파일 전송만 검증 | #602에서 Prefab/FBX/Material/Texture/Script 및 `.meta` GUID의 서명된 초기 Project 송수신·바이트 보존 검증 PASS. **라이브 Prefab 생성/참가 후 에셋 배포·변경은 #600 미완료** |
+| Prefab / 일반 Asset collaboration | 🟡 초기 파일 전송 및 지원되는 기본 Prefab 동작이 소스에 포함 | #602의 서명된 초기 파일 전송 검증. #1574·#1596은 기본 Prefab 배치 및 지원되는 인스턴스 변경을 통합함. 임의 Prefab·참가 후 에셋 변경 전체와 물리 실환경 검증은 완료되지 않음 |
 | Coordinator/Session 재시작 영속 복구 | 🟡 M4 병합 (#572); #1124부터 `main`의 번들 Host 흐름에서 기본 켜짐 | 확정 상태 SQLite 저장 및 새 Epoch 복구는 소스 CI 통과. r11 정확한 ZIP 자동 검증 PASS; M4 물리 Windows Editor 2대·장시간 테스트 NOT RUN; 바뀐 Baseline 게시 시 이전 Session 저장소를 보관 폴더로 옮김; 미설정 모드(r11이나 직접 띄운 Coordinator 등)는 메모리 상태 유지 |
-| M5 Project checkpoint / refresh | 🟡 부분 구현 | Host 저장 변경 미리보기·서명된 Guest 갱신 검토 병합(#586, #578); 통합 후보 #620·#817은 병합 없이 닫힘, 실행 중 M4→M5 전환과 실환경 검증 미완료 |
+| M5 Project checkpoint / refresh | 🟡 소스 통합 병합(#1563, #1566); 실환경 검증 대기 | Host 새 버전 준비·복구, 검토된 Guest 활성화 및 Launcher 인계의 통합 PR 소스에 Unity/Windows 자동 검증 근거가 있음. 물리 Editor에서 실행 중인 Host부터 Guest까지의 전체 전환과 정확한 배포 후보는 미검증 |
 | Automatic Internet NAT traversal / relay | 🔬 연구 / 미래 | WebRTC, ICE, STUN, TURN, Relay, Discovery, 자동 NAT traversal 없음 |
 
 ## Exact r5 실제 Field closure 기록
