@@ -1180,7 +1180,7 @@ namespace EunSung.TeamForge
                 }
                 if (prefabSlots != null)
                 {
-                    const string message = "The new Prefab instance and its new local parents were NOT shared. " +
+                    var message = "The new Prefab instance and its new local parents were NOT shared. " +
                         (TeamForgeConnectionService.PrefabOverridesAvailable
                             ? "Only an instance of a Prefab in Assets whose changes TeamForge can send "
                             : "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, ") +
