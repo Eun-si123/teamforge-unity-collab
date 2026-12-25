@@ -1156,9 +1156,27 @@ namespace EunSung.TeamForge
         // then on waits for it, in order. Moves of other objects go on.
         private static class HeldForAssets
         {
-            internal static readonly List<(string Type, string Json)> Messages = new List<(string, string)>();
+            internal static readonly List<(string Type, string Json, long Revision)> Messages = new List<(string, string, long)>();
+            internal static readonly Regex SceneId = new Regex("\"sceneId\":\"([^\"\\\\]+)\"", RegexOptions.CultureInvariant);
             internal static readonly Regex ObjectId = new Regex("\"objectId\":\"([^\"\\\\]+)\"", RegexOptions.CultureInvariant);
+            internal static readonly Regex ServerRevision = new Regex("\"serverRevision\":([0-9]{1,16})", RegexOptions.CultureInvariant);
             internal static bool Releasing;
+            // The newest revision of what went on meanwhile.
+            internal static long Passed;
+        }
+
+        // An edit made while messages are held must not say that it knows them, or
+        // the Coordinator would let it undo a teammate's. So the revision of what
+        // went past them counts only once they are handled.
+        internal static long KnownRevision(long revision)
+        {
+            foreach (var held in HeldForAssets.Messages)
+            {
+                if (held.Revision == 0 || held.Revision > revision) continue;
+                HeldForAssets.Passed = Math.Max(HeldForAssets.Passed, revision);
+                return held.Revision - 1;
+            }
+            return revision;
         }
 
         private static bool HoldForAssets(string type, string json)
@@ -1172,10 +1190,14 @@ namespace EunSung.TeamForge
             }
             else if (!isHierarchy && !type.StartsWith("component_", StringComparison.Ordinal) && !held.Exists(message => message.Type == "hierarchy_snapshot"))
             {
-                var match = HeldForAssets.ObjectId.Match(json);
-                if (!match.Success || !held.Exists(message => message.Json.Contains(match.Groups[1].Value))) return false;
+                var objectId = HeldForAssets.ObjectId.Match(json).Groups[1].Value;
+                if (objectId.Length == 0 || !held.Exists(message => message.Json.Contains(objectId))) return false;
+                // What this Editor has locked nobody else changes, and the lock would run out here.
+                if (type.StartsWith("lock_", StringComparison.Ordinal) &&
+                    TeamForgeAuthorityView.Current.Locks.TryGet(HeldForAssets.SceneId.Match(json).Groups[1].Value, objectId, out var own) &&
+                    own.ownerConnectionId == ConnectionId) return false;
             }
-            held.Add((type, json));
+            held.Add((type, json, long.TryParse(HeldForAssets.ServerRevision.Match(json).Groups[1].Value, out var revision) ? revision : 0));
             return true;
         }
 
@@ -1189,6 +1211,7 @@ namespace EunSung.TeamForge
                 HeldForAssets.Releasing = true;
                 try { DispatchReceivedText(_connectionEpoch, _transport, json); }
                 finally { HeldForAssets.Releasing = false; }
+                TeamForgeAuthorityView.ObserveRevision(HeldForAssets.Passed);
             }
         }
 
@@ -1232,6 +1255,7 @@ namespace EunSung.TeamForge
             MaxAssetMediaFileBytes = 0;
             MaxAssetMediaChunkBytes = 0;
             HeldForAssets.Messages.Clear();
+            HeldForAssets.Passed = 0;
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;
             ServerRateLimitPerSecond = 0;

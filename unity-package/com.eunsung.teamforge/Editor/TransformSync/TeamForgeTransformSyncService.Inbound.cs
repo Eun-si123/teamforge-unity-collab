@@ -317,7 +317,9 @@ namespace EunSung.TeamForge
 
             BeforeRecoveryReceipt(message, state);
             ObserveRecoveryTransform(message, state);
-            if (message.serverRevision > Authority.SessionRevision + 1)
+            // Not when the changes before it wait for a file.
+            if (message.serverRevision > Authority.SessionRevision + 1 &&
+                TeamForgeConnectionService.KnownRevision(message.serverRevision) == message.serverRevision)
             {
                 TeamForgeDiagnostics.Warning(
                     $"Transform revision gap detected: local {Authority.SessionRevision}, received {message.serverRevision}. " +
