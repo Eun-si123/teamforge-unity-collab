@@ -479,11 +479,12 @@ namespace EunSung.TeamForge
                 if (pair.Value == null) gone.Add(pair.Key, pair.Value);
             var rows = new List<TeamForgeHierarchyState>();
             foreach (var row in states)
-                if (!IsSharedLikeThis(row) && !KeepsUnsentDeletion(row)) rows.Add(WithUnsentPlacement(row));
+                if ((ReopenedSceneIds.Contains(row.SceneId) || !IsSharedLikeThis(row)) && !KeepsUnsentDeletion(row)) rows.Add(WithUnsentPlacement(row));
             return rows;
         }
 
         // Writing it once more would only undo what was done here since, and not sent yet.
+        // A Scene that was just opened again still has what its file has, though.
         private static bool IsSharedLikeThis(TeamForgeHierarchyState row)
         {
             if (!Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var shared)) return false;

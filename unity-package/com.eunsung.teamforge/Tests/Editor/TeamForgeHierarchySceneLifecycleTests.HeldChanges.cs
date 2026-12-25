@@ -419,6 +419,25 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ALaterSnapshotStillBringsASceneThatWasOpenedAgainUpToDate()
+        {
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var rows = scenario.Registry.SceneSnapshot(scenario.FirstSceneId);
+                var shared = scenario.FirstRoot.name;
+                scenario.FirstRoot.name = "As its file has it";
+                var reopened = (HashSet<string>)Field(typeof(TeamForgeHierarchySyncService), "ReopenedSceneIds").GetValue(null);
+                reopened.Add(scenario.FirstSceneId);
+                ReceiveSnapshot(scenario, 5, rows);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.FirstRoot.name, Is.EqualTo(shared));
+                Assert.That(reopened, Is.Empty);
+                AcceptAll(scenario);
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
+        [Test]
         public void WhatWaitsIsStillSharedAfterAShortDrop()
         {
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))

@@ -49,10 +49,15 @@ namespace EunSung.TeamForge.Tests
                 var looks = typeof(TeamForgeHierarchySyncService).GetNestedType("LastLook", BindingFlags.NonPublic).GetField("Count", BindingFlags.Static | BindingFlags.NonPublic);
                 var before = (int)looks.GetValue(null);
                 watch.Restart();
+                // Moved while the others are on their way.
+                yield return Until(() => teammate.Rows.Count > existing + 2, "the first of them");
+                var last = room.transform.GetChild(plain - 2);
+                last.localPosition = new Vector3(7f, 8f, 9f);
                 for (var deadline = EditorApplication.timeSinceStartup + 120.0; teammate.Rows.Count < existing + pasted && EditorApplication.timeSinceStartup < deadline;) yield return null;
                 Debug.Log($"[Measured] {teammate.Rows.Count - existing} of {pasted} pasted objects arrived after {watch.Elapsed.TotalSeconds:F1} s and {(int)looks.GetValue(null) - before} looks.");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(existing + pasted));
                 Assert.That((int)looks.GetValue(null) - before, Is.LessThan(pasted / 2));
+                Assert.That(teammate.Rows[SharedRow(last.gameObject).ObjectId].transform.position.x, Is.EqualTo(7f));
 
                 // And the other way.
                 watch.Restart();

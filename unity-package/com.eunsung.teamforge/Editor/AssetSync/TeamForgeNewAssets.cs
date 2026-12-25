@@ -129,6 +129,8 @@ namespace EunSung.TeamForge
             public List<string> renamed = new List<string>();
             public List<string> renamedTexts = new List<string>();
             public List<string> renamedVersions = new List<string>();
+            public List<string> scenes = new List<string>();
+            public List<string> sceneTexts = new List<string>();
             public TeamForgeAssetMoves.Kept moves;
             public TeamForgeMediaAssets.Kept media;
         }
@@ -153,6 +155,8 @@ namespace EunSung.TeamForge
                 kept.renamedTexts.Add(pair.Value.Text);
                 kept.renamedVersions.Add(pair.Value.Version);
             }
+            kept.scenes.AddRange(Scenes.Keys);
+            kept.sceneTexts.AddRange(Scenes.Values);
             kept.moves = TeamForgeAssetMoves.Keep();
             return kept;
         }
@@ -169,6 +173,7 @@ namespace EunSung.TeamForge
             foreach (var guid in kept.toRead) ToRead.Enqueue(guid);
             for (var index = 0; index < kept.shared.Count; index++) Shared[kept.shared[index]] = kept.hashes[index];
             for (var index = 0; index < kept.renamed.Count; index++) Renamed[kept.renamed[index]] = (kept.renamedTexts[index], kept.renamedVersions[index]);
+            for (var index = 0; index < kept.scenes.Count; index++) Scenes[kept.scenes[index]] = kept.sceneTexts[index];
             TeamForgeAssetMoves.Restore(kept.moves);
             TeamForgeMediaAssets.Restore(kept.media);
         }
@@ -214,12 +219,15 @@ namespace EunSung.TeamForge
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return null; }
         }
 
-        // Once the Session has its objects. Teammates open the Scene as it was
-        // then, and get what changed since.
-        internal static void ShareScene(string guid, string text)
+        // As its objects go out. Teammates open the Scene as it was then, and get what changed since.
+        internal static void KeepScene(string guid, string text) => Scenes[guid] = text;
+
+        // Once the Session has its objects.
+        internal static void ShareScene(string guid)
         {
-            Scenes[guid] = text;
-            if (!ToSend.Contains(guid)) ToSend.Add(guid);
+            if (!Scenes.ContainsKey(guid) || ToSend.Contains(guid)) return;
+            foreach (var sent in SentByRequest.Values) if (sent.Guid == guid) return;
+            ToSend.Add(guid);
         }
 
         // A Prefab or model this text uses and teammates do not have yet. They could not open the Scene with it.

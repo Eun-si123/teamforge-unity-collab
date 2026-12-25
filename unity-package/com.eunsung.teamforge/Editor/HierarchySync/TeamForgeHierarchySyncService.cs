@@ -256,6 +256,7 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.ChangeGameObjectParent:
                     case ObjectChangeKind.ChangeChildrenOrder:
                         _scanScheduled = true;
+                        LastLook.NextAt = 0.0;
                         return;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Someone added or removed a Component.
@@ -294,6 +295,7 @@ namespace EunSung.TeamForge
             if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges)
             {
                 _scanScheduled = true;
+                LastLook.NextAt = 0.0;
             }
         }
 
@@ -378,12 +380,11 @@ namespace EunSung.TeamForge
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
             }
             if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
-            if (!_scanScheduled && !LastLook.GoesOn)
+            if ((!_scanScheduled && !LastLook.GoesOn) || EditorApplication.timeSinceStartup < LastLook.NextAt)
             {
                 TickComponentEdits();
                 return;
             }
-            if (EditorApplication.timeSinceStartup < LastLook.NextAt) return;
 
             // Their answers give rows a newer revision, which an edit sent
             // before them would not have seen. An asset made just now has to
@@ -568,6 +569,8 @@ namespace EunSung.TeamForge
             foreach (var sceneId in snapshotSceneIds)
             {
                 AuthoritativeSceneIds.Add(sceneId);
+                // The answer to its objects can be lost with the connection.
+                TeamForgeNewAssets.ShareScene(sceneId);
             }
             RebuildLocalReferenceIndex(states);
             if (gone != null)
@@ -602,7 +605,7 @@ namespace EunSung.TeamForge
             PendingSeeds.Remove(message.requestId);
             RetriedSeedSceneIds.Remove(pending.SceneId);
             AuthoritativeSceneIds.Add(pending.SceneId);
-            if (pending.NewSceneText != null) TeamForgeNewAssets.ShareScene(pending.SceneId, pending.NewSceneText);
+            TeamForgeNewAssets.ShareScene(pending.SceneId);
             foreach (var state in pending.States)
             {
                 Authoritative.Upsert(state);
@@ -1158,6 +1161,14 @@ namespace EunSung.TeamForge
                 Dictionary<string, int> prefabSlots = null;
                 bool CountsLocalPrefab(TeamForgeHierarchyState row) =>
                     prefabSlots != null && prefabSlots.TryGetValue(row.ParentObjectId, out var first) && row.SiblingIndex >= first;
+                // Moving one of them since that look is no reason for another.
+                if (goesOn)
+                    foreach (var added in current)
+                    {
+                        if (previousById.ContainsKey(added.ObjectId)) continue;
+                        if (!currentObjects.TryGetValue(Key(sceneId, added.ObjectId), out var here) || here == null) return;
+                        added.Transform = OwnPose(here, null);
+                    }
                 // An unmodified instance of a Project Prefab is placed for everyone.
                 var prefabPlacements = current.Count > previous.Count
                     ? FindPrefabPlacements(sceneId, current, previousById, currentById, currentObjects) : null;
@@ -2113,7 +2124,8 @@ namespace EunSung.TeamForge
                     return;
                 }
                 PendingSeeds[requestId] = new SeedRequest(
-                    sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup) { NewSceneText = newSceneText };
+                    sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup);
+                if (newSceneText != null) TeamForgeNewAssets.KeepScene(sceneId, newSceneText);
                 SetStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
             }
         }
@@ -3624,8 +3636,6 @@ namespace EunSung.TeamForge
             }
 
             public string SceneId { get; }
-            // Of a Scene that teammates do not have, as the States were read from it.
-            public string NewSceneText { get; set; }
             public long BaseRevision { get; }
             public double SentAt { get; }
             public List<TeamForgeHierarchyState> States { get; }
