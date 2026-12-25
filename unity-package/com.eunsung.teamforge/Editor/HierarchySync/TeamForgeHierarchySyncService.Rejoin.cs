@@ -30,11 +30,14 @@ namespace EunSung.TeamForge
             internal static (string SceneId, string ObjectId)? OwnDeletion;
             // Its undo came before the answer: these are new objects now.
             internal static readonly HashSet<GameObject> BroughtBack = new HashSet<GameObject>();
+            // Taken out of what a teammate deleted, not moved by this user.
+            internal static readonly HashSet<GameObject> MovedOut = new HashSet<GameObject>();
 
             internal static void Clear()
             {
                 Rows.Clear();
                 SceneIds.Clear();
+                MovedOut.Clear();
                 Plan = null;
                 OwnDeletion = null;
             }
@@ -258,7 +261,7 @@ namespace EunSung.TeamForge
                 row.Transform = pose ?? row.Transform;
             }
             else if (state.ParentObjectId != before.ParentObjectId)
-                overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId;
+                overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId && !LastShared.MovedOut.Contains(target);
             else if (parentId == state.ParentObjectId && pose != null && before.Transform != null && state.Transform != null &&
                 !pose.ApproximatelyEquals(before.Transform) && !pose.ApproximatelyEquals(state.Transform))
             {
@@ -276,6 +279,17 @@ namespace EunSung.TeamForge
         private static void KeepDeletions(string sceneId, Dictionary<string, TeamForgeHierarchyState> rows,
             Dictionary<string, TeamForgeHierarchyState> gone, Dictionary<string, GameObject> local, Dictionary<GameObject, string> idOf)
         {
+            // A shared primitive goes with the group it was in.
+            for (var count = -1; count != gone.Count;)
+            {
+                count = gone.Count;
+                foreach (var row in new List<TeamForgeHierarchyState>(rows.Values))
+                    if (gone.ContainsKey(row.ParentObjectId) && !local.ContainsKey(row.ObjectId) && LastShared.Rows.ContainsKey(Key(sceneId, row.ObjectId)))
+                    {
+                        rows.Remove(row.ObjectId);
+                        gone.Add(row.ObjectId, row);
+                    }
+            }
             foreach (var row in rows.Values)
             {
                 if (!gone.TryGetValue(row.ParentObjectId, out var parent)) continue;

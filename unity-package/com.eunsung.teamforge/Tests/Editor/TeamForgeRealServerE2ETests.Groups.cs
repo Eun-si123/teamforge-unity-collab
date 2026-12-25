@@ -87,15 +87,27 @@ namespace EunSung.TeamForge.Tests
                 teammate.SceneId = SharedRow(shelf).SceneId;
                 var trayId = SharedRow(tray).ObjectId;
                 var stoneId = SharedRow(stone).ObjectId;
+                var house = new GameObject("House");
+                Undo.RegisterCreatedObjectUndo(house, "Create");
+                yield return Until(() => SharedRow(house) != null, "the group made here to be shared");
+                var houseId = SharedRow(house).ObjectId;
+                if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
+                {
+                    Assert.That(TeamForgeHierarchySyncService.CreateSharedPrimitive("cube-v1", out var error, house), Is.True, error);
+                    yield return Until(() => house.transform.childCount == 1 && !TeamForgeHierarchySyncService.HasPendingOperation, "the Cube in it");
+                }
 
                 yield return live.Drop();
                 Undo.DestroyObjectImmediate(tray);
+                Undo.DestroyObjectImmediate(house);
                 var plate = teammate.Create("Plate", trayId);
                 teammate.Create("Crumb", plate);
+                yield return Until(() => teammate.IsAnswered, "the teammate's objects");
+                teammate.Move(plate, new Vector3(1f, 0f, 0f));
                 teammate.Reparent(stoneId, trayId);
-                yield return Until(() => teammate.IsAnswered, "the teammate's edits");
+                yield return Until(() => teammate.IsAnswered && PositionOf(teammate.Rows[plate]).x == 1f, "the teammate's edits");
                 yield return live.Connect("ci-group");
-                yield return Until(() => !teammate.Rows.ContainsKey(trayId), "the deletion to be shared");
+                yield return Until(() => !teammate.Rows.ContainsKey(trayId) && !teammate.Rows.ContainsKey(houseId), "the deletions to be shared");
                 yield return live.UntilSameAsServer(shelf.scene);
                 // Shelf, Stone, Plate and Crumb.
                 Assert.That(teammate.Rows.Count, Is.EqualTo(4));
@@ -103,9 +115,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(stone.transform.localPosition, Is.EqualTo(new Vector3(0f, 0f, 4f)));
                 var plateHere = GameObject.Find("Plate").transform;
                 Assert.That(plateHere.parent, Is.Null);
-                Assert.That(plateHere.localPosition, Is.EqualTo(new Vector3(1f, 2f, 0f)));
+                Assert.That(plateHere.localPosition, Is.EqualTo(new Vector3(3f, 2f, 0f)));
                 Assert.That(plateHere.localScale, Is.EqualTo(new Vector3(2f, 2f, 2f)));
                 Assert.That(plateHere.childCount, Is.EqualTo(1));
+                teammate.Move(plate, new Vector3(5f, 5f, 5f));
+                yield return Until(() => plateHere.localPosition == new Vector3(5f, 5f, 5f), "the teammate to move it on");
                 Assert.That(teammate.Refusals, Is.Empty);
 
                 // Undo past making a group would take along what a teammate put in it.
