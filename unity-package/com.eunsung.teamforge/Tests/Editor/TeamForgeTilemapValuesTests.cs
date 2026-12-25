@@ -76,7 +76,7 @@ namespace EunSung.TeamForge.Tests
             var cells = new List<TeamForgeComponentValueDto>();
             foreach (var value in values) if (TeamForgeTilemapValues.IsCells(value.path)) cells.Add(value);
             Assert.That(cells, Has.Count.EqualTo(256));
-            Assert.That(values, Has.None.Matches<TeamForgeComponentValueDto>(value => value.path.StartsWith("m_Tile")));
+            Assert.That(values, Has.None.Matches<TeamForgeComponentValueDto>(value => TeamForgeTilemapValues.IsDerived(value.path.Split('.')[0])));
             Assert.That(TeamForgeComponentEdits.SizeOf(new[] { new TeamForgeComponentEditDto { type = "Map", values = values.ToArray() } }),
                 Is.LessThan(TeamForgeComponentEdits.MaximumRowBytes));
         }

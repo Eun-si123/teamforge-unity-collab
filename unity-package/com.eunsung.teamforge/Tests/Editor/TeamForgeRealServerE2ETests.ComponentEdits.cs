@@ -460,7 +460,8 @@ namespace EunSung.TeamForge.Tests
             var deadline = EditorApplication.timeSinceStartup + 20.0;
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
-                $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus}");
+                $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
+                "Refused to the teammate: " + string.Join("; ", SavedSceneSession.Open?.Teammate.Refusals ?? new List<string>()));
         }
 
         private static HierarchyOperationMessage TeammateEdit(GameObject target, Component component, string path, string kind, string value)
