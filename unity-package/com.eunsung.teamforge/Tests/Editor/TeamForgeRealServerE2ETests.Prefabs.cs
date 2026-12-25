@@ -67,7 +67,7 @@ namespace EunSung.TeamForge.Tests
                 // Both take something out of either instance.
                 Undo.DestroyObjectImmediate(Inside("Placed", "Roof"));
                 Undo.DestroyObjectImmediate(Inside("Saved", "Middle"));
-                yield return Until(() => SharedRow(placed).PrefabRemoved.Length == 2 && teammate.Rows.Count == 6, "both deletions");
+                yield return Until(() => SharedRow(placed).PrefabRemoved.Length == 2 && teammate.Rows.Count == 7, "both deletions");
                 teammate.Delete(SharedRow(Inside("Placed", "Base")).ObjectId);
                 teammate.Delete(SharedRow(Inside("Saved", "Top")).ObjectId);
                 yield return Until(() => Inside("Placed", "Base") == null && Inside("Saved", "Top") == null, "the teammate's deletions");

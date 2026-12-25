@@ -58,9 +58,13 @@ namespace EunSung.TeamForge
                 List<string> removed = null;
                 var changed = PrefabUtility.HasPrefabInstanceAnyOverrides(instance, false) || PrefabRootSettingsDifference(instance, asset) != 0 ||
                     instance.activeSelf != asset.activeSelf || HasChildPlacementDifference(instance.transform, asset.transform);
-                if (changed && !(TeamForgeConnectionService.PrefabOverridesAvailable
-                        ? TryDescribeOverrides(instance, asset, out removed)
-                        : HasOnlySupportedPlacementOverrides(instance, asset, added, out childScales, out activeChild))) continue;
+                // A few single changes also reach an older Editor.
+                if (changed && !HasOnlySupportedPlacementOverrides(instance, asset, added, out childScales, out activeChild))
+                {
+                    if (!TeamForgeConnectionService.PrefabOverridesAvailable || !TryDescribeOverrides(instance, asset, out removed)) continue;
+                    childScales = null;
+                    activeChild = null;
+                }
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
