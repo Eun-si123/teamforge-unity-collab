@@ -30,6 +30,18 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Both read the view when the connection changes.
+        [Test]
+        public void TheViewSeesAConnectionChangeBeforeTheServicesThatReadIt()
+        {
+            var changed = (Action)typeof(TeamForgeConnectionService).GetField("Changed", StaticNonPublic).GetValue(null);
+            var order = Array.ConvertAll(changed.GetInvocationList(), handler => handler.Method.DeclaringType);
+            var view = Array.IndexOf(order, AuthorityType());
+            Assert.That(view, Is.GreaterThanOrEqualTo(0));
+            Assert.That(Array.IndexOf(order, typeof(TeamForgeHierarchySyncService)), Is.GreaterThan(view));
+            Assert.That(Array.IndexOf(order, typeof(TeamForgeTransformSyncService)), Is.GreaterThan(view));
+        }
+
         [Test]
         public void TransformCompatibilityFacadeAliasesTheSharedLockRegistry()
         {

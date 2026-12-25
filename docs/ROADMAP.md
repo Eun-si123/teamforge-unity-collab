@@ -53,6 +53,8 @@ This balances **all** important product qualities without weakening the [guiding
 
 Reuse existing Authority, identity, revision, lock, recovery, RemoteApplyScope and Project Peer foundations. Evaluate a small shared typed change contract with semantic adapters and verified file transfer, rather than one mandatory serialization mechanism or a rewrite. Validate each supported operation's identity, schema, permission, dependencies, ordering, replay, side effects and recovery. An adapter or generic API is not evidence of support. Start with representative end-to-end slices; extend according to evidence.
 
+**Practical product scope:** target small/indie, medium and large real Unity projects and collaborators on independent home networks, with measurable supported limits rather than demo-sized success or unlimited claims. Existing Git clients, working trees and ordinary external source/asset editing take priority over a custom Git UI or mandatory replacement version-control workflow; preserve local changes and teach the actual supported coexistence/recovery path. Integrated readiness uses the [representative product journeys](TEST_LAB.md#representative-product-journeys).
+
 | Stage | User outcome and scope | Completion / failure evidence |
 | --- | --- | --- |
 | 01 · Existing foundation | Integrate M1–M5; ordinary Unity editing, signed Project refresh, previous Active and confirmed/unconfirmed work preservation. | Real Editor/Coordinator/Peer integration including durable epoch transition, Guest review/activation, rollback, stale revisions, interruption and restart. Existing physical/package gates remain open until executed. |

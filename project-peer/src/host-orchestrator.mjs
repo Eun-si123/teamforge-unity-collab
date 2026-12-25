@@ -4,6 +4,7 @@ import { createServer, isIP } from "node:net";
 import path from "node:path";
 import { parseSessionJoinCode } from "./bootstrap-invite.mjs";
 import { enforceNoOpPublishPolicy } from "./cli-policy.mjs";
+import { validateDescriptor } from "./descriptor.mjs";
 import { TeamForgePeerError } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { uniqueManifestChunks } from "./manifest.mjs";
@@ -14,6 +15,8 @@ import {
   publicPublishReview,
 } from "./publication-plan.mjs";
 import { TeamForgeProcessLifecycleManager } from "./process-lifecycle.mjs";
+import { persistPrivateClosedA, persistWindowsPrivateClosedA, persistPrivateOfflineTransition, persistWindowsPrivateOfflineTransition, preparePrivateOfflineGeneration, prepareWindowsPrivateOfflineGeneration, stageWindowsPrivateManagedDraft, reviewPrivateHostReadiness, reviewWindowsPrivateHostReadiness, stagePrivateManagedDraft, verifyPrivateSuccessorStart, verifyWindowsPrivateSuccessorStart } from "./host-private-checkpoint.mjs";
+import { reconcilePrivateCommittedSuccessor } from "./private-successor-publication.mjs";
 import { CoordinatorClient, ProjectPeerEngine } from "./project-peer.mjs";
 import { inspectPreflight, repairDependencies } from "./unified-preflight.mjs";
 import { assertUnityProjectDescriptorUnchanged } from "./unity-project-descriptor.mjs";
@@ -61,10 +64,79 @@ async function assertRealDirectory(directory) {
   return entry;
 }
 
+async function hasRealDirectoryChain(directories) {
+  for (const directory of directories) if (!(await assertRealDirectory(directory))) return false;
+  return true;
+}
+
+// Bind an owned Session route to a reviewed signed
+// Baseline without moving legacy Session files or overriding operator paths.
+async function plannedGenerationPath(plan) {
+  const descriptor = plan.publication.descriptor;
+  validateDescriptor(descriptor, { expectedProjectUuid: plan.publication.project.projectUuid });
+  const { root } = await hostSessionLocation(plan.launch.managedRoot);
+  const namespace = path.join(root, "generations");
+  // The signed descriptor hash includes the project UUID. Avoid a redundant
+  // path segment so Windows SQLite has room for journal and WAL sidecars.
+  const directory = path.join(namespace, descriptor.descriptorHash);
+  const database = path.join(directory, "durable-sessions.sqlite");
+  // Record the selection outside the database directory so removal of the
+  // generation cannot, by itself, trigger a legacy database fallback.
+  const routes = path.join(root, "generation-routes");
+  const projectRoutes = path.join(routes, descriptor.projectUuid);
+  const route = path.join(projectRoutes, descriptor.descriptorHash);
+  if (plan.mode === "existing_baseline") {
+    const hasRoute = await hasRealDirectoryChain([root, routes, projectRoutes, route]);
+    const hasGeneration = await hasRealDirectoryChain([root, namespace, directory]);
+    if (!hasRoute) {
+      if (hasGeneration) {
+        throw new TeamForgePeerError("owner_metadata_mismatch", "Approved Session generation route is unavailable. Existing Session data was preserved.");
+      }
+      return null;
+    }
+    if (!hasGeneration) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Approved Session generation directory is unavailable.");
+    }
+    const published = await plan.engine.publishedBaseline(descriptor.projectUuid);
+    if (!published || published.ownerKeyId !== descriptor.ownerKeyId ||
+        published.baselineRevision !== descriptor.baselineRevision ||
+        published.descriptorHash !== descriptor.descriptorHash ||
+        published.manifestHash !== descriptor.manifestHash) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Session generation does not match the approved Baseline.");
+    }
+    const entry = await lstat(database).catch(error => { if (error.code === "ENOENT") return null; throw error; });
+    if (!entry?.isFile() || entry.isSymbolicLink() || entry.size === 0) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Approved Session generation database is unavailable.");
+    }
+    return database;
+  }
+  const published = await plan.engine.publishedBaseline(descriptor.projectUuid);
+  if (!plan.previousPublication) {
+    if (published) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "First publication has an existing approved Baseline.");
+    }
+    // Always isolate a new owned publication, even if no legacy directory
+    // exists yet. A different Host can open that directory before we bind.
+  } else {
+    const previous = plan.previousPublication.descriptor;
+    if (!published || published.ownerKeyId !== previous.ownerKeyId ||
+        published.baselineRevision !== previous.baselineRevision ||
+        published.descriptorHash !== previous.descriptorHash ||
+        published.manifestHash !== previous.manifestHash) {
+      throw new TeamForgePeerError("owner_metadata_mismatch", "Source does not match the previously approved Baseline.");
+    }
+  }
+  for (const ancestor of [root, namespace, directory, routes, projectRoutes, route]) {
+    await mkdir(ancestor, { mode: 0o700 }).catch(error => { if (error.code !== "EEXIST") throw error; });
+    await assertRealDirectory(ancestor);
+  }
+  return database;
+}
+
 // A compatible Coordinator may still have this Session database open.
 // Check the actual bind address (including wildcard interfaces), not just
 // loopback health. This does not reserve the port or prove store ownership.
-async function checkArchiveEndpoint({ host, port }) {
+async function checkPublishEndpoint({ host, port }) {
   const probe = createServer(socket => socket.destroy());
   try {
     await new Promise((resolve, reject) => {
@@ -77,17 +149,14 @@ async function checkArchiveEndpoint({ host, port }) {
     throw new TeamForgePeerError(
       "lifecycle_identity_mismatch",
       (error?.code === "EADDRINUSE" ? "The Coordinator endpoint is occupied. " : "Could not verify a free Coordinator endpoint. ") +
-        "The previous Session was not archived. Check that its Host has stopped before republishing.",
+        "The previous Session was left in place. Check that its Host has stopped before republishing.",
     );
   }
 }
 
-// A Coordinator refuses to publish a new signed Baseline over Session state it
-// confirmed against the previous one (durable_checkpoint_required), and a live
-// M4 to M5 rotation does not exist yet. Before the Host-owned Coordinator starts
-// for a new Baseline, move its whole Session directory aside: the database and
-// its WAL/SHM sidecars travel in one rename, and nothing is deleted. A store
-// that is still open (Windows) or aliased fails closed instead.
+// Legacy maintenance helper. Normal Host publication does not archive.
+// Move the whole legacy Session directory so its database and WAL/SHM travel
+// together. Callers must stop the old writer first.
 export async function archiveHostDurableSessions(managedRoot, now = new Date(), expectedDirectory = undefined) {
   const { root, sessions } = await hostSessionLocation(managedRoot);
   const directory = await assertRealDirectory(root) && await assertRealDirectory(sessions);
@@ -502,11 +571,15 @@ async function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publicati
 export class TeamForgeHostOrchestrator {
   #transition = null;
   #requiresStop = false;
+  #privateOfflinePauseEnabled = false;
 
-  constructor({ workspaceRoot, lifecycleManager = undefined } = {}) {
+  constructor({ workspaceRoot, lifecycleManager = undefined, enablePrivateOfflinePause = false } = {}) {
     if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) {
       throw new TeamForgePeerError("invalid_lifecycle_config", "Host orchestrator requires an absolute workspace root.");
     }
+    if (typeof enablePrivateOfflinePause !== "boolean")
+      throw new TeamForgePeerError("invalid_lifecycle_config","Private offline pause must be an explicit boolean.");
+    this.#privateOfflinePauseEnabled=enablePrivateOfflinePause;
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.lifecycle = lifecycleManager ?? new TeamForgeProcessLifecycleManager({ workspaceRoot: this.workspaceRoot });
     this.plans = new Map();
@@ -617,7 +690,6 @@ export class TeamForgeHostOrchestrator {
     // Explicit, non-secret stage identifiers are scoped to this one Host
     // attempt. They describe the failed boundary, NOT its network root cause.
     let stage = "validate_approved_review";
-    let archivedSessions = null;
     try {
       const currentLaunch = await loadLaunchSettings(plan.launch.filePath, { requireSeedSource: true });
       if (currentLaunch.digest !== plan.launch.digest) {
@@ -647,38 +719,45 @@ export class TeamForgeHostOrchestrator {
         primitiveTemplateSync,
       });
       if (plan.mode === "publish" && coordinatorEnvironment.hostOwnedDatabase) {
-        const { root, sessions } = await hostSessionLocation(plan.launch.managedRoot);
-        const priorDirectory = await assertRealDirectory(root) && await assertRealDirectory(sessions);
-        // Republish must first rearm the signed Baseline. Detect an already
-        // incomplete cache before detaching the Session. Check the source and
-        // endpoint after this scan; revalidate chunks again at actual rearm.
-        if (priorDirectory && plan.previousPublication) {
+        // Fail before allocating a route or starting a child. The actual
+        // rearm and publish still revalidate: these scans are not locks.
+        if (plan.previousPublication) {
           stage = "restore_approved_baseline";
           await assertCompleteApprovedPublication(plan.previousPublication);
           stage = "prepare_session_store";
+          await plan.publication.assertSourceUnchanged();
         }
-        // Reject a stale republish before moving the previous Session out of
-        // reach. This metadata check is not a snapshot lock: the publishing
-        // child must still rehash the Project and verify the full fingerprint.
-        if (plan.previousPublication) await plan.publication.assertSourceUnchanged();
         const { sourceProjectRoot, sourceDescriptorState } = plan.publication;
         await assertUnityProjectDescriptorUnchanged({
           projectRoot: sourceProjectRoot,
           explicitPath: sourceDescriptorState.destination,
           expectedDigest: sourceDescriptorState.digest,
         });
-        if (priorDirectory) {
-          stage = "start_coordinator";
-          await checkArchiveEndpoint(endpoint);
-          stage = "prepare_session_store";
-        }
-        archivedSessions = await archiveHostDurableSessions(plan.launch.managedRoot, new Date(), priorDirectory);
       }
+      if (plan.mode === "publish" && plan.previousPublication && coordinatorEnvironment.hostOwnedDatabase) {
+        stage = "start_coordinator";
+        await checkPublishEndpoint(endpoint);
+        stage = "prepare_session_store";
+      }
+      const generationPath = coordinatorEnvironment.hostOwnedDatabase
+        ? await plannedGenerationPath(plan) : null;
+      if (this.#privateOfflinePauseEnabled && !generationPath)
+        throw new TeamForgePeerError("private_pause_unavailable","Private pause needs an owned Project generation.");
+      if (generationPath) coordinatorEnvironment.variables.TEAMFORGE_DURABLE_SESSION_DB = generationPath;
       stage = "start_coordinator";
       this.coordinatorHandle = await this.lifecycle.ensureCoordinator({
         ...endpoint,
         authToken,
         environment: coordinatorEnvironment.variables,
+        requireOwnedStore: coordinatorEnvironment.hostOwnedDatabase,
+        ownedLegacyStore: coordinatorEnvironment.hostOwnedDatabase && !generationPath,
+        ownedProjectId: generationPath ? settings.projectId : "",
+        ownedProjectUuid: generationPath ? plan.publication.project.projectUuid : "",
+        generationDescriptorHash: generationPath ? plan.publication.descriptor.descriptorHash : "",
+        resumeOwnedStore: Boolean(generationPath && plan.mode === "existing_baseline"),
+        expectedPublishedDescriptorHash:generationPath&&plan.mode==="publish"?
+          plan.previousPublication?.descriptor.descriptorHash??"":"",
+        enablePrivateOfflinePause:this.#privateOfflinePauseEnabled,
       });
       stage = "read_coordinator_baseline";
       let coordinatorBaseline = await inspectCoordinatorBaseline(
@@ -861,6 +940,11 @@ export class TeamForgeHostOrchestrator {
         descriptor: plan.publication.descriptor,
         expectedIdentity: Object.freeze({ ...expectedIdentity }),
         chunkStore: plan.publication.store,
+        ...(this.#privateOfflinePauseEnabled ? {
+          privatePin:Object.freeze({...plan.publication.descriptor, revision:expectedIdentity.baselineRevision,
+            launchSettingsPath:plan.launch.filePath, launchSettingsDigest:plan.launch.digest}),
+          restartSavedSeed:()=>startExistingSeed(expectedIdentity.manifestHash,expectedIdentity),
+        } : {}),
         requiredChunks: Object.freeze(uniqueManifestChunks(plan.publication.manifest)
           .map((chunk) => Object.freeze({ hash: chunk.hash, size: chunk.size }))),
       });
@@ -880,7 +964,6 @@ export class TeamForgeHostOrchestrator {
         }),
         invite: inviteJson.trim(),
         invitePath: created.outputPath,
-        ...(archivedSessions ? { previousSessionArchived: true } : {}),
         ...(bootstrapInvite
           ? { bootstrapInvite: JSON.stringify(bootstrapInvite) }
           : {}),
@@ -893,13 +976,260 @@ export class TeamForgeHostOrchestrator {
       // retry instead of reporting Idle over a live owned child (#667).
       const { complete } = await this.#stopOwnedChildren();
       this.#requiresStop = !complete;
-      const result = failureResult(operationId, "commitHost", error, stage);
-      return archivedSessions
-        ? Object.freeze({ ...result, failure: Object.freeze({ ...result.failure, previousSessionArchived: true }) })
-        : result;
+      return failureResult(operationId, "commitHost", error, stage);
     } finally {
       this.#transition = null;
     }
+  }
+
+  // Owner-local development-only one-shot observation. It is deliberately
+  // not a Host Bridge or CLI action, online pause protocol, or activation.
+  // Even an exact readiness set is historical evidence, not proof of saves;
+  // the explicit offline confirmation does not force an Editor to disconnect.
+  async observePrivateOfflineCut(request = {}) {
+    return this.#observePrivateOfflineCut(request,"observe");
+  }
+
+  // Owner-local only. The Bridge is never able to invoke this method; the
+  // constructor opt-in and explicit offline confirmation remain mandatory.
+  async preparePrivateOfflineTransition(request = {}) {
+    return this.#observePrivateOfflineCut(request,"prepare");
+  }
+
+  // Owner-local historical record only. Separate from complete generation
+  // preparation; a successful record never authorizes B admission.
+  async recordPrivateOfflineTransition(request = {}) {
+    return this.#observePrivateOfflineCut(request,"record");
+  }
+
+  // Development-only, separate explicit intent to STOP A. The B draft
+  // remains unapproved and no Editor resume or publication is authorized.
+  async closePrivateOfflineTransition(request = {}) {
+    return this.#observePrivateOfflineCut(request,"close");
+  }
+
+  // Internal development-only stage. Start the exact B process with all
+  // websocket admission closed. No Seed, publish, route or Editor may open.
+  async startPrivateOfflineSuccessor({confirmation,pin,options}={}){
+    const operation="startPrivateOfflineSuccessor",operationId=randomUUID();
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if(blocked)return blocked;
+    if(!this.#privateOfflinePauseEnabled || !["START_REVIEWED_B_BLOCKED","RECOVER_REVIEWED_B_BLOCKED"].includes(confirmation) ||
+       this.ready || this.healthContext || this.coordinatorHandle || this.seedHandle || this.rearmSeedHandle)
+      return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"A closed private review and a separate explicit successor start are required."});
+    this.#transition=operation;
+    this.#requiresStop=true;
+    try{
+      const windows=process.platform==="win32";
+      if(windows&&confirmation==="RECOVER_REVIEWED_B_BLOCKED")
+        throw new TeamForgePeerError("private_successor_unavailable","Windows interrupted successor recovery is not yet supported.");
+      const selected=windows?await verifyWindowsPrivateSuccessorStart(structuredClone(pin),structuredClone(options))
+        :await verifyPrivateSuccessorStart(structuredClone(pin),structuredClone(options),{recoverZeroWal:confirmation==="RECOVER_REVIEWED_B_BLOCKED"});
+      const settings=selected.launch.settings;
+      const authToken=String(process.env[settings.authenticationTokenEnvironmentVariable]??"");
+      const endpoint=resolveCoordinatorEndpoint(settings,authToken);
+      const environment=await hostCoordinatorEnvironment({managedRoot:selected.launch.managedRoot});
+      if(!environment.hostOwnedDatabase)throw new TeamForgePeerError("private_successor_unavailable","An owned successor store is required.");
+      environment.variables.TEAMFORGE_DURABLE_SESSION_DB=selected.database;
+      this.coordinatorHandle=await this.lifecycle.ensureCoordinator({...endpoint,authToken,
+        environment:environment.variables,requireOwnedStore:true,
+        ownedProjectId:settings.projectId,ownedProjectUuid:selected.descriptor.projectUuid,generationDescriptorHash:selected.descriptor.descriptorHash,
+        resumeOwnedStore:true,enablePrivateOfflinePause:true,privateSuccessorCut:selected.cut});
+      if(!this.coordinatorHandle.owned)throw new TeamForgePeerError("private_successor_unavailable","The successor must be an exact owned process.");
+      return Object.freeze({apiVersion:ORCHESTRATOR_API_VERSION,operationId,operation,state:"private_successor_started_blocked",
+        candidateDescriptorHash:selected.descriptor.descriptorHash,admissionBlocked:true,commitPermitted:false,editorResumePermitted:false});
+    }catch(error){
+      await this.#stopOwnedChildren();
+      return failureResult(operationId,operation,error);
+    }finally{this.#transition=null;}
+  }
+
+  // Keep B blocked while the very process that owns A's exclusion commits
+  // the exact reviewed publication. No remote Editor or Seed is authorized
+  // by this result; the ordinary Host can resume only after explicit Stop.
+  async commitPrivateOfflineSuccessor({confirmation,pin,options}={}){
+    const operation="commitPrivateOfflineSuccessor",operationId=randomUUID();
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if(blocked)return blocked;
+    if(!this.#privateOfflinePauseEnabled||confirmation!=="COMMIT_REVIEWED_B"||
+       !this.coordinatorHandle?.owned||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext)
+      return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"A live blocked successor and explicit reviewed commit are required."});
+    this.#transition=operation;this.#requiresStop=true;
+    try{
+      const published=await this.lifecycle.commitCoordinatorPrivateSuccessor(this.coordinatorHandle,{confirmation,pin,options});
+      return Object.freeze({...published,operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,
+        state:"private_successor_committed_blocked",commitPermitted:false,editorResumePermitted:false});
+    }catch(error){return Object.freeze({...failureResult(operationId,operation,error),commitOutcomeUnconfirmed:true,editorResumePermitted:false});}
+    finally{this.#transition=null;}
+  }
+
+  async reconcilePrivateOfflineSuccessor({confirmation,pin,options}={}){
+    const operation="reconcilePrivateOfflineSuccessor",operationId=randomUUID();
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if(blocked)return blocked;
+    if(!this.#privateOfflinePauseEnabled||confirmation!=="RECONCILE_COMMITTED_B"||
+       this.coordinatorHandle||this.seedHandle||this.rearmSeedHandle||this.ready||this.healthContext||
+       [...(this.lifecycle.records?.values()??[])].some(record=>record.owned))
+      return failureResult(operationId,operation,{code:"private_successor_unavailable",message:"Stop the owned Host before explicitly reconciling committed B."});
+    this.#transition=operation;this.#requiresStop=true;
+    try{
+      const repaired=await reconcilePrivateCommittedSuccessor(structuredClone(pin),structuredClone(options));
+      this.#requiresStop=false;
+      return Object.freeze({...repaired,operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,
+        state:"private_successor_reconciled",commitPermitted:false,editorResumePermitted:false});
+    }catch(error){return failureResult(operationId,operation,error);}
+    finally{this.#transition=null;}
+  }
+
+  async #observePrivateOfflineCut({confirmation, options, proof}, mode) {
+    const persist=mode==="prepare", closeA=mode==="close", recordOnly=mode==="record";
+    const operationId=randomUUID(), operation=closeA?"closePrivateOfflineTransition":"observePrivateOfflineCut";
+    const blocked=this.#transitionFailure(operationId,operation,false);
+    if (blocked) return blocked;
+    const context=this.healthContext, savedReady=this.ready;
+    if (!this.#privateOfflinePauseEnabled || confirmation!==(closeA?"CLOSE_REVIEWED_A":"ALL_PARTICIPANTS_SAVED_AND_LEFT") || !savedReady || !context?.privatePin ||
+        !this.coordinatorHandle?.owned || !this.seedHandle?.owned || this.rearmSeedHandle)
+      return failureResult(operationId,operation,{code:"private_pause_unavailable",
+        message:"An exact Owner-confirmed offline review and live owned Host are required."});
+    // A controlled close is an explicit, owner-local operation distinct
+    // from preparing B. The Windows successor startup/publication does not
+    // follow from the signed historical closed-A receipt.
+    const windows=process.platform==="win32";
+    this.#transition=operation;
+    const coordinator=this.coordinatorHandle;
+    const identity={projectId:context.settings.projectId,descriptorHash:context.descriptor.descriptorHash};
+    let cut, observation, problem, reviewedOptions, seedStopped=false, seedStopAttempted=false, stopRequested=false;
+    try {
+      // Clone the review once; untrusted JS callers cannot swap roster or
+      // candidate after validation. AbortSignal is not needed in this helper.
+      reviewedOptions=structuredClone({
+        ...(windows?{runtimeRoot:options?.runtimeRoot,manifestSha256:options?.manifestSha256,slotId:options?.slotId}
+          :{directory:options?.directory}),
+        expectedManifestHash:options?.expectedManifestHash,expectedDescriptorHash:options?.expectedDescriptorHash});
+      const reviewedProof=structuredClone(proof);
+      const reviewReadiness=windows?reviewWindowsPrivateHostReadiness:reviewPrivateHostReadiness;
+      const before=await reviewReadiness(context.privatePin,reviewedOptions,reviewedProof);
+      if(closeA) {
+        // Before touching the live A Seed, verify/refuse the existing exact
+        // privately reviewed B generation and content. Neither path creates
+        // a B route or grants B admission.
+        if(windows) await stageWindowsPrivateManagedDraft(context.privatePin,reviewedOptions);
+        else await stagePrivateManagedDraft(context.privatePin,reviewedOptions);
+      }
+      // During an owned Seed stop or pause never report the old Ready invite
+      // as a live transfer service.
+      this.ready=null;
+      seedStopAttempted=true;
+      const stopped=await this.lifecycle.stopSeed(this.seedHandle);
+      if (stopped?.stopped!==true || stopped?.owned!==true)
+        throw new TeamForgePeerError("private_pause_seed_stop_failed","The owned A Seed has not confirmed exit.");
+      seedStopped=true;
+      this.seedHandle=null;
+      cut=await this.lifecycle.prepareCoordinatorOfflinePause(coordinator,{...identity,ttlMilliseconds:30_000});
+      const after=await reviewReadiness(context.privatePin,reviewedOptions,reviewedProof);
+      if (after.roundId!==before.roundId || after.participants!==before.participants)
+        throw new TeamForgePeerError("private_pause_checkpoint_mismatch","The exact saved candidate review changed.");
+      observation={state:"private_offline_cut_observed",projectId:identity.projectId,
+        previousDescriptorHash:identity.descriptorHash,candidateDescriptorHash:reviewedOptions.expectedDescriptorHash,
+        candidateManifestHash:reviewedOptions.expectedManifestHash,roundId:after.roundId,
+        participants:after.participants,checkpoints:cut.checkpoints,
+        commitPermitted:false,editorResumePermitted:false};
+      if(closeA){
+        const retain=windows?persistWindowsPrivateOfflineTransition:persistPrivateOfflineTransition;
+        const retained=await retain(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
+        stopRequested=true;
+        // After sending this request neither an error nor a lost reply proves
+        // A is still live. Do not automatically cancel or restart its Seed.
+        const stopped=await this.lifecycle.stopCoordinatorOfflinePause(coordinator,{...identity,
+          token:cut.token,checkpoints:cut.checkpoints});
+        if(stopped?.stopped!==true || stopped.owned!==true || stopped.graceful!==true || stopped.exitCode!==0)
+          throw new TeamForgePeerError("private_pause_stop_unconfirmed","A's exact controlled shutdown is unconfirmed.");
+        this.coordinatorHandle=null;
+        this.healthContext=null;
+        this.plans.clear();
+        this.#requiresStop=true;
+        const receipt=windows?await persistWindowsPrivateClosedA(context.privatePin,reviewedOptions,cut.checkpoints,stopped)
+          :await persistPrivateClosedA(context.privatePin,reviewedOptions,cut.checkpoints);
+        this.#transition=null;
+        return Object.freeze({...retained,...receipt,state:"private_transition_a_closed",aStopped:true,
+          operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,commitPermitted:false,editorResumePermitted:false});
+      }
+      if(recordOnly||(windows&&persist)) {
+        const record=windows?persistWindowsPrivateOfflineTransition:persistPrivateOfflineTransition;
+        const retained=await record(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
+        observation={...observation,...retained,state:"private_offline_recorded",generationPrepared:false};
+      }
+      if(persist&&!windows) {
+        await persistPrivateOfflineTransition(context.privatePin,reviewedOptions,reviewedProof,cut.checkpoints);
+        const preparation=await preparePrivateOfflineGeneration(context.privatePin,reviewedOptions);
+        observation={...observation,...preparation};
+      }
+    } catch(error) { problem=error; }
+    if(stopRequested){
+      this.ready=null;
+      this.#requiresStop=true;
+      this.#transition=null;
+      return failureResult(operationId,operation,problem??new TeamForgePeerError("private_pause_stop_unconfirmed","A shutdown is unconfirmed."));
+    }
+    if (cut) {
+      try {
+        if (await this.lifecycle.cancelCoordinatorOfflinePause(coordinator,{...identity,token:cut.token})!==true)
+          throw new TeamForgePeerError("private_pause_cancel_unconfirmed","The offline cut expired or cancellation could not be confirmed.");
+      } catch(error) { problem=error; }
+    }
+    try {
+      // Even an expired or unconfirmed cancellation must try to restore A's
+      // Seed normally. The Coordinator continues to refuse while fenced.
+      if (seedStopped) this.seedHandle=await context.restartSavedSeed();
+      if (seedStopAttempted) {
+        // Do not read the new source tree as an approved Seed; serve exact A
+        // from the already approved managed chunks and verify its registration.
+        this.ready=Object.freeze({...savedReady,seed:Object.freeze({...savedReady.seed,port:this.seedHandle.endpoint.port})});
+        const health=await this.#healthReady(true);
+        if (health.state!=="host_ready")
+          throw new TeamForgePeerError("private_pause_seed_recovery_failed","The exact A Seed could not be verified after review.");
+      }
+    } catch(error) {
+      this.ready=null;
+      this.#requiresStop=true;
+      problem=error;
+    }
+    // Large content staging must not consume the Coordinator pause TTL.
+    // A has already resumed. The retained observation cannot authorize B.
+    try {
+      if(persist && !problem) {
+        if(windows) {
+          // The actual A fence has been cancelled and the old Seed verified.
+          // Creating/re-reading B's protected empty database and transferring
+          // exact signed content can take longer than the 30s fence lease;
+          // neither operation authorizes the later activation of B.
+          const reboundSeed=this.seedHandle;
+          const preparation=await prepareWindowsPrivateOfflineGeneration(context.privatePin,reviewedOptions);
+          const managed=await stageWindowsPrivateManagedDraft(context.privatePin,reviewedOptions);
+          if(preparation.generationPrepared!==true||managed.managedContentPrepared!==true||managed.managedGenerationPrepared!==true||
+             preparation.generationDescriptorHash!==reviewedOptions.expectedDescriptorHash||
+             managed.managedDraftDescriptorHash!==reviewedOptions.expectedDescriptorHash||
+             managed.managedDraftManifestHash!==reviewedOptions.expectedManifestHash)
+            throw new TeamForgePeerError("private_managed_draft_conflict","The exact Windows successor draft is not prepared.");
+          // A may have failed during the now-unfenced, potentially long B
+          // staging. Do not report that A resumed from a stale observation.
+          // Recheck the exact rebound owned Seed and Coordinator without
+          // rearming, terminating, or authorizing a B transition.
+          const finalHealth=await this.#healthReady(true);
+          if(finalHealth.state!=="host_ready"||finalHealth.server?.owned!==true||
+             finalHealth.baseline?.revision!==context.descriptor.baselineRevision||
+             this.coordinatorHandle!==coordinator||this.seedHandle!==reboundSeed||!reboundSeed?.owned||this.healthContext!==context) {
+            this.ready=null;this.#requiresStop=true;
+            throw new TeamForgePeerError("private_prepared_a_unavailable","The exact A Host is no longer verified Ready after B preparation.");
+          }
+          observation={...observation,...preparation,...managed,managedDraftPrepared:true};
+        }else observation={...observation,...await stagePrivateManagedDraft(context.privatePin,reviewedOptions)};
+      }
+    } catch(error){ problem=error; }
+    finally { this.#transition=null; }
+    if (problem) return failureResult(operationId,operation,problem);
+    return Object.freeze({...observation,operation,operationId,apiVersion:ORCHESTRATOR_API_VERSION,
+      aResumed:true});
   }
 
   // Stops every owned child, including failed-startup records the lifecycle
@@ -994,7 +1324,7 @@ export class TeamForgeHostOrchestrator {
   // published; it never re-plans, re-publishes or re-arms owned children.
   async snapshot() {
     const operationId = randomUUID();
-    if (!this.ready) {
+    if (!this.ready || this.#transition==="observePrivateOfflineCut") {
       return failureResult(operationId, "snapshot", {
         code: "host_direct_peer_unavailable",
         message: "Host collaboration is not currently in a proven Ready state.",
@@ -1004,15 +1334,22 @@ export class TeamForgeHostOrchestrator {
   }
 
   async health() {
+    if (this.#transition==="observePrivateOfflineCut")
+      return failureResult(randomUUID(),"health",{code:"host_transition_busy",message:"Private Host review in progress."});
+    return this.#healthReady();
+  }
+
+  async #healthReady(internalPrivateReview=false) {
     const operationId = randomUUID();
+    const ready=this.ready, seed=this.seedHandle, coordinator=this.coordinatorHandle, context=this.healthContext;
     try {
-      if (!this.ready || !this.seedHandle || !this.coordinatorHandle || !this.healthContext) {
+      if (!ready || !seed || !coordinator || !context) {
         throw new TeamForgePeerError(
           "host_direct_peer_unavailable",
           "Host collaboration is not currently in a proven Ready state.",
         );
       }
-      const seedStatus = await this.lifecycle.seedStatus(this.seedHandle, { timeoutMilliseconds: 5_000 });
+      const seedStatus = await this.lifecycle.seedStatus(seed, { timeoutMilliseconds: 5_000 });
       if (!seedStatus?.identity || seedStatus.coordinatorConnected !== true) {
         throw new TeamForgePeerError(
           "host_direct_peer_unavailable",
@@ -1020,7 +1357,7 @@ export class TeamForgeHostOrchestrator {
         );
       }
       const { seedAvailability } = seedStatus;
-      const { requiredChunks, chunkStore } = this.healthContext;
+      const { requiredChunks, chunkStore } = context;
       if (seedAvailability !== undefined) {
         if (seedAvailability?.totalChunkCount !== requiredChunks.length ||
             seedAvailability.availableChunkCount !== requiredChunks.length) {
@@ -1039,26 +1376,24 @@ export class TeamForgeHostOrchestrator {
         }
       }
       await assertExactDirectPeerRegistered(
-        this.healthContext.settings,
-        this.healthContext.authToken,
-        this.healthContext.descriptor,
-        this.healthContext.expectedIdentity,
-        this.seedHandle,
-        this.healthContext.controlAddress,
+        context.settings,context.authToken,context.descriptor,context.expectedIdentity,seed,context.controlAddress,
       );
+      if (this.ready!==ready || this.seedHandle!==seed || this.coordinatorHandle!==coordinator ||
+          this.healthContext!==context || (!internalPrivateReview && this.#transition==="observePrivateOfflineCut"))
+        throw new TeamForgePeerError("host_transition_busy","Host identity changed during the health check.");
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
         operationId,
         operation: "health",
         state: "host_ready",
-        server: Object.freeze({ ready: true, owned: this.coordinatorHandle.owned }),
+        server: Object.freeze({ ready: true, owned: coordinator.owned }),
         seed: Object.freeze({
           ready: true,
           owned: true,
-          port: this.seedHandle.endpoint.port,
+          port: seed.endpoint.port,
           reconnectAttempts: Number(seedStatus.reconnectAttempts ?? 0),
         }),
-        baseline: Object.freeze({ revision: this.healthContext.expectedIdentity.baselineRevision }),
+        baseline: Object.freeze({ revision: context.expectedIdentity.baselineRevision }),
       });
     } catch (error) {
       return failureResult(operationId, "health", error);

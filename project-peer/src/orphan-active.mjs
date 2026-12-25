@@ -139,7 +139,7 @@ async function verifyFile(destination, file, identity, buffer, captured, signal)
 
 // A normal Active project may contain local edits. Orphan adoption is stricter:
 // only the complete, untouched materialization of the approved Baseline can be reused.
-export async function verifyOrphanActive({ activePath, descriptor, manifest, signal, restoredAssetFolders = false }) {
+export async function verifyOrphanActive({ activePath, descriptor, manifest, signal, restoredAssetFolders = false, deriveRestoredAssetFolders = false }) {
   return inspectOrphan(signal, async () => {
     await assertNoRedirectedDirectorySegments(activePath, OCCUPIED);
     // Windows may expand an 8.3 spelling in an ordinary ancestor. Anchor the
@@ -153,7 +153,7 @@ export async function verifyOrphanActive({ activePath, descriptor, manifest, sig
     const rootIdentity = await entryIdentity(candidate);
     const assetFolders = [];
     let foundLegacyAssetFolder = false;
-    if (restoredAssetFolders) {
+    if (restoredAssetFolders || deriveRestoredAssetFolders) {
       const folderCandidates = assetFolderCandidates(manifest);
       for (const file of manifest.files) {
         const folder = folderCandidates.get(file.path);
@@ -168,13 +168,13 @@ export async function verifyOrphanActive({ activePath, descriptor, manifest, sig
         const layout = unityFolderMetadataLayout(captured);
         if (layout === 1) assetFolders.push(folder);
         if (layout === UNITY_FOLDER_LAYOUT_WITH_LEGACY &&
-            restoredAssetFolders === UNITY_FOLDER_LAYOUT_WITH_LEGACY) {
+            (deriveRestoredAssetFolders || restoredAssetFolders === UNITY_FOLDER_LAYOUT_WITH_LEGACY)) {
           foundLegacyAssetFolder = true;
           assetFolders.push(folder);
         }
       }
-      if (assetFolders.length === 0 ||
-          (restoredAssetFolders === UNITY_FOLDER_LAYOUT_WITH_LEGACY && !foundLegacyAssetFolder)) refuseOrphanActive();
+      if (!deriveRestoredAssetFolders && (assetFolders.length === 0 ||
+          (restoredAssetFolders === UNITY_FOLDER_LAYOUT_WITH_LEGACY && !foundLegacyAssetFolder))) refuseOrphanActive();
     }
     const pending = [{
       relativePath: "", destination: candidate, entry: expectedTree(descriptor, manifest, assetFolders, signal),

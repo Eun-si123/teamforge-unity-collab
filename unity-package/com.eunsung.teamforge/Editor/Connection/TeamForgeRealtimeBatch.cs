@@ -10,14 +10,20 @@ namespace EunSung.TeamForge
     // connection was closed. With a server that negotiated realtime batches,
     // those messages travel together in `realtime_batch` frames, and the
     // server handles each item exactly as if it had arrived alone (#1143).
-    // This mirrors server/src/realtime-batch.mjs.
+    // See server/src/realtime-batch.mjs for the server's side.
     internal static class TeamForgeRealtimeBatch
     {
         internal const string BatchType = "realtime_batch";
         // The server never offers fewer items per batch than this.
         internal const int MinimumItemLimit = 16;
-        // The server charges one rate unit per this many items in a frame.
+        // The items per rate unit assumed for a server that does not say:
+        // an older server charges one unit per 8 items.
         internal const int ItemsPerRateUnit = 8;
+        // Share of the server's message budget a drag may spend on Transform
+        // updates. The rest stays free for the lock and release batches a
+        // selection change sends, renewals and everything else.
+        private const int TransformShareOfRateLimit = 3;
+        private const int MaximumRateLimit = 1_000_000;
         // Bounds a server's advertised values before they size anything here.
         internal const int MaximumLocksPerConnection = 10_000;
         internal const int MaximumItemLimit = 2 * MaximumLocksPerConnection;
@@ -36,6 +42,32 @@ namespace EunSung.TeamForge
             if (!enabled) return maximumItems == 0 && maximumLocks == 0;
             return maximumLocks >= 1 && maximumLocks <= MaximumLocksPerConnection &&
                    maximumItems >= MinimumItemLimit && maximumItems <= MaximumItemLimit;
+        }
+
+        // The pacing figures arrive together, from a newer server, or not at all.
+        internal static bool IsValidPacing(bool enabled, int itemsPerRateUnit, int rateLimitPerSecond, int maximumItems)
+        {
+            if (itemsPerRateUnit == 0 && rateLimitPerSecond == 0) return true;
+            return enabled && itemsPerRateUnit >= 1 && itemsPerRateUnit <= maximumItems &&
+                   rateLimitPerSecond >= 1 && rateLimitPerSecond <= MaximumRateLimit;
+        }
+
+        // Seconds between shared Transform ticks of a multi-object drag. One
+        // object still updates at most updatesPerSecond times a second. A large
+        // selection sends all its objects each tick, so the tick slows as the
+        // batch costs more rate units. A server that reports its budget lets
+        // the drag spend a third of it; otherwise the drag keeps within
+        // updatesPerSecond units, which fits every server.
+        internal static double SharedSendInterval(int tracked, int updatesPerSecond, bool batched,
+            int itemsPerRateUnit, int rateLimitPerSecond)
+        {
+            var rate = Math.Max(1, updatesPerSecond);
+            tracked = Math.Max(1, tracked);
+            if (!batched) return tracked / (double)rate;
+            var perUnit = itemsPerRateUnit > 0 ? itemsPerRateUnit : ItemsPerRateUnit;
+            var units = (tracked + perUnit - 1) / perUnit;
+            var budget = rateLimitPerSecond > 0 ? Math.Max(rate, rateLimitPerSecond / TransformShareOfRateLimit) : rate;
+            return Math.Max(1.0 / rate, units / (double)budget);
         }
 
         // Groups already prepared messages, in their order, into as few frames

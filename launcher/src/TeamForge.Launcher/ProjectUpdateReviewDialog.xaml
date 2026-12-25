@@ -10,20 +10,23 @@
         <TextBlock x:Name="PublicationFreshnessText" Margin="0,6,0,10" TextWrapping="Wrap"
                    Text="This is the latest signed revision observed by your Guest, not a guarantee that no newer Host publication exists. Approval applies only to the exact revision shown." />
         <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <ItemsControl x:Name="ChangeRows" AutomationProperties.Name="Changed project files">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Grid Margin="0,2,4,2">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="82" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
-                            <TextBlock Grid.Column="1" Text="{Binding Path}" TextWrapping="Wrap" FlowDirection="LeftToRight" />
-                        </Grid>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+            <StackPanel>
+                <TextBlock x:Name="AssetMovesText" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap" />
+                <ItemsControl x:Name="ChangeRows" AutomationProperties.Name="Changed project files">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="0,2,4,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="105" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="1" Text="{Binding Path}" TextWrapping="Wrap" FlowDirection="LeftToRight" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
         </ScrollViewer>
         <TextBlock x:Name="SavedWorkText" Margin="0,12,0,0" TextWrapping="Wrap" />
         <TextBlock Margin="0,8,0,15" TextWrapping="Wrap"

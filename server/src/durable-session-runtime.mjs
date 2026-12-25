@@ -1,5 +1,8 @@
+import path from "node:path";
+import { lstat, realpath } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { readPublishedBaseline } from "../../project-peer/src/stored-publication.mjs";
 import { loadStoredPublication } from "../../project-peer/src/stored-publication.mjs";
 import { descriptorIsCompatible, verifyProjectDescriptor } from "./project-coordinator.mjs";
 import { validateText } from "./protocol.mjs";
@@ -24,12 +27,16 @@ function publicationRecord(baseline) {
 }
 
 export class DurableSessionRuntime {
-  constructor({ filePath, managedRoot, authority, coordinator, components }) {
+  #parkedProjects = new Set();
+
+  constructor({ filePath, managedRoot, authority, coordinator, components, ownedLegacyStore = false, existingOnly = false, generationDescriptorHash = "", requireEmptyGeneration = false }) {
     this.authority = authority;
     this.coordinator = coordinator;
     this.components = components;
     this.managedRoot = managedRoot;
-    this.store = openDurableSessionStore({ filePath });
+    this.filePath = filePath;
+    this.ownedLegacyStore = ownedLegacyStore;
+    this.store = openDurableSessionStore({ filePath, existingOnly, generationDescriptorHash, requireEmptyGeneration });
     this.checkpoints = new Map();
     this.approvedProjects = new Map();
     this.ready = false;
@@ -65,8 +72,37 @@ export class DurableSessionRuntime {
     return prior && baseline && prior.descriptorHash === baseline.descriptorHash ? prior : null;
   }
 
+  // A migrated row remains on disk and is not made live when another
+  // project opens the original Host-owned store.
+  async isSupersededOwnedLegacy(scope, old) {
+    if (!this.ownedLegacyStore) return false;
+    const host = path.join(await realpath(this.managedRoot), ".teamforge-coordinator");
+    if (this.filePath !== path.join(host, "sessions", "durable-sessions.sqlite")) return false;
+    const previous = verifyProjectDescriptor(old, scope.projectId);
+    if (previous.error || previous.descriptor.projectUuid !== scope.projectUuid) return false;
+    const current = await readPublishedBaseline({ managedRoot: this.managedRoot, projectUuid: scope.projectUuid });
+    if (!current || current.ownerKeyId !== previous.descriptor.ownerKeyId ||
+        current.baselineRevision <= previous.descriptor.baselineRevision ||
+        !/^[a-f0-9]{64}$/u.test(current.descriptorHash)) return false;
+    const checked = await loadStoredPublication({ managedRoot:this.managedRoot,
+      projectId:scope.projectId, projectUuid:scope.projectUuid,
+      manifestHash:current.manifestHash, requireApproved:true });
+    if (checked.descriptor.descriptorHash !== current.descriptorHash ||
+        checked.descriptor.baselineRevision !== current.baselineRevision ||
+        checked.descriptor.ownerKeyId !== current.ownerKeyId) return false;
+    const markerDir = path.join(host, "generation-routes", scope.projectUuid);
+    for (const directory of [host,path.dirname(markerDir),markerDir,path.join(markerDir,current.descriptorHash)]) {
+      const stat = await lstat(directory).catch(error => { if(error.code === "ENOENT") return null; throw error; });
+      if (!stat?.isDirectory() || stat.isSymbolicLink()) return false;
+    }
+    // A signed successor keeps the previous rows dormant, even when that
+    // successor's database is unavailable. Only its own Host may resume it.
+    return true;
+  }
+
   async prepareRestore() {
     const recovered = [];
+    const retained = [];
     const projects = new Map();
     for (const record of this.store.loadAll()) {
       const {scope, checkpoint} = record;
@@ -74,6 +110,10 @@ export class DurableSessionRuntime {
       if (checkpoint?.version !== 1 || !UUID.test(checkpoint.lineageId) || checkpoint.realtime?.revision !== record.revision ||
           checkpoint.project?.projectUuid !== scope.projectUuid || recovered.some(entry => entry.key === key))
         throw new Error("A durable Session checkpoint has invalid scope, revision or lineage.");
+      if (await this.isSupersededOwnedLegacy(scope, checkpoint.project)) {
+        retained.push({ scope, previousEpoch:record.epoch, previousChecksum:record.checksum, revision:record.revision });
+        continue;
+      }
       const descriptor = await this.approveProject(scope.projectId, checkpoint.project);
       const publication = publicationRecord(checkpoint.publication);
       const existingProject = projects.get(scope.projectId);
@@ -106,7 +146,7 @@ export class DurableSessionRuntime {
       this.store.rotateRestoredEpochs(recovered.map(({scope, session, record}) => ({
         scope, epoch:session.durableEpoch, previousEpoch:record.epoch,
         previousChecksum:record.checksum, revision:record.revision,
-      })));
+      })), retained);
       for (const {key, scope, session, record} of recovered) {
         this.checkpoints.set(key, {scope, revision:record.revision});
         this.authority.sessions.set(key, session);
@@ -114,8 +154,14 @@ export class DurableSessionRuntime {
       // Original publication attribution is historical. Registration still
       // starts empty, with no restored Publisher, peers or transfer endpoints.
       for (const [projectId, project] of projects) this.coordinator.projects.set(projectId, project);
+      this.#parkedProjects = new Set(retained.filter(({scope}) => !projects.has(scope.projectId))
+        .map(({scope}) => scope.projectId));
       this.ready = true;
     };
+  }
+
+  isParkedProject(projectId) {
+    return this.#parkedProjects.has(projectId);
   }
 
   lineageFor(session) {
@@ -174,6 +220,38 @@ export class DurableSessionRuntime {
     this.checkpoints.set(key, {scope, revision:saved.revision});
     session.durableRetained = true;
     return saved;
+  }
+
+  // Local, read-only snapshot of already committed rows. This must be called
+  // with the Coordinator admission fence installed and no writers pending.
+  captureOfflineProject(projectId, descriptorHash) {
+    const reject = () => { throw Object.assign(new Error("Retained Project is not an exact durable checkpoint."), {code:"private_pause_checkpoint_mismatch"}); };
+    const descriptor = this.approvedFor(projectId, this.coordinator.projects.get(projectId)?.baseline);
+    if (!this.ready || descriptor?.descriptorHash !== descriptorHash || this.isParkedProject(projectId)) reject();
+    const retained = this.store.loadProject(projectId);
+    if (!retained.length) reject();
+    const keys = new Set();
+    const result = [];
+    for (const {scope, epoch, revision, checksum, checkpoint} of retained) {
+      const key = makeSessionKey(scope.projectId,scope.sessionId);
+      const live = this.authority.sessions.get(key);
+      const prior = this.checkpoints.get(key);
+      if (scope.projectUuid !== descriptor.projectUuid || checkpoint.version !== 1 ||
+          !isDeepStrictEqual(checkpoint.project,descriptor) ||
+          !isDeepStrictEqual(checkpoint.publication,publicationRecord(this.coordinator.projects.get(projectId)?.baseline)) ||
+          !live?.durableRetained || !prior || !isDeepStrictEqual(prior.scope,scope) ||
+          prior.revision !== revision || live.revision !== revision || live.durableEpoch !== epoch ||
+          live.durableLineageId !== checkpoint.lineageId ||
+          !isDeepStrictEqual(captureRealtimeCheckpoint(live),checkpoint.realtime) ||
+          !isDeepStrictEqual(this.components?.captureCheckpoint(live) ?? null,checkpoint.components)) reject();
+      keys.add(key);
+      result.push({scope, epoch, revision, checksum, lineageId:checkpoint.lineageId});
+    }
+    for (const [key,live] of this.authority.sessions)
+      if (JSON.parse(key)[0] === projectId && !keys.has(key) && (live.durableRetained || live.revision !== 0)) reject();
+    for (const key of this.checkpoints.keys())
+      if (JSON.parse(key)[0] === projectId && !keys.has(key)) reject();
+    return result;
   }
 
   close() { this.store.close(); }

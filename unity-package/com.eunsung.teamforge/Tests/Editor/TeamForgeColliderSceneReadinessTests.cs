@@ -997,6 +997,136 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Serializable]
+        private sealed class LockRequestBatch
+        {
+            public LockRequestMessage[] messages;
+        }
+
+        [TestCase(64)]
+        [TestCase(128)] // The server's default per-connection lock budget.
+        [TestCase(256)]
+        public void ChangingOneMemberOfALargeNativeSelectionTouchesOnlyThatMembersLease(int capacity)
+        {
+            using var scenario = new ReadinessScenario(includeOther: true, extraCount: capacity - 2);
+            scenario.KnownSource();
+            scenario.ColliderField("_ready", true);
+            scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+            scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", true);
+            scenario.ConnectionField("<MaxLocksPerConnection>k__BackingField", capacity);
+            scenario.ConnectionField("_maxRealtimeBatchItems", capacity * 2);
+            scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+            var group = new List<GameObject>(scenario.Extra) { scenario.Box.gameObject };
+            var messages = scenario.Transport.Messages;
+            var dispatch = (Action)Delegate.CreateDelegate(typeof(Action),
+                typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic));
+            Selection.selectionChanged -= dispatch;
+            try
+            {
+                Selection.objects = group.ToArray();
+                dispatch();
+                var requests = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var frame in messages.ToArray())
+                {
+                    var items = JsonUtility.FromJson<ProtocolEnvelope>(frame).type == TeamForgeRealtimeBatch.BatchType
+                        ? JsonUtility.FromJson<LockRequestBatch>(frame).messages
+                        : new[] { JsonUtility.FromJson<LockRequestMessage>(frame) };
+                    foreach (var item in items)
+                    {
+                        Assert.That(item.type, Is.EqualTo("lock_request"));
+                        Assert.That(requests.Add(item.objectId), Is.True);
+                        scenario.GrantSelectedLock(item.requestId, item.objectId);
+                    }
+                }
+                Assert.That(requests.Count, Is.EqualTo(capacity - 1));
+                messages.Clear();
+                group.Insert(0, scenario.Other);
+                Selection.objects = group.ToArray();
+                dispatch();
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(capacity));
+                Assert.That(messages, Has.Count.EqualTo(1), "The previously selected objects must not be released or requested again.");
+                var added = JsonUtility.FromJson<LockRequestMessage>(messages[0]);
+                Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var addedId), Is.True);
+                Assert.That(added.type, Is.EqualTo("lock_request"));
+                Assert.That(added.objectId, Is.EqualTo(addedId));
+                scenario.GrantSelectedLock(added.requestId, added.objectId);
+                group.Remove(scenario.Other);
+                messages.Clear();
+                Selection.objects = group.ToArray();
+                dispatch();
+                Assert.That(messages, Has.Count.EqualTo(1));
+                var removed = JsonUtility.FromJson<LockReleaseMessage>(messages[0]);
+                Assert.That(removed.type, Is.EqualTo("lock_release"));
+                Assert.That(removed.objectId, Is.EqualTo(addedId));
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(capacity - 1));
+            }
+            finally { Selection.selectionChanged += dispatch; }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void NativeGroupSelectionKeepsOnlyUnchangedOwnedLocks(bool editBeforeRegroup)
+        {
+            using var scenario = new ReadinessScenario(includeOther: true);
+            scenario.KnownSource();
+            scenario.ColliderField("_ready", true);
+            scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+            scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+            scenario.ConnectionField("<DurableSessionRecoveryAvailable>k__BackingField", false);
+
+            var messages = scenario.Transport.Messages;
+            var box = scenario.Box.gameObject;
+            var boxId = TeamForgeTransformSyncService.SelectedObjectId;
+            Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
+            var dispatch = (Action)Delegate.CreateDelegate(typeof(Action),
+                typeof(TeamForgeTransformSyncService).GetMethod("OnSelectionChanged", PrivateStatic));
+            Selection.selectionChanged -= dispatch;
+            try
+            {
+                Assert.That(scenario.SendLock(), Is.True);
+                scenario.GrantSelectedLock(TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]).requestId, boxId);
+                messages.Clear();
+                if (editBeforeRegroup) box.transform.localPosition = new Vector3(11f, 12f, 13f);
+                Selection.objects = new UnityEngine.Object[] { scenario.Other, box };
+                dispatch();
+                Assert.That(TeamForgeTransformSyncService.TrackedSelectionCount, Is.EqualTo(2));
+                Assert.That(Selection.gameObjects, Is.EquivalentTo(new[] { box, scenario.Other }));
+                if (editBeforeRegroup)
+                {
+                    var final = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]);
+                    Assert.That(final.type, Is.EqualTo("transform_update"));
+                    Assert.That(final.objectId, Is.EqualTo(boxId));
+                    Assert.That(final.localPosition.x, Is.EqualTo(11f));
+                    var released = TeamForgeProtocol.Deserialize<LockReleaseMessage>(messages[1]);
+                    Assert.That(released.type, Is.EqualTo("lock_release"));
+                    Assert.That(released.objectId, Is.EqualTo(boxId));
+                    return; // The ordinary dirty target followed its original final-send path.
+                }
+
+                Assert.That(messages, Has.Count.EqualTo(1), "An unchanged owned target needs no release or reacquisition.");
+                var added = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                Assert.That(added.type, Is.EqualTo("lock_request"));
+                Assert.That(added.objectId, Is.EqualTo(otherId));
+                scenario.GrantSelectedLock(added.requestId, otherId);
+                messages.Clear();
+                TeamForgeSharedEditorStateScope.SetSingleSelection(box);
+                dispatch();
+                Assert.That(messages, Has.Count.EqualTo(1));
+                var removed = TeamForgeProtocol.Deserialize<LockReleaseMessage>(messages[0]);
+                Assert.That(removed.type, Is.EqualTo("lock_release"));
+                Assert.That(removed.objectId, Is.EqualTo(otherId));
+                messages.Clear();
+                box.transform.localPosition = new Vector3(21f, 22f, 23f);
+                scenario.UpdateTransform();
+                Assert.That(messages, Has.Count.EqualTo(1), "The original live grant still authorizes the next local edit.");
+                var move = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]);
+                Assert.That(move.type, Is.EqualTo("transform_update"));
+                Assert.That(move.objectId, Is.EqualTo(boxId));
+                Assert.That(move.localPosition.x, Is.EqualTo(21f));
+            }
+            finally { Selection.selectionChanged += dispatch; }
+        }
+
         [TestCase("before-admission")]
         [TestCase("waiting-for-lock")]
         [TestCase("granted")]
@@ -1777,6 +1907,10 @@ namespace EunSung.TeamForge.Tests
                 Selection.selectionChanged -= dispatch;
                 try
                 {
+                    // This test exercises an actual release receipt. A continuous
+                    // clean selection no longer releases an unchanged member.
+                    TeamForgeSharedEditorStateScope.SetSingleSelection(null);
+                    dispatch();
                     if (extend)
                     {
                         Selection.objects = new UnityEngine.Object[] { scenario.Other, scenario.Box.gameObject };
@@ -1786,8 +1920,6 @@ namespace EunSung.TeamForge.Tests
                     }
                     else
                     {
-                        TeamForgeSharedEditorStateScope.SetSingleSelection(null);
-                        dispatch();
                         TeamForgeSharedEditorStateScope.SetSingleSelection(scenario.Box.gameObject);
                         dispatch();
                     }
@@ -2178,7 +2310,7 @@ namespace EunSung.TeamForge.Tests
             private readonly string scenePath = Folder + "/" + Guid.NewGuid().ToString("N") + ".unity";
             private bool disposed;
 
-            internal ReadinessScenario(bool includeOther = false, bool includeThird = false, bool logicalFamily = false, bool ui = false, float uiWidth = 240f)
+            internal ReadinessScenario(bool includeOther = false, bool includeThird = false, bool logicalFamily = false, bool ui = false, float uiWidth = 240f, int extraCount = 0)
             {
                 for (var index = 0; index < SceneManager.sceneCount; index++)
                     if (SceneManager.GetSceneAt(index).isDirty)
@@ -2210,6 +2342,7 @@ namespace EunSung.TeamForge.Tests
                         new GameObject("Collider readiness target")).AddComponent<BoxCollider>();
                     if (ui) ((RectTransform)Box.transform).sizeDelta = new Vector2(uiWidth, 80);
                     if (includeOther) Other = new GameObject("Selection companion");
+                    for (var index = 0; index < extraCount; index++) Extra.Add(new GameObject($"Group member {index}"));
                     if (includeThird || logicalFamily) Third = new GameObject("Changed selection");
                     if (logicalFamily) Box.transform.SetParent(Third.transform, false);
                     Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
@@ -2218,6 +2351,11 @@ namespace EunSung.TeamForge.Tests
                     var parentId = string.Empty;
                     if (logicalFamily) Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Third, out parentId), Is.True);
                     TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, objectId, parentId);
+                    foreach (var member in Extra)
+                    {
+                        Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(member, out var memberId), Is.True);
+                        TeamForgeTransformSyncService.SelectionBaseline.Upsert(SceneId, memberId, string.Empty);
+                    }
                     if (includeOther)
                     {
                         Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(Other, out var otherId), Is.True);
@@ -2260,6 +2398,7 @@ namespace EunSung.TeamForge.Tests
             }
 
             internal BoxCollider Box { get; }
+            internal List<GameObject> Extra { get; } = new List<GameObject>();
             internal GameObject Other { get; }
             internal GameObject Third { get; }
             internal string SceneId { get; }

@@ -8,6 +8,35 @@ namespace EunSung.TeamForge.Tests
     // each Editor's Game view, so it has to travel and compare on its own (#1143).
     public sealed class TeamForgeRectTransformLayoutTests
     {
+        // Its size is this Editor's Game view, which nobody chose.
+        [Test]
+        public void AScreenSpaceCanvasHasTheSamePoseInEveryEditor()
+        {
+            var canvas = new GameObject("Canvas", typeof(Canvas)).GetComponent<Canvas>();
+            try
+            {
+                var rect = (RectTransform)canvas.transform;
+                canvas.renderMode = RenderMode.WorldSpace;
+                rect.anchoredPosition = new Vector2(3f, 4f);
+                rect.sizeDelta = new Vector2(100f, 50f);
+                Assert.That(TeamForgeTransformState.Capture(rect).SizeDelta, Is.EqualTo(new Vector2(100f, 50f)));
+
+                canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                Canvas.ForceUpdateCanvases();
+                Assume.That(rect.drivenByObject, Is.EqualTo(canvas));
+                var pose = TeamForgeTransformState.Capture(rect);
+                Assert.That(pose.HasRectLayout, Is.True);
+                Assert.That(pose.IsValidPose(), Is.True);
+                Assert.That((pose.SizeDelta, pose.AnchoredPosition, pose.LocalPosition, pose.LocalScale),
+                    Is.EqualTo((Vector2.zero, Vector3.zero, Vector3.zero, Vector3.one)));
+                var child = new GameObject("Child", typeof(RectTransform));
+                child.transform.SetParent(rect, false);
+                ((RectTransform)child.transform).sizeDelta = new Vector2(20f, 10f);
+                Assert.That(TeamForgeTransformState.Capture(child.transform).SizeDelta, Is.EqualTo(new Vector2(20f, 10f)));
+            }
+            finally { Object.DestroyImmediate(canvas.gameObject); }
+        }
+
         [Test]
         public void CaptureKeepsTheLayoutOfAUiObjectAndNotOfAPlainOne()
         {

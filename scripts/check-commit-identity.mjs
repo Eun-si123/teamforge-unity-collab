@@ -63,9 +63,15 @@ async function readPullRequestEvent(path, expectedNumber, eventName) {
   }
 }
 
+// A PR that closes while its audit starts has nothing left to gate: a closed
+// PR cannot merge, reopening it sends a new event, and merged commits are
+// audited again on main (--audit-push). Returns null for that case only.
+const PR_CLOSED = Symbol('PR closed');
 async function readPullRequestCommits(read, api, repository, prNumber, expectedBase, expectedHead) {
   const prPath = api + '/pulls/' + prNumber;
   const verifySnapshot = (pr) => {
+    if (pr?.number === prNumber && pr?.state === 'closed' &&
+        pr.base?.repo?.full_name?.toLowerCase() === repository.toLowerCase()) return PR_CLOSED;
     if (pr?.number !== prNumber || pr?.state !== 'open') throw new Error('PR is no longer open or does not match the event');
     if (pr.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase()) throw new Error('PR repository mismatch');
     if (pr.base?.sha !== expectedBase || pr.head?.sha !== expectedHead) throw new Error('PR revision changed; audit a fresh event');
@@ -74,6 +80,7 @@ async function readPullRequestCommits(read, api, repository, prNumber, expectedB
     return pr.commits;
   };
   const count = verifySnapshot(await read(prPath));
+  if (count === PR_CLOSED) return null;
   // The comparison uses immutable commit IDs instead of paging a mutable PR ref.
   // A diverged comparison is normal when the base advanced since the branch forked.
   const entries = [];
@@ -94,7 +101,9 @@ async function readPullRequestCommits(read, api, repository, prNumber, expectedB
   }
   if (entries.length !== count || entries.at(-1)?.sha !== expectedHead)
     throw new Error('Expected head missing from complete PR comparison');
-  if (verifySnapshot(await read(prPath)) !== count)
+  const recount = verifySnapshot(await read(prPath));
+  if (recount === PR_CLOSED) return null;
+  if (recount !== count)
     throw new Error('PR commit count changed; audit a fresh event');
   return entries;
 }
@@ -120,7 +129,11 @@ async function snapshotSelfTest() {
     return readPullRequestCommits(read, api, repository, 1, base, head);
   };
   assert.deepEqual(await run(), commits);
-  await assert.rejects(run({before: {...snapshot, state:'closed'}}), /no longer open/);
+  assert.equal(await run({before: {...snapshot, state:'closed'}}), null);
+  assert.equal(await run({after: {...snapshot, state:'closed'}}), null);
+  await assert.rejects(run({before: {...snapshot, state:'locked'}}), /no longer open/);
+  await assert.rejects(run({before: {...snapshot, number: 2, state:'closed'}}), /no longer open/);
+  await assert.rejects(run({before: {...snapshot, state:'closed', base: {...snapshot.base, repo: {full_name: 'other/test'}}}}), /no longer open|repository mismatch/);
   await assert.rejects(run({before: {...snapshot, head: {sha: 'c'.repeat(40)}}}), /revision changed/);
   await assert.rejects(run({after: {...snapshot, head: {sha: 'c'.repeat(40)}}}), /revision changed/);
   await assert.rejects(run({after: {...snapshot, commits: 102}}), /count changed/);
@@ -128,7 +141,7 @@ async function snapshotSelfTest() {
   await assert.rejects(run({pageTwo: []}), /inconsistent/);
   await assert.rejects(run({alter: {total_commits: 102}}), /inconsistent/);
   await assert.rejects(run({pageTwo: [{sha: 'd'.repeat(40)}]}), /Expected head/);
-  console.log('Commit identity privacy: 9 snapshot cases passed');
+  console.log('Commit identity privacy: 13 snapshot cases passed');
 }
 
 function selfTest() {
@@ -225,22 +238,26 @@ if (process.argv.includes('--self-test')) {
       } else {
         entries = await readPullRequestCommits(read, base, repository, prNumber, prBaseSha, prHeadSha);
       }
-      let problems=0;
-      for (const item of entries) {
-        const found=inspectCommit(item,repository.split('/')[0],profile.id,profile.name);
-        for (const reason of found) {
-          // Do not expose identity details; SHA and fixed failure categories only.
-          console.error('Commit '+String(item.sha).slice(0,12)+': '+reason);
-          problems++;
-        }
-      }
-      if (problems) {
-        console.error(pushMode
-          ? 'Published mainline commit attribution requires privacy remediation; do not rewrite shared history automatically.'
-          : 'Private attribution detected. Correct affected unmerged commits before publication.');
-        process.exitCode=1;
+      if (entries === null) {
+        console.log('Commit identity privacy: PR closed before its audit; nothing left to gate (merged commits are audited on main)');
       } else {
-        console.log('Commit identity privacy: '+entries.length+(pushMode?' pushed':' PR')+' commits passed');
+        let problems=0;
+        for (const item of entries) {
+          const found=inspectCommit(item,repository.split('/')[0],profile.id,profile.name);
+          for (const reason of found) {
+            // Do not expose identity details; SHA and fixed failure categories only.
+            console.error('Commit '+String(item.sha).slice(0,12)+': '+reason);
+            problems++;
+          }
+        }
+        if (problems) {
+          console.error(pushMode
+            ? 'Published mainline commit attribution requires privacy remediation; do not rewrite shared history automatically.'
+            : 'Private attribution detected. Correct affected unmerged commits before publication.');
+          process.exitCode=1;
+        } else {
+          console.log('Commit identity privacy: '+entries.length+(pushMode?' pushed':' PR')+' commits passed');
+        }
       }
     } catch (error) {
       // Only our own fixed errors are normally emitted; network failures are redacted.

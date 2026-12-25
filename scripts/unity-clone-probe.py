@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Own one CI clone and validate evidence from two sequential Unity Editors.
+"""Own one CI clone and validate evidence from sequential Unity Editors.
 
 No Unity launch, license handling, retry, or collaboration assertions live here.
 Paths in a receipt never grant deletion authority; the CLI run identity does.
@@ -20,6 +20,7 @@ PACKAGE = "com.eunsung.teamforge"
 EDITOR = "6000.3.21f1"
 EXPORT_TEST = "EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.ExportCloneForSeparateEditor"
 PROBE_TEST = "EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.CloneEditorResolvesItsOwnEmbeddedPackage"
+RETURN_TEST = "EunSung.TeamForge.Tests.TeamForgeCloneEditorProbeTests.ReopenSourceAndReviewSavedRename"
 EXCLUDED = {".git", ".svn", "library", "temp", "logs", "obj", "usersettings", ".vs", ".idea"}
 MAX_JSON = 4 * 1024 * 1024
 MAX_BYTES = 1024 * 1024 * 1024
@@ -223,6 +224,7 @@ def init(args):
     write_new(root / "baseline.json", baseline)
     return {"token": token, "exportParameters": "-teamforgeCiExportClone -teamforgeCiCloneRun " + token,
             "sourceResultsPath": evidence.relative_to(workspace).as_posix() + "/source-results",
+            "returnResultsPath": evidence.relative_to(workspace).as_posix() + "/return-results",
             "probeResultsPath": evidence.relative_to(workspace).as_posix() + "/probe-results"}
 
 
@@ -255,7 +257,7 @@ def validate_xml(workspace, token, relative, stage, expected_test):
     cases = list(result.iter("test-case"))
     selected = [case for case in cases if case.get("fullname") == expected_test]
     require(len(selected) == 1 and selected[0].get("result") == "Passed", "exact_test_not_passed")
-    if stage == "probe":
+    if stage in ("probe", "return"):
         require(counts == {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "inconclusive": 0}
                 and len(cases) == 1, "probe_must_execute_once")
     require(len(cases) == counts["total"] and
@@ -342,6 +344,12 @@ def verify_probe(args):
     return {"result": "PASS", "scope": "sequential-clone-editor-import-compile-upm"}
 
 
+def verify_return(args):
+    verify_probe(args)
+    validate_xml(direct_directory(args.workspace), args.token, args.return_results, "return", RETURN_TEST)
+    return {"result": "PASS", "scope": "sequential-source-recovery"}
+
+
 def cleanup(args):
     _, root, _ = context(args)
     # Validate the whole owned tree before deletion. Never follow a static link
@@ -360,12 +368,13 @@ def cleanup(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("init", "verify-export", "verify-probe", "cleanup"))
+    parser.add_argument("command", choices=("init", "verify-export", "verify-probe", "verify-return", "cleanup"))
     for field in ("workspace", "run-id", "run-attempt", "source-sha", "editor"):
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--token")
     parser.add_argument("--source-results")
     parser.add_argument("--probe-results")
+    parser.add_argument("--return-results")
     args = parser.parse_args()
     try:
         values = globals()[args.command.replace("-", "_")](args)

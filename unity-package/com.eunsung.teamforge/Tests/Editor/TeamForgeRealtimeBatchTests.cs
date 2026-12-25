@@ -15,6 +15,45 @@ namespace EunSung.TeamForge.Tests
         private const string MessagesStart = "\"messages\":[";
 
         [Test]
+        public void ADragIsPacedToTheBudgetItsServerReports()
+        {
+            // A server that reports 16 items per unit and 60 units a second
+            // lets a drag spend 20 units a second: 128 objects cost 8 units.
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(128, 10, true, 16, 60), Is.EqualTo(0.4).Within(1e-9));
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(64, 10, true, 16, 60), Is.EqualTo(0.2).Within(1e-9));
+            // One object, or a few, still updates at the configured rate.
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(1, 10, true, 16, 60), Is.EqualTo(0.1).Within(1e-9));
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(16, 10, true, 16, 60), Is.EqualTo(0.1).Within(1e-9));
+            // A configured rate above a third of the budget is kept, as before.
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(128, 30, true, 16, 60), Is.EqualTo(8 / 30.0).Within(1e-9));
+        }
+
+        [Test]
+        public void ADragWithAServerThatDoesNotReportItsBudgetKeepsTheConservativePace()
+        {
+            // An older server: one unit per 8 items within the configured rate.
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(64, 10, true, 0, 0), Is.EqualTo(0.8).Within(1e-9));
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(8, 10, true, 0, 0), Is.EqualTo(0.1).Within(1e-9));
+            // Without batches each object is its own message.
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(4, 10, false, 16, 60), Is.EqualTo(0.4).Within(1e-9));
+            Assert.That(TeamForgeRealtimeBatch.SharedSendInterval(0, 0, true, 0, 0), Is.EqualTo(1.0).Within(1e-9));
+        }
+
+        [Test]
+        public void PacingFiguresArriveTogetherWithBatches()
+        {
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(true, 16, 60, 256), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(true, 0, 0, 256), Is.True, "an older server");
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(false, 0, 0, 0), Is.True);
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(false, 16, 60, 0), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(true, 16, 0, 256), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(true, 0, 60, 256), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(true, 257, 60, 256), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(true, -1, 60, 256), Is.False);
+            Assert.That(TeamForgeRealtimeBatch.IsValidPacing(true, 16, -60, 256), Is.False);
+        }
+
+        [Test]
         public void NothingOrOneMessageIsNeverWrapped()
         {
             Assert.That(TeamForgeRealtimeBatch.Frames(new List<string>(), 16, 64 * 1024), Is.Empty);

@@ -46,6 +46,7 @@ namespace EunSung.TeamForge
             if (transform is RectTransform rect)
             {
                 state.HasRectLayout = true;
+                if (IsPlacedByItsCanvas(rect)) return PlacedByItsCanvas();
                 state.AnchoredPosition = rect.anchoredPosition3D;
                 state.AnchorMin = rect.anchorMin;
                 state.AnchorMax = rect.anchorMax;
@@ -54,6 +55,14 @@ namespace EunSung.TeamForge
             }
             return state;
         }
+
+        // A Screen Space Canvas gives its own RectTransform the size of this
+        // Editor's Game view. Unity neither saves that nor lets anyone edit it,
+        // so it is no pose to share: every Editor reports the same one.
+        private static bool IsPlacedByItsCanvas(RectTransform rect) => rect.drivenByObject is Canvas;
+
+        private static TeamForgeTransformState PlacedByItsCanvas() =>
+            new TeamForgeTransformState { HasRectLayout = true, Pivot = new Vector2(0.5f, 0.5f) };
 
         public static bool TryFromMessage(
             TransformAppliedMessage message,
@@ -270,6 +279,19 @@ namespace EunSung.TeamForge
                 EditorSceneManager.MarkSceneDirty(target.scene);
             }
             return true;
+        }
+
+        /// <summary>
+        /// Writes this pose to a Transform with no Undo or dirty bookkeeping.
+        /// A UI object takes the anchored layout, which means the same on
+        /// every Game view size; anything else takes localPosition (#1143).
+        /// </summary>
+        internal void WritePose(Transform transform)
+        {
+            if (HasRectLayout && transform is RectTransform rect) WriteRectLayout(rect, this);
+            else transform.localPosition = LocalPosition;
+            transform.localRotation = LocalRotation;
+            transform.localScale = LocalScale;
         }
 
         private static void WriteRectLayout(RectTransform rect, TeamForgeTransformState state)

@@ -8,7 +8,7 @@ using System.Windows.Controls;
 using TeamForge.Launcher;
 using TeamForge.Launcher.Core;
 
-internal static class UnityLaunchTests
+internal static partial class UnityLaunchTests
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string Version = "6000.3.21f1";
@@ -17,6 +17,8 @@ internal static class UnityLaunchTests
     public static void HealthyActive(Action pump)
     {
         using var f = new Fixture(pump);
+        f.WriteCurrentPointer(3);
+        f.UseProductionOnlinePreparation();
         f.Wait(f.OpenActive());
         Require(f.Starts == 1, "Healthy Active should start exactly once.");
         Require(f.Status.Text.StartsWith($"Unity {Version} started", StringComparison.Ordinal)
@@ -30,6 +32,58 @@ internal static class UnityLaunchTests
             "Successful Active launch must retire working state.");
         Require(f.Refreshed is not null && File.Exists(f.Refreshed.HandoffPath),
             "A started Unity must retain its one-shot handoff for consumption.");
+        Require(f.PreparedOnline is not null && f.PreparedOnline.CanonicalActivePath == f.Project.ActivePath &&
+            f.LastStartInfo.ArgumentList[1] == f.PreparedOnline.UnityVisiblePath &&
+            f.LastStartInfo.Environment["TEAMFORGE_GUEST_HANDOFF_PATH"] == f.Refreshed!.HandoffPath,
+            "The production guards must launch the exact current project online.");
+    }
+
+    public static void ChangedActivePointer(Action pump, bool afterRefresh, bool canReopenOffline = true)
+    {
+        using var f = new Fixture(pump);
+        var localEdit = Path.Combine(f.Project.ActivePath, "Assets", "local-scene-note.txt");
+        const string localEditText = "Guest-only edit, keep this file.";
+        File.WriteAllText(localEdit, localEditText);
+        f.WriteCurrentPointer(afterRefresh ? 3 : 4);
+        f.UseProductionOnlinePreparation(afterRefresh ? () =>
+        {
+            f.WriteCurrentPointer(4);
+            if (!canReopenOffline)
+                File.WriteAllText(Path.Combine(f.Project.ActivePath, "ProjectSettings", "ProjectVersion.txt"),
+                    "m_EditorVersion: 6000.3.28f1\n");
+        } : null);
+        f.Wait(f.OpenActive());
+        Require(f.Starts == 0, "A superseded Active project must not start online.");
+        Require(f.Status.Text.Contains("Receive it again", StringComparison.Ordinal),
+            "A stale online launch must direct the Guest to receive again.");
+        Require(((TextBox)f.Window.FindName("DiagnosticsTextBox")).Text.Contains(
+            "no longer the current version", StringComparison.Ordinal),
+            "The rejection must be the freshness check, not an unrelated path or startup error.");
+        Require(File.Exists(f.Project.HandoffPath) == !afterRefresh,
+            "A stale generation noticed before refresh must leave the source handoff untouched.");
+        Require(afterRefresh
+            ? f.Refreshed is not null && !File.Exists(f.Refreshed.HandoffPath)
+            : f.Refreshed is null, "Do not retain a refreshed handoff for a launch that was blocked.");
+        Require(File.Exists(localEdit) && File.ReadAllText(localEdit) == localEditText,
+            "Blocking the launch must preserve the earlier project's local edits.");
+        var offlineButton = (Button)f.Window.FindName("OpenExistingProjectButton");
+        Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: guest_online_project_superseded",
+            "Do not show a generic launch failure when the current version changed.");
+        if (!canReopenOffline)
+        {
+            var summary = (TextBlock)f.Window.FindName("ExistingProjectSummaryText");
+            Require(summary.Visibility == Visibility.Collapsed && summary.Text.Length == 0 &&
+                offlineButton.Visibility != Visibility.Visible && Get(f.Window, "_existingVerifiedProject") is null,
+                "Do not offer an offline launch when the previous folder can no longer be verified.");
+            return;
+        }
+        Require(offlineButton.Visibility == Visibility.Visible && offlineButton.IsEnabled,
+            "The earlier verified project must be available as an explicit offline recovery action.");
+        f.Wait(f.OpenExisting());
+        Require(f.Starts == 1 && f.ExistingValidated && f.LastStartInfo is not null &&
+            !f.LastStartInfo.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH") &&
+            !f.LastStartInfo.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable),
+            "Explicit offline recovery must reverify the earlier version and start without a handoff or access code.");
     }
 
     public static void ReceiveCompletion(Action pump, bool cancel)
@@ -764,6 +818,7 @@ internal static class UnityLaunchTests
         public bool ExistingValidated { get; private set; }
         public ProcessStartInfo? LastStartInfo { get; private set; }
         public VerifiedActiveProject? Refreshed { get; set; }
+        public PreparedUnityLaunchPath? PreparedOnline { get; private set; }
         public Func<string, string, JsonElement, CancellationToken, Task<VerifiedActiveProject>> ValidateActive { get; set; }
         public Func<VerifiedExistingProject, CancellationToken, Task<VerifiedExistingProject>> ValidateExisting { get; set; }
         public Func<string, CancellationToken, Task<VerifiedUnityEditor?>> FindEditor { get; set; }
@@ -772,11 +827,11 @@ internal static class UnityLaunchTests
         public Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>> PrepareActive { get; set; }
         public Func<VerifiedExistingProject, CancellationToken, Task<PreparedUnityLaunchPath>> PrepareExisting { get; set; }
 
-        public Fixture(Action pump)
+        public Fixture(Action pump, bool useTestChild = false)
         {
             _pump = pump;
             _root = Path.Combine(Path.GetTempPath(), "tfu-" + Guid.NewGuid().ToString("N"));
-            var projects = Path.Combine(_root, "p");
+            var projects = Path.Combine(_root, useTestChild ? "Guest 작업" : "p");
             var state = Path.Combine(_root, "s");
             var active = Path.Combine(projects, "123e4567-e89b-42d3-a456-426614174000", "active", "3-aaaaaaaaaaaa");
             foreach (var directory in new[] { "Assets", "Packages", "ProjectSettings" }) Directory.CreateDirectory(Path.Combine(active, directory));
@@ -798,13 +853,13 @@ internal static class UnityLaunchTests
             Project = UnityLaunchPolicy.ValidateActiveResultAsync(projects, state, Result.RootElement).GetAwaiter().GetResult();
             Existing = UnityLaunchPolicy.ValidateExistingActiveAsync(projects, active, Version, Project.ProjectUuid,
                 3, new string('a', 64)).GetAwaiter().GetResult();
-            var editorPath = Path.Combine(_root, "Unity.exe");
-            File.WriteAllText(editorPath, "public probe stub - never executed");
+            var editorPath = useTestChild ? Environment.ProcessPath! : Path.Combine(_root, "Unity.exe");
+            if (!useTestChild) File.WriteAllText(editorPath, "public probe stub - never executed");
             Editor = (VerifiedUnityEditor)typeof(VerifiedUnityEditor).GetConstructor(Private, null,
                 new[] { typeof(string), typeof(string) }, null)!.Invoke(new object[] { editorPath, Version });
             // Keep the independently owned alias root short enough for the same
             // real path-budget policy; this fixture tests orchestration, not long-root rejection.
-            AliasRoot = Path.Combine(Path.GetTempPath(), "tfx-ui", Guid.NewGuid().ToString("N")[..16]);
+            AliasRoot = Path.Combine(Path.GetTempPath(), useTestChild ? "tf 작업" : "tfx-ui", Guid.NewGuid().ToString("N")[..16]);
             Window = new MainWindow(); // No production Runtime startup, transfer or state saving.
             Window.Closed += (_, _) => Closed++;
             Set(Window, "_userPaths", new LauncherUserPaths(projects, state, Path.Combine(state, "state.json")));
@@ -835,6 +890,47 @@ internal static class UnityLaunchTests
             Install();
         }
 
+        public void UseProductionOnlinePreparation(Action? beforePrepare = null)
+        {
+            var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
+            var production = type.GetProperty("Production")!.GetValue(null)!;
+            var refresh = (Func<VerifiedActiveProject, CancellationToken, Task<VerifiedActiveProject>>)
+                type.GetProperty("RefreshHandoff")!.GetValue(production)!;
+            var prepare = (Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>>)
+                type.GetProperty("PrepareActive")!.GetValue(production)!;
+            Refresh = async (project, token) =>
+            {
+                Refreshed = await refresh(project, token);
+                return Refreshed!;
+            };
+            PrepareActive = async (project, token) =>
+            {
+                beforePrepare?.Invoke();
+                PreparedOnline = await prepare(project, token);
+                _preparedPaths.Add(PreparedOnline!);
+                return PreparedOnline!;
+            };
+            Install();
+        }
+
+        public void WriteCurrentPointer(int revision)
+        {
+            var metadata = Path.Combine(Project.ProjectsRoot, Project.ProjectUuid, "metadata");
+            Directory.CreateDirectory(metadata);
+            var path = Path.Combine(metadata, "current.json");
+            var next = path + ".next";
+            var hash = revision == 3 ? 'a' : 'e';
+            File.WriteAllText(next, JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, projectUuid = Project.ProjectUuid, baselineRevision = revision,
+                manifestHash = new string(hash, 64), descriptorHash = new string(revision == 3 ? 'b' : 'f', 64),
+                publisherKeyId = new string('d', 64),
+                activeRelativePath = FormattableString.Invariant($"active/{revision}-{new string(hash, 12)}"),
+                activatedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            }));
+            File.Move(next, path, overwrite: true);
+        }
+
         public async Task<PreparedUnityLaunchPath> Prepare(VerifiedActiveProject project)
         {
             var prepared = await UnityPathStrategy.PrepareAsync(project, AliasRoot);
@@ -853,7 +949,7 @@ internal static class UnityLaunchTests
             _release.Add(() => gate.TrySetResult(value));
             return gate;
         }
-        public void Install()
+        public void Install(Func<ProcessStartInfo, Process?>? startChild = null)
         {
             var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
             var constructor = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
@@ -863,6 +959,7 @@ internal static class UnityLaunchTests
                 Starts++;
                 LastStartInfo = info;
                 TokenSeen = info.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable);
+                if (startChild is not null) return startChild(info);
                 return Process.GetCurrentProcess(); // Stand-in only; no Unity process is launched.
             };
             Set(Window, "_unityLaunchOperations", constructor.Invoke(new object[]
@@ -875,12 +972,14 @@ internal static class UnityLaunchTests
             return task;
         }
         public Task OpenActive() => Invoke("TryOpenUnityAsync");
-        public Task CompleteReceive()
+        public string OwnedRoot => _root;
+        public Task CompleteReceive() => CompleteReceive(Project.ProjectsRoot, Result.RootElement);
+        public Task CompleteReceive(string projects, JsonElement result)
         {
             typeof(MainWindow).GetMethod("SetReceiving", Private)!.Invoke(Window, new object[] { true });
             Set(Window, "_readyProject", null);
             Set(Window, "_readyResult", null);
-            return Invoke("CompleteReceiveAsync", Project.ProjectsRoot, Result.RootElement.Clone(), Get(Window, "_receiveEpoch")!);
+            return Invoke("CompleteReceiveAsync", projects, result.Clone(), Get(Window, "_receiveEpoch")!);
         }
         public Task OpenExisting() => Invoke("TryOpenExistingProjectAsync");
         public Task VerifyChosenEditor() => Invoke("VerifyChosenUnityEditorAsync", Editor.ExecutablePath, Version);
@@ -903,7 +1002,7 @@ internal static class UnityLaunchTests
             {
                 var alias = (PreparedExecutionAlias?)typeof(PreparedUnityLaunchPath)
                     .GetProperty("Alias", Private)!.GetValue(prepared);
-                if (alias is not null && Directory.Exists(alias.AliasPath))
+                if (alias is { WasCreated: true } && Directory.Exists(alias.AliasPath))
                     ExecutionAliasManager.RemoveIfOwnedAsync(alias).GetAwaiter().GetResult();
             }
             Result.Dispose();

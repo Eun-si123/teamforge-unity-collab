@@ -13,12 +13,26 @@ namespace EunSung.TeamForge
         public string beforeName, desiredName;
         public long createdRevision;
         public bool needsReview;
+        // Zero for ordinary edits and archives written before reviewed receipts
+        // were tracked. A reviewed rename can only commit at baseRevision + 1.
+        public long reviewedCommitRevision;
+
+        internal bool CoversSnapshotName(string localName, string sharedName, long hierarchyRevision)
+        {
+            // Review restores the old shared name before sending. Until the
+            // receipt arrives it is still displayed on the original object.
+            return localName == desiredName ||
+                (reviewedCommitRevision != 0 && reviewedCommitRevision == hierarchyRevision &&
+                 localName == beforeName && sharedName == desiredName);
+        }
 
         internal string Key => TeamForgeTransformRecoveryStore.TargetKey(scope.Key, sceneId, objectId);
         internal bool IsValid => scope != null && scope.IsValid && TeamForgeWp6ComponentIdentity.IsSceneGuid(sceneId) &&
             ValidScenePath(scenePath) && TeamForgeTransformRecoveryScope.Text(objectId, 512) &&
             TeamForgeDurableSessionWire.IsCanonicalUuid(authorityEpoch) &&
             (string.IsNullOrEmpty(operationId) || TeamForgeTransformRecoveryScope.Text(operationId, 128)) &&
+            (reviewedCommitRevision == 0 || (needsReview && !string.IsNullOrEmpty(operationId) &&
+                reviewedCommitRevision > createdRevision && reviewedCommitRevision <= 9007199254740991L)) &&
             createdRevision >= 0 && createdRevision <= 9007199254740991L && ValidName(beforeName) && ValidName(desiredName);
 
         internal TeamForgeHierarchyRenameRecoveryRow Copy() =>

@@ -50,7 +50,7 @@ namespace EunSung.TeamForge
                 return false;
 
             if (!renderer.enabled || renderer.forceRenderingOff ||
-                renderer.sharedMaterials.Length != 1 || !TeamForgePrimitiveTemplateRuntime.IsPipelineDefaultMaterial(renderer.sharedMaterial) ||
+                renderer.sharedMaterials.Length != 1 || !TeamForgePrimitiveTemplateRuntime.IsShareableMaterial(renderer) ||
                 renderer.HasPropertyBlock() || renderer.shadowCastingMode != ShadowCastingMode.On ||
                 !renderer.receiveShadows || !renderer.allowOcclusionWhenDynamic ||
                 renderer.probeAnchor != null || renderer.additionalVertexStreams != null ||
