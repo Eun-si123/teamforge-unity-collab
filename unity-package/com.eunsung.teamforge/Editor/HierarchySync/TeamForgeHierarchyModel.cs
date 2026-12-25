@@ -21,6 +21,32 @@ namespace EunSung.TeamForge
         public int StaticFlags;
         public int SiblingIndex;
         public TeamForgeTransformState Transform = new TeamForgeTransformState();
+        // A Prefab instance placed in this Session: the root names its asset,
+        // and every object the asset defines inside it is a part (#1143).
+        public string PrefabAssetGuid = string.Empty;
+        public string PrefabSourceOrderHash = string.Empty;
+        public bool PrefabPart;
+        public bool PrefabChildScale;
+        public bool PrefabChildActive;
+        // The objects of its asset this instance no longer has, each as child
+        // indices in the asset; empty for the usual instance. Read only.
+        internal string[] PrefabRemoved = Array.Empty<string>();
+        // A Light created in this Session, or a saved Scene Light whose values
+        // are shared, or null (#1143).
+        internal TeamForgeLightSettings Light;
+        // A Camera created in this Session, or a saved Scene Camera whose
+        // values are shared, or null (#1143).
+        internal TeamForgeCameraSettings Camera;
+        // The Material assets a saved object's Renderer had when the Scene was
+        // first shared, or that someone assigned since, or null (#1143).
+        internal TeamForgeRendererMaterials Materials;
+        // The Rigidbody and Audio Source, or that the object has none; null
+        // when nobody has said (#1143).
+        internal TeamForgeRigidbodyValues Rigidbody;
+        internal TeamForgeAudioSourceValues AudioSource;
+        // Values of any other Component that changed in this Session, or null.
+        // Read only: rows share it (#1143).
+        internal TeamForgeComponentEditDto[] ComponentEdits;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -39,6 +65,18 @@ namespace EunSung.TeamForge
                 StaticFlags = StaticFlags,
                 SiblingIndex = SiblingIndex,
                 Transform = Transform?.Clone(),
+                PrefabAssetGuid = PrefabAssetGuid,
+                PrefabSourceOrderHash = PrefabSourceOrderHash,
+                PrefabPart = PrefabPart,
+                PrefabChildScale = PrefabChildScale,
+                PrefabChildActive = PrefabChildActive,
+                PrefabRemoved = PrefabRemoved,
+                Light = Light?.Clone(),
+                Camera = Camera?.Clone(),
+                Materials = Materials,
+                Rigidbody = Rigidbody,
+                AudioSource = AudioSource,
+                ComponentEdits = ComponentEdits,
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -62,6 +100,26 @@ namespace EunSung.TeamForge
                 localPosition = transform.PositionDto(),
                 localRotation = transform.RotationDto(),
                 localScale = transform.ScaleDto(),
+                hasRectLayout = transform.HasRectLayout,
+                rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
+                hasLight = Light != null,
+                light = Light?.ToDto(),
+                hasCamera = Camera != null,
+                camera = Camera?.ToDto(),
+                hasMaterials = Materials != null,
+                materials = Materials?.ToSlots(),
+                hasRigidbody = Rigidbody != null,
+                rigidbody = Rigidbody?.ToDto(),
+                hasAudioSource = AudioSource != null,
+                audioSource = AudioSource?.ToDto(),
+                hasComponentEdits = ComponentEdits != null,
+                componentEdits = ComponentEdits,
+                prefabAssetGuid = PrefabAssetGuid,
+                prefabSourceOrderHash = PrefabSourceOrderHash,
+                prefabPart = PrefabPart,
+                prefabChildScale = PrefabChildScale,
+                prefabChildActive = PrefabChildActive,
+                prefabRemoved = PrefabRemoved,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
             };
@@ -80,10 +138,57 @@ namespace EunSung.TeamForge
                 !IsActiveStateOrEmpty(record.activeState) ||
                 (!string.IsNullOrEmpty(record.tag) && !IsObjectSettings(record.tag, record.layer, record.staticFlags)) ||
                 record.siblingIndex < 0 ||
+                (!string.IsNullOrEmpty(record.prefabAssetGuid) &&
+                 (!IsPrefabAssetGuid(record.prefabAssetGuid) || record.prefabPart ||
+                  !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId))) ||
+                (record.prefabPart && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
+                (record.prefabChildScale && (!record.prefabPart || record.hasRectLayout)) ||
+                (record.prefabChildActive && (!record.prefabPart || record.hasRectLayout || string.IsNullOrEmpty(record.activeState))) ||
+                (!string.IsNullOrEmpty(record.prefabSourceOrderHash) &&
+                 (string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                  !TeamForgeProjectValidation.TryValidateSha256(record.prefabSourceOrderHash, "Prefab source order", out _))) ||
+                (record.prefabRemoved != null && record.prefabRemoved.Length != 0 && string.IsNullOrEmpty(record.prefabSourceOrderHash)) ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
             {
                 error = "Hierarchy object metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeLightSettings light = null;
+            if (record.hasLight &&
+                (record.hasRectLayout ||
+                 !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                 record.prefabPart || !TeamForgeLightSettings.TryFromDto(record.light, out light)))
+            {
+                error = "Hierarchy Light metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeCameraSettings camera = null;
+            if (record.hasCamera &&
+                (record.hasRectLayout ||
+                 !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                 record.prefabPart || !TeamForgeCameraSettings.TryFromDto(record.camera, out camera)))
+            {
+                error = "Hierarchy Camera metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeRendererMaterials materials = null;
+            if (record.hasMaterials && !TeamForgeRendererMaterials.TryFromSlots(record.materials, out materials))
+            {
+                error = "Hierarchy Material metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeRigidbodyValues rigidbody = null;
+            TeamForgeAudioSourceValues audioSource = null;
+            if ((record.hasRigidbody && !TeamForgeRigidbodyValues.TryFromDto(record.rigidbody, out rigidbody)) ||
+                (record.hasAudioSource && !TeamForgeAudioSourceValues.TryFromDto(record.audioSource, out audioSource)) ||
+                (record.hasComponentEdits && !TeamForgeComponentEdits.AreValid(record.componentEdits)))
+            {
+                error = "Hierarchy Component metadata is invalid.";
                 return false;
             }
 
@@ -92,6 +197,8 @@ namespace EunSung.TeamForge
                 localPosition = record.localPosition,
                 localRotation = record.localRotation,
                 localScale = record.localScale,
+                hasRectLayout = record.hasRectLayout,
+                rectLayout = record.rectLayout,
             };
             if (!TeamForgeTransformState.TryFromMessage(synthetic, out var transform, out error))
             {
@@ -111,6 +218,18 @@ namespace EunSung.TeamForge
                 StaticFlags = string.IsNullOrEmpty(record.tag) ? 0 : record.staticFlags,
                 SiblingIndex = record.siblingIndex,
                 Transform = transform,
+                PrefabAssetGuid = record.prefabAssetGuid ?? string.Empty,
+                PrefabSourceOrderHash = record.prefabSourceOrderHash ?? string.Empty,
+                PrefabPart = record.prefabPart,
+                PrefabChildScale = record.prefabChildScale,
+                PrefabChildActive = record.prefabChildActive,
+                PrefabRemoved = record.prefabRemoved ?? Array.Empty<string>(),
+                Light = light,
+                Camera = camera,
+                Materials = materials,
+                Rigidbody = rigidbody,
+                AudioSource = audioSource,
+                ComponentEdits = record.hasComponentEdits ? record.componentEdits : null,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };
@@ -200,6 +319,23 @@ namespace EunSung.TeamForge
             foreach (var character in value)
             {
                 if (char.IsControl(character))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // A Unity asset GUID: 32 lowercase hexadecimal digits.
+        internal static bool IsPrefabAssetGuid(string value)
+        {
+            if (value == null || value.Length != 32)
+            {
+                return false;
+            }
+            foreach (var character in value)
+            {
+                if (!((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')))
                 {
                     return false;
                 }

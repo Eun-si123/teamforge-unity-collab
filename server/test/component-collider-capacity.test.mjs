@@ -317,7 +317,11 @@ test("a joined narrow peer bounds structural growth until disconnect, including 
 });
 
 for (const capsuleCount of [128, 255, 256, 257, 258, 384, 512]) {
-  test(`signed mixed Collider boundary with ${capsuleCount} capsules`, async t => {
+  const overLedgerBudget = capsuleCount === 384 || capsuleCount === 512;
+  const outcome = overLedgerBudget
+    ? "rejects the typed join without admitting a partial Scene"
+    : "shares an edit with a second peer and restores it after restart";
+  test(`signed 512-Collider Scene with ${capsuleCount} capsules: ${outcome}`, async t => {
     const scene = colliderScene(512, capsuleCount);
     const f = await fixture(t, scene);
     const a = await f.connect("typed-a", { extended: true });
@@ -327,9 +331,14 @@ for (const capsuleCount of [128, 255, 256, 257, 258, 384, 512]) {
     t.diagnostic(JSON.stringify({ capsuleCount, attemptedRows: scene.properties.length,
       result: first.type, error: first.error, reason: first.reason, receivedBytes: first.frameBytes,
       components: first.components?.length, rows: first.properties?.length }));
-    if (capsuleCount === 384 || capsuleCount === 512) {
+    if (overLedgerBudget) {
       assert.equal(first.type, "component_property_rejected");
       assert.equal(first.error, "component_transaction_seed_size_limit");
+      const observer = await f.connect("typed-observer", { extended: true });
+      assert.equal(observer.ack.componentPropertySceneId, "", "No partial Collider Scene may be admitted.");
+      const retry = await f.join(observer);
+      assert.equal(retry.type, "component_property_rejected");
+      assert.equal(retry.error, first.error);
       return;
     }
     assert.equal(first.type, "component_snapshot");

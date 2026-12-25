@@ -32,6 +32,11 @@ receipt for the actual checked-out commit, fails the PR check if a selected
 file fails, times out, or runs no passing test cases, and keeps
 manual/Unity/physical evidence NOT RUN. An exit code of zero alone does not
 count: skipped/TODO cases and Node's file wrapper are not test passes.
+The default outer deadline stays 120 seconds. The real Host orchestration
+suite has a named 240-second budget because the sequential transition and
+restart scenarios exceeded 120 seconds in a successful full Node 24 CI
+run. Individual test timeouts and failures are unchanged. Receipts include
+the applied budget; an explicit local `--timeout` overrides it.
 It does not claim to test unmapped features. For local reproduction use:
 python3 scripts/agent_regression_evidence.py run --base BASE_SHA --head HEAD_SHA.
 

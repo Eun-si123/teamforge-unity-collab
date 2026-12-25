@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyPrivateStoragePayload, PRIVATE_STORAGE_DIRECTORY, MAX_PRIVATE_STORAGE_FILE_BYTES } from "../project-peer/src/private-storage-runtime-layout.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ignoredDirectories = new Set([
@@ -974,6 +975,9 @@ const runtimeManifestSource = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Runtime~/runtime-manifest.json"),
 );
 const runtimeManifest = JSON.parse(runtimeManifestSource.toString("utf8"));
+const privateStoragePayload = await verifyPrivateStoragePayload(
+  join(root,"unity-package/com.eunsung.teamforge/Runtime~"), runtimeManifest, releaseContract.dotnet.runtimeVersion);
+const privateStoragePaths = new Set(privateStoragePayload.files.map(file=>file.path));
 const unityJoinCode = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeJoinCode.cs"),
   "utf8",
@@ -2067,6 +2071,10 @@ for (const file of files) {
   if (portable === "unity-package/com.eunsung.teamforge/Runtime~/platforms/win-x64/node.exe" ||
       portable === "launcher/win-x64/Runtime/platforms/win-x64/node.exe") {
     assert.equal(details.size, 92_825_416, "Bundled Node executable size differs from the verified upstream payload.");
+  } else if (portable.startsWith("unity-package/com.eunsung.teamforge/Runtime~/" + PRIVATE_STORAGE_DIRECTORY + "/")) {
+    const item = portable.slice("unity-package/com.eunsung.teamforge/Runtime~/".length);
+    assert(privateStoragePaths.has(item) && details.size <= MAX_PRIVATE_STORAGE_FILE_BYTES,
+      "Private storage generated file is not in the verified bounded inventory.");
   } else if (portable.startsWith("launcher/win-x64/")) {
     assert(details.size <= 400 * 1024 * 1024,
       `Launcher publish file exceeds the archive per-file safety bound: ${relative(root, file)}`);

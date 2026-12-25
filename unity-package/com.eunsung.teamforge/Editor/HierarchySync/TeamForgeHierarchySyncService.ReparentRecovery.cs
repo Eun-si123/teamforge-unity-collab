@@ -31,6 +31,8 @@ namespace EunSung.TeamForge
             public int siblingIndex;
             public TeamForgeVector3Dto localPosition, localScale;
             public TeamForgeQuaternionDto localRotation;
+            public bool hasRectLayout;
+            public TeamForgeRectLayoutDto rectLayout;
         }
 
         private static void InitializeReparentRecovery()
@@ -367,7 +369,9 @@ namespace EunSung.TeamForge
                 expectedTransformRevision = reviewedTransformRevision, parentObjectId = row.desired.parentObjectId,
                 siblingIndex = row.desired.siblingIndex, localPosition = row.desired.pose.PositionDto(),
                 localRotation = row.desired.pose.RotationDto(), localScale = row.desired.pose.ScaleDto(),
+                hasRectLayout = row.desired.pose.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable,
             };
+            if (command.hasRectLayout) command.rectLayout = row.desired.pose.RectLayoutDto();
             row.before = before;
             row.operationId = command.operationId;
             row.authorityEpoch = TeamForgeConnectionService.AuthorityEpoch;
@@ -402,9 +406,7 @@ namespace EunSung.TeamForge
             {
                 Undo.ClearUndo(target.transform);
                 target.transform.SetParent(parent, false);
-                target.transform.localPosition = placement.pose.LocalPosition;
-                target.transform.localRotation = placement.pose.LocalRotation;
-                target.transform.localScale = placement.pose.LocalScale;
+                placement.pose.WritePose(target.transform);
                 target.transform.SetSiblingIndex(placement.siblingIndex);
                 EditorSceneManager.MarkSceneDirty(target.scene);
             }

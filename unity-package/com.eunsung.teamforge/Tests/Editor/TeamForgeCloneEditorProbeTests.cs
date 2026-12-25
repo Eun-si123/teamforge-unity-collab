@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -14,8 +15,8 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace EunSung.TeamForge.Tests
 {
-    // CI-only two-stage proof. This fixture never configures a collaboration
-    // session, writes a clone bootstrap, or starts an Editor process.
+    // The CI runner owns the sequential Editor processes. Only after proving that the
+    // clone loaded its own embedded package can it exercise the new version.
     public sealed class TeamForgeCloneEditorProbeTests
     {
         private const string PackageName = "com.eunsung.teamforge";
@@ -192,8 +193,8 @@ namespace EunSung.TeamForge.Tests
             finally { File.Delete(path); }
         }
 
-        [Test]
-        public void CloneEditorResolvesItsOwnEmbeddedPackage()
+        [UnityEngine.TestTools.UnityTest]
+        public IEnumerator CloneEditorResolvesItsOwnEmbeddedPackage()
         {
             var token = EnabledRun("-teamforgeCiCloneProbe");
             Assert.That(Environment.GetCommandLineArgs(), Does.Not.Contain("-teamforgeCiExportClone"));
@@ -236,9 +237,34 @@ namespace EunSung.TeamForge.Tests
                 packageVersion = loaded.version,
                 packageSource = loaded.source.ToString(),
             };
+            yield return TeamForgeColliderStructureE2ETests.VerifyVersionB(workspace, clone, owner.sourceSha);
             WriteNew(Path.Combine(runRoot, "probe.json"), Utf8.GetBytes(JsonUtility.ToJson(proof, true)));
             TestContext.Progress.WriteLine("A separate clone Editor loaded its own embedded TeamForge package and executed this compiled probe.");
             TestContext.Progress.WriteLine("The clone Editor imported the empty nested UTF-8 folder with its supplied folder GUID.");
+        }
+
+        internal static void RequireOwnedExport(string source, string sourceSha)
+        {
+            var token = EnabledRun("-teamforgeCiExportClone");
+            Assert.That(Path.GetFileName(source), Is.EqualTo("unity-project"));
+            var owner = ReadOwner(RunRoot(Directory.GetParent(source).FullName, token), token);
+            Assert.That(owner.sourceSha, Is.EqualTo(sourceSha));
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public IEnumerator ReopenSourceAndReviewSavedRename()
+        {
+            var token = EnabledRun("-teamforgeCiReturnToSource");
+            var source = Directory.GetParent(Application.dataPath).FullName;
+            Assert.That(Path.GetFileName(source), Is.EqualTo("unity-project"));
+            var workspace = Directory.GetParent(source).FullName;
+            var runRoot = RunRoot(workspace, token);
+            var owner = ReadOwner(runRoot, token);
+            var proof = JsonUtility.FromJson<Probe>(Utf8.GetString(ReadBytes(Path.Combine(runRoot, "probe.json"), 4096)));
+            Assert.That(proof.token, Is.EqualTo(token));
+            Assert.That(proof.sourceSha, Is.EqualTo(owner.sourceSha));
+            Assert.That(proof.editor, Is.EqualTo(owner.editor));
+            yield return TeamForgeColliderStructureE2ETests.ReturnToVersionA(workspace, source, owner.sourceSha);
         }
 
         private static string EnabledRun(string flag)

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observe, policy, trustedToken } from './pr-gitleaks-observer.mjs';
+import { observe, policy, rateLimitKind, rateLimitWaitMs, trustedToken } from './pr-gitleaks-observer.mjs';
 
 const baseSha = 'a'.repeat(40), headSha = 'b'.repeat(40);
 const repo = {id: policy.repoId, full_name: policy.repository};
@@ -11,7 +11,7 @@ const event = {action: 'completed', repository: repo, workflow_run: {
   status: 'completed', event: 'pull_request', repository: repo, workflow_id: policy.workflowId,
   path: policy.workflowPath, head_sha: headSha, head_repository: repo, pull_requests: [{number: 12, base, head}],
 }};
-function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false, token} = {}) {
+function fixture({scanResult = 'pass', reads = [], input = event, scanReject = false, token, waits = [], scanBase = baseSha} = {}) {
   const calls = [];
   const fetchImpl = async (url, options) => {
     assert.equal(options.redirect, 'manual');
@@ -24,12 +24,12 @@ function fixture({scanResult = 'pass', reads = [], input = event, scanReject = f
       (url.endsWith('/main') ? {commit: {sha: baseSha}} : pr));
   };
   const scan = async target => {
-    assert.deepEqual(target, {ok: true, number: 12, baseSha, headSha});
+    assert.deepEqual(target, {ok: true, number: 12, baseSha: scanBase, headSha});
     calls.push('scan');
     if (scanReject) throw Error('scanner unavailable');
     return scanResult;
   };
-  return {calls, result: observe(input, {fetchImpl, scan, sleep: async () => {}, token})};
+  return {calls, result: observe(input, {fetchImpl, scan, sleep: async ms => { waits.push(ms); }, token})};
 }
 
 test('the job token authenticates only the fixed metadata reads', async () => {
@@ -56,17 +56,35 @@ for (const [name, mutate] of Object.entries({
   'no linked base': e => { e.workflow_run.pull_requests = []; },
   'ambiguous links': e => { e.workflow_run.pull_requests.push(e.workflow_run.pull_requests[0]); },
   'non-integer number': e => { e.workflow_run.pull_requests[0].number = 1.5; },
-  'nonmatching embedded head': e => { e.workflow_run.pull_requests[0].head.sha = baseSha; },
 })) test(name + ' never fetches or scans', async () => {
   const input = structuredClone(event);
   mutate(input);
   const {calls, result} = fixture({input});
-  assert.equal((await result).status, 'not-scanned');
+  const outcome = await result;
+  assert.equal(outcome.status, 'not-scanned');
+  assert.match(outcome.diagnostic ?? outcome.reason, /^(not-a-trusted-ci-completion-[a-z-]+|missing-or-ambiguous-pr-link|not-a-unique-current-pr-[a-z-]+)$/u);
   assert.deepEqual(calls, []);
 });
+
+test('a refused CI completion names the check that failed, never a value', async () => {
+  const cases = {
+    path: e => { e.workflow_run.path += '@refs/heads/main'; },
+    workflow: e => { e.workflow_run.workflow_id++; },
+    'run-repository': e => { e.workflow_run.repository = {...repo, full_name: 'someone/else'}; },
+    'head-repository': e => { e.workflow_run.head_repository = {id: repo.id + 1}; },
+  };
+  for (const [field, mutate] of Object.entries(cases)) {
+    const input = structuredClone(event);
+    mutate(input);
+    const {calls, result} = fixture({input});
+    const outcome = await result;
+    assert.equal(outcome.reason, 'not-a-trusted-ci-completion');
+    assert.match(outcome.diagnostic, new RegExp('-' + field + '$', 'u'));
+    assert.deepEqual(calls, []);
+  }
+});
 for (const [name, reads] of Object.entries({
-  'base moved before scan': [pr, {commit: {sha: headSha}}],
-  'head moved before scan': [{...pr, head: {...head, sha: baseSha}}, {commit: {sha: baseSha}}],
+  'unreadable main': [pr, {commit: {sha: 'not-a-sha'}}],
   'closed before scan': [{...pr, state: 'closed'}, {commit: {sha: baseSha}}],
   'API full': [new Response('', {status: 403}), {commit: {sha: baseSha}}],
   'oversized metadata': [new Response('x'.repeat(512 * 1024 + 1)), {commit: {sha: baseSha}}],
@@ -75,6 +93,35 @@ for (const [name, reads] of Object.entries({
   assert.equal((await result).status, 'not-scanned');
   assert.equal(calls.includes('scan'), false);
 });
+test('a PR branch behind main is scanned against today\'s main', async () => {
+  const mainSha = 'c'.repeat(40);
+  const {calls, result} = fixture({reads: [pr, {commit: {sha: mainSha}}, pr, {commit: {sha: mainSha}}], scanBase: mainSha});
+  assert.deepEqual(await result, {status: 'pass', number: 12, baseSha: mainSha, headSha});
+  assert.deepEqual(calls, ['pulls/12', 'branches/main', 'scan', 'pulls/12', 'branches/main']);
+});
+
+test('a run whose linked PR head moved on is superseded without any read', async () => {
+  const input = structuredClone(event);
+  input.workflow_run.pull_requests[0].head.sha = 'c'.repeat(40);
+  const {calls, result} = fixture({input});
+  assert.deepEqual(await result, {status: 'superseded', number: 12});
+  assert.deepEqual(calls, []);
+});
+
+test('a PR stacked on another branch is out of scope without any read', async () => {
+  const input = structuredClone(event);
+  input.workflow_run.pull_requests[0].base.ref = 'agent/lower-pr';
+  const {calls, result} = fixture({input});
+  assert.deepEqual(await result, {status: 'out-of-scope', number: 12});
+  assert.deepEqual(calls, []);
+});
+
+test('a newer push supersedes the run without a scan or a failure', async () => {
+  const {calls, result} = fixture({reads: [{...pr, head: {...head, sha: 'c'.repeat(40)}}, {commit: {sha: baseSha}}]});
+  assert.deepEqual(await result, {status: 'superseded', number: 12});
+  assert.equal(calls.includes('scan'), false);
+});
+
 for (const [name, reads] of Object.entries({
   'base moved after scan':[pr, {commit: {sha: baseSha}}, pr, {commit: {sha: headSha}}],
   'head moved after scan':[pr, {commit: {sha: baseSha}}, {...pr, head: {...head, sha: baseSha}}, {commit: {sha: baseSha}}],
@@ -99,8 +146,8 @@ test('transient failure once more is a sanitized no-scan', async () => {
 });
 
 for (const [name, response, diagnostic] of [
-  ['primary rate-limit', new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate-limited-403'],
-  ['secondary retry-after', new Response('',{status:403,headers:{'retry-after':'59'}}),'rate-limited-403'],
+  ['primary rate-limit without a reset', new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}}),'rate-limited-403-quota'],
+  ['secondary retry-after past a minute', new Response('',{status:403,headers:{'retry-after':'120'}}),'rate-limited-403-retry-after-120s'],
   ['429', new Response('',{status:429}),'rate-limited-429'],
   ['forbidden', new Response('',{status:403}),'http-403'],
   ['server retry-after', new Response('',{status:503,headers:{'retry-after':'99'}}),'http-503'],
@@ -111,6 +158,45 @@ for (const [name, response, diagnostic] of [
   const {calls, result} = fixture({reads:[pr,response]});
   assert.deepEqual(await result,{status:'not-scanned',reason:'github-metadata-unavailable',diagnostic:'base-'+diagnostic});
   assert.deepEqual(calls,['pulls/12','branches/main']);
+});
+
+test('a rate limit that lifts within a minute is waited out once', async () => {
+  const waits = [];
+  const limited = () => new Response('',{status:403,headers:{'retry-after':'59'}});
+  const {calls, result} = fixture({reads:[limited()], waits});
+  assert.equal((await result).status, 'pass');
+  assert.deepEqual(waits, [59000]);
+  assert.deepEqual(calls, ['pulls/12','pulls/12','branches/main','scan','pulls/12','branches/main']);
+
+  const again = [];
+  const second = fixture({reads:[limited(), new Response('',{status:429,headers:{'retry-after':'1'}})], waits: again});
+  assert.deepEqual(await second.result,
+    {status:'not-scanned', reason:'github-metadata-unavailable', diagnostic:'pull-request-rate-limited-429-retry-after-1s-after-retry'});
+  assert.deepEqual(again, [59000]);
+  assert.deepEqual(second.calls, ['pulls/12','pulls/12']);
+});
+
+test('a no-scan names which rate limit GitHub reported', () => {
+  const now = 1_700_000_000_000;
+  const headers = values => new Headers(values);
+  assert.equal(rateLimitKind(headers({}), now), '');
+  assert.equal(rateLimitKind(headers({'retry-after':'45'}), now), '-retry-after-45s');
+  assert.equal(rateLimitKind(headers({'retry-after':'soon <script>'}), now), '-retry-after');
+  assert.equal(rateLimitKind(headers({'x-ratelimit-remaining':'0'}), now), '-quota');
+  assert.equal(rateLimitKind(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 + 1500)}), now), '-quota-reset-25m');
+});
+
+test('only a short, well-formed rate limit is waited out', () => {
+  const now = 1_700_000_000_000;
+  const headers = values => new Headers(values);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'0'}), now), 1000);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'60'}), now), 60000);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'61'}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'retry-after':'Wed, 21 Oct 2015 07:28:00 GMT'}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 + 20)}), now), 21000);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 + 3600)}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'0','x-ratelimit-reset':String(now / 1000 - 5)}), now), undefined);
+  assert.equal(rateLimitWaitMs(headers({'x-ratelimit-remaining':'3','x-ratelimit-reset':String(now / 1000 + 20)}), now), undefined);
 });
 
 test('revalidation metadata failures cannot become a stale positive', async () => {
@@ -150,5 +236,5 @@ test('trusted observer, selection logic and workflow are pinned together', async
   assert.throws(() => assertReviewedGitleaksWorkflow(workflow,
     observer.replace("baseRef + ':.gitleaksignore'", "headRef + ':.gitleaksignore'"), target), /security review/u);
   assert.throws(() => assertReviewedGitleaksWorkflow(workflow, observer,
-    target.replace('r.workflow_id !== policy.workflowId', 'false')), /security review/u);
+    target.replace('r?.workflow_id === policy.workflowId', 'true')), /security review/u);
 });

@@ -74,6 +74,15 @@ jobs:
             python3 - "$RUNNER_TEMP/feature-evidence.json" <<'PYCODE'
           import json, os, sys
           result = json.load(open(sys.argv[1], encoding="utf-8"))
+          # Expose only the evidence report's validated paths, exit status and
+          # failure category in job logs; raw test output can contain fixture data.
+          print("Mapped regression outcome:", result["status"])
+          if result.get("haltReason"):
+              print("Execution halted:", result["haltReason"])
+          for item in result["tests"]:
+              if item["status"] != "passed":
+                  print("Failed mapped test:", item["testFile"], "kind:", item.get("failureKind"),
+                        "exit:", item.get("exitCode"), "seconds:", item.get("seconds"))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               print("## Mapped regressions: observed execution", file=summary)
               print("Checked out commit: " + (result.get("sourceCommit") or "not established"), file=summary)

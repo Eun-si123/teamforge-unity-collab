@@ -5,21 +5,26 @@ import { fail } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { UUID_PATTERN } from "./constants.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
+import { requireLinuxPrivateStorage, isOwnerStorageDirectory } from "./private-storage-policy.mjs";
 
 // No arbitrary user-supplied storage path. Linux only until the Windows
 // launcher has an independently verified equivalent owner-only ACL.
-export async function resolvePrivateCheckpointSlot(input, { create = false } = {}) {
-  if (process.platform !== "linux") fail("checkpoint_platform_unverified", "Private checkpoint storage is currently verified only on Linux.");
+export async function resolvePrivateCheckpointSlot(input, { create = false, slotId } = {}) {
+  requireLinuxPrivateStorage();
   const { projectUuid } = input;
   if (typeof projectUuid !== "string" || !UUID_PATTERN.test(projectUuid) || projectUuid !== projectUuid.toLowerCase())
     fail("invalid_host_checkpoint_request", "A canonical Project UUID is required.");
+  if (slotId !== undefined && (typeof slotId !== "string" || !UUID_PATTERN.test(slotId) || slotId !== slotId.toLowerCase()))
+    fail("invalid_host_checkpoint_request", "A canonical private candidate slot UUID is required.");
   const home = await assertNoRedirectedDirectorySegments(homedir());
-  const uid = process.getuid();
   function privateDirectory(info, strict) {
-    return info.isDirectory() && info.uid === uid && (info.mode & (strict ? 0o077 : 0o022)) === 0;
+    return isOwnerStorageDirectory(info, { forbiddenMode: strict ? 0o077 : 0o022 });
   }
   if (!privateDirectory(await lstat(home), false)) fail("invalid_checkpoint_directory", "Unsafe private checkpoint home.");
-  const prospective = path.join(home, ".local", "state", "teamforge-private-checkpoints", projectUuid);
+  const components = [".local", "state", "teamforge-private-checkpoints", projectUuid,
+    ...(slotId === undefined ? [] : ["attempts", slotId])];
+  // Keep the original whole-project separation rule even for nested slots.
+  const prospective = path.join(home, ...components.slice(0, 4));
   const launch = await loadLaunchSettings(input.launchSettingsPath, { requireSeedSource: true });
   if (launch.digest !== input.launchSettingsDigest || launch.settings.projectUuid !== projectUuid)
     fail("host_checkpoint_stale", "The pinned Host launch changed.");
@@ -33,7 +38,7 @@ export async function resolvePrivateCheckpointSlot(input, { create = false } = {
       fail("invalid_checkpoint_directory", "Checkpoint storage overlaps active Host files.");
   }
   let parent = home;
-  for (const [index, component] of [".local", "state", "teamforge-private-checkpoints", projectUuid].entries()) {
+  for (const [index, component] of components.entries()) {
     const entry = path.join(parent, component);
     if (create) {
       try { await mkdir(entry, { mode: 0o700 }); }

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -40,7 +40,7 @@ function sameContentsIdentity(before, after) {
     before.size === after.size && before.mode === after.mode;
 }
 
-export async function readPublicationMetadata(destination, maximumBytes = 65_536) {
+export async function readPublicationMetadata(destination, maximumBytes = 65_536, {includeDigest=false}={}) {
   const before = await lstat(destination, { bigint: true });
   if (!before.isFile()) {
     fail("metadata_hash_collision", "Publication metadata is not a bounded regular file.");
@@ -70,7 +70,8 @@ export async function readPublicationMetadata(destination, maximumBytes = 65_536
     await handle.close();
   }
   try {
-    return { value: JSON.parse(bytes.toString("utf8")), information: before };
+    return { value: JSON.parse(bytes.toString("utf8")), information: before,
+      ...(includeDigest?{digest:createHash("sha256").update(bytes).digest("hex")}:{}) };
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     return { malformed: true, information: before, bytes };
