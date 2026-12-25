@@ -26,7 +26,7 @@ const failureMessages = new Map([
   ["case_collision", CASE_COLLISION_GUIDANCE],
   ["invalid_host_preview_request", "An exact Host baseline is required before checking saved Project changes."],
   ["host_preview_baseline_changed", "The current approved Project changed. Check Host status and review again."],
-  ["metadata_too_large", "The saved Project file list is too large to publish. Remove unnecessary included files and review again."],
+  ["metadata_too_large", "The saved Project file list is too large to publish. The limit applies to the file list, not the total asset size. Keep your project files and copy diagnostics to report the limit."],
   ["required_packages_manifest_missing", "Check that Packages/manifest.json exists as a regular file and retry."],
   ["required_packages_lock_missing", "Check that Packages/packages-lock.json exists as a regular file and retry."],
   ["invalid_packages_manifest", "Packages/manifest.json must be a readable JSON object."],

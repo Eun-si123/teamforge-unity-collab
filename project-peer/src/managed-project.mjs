@@ -18,6 +18,7 @@ import {
 } from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { validateManifest } from "./manifest.mjs";
+import { encodePublicationManifest } from "./publication-metadata.mjs";
 import { inspectGuestStagingSpace } from "./guest-staging-space.mjs";
 import { normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
@@ -122,11 +123,11 @@ function rethrowStagedPathError(error) {
   throw error;
 }
 
-async function writeJsonAtomic(destination, value, { flush = false } = {}) {
+async function writeJsonAtomic(destination, value, { flush = false, serialized = undefined } = {}) {
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = `${destination}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600, flush });
+    await writeFile(temporary, serialized ?? `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600, flush });
     await rename(temporary, destination);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
@@ -624,7 +625,7 @@ export class ManagedProjectStore {
         });
       }
       await writeJsonAtomic(path.join(stagingPath, "descriptor.json"), descriptor);
-      await writeJsonAtomic(path.join(stagingPath, "manifest.json"), manifest);
+      await writeJsonAtomic(path.join(stagingPath, "manifest.json"), manifest, { serialized: encodePublicationManifest(manifest).serialized });
 
       const trustSummary = {
         projectId: descriptor.projectId,
