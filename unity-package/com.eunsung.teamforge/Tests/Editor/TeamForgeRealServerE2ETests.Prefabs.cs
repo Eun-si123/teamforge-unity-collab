@@ -30,6 +30,71 @@ namespace EunSung.TeamForge.Tests
             return asset;
         }
 
+        // The same object for Unity, with another origin.
+        [UnityTest]
+        public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                var player = new GameObject("Player", typeof(TeamForgeComponentEditProbe));
+                player.GetComponent<TeamForgeComponentEditProbe>().title = "one";
+                new GameObject("Arm", typeof(Light)).transform.SetParent(player.transform);
+                new GameObject("Manager", typeof(TeamForgeComponentEditProbe)).GetComponent<TeamForgeComponentEditProbe>().target = player;
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-convert");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                var player = GameObject.Find("Player");
+                var arm = player.transform.Find("Arm").gameObject;
+                var managerRow = SharedRow(GameObject.Find("Manager"));
+                bool ManagerKnows(GameObject target) => SharedRow(target) is { } row &&
+                    HasShared(managerRow.SceneId, managerRow.ObjectId, "target", "object:" + row.ObjectId);
+                var scene = player.scene;
+                var first = SharedRow(player).ObjectId;
+                TeamForgeObjectIdentity.TryGetGlobalObjectId(player, out var before);
+
+                var path = $"{live.Folder}/{Guid.NewGuid():N}.prefab";
+                PrefabUtility.SaveAsPrefabAssetAndConnect(player, path, InteractionMode.UserAction);
+                TeamForgeObjectIdentity.TryGetGlobalObjectId(player, out var after);
+                Debug.Log($"GlobalObjectId when a Prefab is made: {before} then {after}");
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                yield return Until(() => SharedRow(player)?.PrefabAssetGuid == guid && SharedRow(arm) != null && teammate.Rows.Count == 4, "the Prefab instance");
+                Assert.That(teammate.Prefabs, Is.EqualTo(new[] { "file " + guid, "instance " + guid }));
+                Assert.That(teammate.Rows.ContainsKey(first), Is.False);
+                yield return Until(() => ManagerKnows(player), "the reference to the instance");
+                yield return live.UntilSameAsServer(scene);
+
+                // One edit of the instance, then plain objects again.
+                Edit(player.GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "two");
+                yield return Until(() => HasShared(managerRow.SceneId, SharedRow(player).ObjectId, "title", "two"), "an edit of the instance");
+                PrefabUtility.UnpackPrefabInstance(player, PrefabUnpackMode.OutermostRoot, InteractionMode.UserAction);
+                yield return Until(() => SharedRow(player) is { } row && string.IsNullOrEmpty(row.PrefabAssetGuid) && SharedRow(arm) is { } part && !part.PrefabPart &&
+                    teammate.Rows.Count == 4, "the plain objects");
+                yield return Until(() => ManagerKnows(player) && HasShared(managerRow.SceneId, SharedRow(player).ObjectId, "title", "two"), "their values");
+                Undo.SetTransformParent(arm.transform, GameObject.Find("Ground").transform, "Move");
+                yield return Until(() => SharedRow(arm)?.ParentObjectId == SharedRow(GameObject.Find("Ground")).ObjectId, "a move that an instance does not allow");
+                yield return live.UntilSameAsServer(scene);
+
+                // What a deletion broke for teammates comes back with its undo.
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(player);
+                yield return Until(() => teammate.Rows.Count == 3, "the deletion");
+                Undo.PerformUndo();
+                yield return Until(() => GameObject.Find("Player") is { } back && ManagerKnows(back), "the reference to what came back");
+
+                Assert.That(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene), Is.True);
+                yield return live.Drop();
+                yield return live.Connect("ci-convert");
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(4));
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         private static GameObject Inside(string instance, string path) => GameObject.Find(instance).transform.Find(path)?.gameObject;
 
         [UnityTest]

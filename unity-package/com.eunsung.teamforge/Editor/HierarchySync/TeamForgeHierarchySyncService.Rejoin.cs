@@ -67,7 +67,11 @@ namespace EunSung.TeamForge
             if (connected)
             {
                 var session = SessionOfSettings();
-                if (session != LastShared.Session) LastShared.Clear();
+                if (session != LastShared.Session)
+                {
+                    LastShared.Clear();
+                    PrefabLinks.Clear();
+                }
                 LastShared.Session = session;
                 return;
             }

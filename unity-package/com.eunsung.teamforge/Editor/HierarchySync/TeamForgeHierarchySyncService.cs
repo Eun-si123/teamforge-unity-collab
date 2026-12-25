@@ -96,7 +96,7 @@ namespace EunSung.TeamForge
             _wasConnected && SnapshotReady && Authoritative.Contains(sceneId, objectId) &&
             TryFindLoadedScene(sceneId, out _) &&
             LocalObjectByKey.TryGetValue(Key(sceneId, objectId), out var known) && known == null &&
-            !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out _);
+            (PrefabLinks.Retired.Contains(Key(sceneId, objectId)) || !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out _));
         public static bool HasPendingOperation => _pendingOperation != null;
 
         internal static bool IsOperationPendingFor(string sceneId, string objectId)
@@ -366,6 +366,7 @@ namespace EunSung.TeamForge
                 _activeStateCheckScheduled = false;
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
             }
+            if (WaitsForConversion()) _scanScheduled = true;
             if (!_scanScheduled)
             {
                 TickComponentEdits();
@@ -794,6 +795,7 @@ namespace EunSung.TeamForge
                 Authoritative.Remove(message.sceneId, deletedObjectId, true);
                 LocalObjectByKey.Remove(Key(message.sceneId, deletedObjectId));
                 UnsafePrefabKeys.Remove(Key(message.sceneId, deletedObjectId));
+                PrefabLinks.Forget(Key(message.sceneId, deletedObjectId));
                 // Undone here before the Coordinator answered.
                 if (ownPending && TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out _))
                     TeamForgeHierarchyIdentityRegistry.Forget(deletedObjectId);
@@ -1135,6 +1137,11 @@ namespace EunSung.TeamForge
                     if (!string.IsNullOrEmpty(state.ParentObjectId) && !currentById.ContainsKey(state.ParentObjectId))
                     {
                         continue;
+                    }
+                    if (PrefabLinks.Retired.Contains(Key(sceneId, state.ObjectId)) && IsTreeLockedByOther(previous, state))
+                    {
+                        SetStatus($"'{state.Name}' became another kind of object here. It is shared once your teammate no longer has it selected.");
+                        return;
                     }
                     if (UnsafePrefabKeys.Contains(Key(sceneId, state.ObjectId)) && !IsRemovedFromInstance(state))
                     {
@@ -2026,6 +2033,8 @@ namespace EunSung.TeamForge
                 }
             }
 
+            var renewed = new HashSet<GameObject>();
+            if (!seedMode) RenewConvertedObjects(scene, sceneId, renewed);
             var idsByEntity = new Dictionary<EntityId, string>();
             foreach (var gameObject in gameObjects)
             {
@@ -2039,7 +2048,7 @@ namespace EunSung.TeamForge
                     }
                 }
                 else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var globalObjectId) &&
-                         Authoritative.Contains(sceneId, globalObjectId))
+                         Authoritative.Contains(sceneId, globalObjectId) && !PrefabLinks.Retired.Contains(Key(sceneId, globalObjectId)))
                 {
                     objectId = globalObjectId;
                 }
@@ -2057,10 +2066,12 @@ namespace EunSung.TeamForge
                 {
                     TeamForgeHierarchyIdentityRegistry.Forget(objectId);
                     objectId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(gameObject);
+                    renewed.Add(gameObject);
                 }
                 idsByEntity[gameObject.GetEntityId()] = objectId;
             }
 
+            if (renewed.Count != 0) NoteReferencesTo(renewed);
             foreach (var gameObject in gameObjects)
             {
                 var objectId = idsByEntity[gameObject.GetEntityId()];
@@ -2725,7 +2736,9 @@ namespace EunSung.TeamForge
             var key = Key(row.SceneId, row.ObjectId);
             if (!string.IsNullOrEmpty(row.PrimitiveTemplate) || !_receivedSnapshot ||
                 !Authoritative.TryPeekByKey(key, out var shared) || !LocalObjectByKey.TryGetValue(key, out var known)) return false;
-            if (known == null) return !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _) && TryFindLoadedScene(row.SceneId, out _);
+            if (known == null)
+                return (PrefabLinks.Retired.Contains(key) || !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _)) &&
+                    TryFindLoadedScene(row.SceneId, out _);
             return row.ObjectId != message.objectId && row.ParentObjectId == shared.ParentObjectId &&
                 _pendingOperation is { Kind: "reparent_object" } moving && moving.SceneId == row.SceneId && moving.ObjectId == row.ObjectId;
         }
@@ -3485,6 +3498,7 @@ namespace EunSung.TeamForge
         {
             LocalObjectByKey.Clear();
             UnsafePrefabKeys.Clear();
+            PrefabLinks.Retired.Clear();
             foreach (var state in states)
             {
                 if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
