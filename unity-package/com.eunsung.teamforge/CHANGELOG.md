@@ -6,6 +6,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- With the packaged Host, collaboration goes on by itself after Play Mode when the Scene had unsaved changes, or when entering Play Mode reloads scripts, which is Unity's default. Before, every edit then waited until you pressed **Join active Scene** in the Collider window. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A new object no longer takes the place of a shared one that you just deleted, and an object you drag to a copy of its Scene no longer counts as the one there. Unity can give both the same saved identity until the Scene is saved; teammates then saw the old object renamed or moved. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A move made while disconnected no longer stays in Session Recovery after it was shared, when a teammate added objects to the same group meanwhile. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - An object that only you have, such as one with a missing script, no longer disturbs the list it is in. Shared objects below it can be moved and dragged up or down as usual, and a teammate's rename or new object leaves their order alone. Before, moving them was not shared at all, and dragging one could send hundreds of orders. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
