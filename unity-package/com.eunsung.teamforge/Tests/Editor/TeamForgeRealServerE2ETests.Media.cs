@@ -193,6 +193,7 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 if (path != null) AssetDatabase.DeleteAsset(path);
+                RemoveTemporaryFolderIfEmpty();
             }
         }
 

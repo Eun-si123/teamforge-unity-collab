@@ -57,10 +57,11 @@ namespace EunSung.TeamForge.Tests
         [TestCase(" Enemy", false)]
         [TestCase("", false)]
         [TestCase("En\u2028emy", false)]
-        [TestCase("En\ud83demy", false)]
         public void ATagHasANameTheCoordinatorTakes(string name, bool expected)
         {
             Assert.That(TeamForgeTagManager.IsName(name), Is.EqualTo(expected));
+            // Half of a character, which an attribute cannot hold.
+            Assert.That(TeamForgeTagManager.IsName("En\ud83demy"), Is.False);
             Assert.That(TeamForgeTagManager.IsName(new string('a', 128)) && !TeamForgeTagManager.IsName(new string('a', 129)), Is.True);
         }
 

@@ -351,7 +351,7 @@ namespace EunSung.TeamForge.Tests
                 TeammateSelects(scenario.FirstSceneId, scenario.FirstChildId);
                 Object.DestroyImmediate(scenario.FirstRoot.transform.GetChild(0).gameObject);
                 ScanLocalChanges(scenario);
-                ReceiveSnapshot(scenario, 5);
+                ReceiveSnapshot(scenario, 5, scenario.Registry.SceneSnapshot(scenario.FirstSceneId));
                 scenario.Update();
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
                 Assert.That(scenario.FirstRoot.transform.childCount, Is.Zero);
@@ -385,6 +385,7 @@ namespace EunSung.TeamForge.Tests
                     mine.transform.SetParent(scenario.FirstRoot.transform, false);
                     ScanLocalChanges(scenario);
                     Assert.That(scenario.SentOperations, Is.Empty);
+                    var rows = scenario.Registry.SceneSnapshot(scenario.FirstSceneId);
 
                     state.SetValue(null, TeamForgeConnectionState.Disconnected);
                     Invoke(typeof(TeamForgeAuthorityView), "ObserveConnection");
@@ -393,7 +394,7 @@ namespace EunSung.TeamForge.Tests
                     Field(typeof(TeamForgeConnectionService), "<ConnectionId>k__BackingField").SetValue(null, "scene-lifecycle-" + Guid.NewGuid().ToString("N"));
                     Invoke(typeof(TeamForgeAuthorityView), "ObserveConnection");
                     Invoke(hierarchy, "OnConnectionChanged");
-                    ReceiveSnapshot(scenario, 5);
+                    ReceiveSnapshot(scenario, 5, rows);
                     SelectBoth();
                     scenario.Update();
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
@@ -547,10 +548,11 @@ namespace EunSung.TeamForge.Tests
             serverRevision = TeamForgeAuthorityView.Current.SessionRevision, reason = reason,
         });
 
-        private static void ReceiveSnapshot(SceneLifecycleScenario scenario, long revision) => InvokeHierarchy("HandleHierarchySnapshot", new HierarchySnapshotMessage
+        // Connecting again clears the rows known here, so they are taken before.
+        private static void ReceiveSnapshot(SceneLifecycleScenario scenario, long revision, List<TeamForgeHierarchyState> rows) => InvokeHierarchy("HandleHierarchySnapshot", new HierarchySnapshotMessage
         {
             type = "hierarchy_snapshot", serverRevision = revision, sceneIds = new[] { scenario.FirstSceneId },
-            objects = scenario.Registry.SceneSnapshot(scenario.FirstSceneId).ConvertAll(row => row.ToRecord()).ToArray(),
+            objects = rows.ConvertAll(row => row.ToRecord()).ToArray(),
             tombstones = Array.Empty<TeamForgeHierarchyTombstoneRecord>(),
         });
 
