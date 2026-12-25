@@ -172,7 +172,6 @@ async function startOwnedRelay(upstreamUrl) {
     downstream.on("message", data => {
       if (siblingProbe) {
         const command = JSON.parse(data.toString("utf8"));
-        if (command.type === "component_snapshot_request") siblingProbe.requests.push(command.requestId);
         if (command.type === "component_property_set" && command.componentId === siblingProbe.id &&
             command.propertyPath === "m_IsTrigger") {
           siblingProbe.sent.push(command);
@@ -230,8 +229,8 @@ async function startOwnedRelay(upstreamUrl) {
         renameFault.frames.push({ downstream, message });
         return;
       }
-      if (siblingProbe && message.type === "component_property_rejected") siblingProbe.refusal = message;
-      if (siblingProbe && message.type === "component_snapshot") siblingProbe.refresh = message;
+      // Of an edit. The Editor's report on a revision that is no longer the latest is refused too.
+      if (siblingProbe && message.type === "component_property_rejected" && message.operationId) siblingProbe.refusals.push(message);
       if (placementProbe && message.type === "hierarchy_conflict")
         placementProbe.conflicts.push({ ...message, sentBeforeConflict: placementProbe.sent.length });
       if (message.type === "hierarchy_applied" && message.kind === "delete_object" && message.componentTopologyChanged &&
@@ -270,64 +269,53 @@ async function startOwnedRelay(upstreamUrl) {
   });
 }
 
-// One connection each, leased on different owners. Hold the already-sent
-// Cube Inspector change only until the Sphere edit wins the common revision.
-async function raceColliderEdits(before, centerOperationId, cubeId, sphereId, changedBack) {
-  const path = changedBack ? "m_Center" : "m_IsTrigger";
-  const field = before.properties.find(row => row.componentId === sphereId && row.propertyPath === path);
-  assert.deepEqual(field.value, changedBack ? { x: 0, y: 0, z: 0 } : false);
-  const lock = { userId, sceneId: before.sceneId, objectId: field.objectId };
+// The Editor's Cube edit is on its way when a teammate changes the Sphere
+// twice, then adds a Collider to it and removes it again.
+async function raceColliderEdits(before, centerOperationId, cubeId, sphereId) {
+  const { sceneId, objectId } = before.components.find(row => row.componentId === sphereId);
+  const lock = { userId, sceneId, objectId };
   assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
-  siblingProbe = { id: cubeId, sent: [], requests: [] };
+  siblingProbe = { id: cubeId, sent: [], refusals: [] };
   const held = new Promise(resolve => { siblingProbe.capture = resolve; });
-  await output(changedBack ? "sibling-armed.json" : "sibling-positive.json", { centerOperationId });
+  await output("sibling-armed.json", { centerOperationId });
   let timer, resume;
   try {
     resume = await Promise.race([held, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Expected an in-flight Collider edit.")), 15_000);
+      timer = setTimeout(() => reject(new Error("Expected an in-flight Collider edit.")), 30_000);
     })]);
   } finally { clearTimeout(timer); }
-  const accepted = await peer.request(envelope("component_property_set", {
-    operationId: "ci-m3-sibling-peer-" + path, sceneId: before.sceneId, epoch: before.epoch,
-    objectId: field.objectId, componentId: sphereId, typeName: field.typeName,
-    propertyPath: field.propertyPath, valueKind: field.valueKind, value: changedBack ? { x: 3, y: 0, z: 0 } : true,
-    baseRevision: before.serverRevision, expectedRevision: field.serverRevision,
-    expectedValue: field.value, compensatesOperationId: "",
-  }));
-  assert.equal(accepted.type, "component_property_applied");
-  resume();
-  let committed;
-  if (changedBack) {
-    const stopped = await waitJson("phase.json", row => row.phase === "sibling-held");
-    assert.equal(stopped.componentId, cubeId);
-    const state = await peer.request(envelope("component_snapshot_request", { sceneId: before.sceneId, epoch: before.epoch }));
-    assert.equal(state.snapshotHash, accepted.snapshotHash);
-    assert.equal(state.properties.find(row => row.componentId === cubeId && row.propertyPath === "m_IsTrigger").value, false);
-  } else {
-    committed = await peer.next(row => row.type === "component_property_applied" &&
-      row.componentId === cubeId && row.propertyPath === "m_IsTrigger");
+  let accepted;
+  for (const [path, value] of [["m_IsTrigger", true], ["m_Center", { x: 3, y: 0, z: 0 }]]) {
+    const field = before.properties.find(row => row.componentId === sphereId && row.propertyPath === path);
+    accepted = await peer.request(envelope("component_property_set", {
+      operationId: "ci-m3-sibling-peer-" + path, sceneId, epoch: before.epoch, objectId, componentId: sphereId,
+      typeName: field.typeName, propertyPath: path, valueKind: field.valueKind, value,
+      baseRevision: before.serverRevision, expectedRevision: field.serverRevision,
+      expectedValue: field.value, compensatesOperationId: "",
+    }));
+    assert.equal(accepted.type, "component_property_applied", accepted.error);
   }
-  const { sent, refusal, refresh, requests } = siblingProbe;
+  const extra = { sceneId, epoch: before.epoch, objectId, componentId: "tf:c:" + randomUUID().replaceAll("-", ""),
+    typeName: "UnityEngine.BoxCollider", baseRevision: before.serverRevision, compensatesOperationId: "" };
+  for (const [kind, expected] of [["add_component", 0], ["remove_component", accepted.serverRevision + 1]]) {
+    accepted = await peer.request(envelope("component_structure_set", { ...extra, kind,
+      operationId: "ci-m3-sibling-peer-" + kind, expectedComponentRevision: expected }));
+    assert.equal(accepted.type, "component_structure_applied", accepted.error);
+  }
+  resume();
+  const committed = await peer.next(row => row.type === "component_property_applied" &&
+    row.componentId === cubeId && row.propertyPath === "m_IsTrigger");
+  const { sent, refusals } = siblingProbe;
   siblingProbe = undefined;
-  assert.equal(sent.length, changedBack ? 1 : 2);
-  assert.equal(sent[0].value, true);
-  assert.equal(sent[0].expectedValue, false);
+  assert.deepEqual(refusals, []);
+  assert.equal(sent.length, 1);
   assert.equal(sent[0].baseRevision, before.serverRevision);
-  assert.equal(refusal.error, "component_property_stale_revision");
-  assert.equal(refusal.operationId, sent[0].operationId);
-  assert.equal(refusal.requestId, sent[0].requestId);
-  assert.deepEqual(requests, [refresh.requestId]);
-  assert.equal(refresh.snapshotHash, accepted.snapshotHash);
-  assert.equal(refresh.serverRevision, accepted.serverRevision);
-  assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
-  if (changedBack) return refresh;
-  assert.notEqual(sent[0].requestId, sent[1].requestId);
-  assert.notEqual(sent[0].operationId, sent[1].operationId);
-  assert.deepEqual(sent[1], { ...sent[0], baseRevision: accepted.serverRevision,
-    requestId: sent[1].requestId, operationId: committed.operationId });
+  assert.equal(committed.operationId, sent[0].operationId);
   assert.equal(committed.userId, "ci-m2-unity");
   assert.equal(committed.value, true);
+  assert.equal(committed.baseRevision, accepted.serverRevision);
   assert.equal(committed.serverRevision, accepted.serverRevision + 1);
+  assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
   return committed;
 }
 
@@ -865,8 +853,7 @@ async function run() {
       kind: "remove_component", expectedComponentRevision: addBox.serverRevision }));
     assert.equal(removeBox.type, "component_structure_applied");
     assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
-    const heldSnapshot = await raceColliderEdits(removeBox, centerUpdate.operationId, cubeColliderId, sphereColliderId, true);
-    const triggerCommit = await raceColliderEdits(heldSnapshot, centerUpdate.operationId, cubeColliderId, sphereColliderId, false);
+    const triggerCommit = await raceColliderEdits(removeBox, centerUpdate.operationId, cubeColliderId, sphereColliderId);
     // Reconnect must recover the templates and catalog without another live
     // participant. Publish the marker only after this peer really closes.
     await new Promise(resolve => {

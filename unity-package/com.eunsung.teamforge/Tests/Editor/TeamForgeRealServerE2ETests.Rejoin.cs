@@ -144,7 +144,8 @@ namespace EunSung.TeamForge.Tests
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
             {
-                new GameObject("Lamp", typeof(TeamForgeComponentEditProbe)).GetComponent<TeamForgeComponentEditProbe>().title = "bright";
+                // The Prefab has a "Lamp" of its own.
+                new GameObject("Bulb", typeof(TeamForgeComponentEditProbe)).GetComponent<TeamForgeComponentEditProbe>().title = "bright";
                 new GameObject("Leaf").transform.SetParent(new GameObject("Tree").transform);
                 new GameObject("Stone");
                 asset = SaveTower();
@@ -155,7 +156,7 @@ namespace EunSung.TeamForge.Tests
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-undo-delete");
                 yield return Until(() => SharedRow(Inside("Saved", "Middle/Lamp")) != null && teammate.Rows.Count == 10, "the saved Scene to be shared");
-                var names = new[] { "Lamp", "Tree", "Saved" };
+                var names = new[] { "Bulb", "Tree", "Saved" };
                 var before = Array.ConvertAll(names, name => SharedRow(GameObject.Find(name)).ObjectId);
                 foreach (var name in names)
                 {
@@ -179,13 +180,13 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(SharedRow(GameObject.Find("Saved")).PrefabAssetGuid, Is.Not.Empty);
 
                 Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
-                var kept = Array.ConvertAll(new[] { "Lamp", "Tree", "Stone", "Saved" }, name => GameObject.Find(name).GetEntityId());
+                var kept = Array.ConvertAll(new[] { "Bulb", "Tree", "Stone", "Saved" }, name => GameObject.Find(name).GetEntityId());
                 yield return live.Drop();
                 yield return live.Connect("ci-undo-delete");
                 yield return live.UntilSameAsServer(scene);
-                Assert.That(Array.ConvertAll(new[] { "Lamp", "Tree", "Stone", "Saved" }, name => GameObject.Find(name).GetEntityId()), Is.EqualTo(kept),
+                Assert.That(Array.ConvertAll(new[] { "Bulb", "Tree", "Stone", "Saved" }, name => GameObject.Find(name).GetEntityId()), Is.EqualTo(kept),
                     "A deletion that was undone does not delete the object again.");
-                Assert.That(GameObject.Find("Lamp").GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("bright"));
+                Assert.That(GameObject.Find("Bulb").GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("bright"));
                 Assert.That(teammate.Refusals, Is.Empty);
                 Assert.That(teammate.Rows.Count, Is.EqualTo(10));
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));

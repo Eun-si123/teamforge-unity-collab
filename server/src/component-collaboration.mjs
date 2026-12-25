@@ -319,9 +319,13 @@ export class ComponentCollaboration {
     if (context.error) return context;
     const {session,pin} = context;
     if (this.pending.has(session)) return denied("component_admission_busy", "Signed Scene admission is already in progress. Retry after its result.");
-    if (message.baseRevision !== session.revision)
+    // Only the first join turns this observation into shared state. A later one
+    // receives the current snapshot, so a teammate dragging something is no
+    // reason to refuse it.
+    const recovering = Boolean(context.state && this.enableStructure);
+    if (recovering ? message.baseRevision > session.revision : message.baseRevision !== session.revision)
       return denied("component_property_stale_revision", "Join must observe the current shared Session revision.");
-    if (context.state && this.enableStructure) {
+    if (recovering) {
       if (context.state.scenePath !== message.scenePath ||
           context.state.source.sceneFileSha256 !== message.sceneFileSha256 || context.state.source.sceneMetaSha256 !== message.sceneMetaSha256 ||
           !Array.isArray(message.components) || message.components.length > MAX_COLLIDERS ||
@@ -494,7 +498,10 @@ export class ComponentCollaboration {
       this.enableStructure ? runtimeComponentPropertyFingerprint(intent, connection.userId) :
         componentPropertyFingerprint(intent, message.operationId, connection.userId));
     if (retained) return denied(retained.error, retained.reason);
-    if (!session.operations.has(message.operationId) && message.baseRevision !== session.revision)
+    // expectedRevision and expectedValue below say whether this property
+    // changed. What teammates did elsewhere since is no reason to refuse.
+    if (!session.operations.has(message.operationId) &&
+        (this.enableStructure ? message.baseRevision > session.revision : message.baseRevision !== session.revision))
       return denied("component_property_stale_revision", "New edits must observe the current shared Session revision.");
     // Reuse the bounded receipt sweep. Never reconstruct ownership or a
     // predecessor from a matching value, or carry these links across restart.
