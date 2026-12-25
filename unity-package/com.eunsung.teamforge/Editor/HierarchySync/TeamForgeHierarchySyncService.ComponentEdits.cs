@@ -40,8 +40,23 @@ namespace EunSung.TeamForge
             internal static readonly Queue<string> ToRecord = new Queue<string>();
             internal static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
             internal static double NextSend;
+            // Objects of which a message with several Components was refused:
+            // only the one that is wrong should stay unshared.
+            internal static readonly HashSet<string> OneByOne = new HashSet<string>(StringComparer.Ordinal);
+            // Types refused even so, with how many of them the object had. They
+            // are not sent again until someone changes one.
+            internal static readonly Dictionary<string, HashSet<(string Type, int Count)>> Refused =
+                new Dictionary<string, HashSet<(string, int)>>(StringComparer.Ordinal);
+            // From before scripts were compiled, until the first snapshot.
+            internal static KeptEdits Kept;
             // The Session these edits belong to, also while the connection is gone.
             internal static string Session = string.Empty;
+
+            internal static void Refuse(string key, string type, int count)
+            {
+                if (!Refused.TryGetValue(key, out var types)) Refused[key] = types = new HashSet<(string, int)>();
+                types.Add((type, count));
+            }
 
             internal static void Clear()
             {
@@ -55,6 +70,8 @@ namespace EunSung.TeamForge
                 ToObserve.Clear();
                 ToRecord.Clear();
                 Notices.Clear();
+                OneByOne.Clear();
+                Refused.Clear();
                 NextSend = 0;
                 Session = string.Empty;
             }
@@ -67,6 +84,8 @@ namespace EunSung.TeamForge
             internal List<TeamForgeComponentEditTracker.Edit> Edits;
             // What the object had, when Components were added or removed.
             internal Component[] Before;
+            internal Dictionary<string, int> Differing;
+            internal bool Alone;
         }
 
         // Also while the connection is gone, until this Editor joins something else.
@@ -87,6 +106,9 @@ namespace EunSung.TeamForge
             if (!connected) return;
             var session = TeamForgeConnectionService.ComponentEditsAvailable ? SessionOfSettings() : string.Empty;
             if (session != ComponentEdits.Session) ComponentEdits.Clear();
+            // Who or what refused these may have changed.
+            ComponentEdits.Refused.Clear();
+            if (ComponentEdits.Kept?.session != session) ComponentEdits.Kept = null;
             ComponentEdits.Session = session;
         }
 
@@ -103,6 +125,7 @@ namespace EunSung.TeamForge
             Selection.selectionChanged += ObserveSelectedComponents;
             PrefabUtility.prefabInstanceUpdated += ForgetPrefabInstance;
             EditorApplication.projectChanged += RetryWaitingComponentEdits;
+            InitializeKeptEdits();
         }
 
         private static void NoteComponentChanges(ref ObjectChangeEventStream stream)
@@ -314,10 +337,24 @@ namespace EunSung.TeamForge
             var added = ComponentEdits.StructureChanged.Remove(target);
             if (!added && !ComponentEdits.Structure.IsRecorded(key, target)) ComponentEdits.Structure.Record(key, target);
             var components = Array.FindAll(target.GetComponents<Component>(), TeamForgeComponentProperties.IsShareable);
+            var alone = ComponentEdits.OneByOne.Contains(key);
             foreach (var component in target.GetComponents<Component>())
                 if (component != null && Array.IndexOf(components, component) < 0) ComponentEdits.Tracker.ForgetChange(component);
             var types = added || Array.Exists(components, component => ComponentEdits.Tracker.IsChanged(component) &&
                 !ComponentEdits.Structure.Contains(key, component)) ? ComponentEdits.Structure.ChangedTypes(key, target) : new HashSet<string>();
+            if (types.Count != 0 && ComponentEdits.Refused.TryGetValue(key, out var refused))
+                types.RemoveWhere(type => Array.FindAll(components, component => TeamForgeComponentProperties.TypeNameOf(component) == type) is var all &&
+                    refused.Contains((type, all.Length)) && !Array.Exists(all, ComponentEdits.Tracker.IsChanged));
+            var more = alone && types.Count > 1;
+            if (more)
+            {
+                foreach (var type in types)
+                {
+                    types = new HashSet<string> { type };
+                    break;
+                }
+                ComponentEdits.StructureChanged.Add(target);
+            }
             // The row's Camera also says that the object has an Audio Listener.
             if (state.Camera?.AudioListener == true && types.Contains(TeamForgeComponentProperties.TypeNameOf(typeof(Camera))))
                 types.Add(TeamForgeComponentProperties.TypeNameOf(typeof(AudioListener)));
@@ -327,7 +364,10 @@ namespace EunSung.TeamForge
             {
                 var type = TeamForgeComponentProperties.TypeNameOf(component);
                 var whole = types.Contains(type);
-                if (!whole && !ComponentEdits.Tracker.IsChanged(component)) continue;
+                // Values go after what was added or removed, so that one that is
+                // refused does not take the other with it.
+                if (!whole && (!ComponentEdits.Tracker.IsChanged(component) || types.Count != 0)) continue;
+                if (alone && !whole && edits.Count != 0) continue;
                 var label = $"{component.GetType().Name} on '{state.Name}'";
                 if (!whole && Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), shared => shared.whole && shared.type == type) is { } known &&
                     Array.FindAll(components, other => TeamForgeComponentProperties.TypeNameOf(other) == type).Length != known.count)
@@ -349,6 +389,8 @@ namespace EunSung.TeamForge
                         $"'{local}' of {label} is not shared: it refers to something only your Scene has, or is a kind of value TeamForge cannot send.");
                 if (edit != null) edits.Add(edit);
             }
+            foreach (var type in tooLarge)
+                ComponentEdits.Refuse(key, type, Array.FindAll(components, component => TeamForgeComponentProperties.TypeNameOf(component) == type).Length);
             types.ExceptWith(tooLarge);
             edits.RemoveAll(edit => tooLarge.Contains(edit.Values.type));
             foreach (var type in types)
@@ -360,8 +402,18 @@ namespace EunSung.TeamForge
             var message = CreateOperation(TeamForgeComponentEdits.OperationKind, state, state);
             message.hasComponentEdits = true;
             message.componentEdits = edits.ConvertAll(edit => edit.Values).ToArray();
-            var sent = new SentComponentEdits { Key = key, Target = target, Edits = edits };
-            if (types.Count != 0) sent.Before = ComponentEdits.Structure.Accept(key, target, types);
+            var sent = new SentComponentEdits { Key = key, Target = target, Edits = edits, Alone = alone };
+            if (types.Count != 0)
+            {
+                sent.Differing = ComponentEdits.Structure.TakeDiffering(key, types);
+                sent.Before = ComponentEdits.Structure.Accept(key, target, types);
+            }
+            if (alone && !more && !Array.Exists(components, ComponentEdits.Tracker.IsChanged)) ComponentEdits.OneByOne.Remove(key);
+            if (TeamForgeComponentEdits.SizeOf(message.componentEdits) > TeamForgeComponentEdits.MaximumRowBytes)
+            {
+                KeepRefusedComponentEdits(sent, state, "size", "the changed Components have more values than fit");
+                return true;
+            }
             if (!TeamForgeConnectionService.SendHierarchy(message, "Component edit"))
             {
                 PutBackComponentEdits(sent);
@@ -380,6 +432,7 @@ namespace EunSung.TeamForge
                 if (!edit.Values.whole) ComponentEdits.Tracker.PutBack(edit);
             if (sent.Before == null) return;
             ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
+            ComponentEdits.Structure.Differ(sent.Key, sent.Differing);
             ComponentEdits.StructureChanged.Add(sent.Target);
         }
 
@@ -415,6 +468,7 @@ namespace EunSung.TeamForge
         {
             var key = Key(state.SceneId, state.ObjectId);
             if (!TeamForgeConnectionService.ComponentEditsAvailable) return;
+            RestoreKeptEdits(key, target);
             // One a script added or removed raises no event.
             var recorded = ComponentEdits.Structure.IsRecorded(key, target);
             if (!recorded && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) return;

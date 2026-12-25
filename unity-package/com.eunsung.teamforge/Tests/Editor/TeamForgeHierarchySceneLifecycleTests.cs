@@ -6315,6 +6315,8 @@ namespace EunSung.TeamForge.Tests
             internal SceneLifecycleScenario(bool ui = false, bool activeSceneOnly = false)
             {
                 var hierarchy = typeof(TeamForgeHierarchySyncService);
+                // What a Session of another test knew about the Project.
+                TeamForgeNewAssets.Clear();
                 _oldStatus = Field(hierarchy, "_status").GetValue(null);
                 _oldSeedReplyDelayed = Field(hierarchy, "_seedReplyDelayed").GetValue(null);
                 Field(hierarchy, "_seedReplyDelayed").SetValue(null, false);

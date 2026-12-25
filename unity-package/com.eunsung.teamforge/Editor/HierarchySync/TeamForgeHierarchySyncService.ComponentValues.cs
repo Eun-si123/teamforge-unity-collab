@@ -182,15 +182,16 @@ namespace EunSung.TeamForge
             {
                 if (!type.EditAvailable()) continue;
                 var values = type.OnRow(state);
+                var before = prior ?? (exists ? RowBeforeReload(key, type) : null);
                 if (values == null)
                 {
-                    if (exists && prior == null) RememberUnreportedValues(type, state, target);
+                    if (exists && before == null) RememberUnreportedValues(type, state, target);
                     continue;
                 }
                 if (type.Absent == null && values.FindOn(target) == null) continue;
                 var current = type.Read(target);
                 if (current != null && values.SameAs(current)) continue;
-                var shown = prior == null ? null : ExpectedValues(type, prior, target);
+                var shown = before == null ? null : ExpectedValues(type, before, target);
                 if (shown != null && (current == null || !shown.SameAs(current))) continue;
                 if (values.FirstMissing() is { } missing) WaitForAsset(type, state, current, missing);
                 else ApplyComponentValues(target, values);

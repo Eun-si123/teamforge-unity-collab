@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { test } from "node:test";
+import { gzipSync } from "node:zlib";
+import { WebSocket } from "ws";
+import { assetFileHash, commitAssetFile, isNewAssetPath, validateAssetFile } from "../src/asset-files.mjs";
+import { DEFAULTS } from "../src/config.mjs";
+import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
+import { createTeamForgeServer } from "../src/teamforge-server.mjs";
+
+const guid = index => index.toString(16).padStart(32, "0");
+const header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+const packed = text => gzipSync(text).toString("base64");
+const material = name => `${header}--- !u!21 &2100000\nMaterial:\n  m_Name: ${name}\n`;
+const file = (index, changes = {}) => ({ type: "asset_file", protocolVersion: 1, requestId: "r", userId: "a",
+  asset: `${guid(index)}:2100000`, path: `Assets/Paint/Red ${index}.mat`, data: packed(material("Red")), ...changes });
+
+test("a new asset file is a small data asset of Unity's own, at a path every computer takes (#1143)", () => {
+  assert.equal(validateAssetFile(file(1)), null);
+  assert.equal(validateAssetFile(file(1, { path: "", data: "" })), null, "taking it back needs no path");
+  assert.equal(validateAssetFile(file(1, { path: "Assets/Lamp.prefab",
+    data: packed(`${header}--- !u!1 &1\nGameObject:\n--- !u!4 &2 stripped\nTransform:\n--- !u!1001 &3\nPrefabInstance:\n`) })), null);
+  assert.equal(validateAssetFile(file(1, { path: "Assets/Walk.anim", changedFrom: guid(1), data: packed(`${header}--- !u!74 &7400000\nAnimationClip:\n`) })), null);
+  for (const path of ["Assets/A.controller", "Assets/A.overrideController", "Assets/A.playable", "Assets/A.mask", "Assets/A.mixer", "Assets/A.renderTexture", "Assets/A.mat", "Assets/재질/빨강 (1).mat", "Assets/_x/y.z.asset", "Assets/a/b.physicsMaterial2D", "Assets/a-1/b.terrainlayer", "Assets/Lamp.prefab"])
+    assert.equal(isNewAssetPath(path), true, path);
+  for (const path of ["A.mat", "Assets/../A.mat", "Assets//A.mat", "Assets/.git/A.mat", "Assets/A.cs", "Assets/A.mat.meta", "Assets/Hidden~/A.mat",
+    "Assets/A\\..\\B.mat", "Assets/C:/A.mat", "Assets/CON/A.mat", "Assets/nul.mat", "Assets/dir /A.mat", "Assets/dir./A.mat", "/Assets/A.mat",
+    "Packages/x/A.mat", "assets/A.mat", "Assets/A\u0000.mat", `Assets/${"x".repeat(200)}.mat`, "Assets/.mat"])
+    assert.equal(isNewAssetPath(path), false, path);
+  for (const [changes, expected] of [[{ asset: "x" }, /GUID/], [{ data: "binary" }, /text asset/], [{ data: packed("binary") }, /text asset/],
+    [{ data: packed(`${header}--- !u!1 &1\nGameObject:\n`) }, /type/], [{ data: packed(`${material("Red")}--- !u!115 &2\nMonoScript:\n`) }, /type/],
+    [{ path: "Assets/Run.prefab", data: packed(`${header}--- !u!115 &2\nMonoScript:\n`) }, /type/], [{ data: "A".repeat(50_000) }, /49152/],
+    [{ data: packed(material("x".repeat(1_100_000))) }, /text asset/]])
+    assert.match(validateAssetFile(file(1, changes)), expected);
+});
+
+test("a Session keeps the first file of a GUID, forgets one taken back and survives a restart", () => {
+  const session = createSessionState();
+  assert.equal(commitAssetFile(session, file(1)), "added");
+  assert.equal(commitAssetFile(session, file(1, { path: "Assets/Other.mat" })), "kept");
+  assert.equal(commitAssetFile(session, file(2)), "added");
+  assert.equal(commitAssetFile(session, file(1, { path: "", data: "" })), "removed");
+  assert.equal(commitAssetFile(session, file(1, { path: "", data: "" })), "kept");
+  const { asset, path, data } = file(2);
+  assert.deepEqual([...session.assetFiles.values()], [{ asset, path, data }]);
+  const stored = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  const restored = restoreRealtimeCheckpoint(stored, DEFAULTS);
+  assert.deepEqual([...restored.assetFiles], [...session.assetFiles]);
+  assert.equal(restored.assetFileBytes, session.assetFileBytes);
+  assert.throws(() => restoreRealtimeCheckpoint({ ...stored, assetFiles: [{ asset, path: "Assets/A.cs", data }] }, DEFAULTS), /asset files/);
+  const big = packed(material(randomBytes(28_000).toString("hex")));
+  let count = 1;
+  while (commitAssetFile(session, file(count + 10, { data: big })) === "added") count++;
+  assert.ok(count > 95 && count < 110, String(count));
+});
+
+test("a changed Prefab replaces the file it was made from, and no other (#1143)", () => {
+  const prefab = (name, changes = {}) => file(1, { path: "Assets/Lamp.prefab", data: packed(`${header}--- !u!1 &1\nGameObject:\n  m_Name: ${name}\n`), ...changes });
+  const hash = name => assetFileHash(prefab(name).data);
+  assert.equal(assetFileHash(packed("a\r\nb\n")), assetFileHash(packed("a\nb\n")));
+  assert.equal(validateAssetFile(prefab("B", { changedFrom: hash("A") })), null);
+  for (const changes of [{ changedFrom: "x" }, { changedFrom: hash("A"), path: "Assets/Lamp.mat", data: packed(material("Red")) }, { replaces: [hash("A")] }])
+    assert.match(validateAssetFile(prefab("B", changes)), /replace/);
+  const session = createSessionState();
+  // The Project Baseline has the first one.
+  assert.equal(commitAssetFile(session, prefab("B", { changedFrom: hash("A") })), "added");
+  assert.equal(commitAssetFile(session, prefab("C", { changedFrom: hash("A") })), "asset_file_outdated");
+  assert.equal(commitAssetFile(session, prefab("C")), "kept");
+  assert.equal(commitAssetFile(session, prefab("B", { changedFrom: hash("A") })), "kept");
+  assert.equal(commitAssetFile(session, prefab("C", { changedFrom: hash("B") })), "changed");
+  assert.deepEqual(session.assetFiles.get(guid(1)).replaces, [hash("A"), hash("B")]);
+  for (let count = 0, last = "C"; count < 50; last = `N${count++}`)
+    assert.equal(commitAssetFile(session, prefab(`N${count}`, { changedFrom: hash(last) })), "changed");
+  const { replaces } = session.assetFiles.get(guid(1));
+  assert.deepEqual([replaces.length, replaces[0], replaces.at(-1)], [32, hash("A"), hash("N48")]);
+  const restored = restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))), DEFAULTS);
+  assert.deepEqual([[...restored.assetFiles], restored.assetFileBytes], [[...session.assetFiles], session.assetFileBytes]);
+});
+
+test("everyone gets a new file once, and who joins later before its values", async t => {
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const endpoint = await server.start();
+  t.after(() => server.stop());
+  const connect = async (userId, supportsAssetFiles = true) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+    const received = [];
+    socket.on("message", data => received.push(JSON.parse(data)));
+    t.after(() => socket.terminate());
+    await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+    const send = message => socket.send(JSON.stringify({ ...message, userId }));
+    // Whatever was sent before a pong has arrived with it.
+    const settle = async () => {
+      const requestId = `ping-${received.length}`;
+      send({ type: "ping", protocolVersion: 1, requestId, clientTimestampUnixMs: 1 });
+      for (let tries = 0; !received.some(message => message.type === "pong" && message.requestId === requestId); tries++) {
+        assert.ok(tries < 500, JSON.stringify(received));
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return received.splice(0).filter(message => message.type.startsWith("asset_") || message.type === "error");
+    };
+    send({ type: "hello", protocolVersion: 1, requestId: "hello", userName: userId, userColor: "#12ABEF", projectId: "p", sessionId: "s",
+      supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles });
+    await settle();
+    return { send, settle };
+  };
+  const a = await connect("a");
+  const b = await connect("b");
+  const older = await connect("older", false);
+  a.send(file(1, { data: packed(material(randomBytes(28_000).toString("hex"))) }));
+  assert.deepEqual((await a.settle()).map(message => message.outcome), ["added"]);
+  a.send(file(1));
+  assert.deepEqual((await a.settle()).map(message => message.outcome), ["kept"]);
+  const heard = await b.settle();
+  assert.deepEqual(heard.map(message => [message.type, message.asset, message.path, message.connectionId.length > 0]),
+    [["asset_file_applied", file(1).asset, file(1).path, true]]);
+  assert.deepEqual(await older.settle(), []);
+  older.send(file(3));
+  assert.equal((await older.settle())[0].code, "asset_files_not_negotiated");
+  a.send(file(4, { path: "Assets/Run.cs" }));
+  assert.equal((await a.settle())[0].code, "invalid_asset_file");
+
+  const lamp = (name, changes) => file(5, { path: "Assets/Lamp.prefab", data: packed(`${header}--- !u!1 &1\nGameObject:\n  m_Name: ${name}\n`), ...changes });
+  const base = assetFileHash(lamp("A").data);
+  b.send(lamp("B", { changedFrom: base }));
+  a.send(lamp("C", { changedFrom: base }));
+  const [first, second] = [(await b.settle()).filter(message => message.asset === file(5).asset || message.code), (await a.settle()).filter(message => message.asset === file(5).asset || message.code)];
+  const winner = first.some(message => message.code) ? second : first;
+  assert.deepEqual([...first, ...second].filter(message => message.code).map(message => message.code), ["asset_file_outdated"]);
+  assert.deepEqual(winner[0].replaces, [base]);
+  a.send(lamp("", { path: "", data: "" }));
+  await a.settle();
+
+  a.send(file(2));
+  await a.settle();
+  a.send(file(1, { path: "", data: "" }));
+  assert.deepEqual((await a.settle()).map(message => message.outcome), ["removed"]);
+  const socket = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+  t.after(() => socket.terminate());
+  await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+  const joined = new Promise(resolve => {
+    const types = [];
+    socket.on("message", data => {
+      const message = JSON.parse(data);
+      if (message.type.startsWith("asset_")) types.push(message);
+      if (message.type === "asset_edits_snapshot") resolve(types);
+    });
+  });
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 1, requestId: "hello", userName: "late", userId: "late", userColor: "#12ABEF", projectId: "p",
+    sessionId: "s", supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles: true }));
+  const [files, edits] = await joined;
+  const { asset, path, data } = file(2);
+  assert.deepEqual([files.type, files.files, edits.type], ["asset_files_snapshot", [{ asset, path, data }], "asset_edits_snapshot"]);
+});

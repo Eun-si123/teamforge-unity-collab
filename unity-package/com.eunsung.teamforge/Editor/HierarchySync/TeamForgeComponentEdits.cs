@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
+using UnityEngine;
 
 namespace EunSung.TeamForge
 {
@@ -24,7 +26,7 @@ namespace EunSung.TeamForge
         internal const string Curve = "curve";
         internal const string Gradient = "gradient";
 
-        private static readonly Regex TypeName =
+        internal static readonly Regex TypeName =
             new Regex(@"\A[^\s,|:][^,|\p{Cc}]{0,383}, [^\s,|][^,|\p{Cc}]{0,126}\z", RegexOptions.CultureInvariant);
 
         // Checked again although the Coordinator did: these values are written
@@ -47,6 +49,13 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        internal static int SizeOf(TeamForgeComponentEditDto[] edits)
+        {
+            var size = 0;
+            foreach (var edit in edits) size += Encoding.UTF8.GetByteCount(JsonUtility.ToJson(edit)) + 1;
+            return size;
+        }
+
         // The object has none of this type any more.
         internal static bool IsRemoval(TeamForgeComponentEditDto edit) =>
             edit.whole && edit.count == 0 && edit.index == 0 && edit.values.Length == 0;
@@ -54,7 +63,7 @@ namespace EunSung.TeamForge
         internal static TeamForgeComponentEditDto RemovalOf(string type) =>
             new TeamForgeComponentEditDto { type = type, whole = true, values = Array.Empty<TeamForgeComponentValueDto>() };
 
-        private static bool IsKind(string kind) => kind == Boolean || kind == Integer || kind == Number || kind == Text ||
+        internal static bool IsKind(string kind) => kind == Boolean || kind == Integer || kind == Number || kind == Text ||
             kind == Reference || kind == Curve || kind == Gradient;
 
         internal static string FromBoolean(bool value) => value ? "1" : "0";

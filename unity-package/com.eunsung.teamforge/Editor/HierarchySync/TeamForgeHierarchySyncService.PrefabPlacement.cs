@@ -48,7 +48,8 @@ namespace EunSung.TeamForge
                 if (!TeamForgeConnectionService.PrefabOverridesAvailable &&
                     parent != null && PrefabUtility.IsPartOfPrefabInstance(parent.gameObject)) continue;
                 var assetPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance);
-                if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal)) continue;
+                if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal) ||
+                    TeamForgeNewAssets.IsPrefabOnlyHere(assetPath)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
                 if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) continue;
                 var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
@@ -484,6 +485,19 @@ namespace EunSung.TeamForge
             return root != null && PrefabUtility.GetRemovedGameObjects(root).Exists(gone => gone.parentOfRemovedGameObjectInInstance == parent);
         }
 
+        // Someone changed the Prefab asset here, which changed its shared
+        // instances too. Teammates still have the asset as it was, so what
+        // came or went with it stays local, and everything else goes on.
+        private static bool IsNewInAsset(GameObject target) => TeamForgeConnectionService.PrefabOverridesAvailable &&
+            target != null && !IsPrefabModeObject(target) && HasPrefabDefinedPlacement(target);
+
+        private static bool IsGoneFromAsset(TeamForgeHierarchyState state) => TeamForgeConnectionService.PrefabOverridesAvailable &&
+            TeamForgeObjectIdentity.TryResolveGameObject(state.ParentObjectId, out var parent) && parent != null &&
+            PrefabUtility.GetPrefabInstanceStatus(parent) == PrefabInstanceStatus.Connected;
+
+        private static void NoticeChangedPrefab() => SetStatus("A Prefab asset has other parts here than for your teammates. " +
+            "Those parts stay local in every instance until you publish a saved Project baseline; everything else is shared.");
+
         // Unity takes an object out of an instance as an override of its own.
         private static bool CanDeleteAlone(GameObject target) => !HasPrefabDefinedPlacement(target) ||
             (TeamForgeConnectionService.PrefabOverridesAvailable && !IsPrefabModeObject(target));
@@ -523,7 +537,7 @@ namespace EunSung.TeamForge
                 !previousById.ContainsKey(id) && !Authoritative.IsTombstoned(sceneId, id) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) && exact == target &&
                 !(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var saved) &&
-                  (previousById.ContainsKey(saved) || Authoritative.IsTombstoned(sceneId, saved)));
+                  previousById.ContainsKey(saved));
         }
 
         private static TeamForgePrefabPartDto PrefabPartOf(TeamForgeHierarchyState row)
@@ -599,6 +613,10 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             PrefabParts.Sources.Clear();
+            foreach (var row in rows)
+                if (!string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
+                    PrefabSourceOrderHash(AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid))) != row.PrefabSourceOrderHash &&
+                    TeamForgeNewAssets.TakeWaiting(row.PrefabAssetGuid)) break;
             if (!TryValidateMarkedPrefabOverrides(rows, out error)) return false;
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
             // Before any materialization or sibling mutation, refuse unknown
@@ -652,8 +670,9 @@ namespace EunSung.TeamForge
                     // from placement, so a same-GUID reorder still fails closed.
                     if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
                     var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+                    // One changed during this Session is about to be renewed.
                     if (existingAsset == null ||
-                        PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash)
+                        (PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash && !TeamForgeNewAssets.IsChangedInSession(existingPath)))
                     {
                         error = $"The source order of the shared Prefab '{existing.name}' differs in this Project. " +
                             "Keep a copy of local edits, then restore the matching Prefab before rejoining.";
@@ -738,6 +757,9 @@ namespace EunSung.TeamForge
             foreach (var row in rows)
             {
                 if (!row.PrefabChildScale && !row.PrefabChildActive) continue;
+                // Already built here, from the Prefab before someone changed it.
+                if (TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var built) && PrefabUtility.IsPartOfPrefabInstance(built) &&
+                    TeamForgeNewAssets.IsChangedInSession(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(PrefabUtility.GetOutermostPrefabInstanceRoot(built)))) continue;
                 error = row.PrefabChildActive ? "Shared Prefab child checkbox does not match its witnessed ordinary GameObject." :
                     "Shared Prefab child scale does not match its witnessed ordinary Transform.";
                 if (!row.PrefabPart || row.Transform == null || row.Transform.HasRectLayout || !row.Transform.IsValidPose()) return false;

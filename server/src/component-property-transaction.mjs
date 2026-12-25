@@ -608,6 +608,12 @@ export function commitComponentStructureTransaction(session, intent, operationId
 export function hasPrimitiveOwnerIdentity(session, objectId) {
   return transactions.get(session)?.primitiveOwners?.has(objectId) === true;
 }
+export function hasColliderOwnedBy(session, sceneId, objectIds) {
+  const tx = transactions.get(session);
+  if (!tx?.structure || tx.sceneId !== sceneId) return false;
+  const owners = new Set(objectIds);
+  return [...tx.catalog.values()].some(row => owners.has(row.objectId));
+}
 export function preparePrimitiveTopologyTransaction(session, message, prepared, connection, now, componentId = "") {
   const tx = transactions.get(session);
   if (!tx?.structure || !isPreparedHierarchyOperation(prepared,session) ||
@@ -654,20 +660,23 @@ export function preparePrimitiveTopologyTransaction(session, message, prepared, 
     const deleted = new Set(prepared.deletedObjectIds);
     if (!deleted.size || !deleted.has(objectId))
       return rejected("primitive_delete_invalid","A complete prepared deletion subtree is required.",session);
-    const lease = session.locks.get(JSON.stringify([sceneId,objectId]));
-    if (!lease || lease.ownerConnectionId !== connection.connectionId || lease.ownerUserId !== connection.userId ||
-        lease.sceneId !== sceneId || lease.objectId !== objectId || !Number.isSafeInteger(lease.expiresAtUnixMs) || lease.expiresAtUnixMs <= now)
-      return rejected("primitive_lock_required","A current owned root GameObject lease is required to delete primitives.",session);
+    // Deleting takes no lock, as for any other object: someone who presses
+    // Delete has nothing left to select. A teammate's lock still refuses it.
+    const foreign = [...deleted].some(id => {
+      const lease = session.locks.get(JSON.stringify([sceneId,id]));
+      return lease && lease.ownerConnectionId !== connection.connectionId &&
+        !(Number.isSafeInteger(lease.expiresAtUnixMs) && lease.expiresAtUnixMs <= now);
+    });
+    if (foreign)
+      return rejected("subtree_locked_by_other_user","An object in the deleted subtree is locked by another connection.",session);
+    // A Collider goes with its object, whether or not that is a built-in shape.
     for (const row of catalog.values()) if (deleted.has(row.objectId)) {
-      const owner = session.hierarchyObjects.get(JSON.stringify([sceneId,row.objectId]));
-      if (!owner || !isPrimitiveTemplate(owner.primitiveTemplate) || primitiveOwners.get(row.objectId) !== owner.primitiveTemplate)
-        return rejected("component_structure_sync_required","A mixed subtree still contains a non-primitive Collider owner.",session);
       catalog.delete(row.componentId);
       tombstones.set(row.componentId,Object.freeze({...row,serverRevision:revision}));
     }
     for (const [key,row] of ledger) if (deleted.has(row.objectId)) {
       if (row.serverRevision > message.baseRevision)
-        return rejected("primitive_stale_revision","A Collider of the deleted primitive changed meanwhile.",session);
+        return rejected("stale_revision","A Collider of the deleted object changed meanwhile.",session);
       ledger.delete(key);
     }
   }

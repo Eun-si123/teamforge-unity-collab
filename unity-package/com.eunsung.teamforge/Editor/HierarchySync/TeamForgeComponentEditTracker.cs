@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEditor;
 using UnityEngine;
 
@@ -19,6 +20,8 @@ namespace EunSung.TeamForge
             internal Component Component;
             internal TeamForgeComponentEditDto Values;
             internal Dictionary<string, TeamForgePropertyValue?> Before;
+            // False when nothing said which of the values changed here.
+            internal bool HadBaseline;
         }
 
         private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue>> _baselines =
@@ -29,6 +32,10 @@ namespace EunSung.TeamForge
         // Those with a value nobody else could use when it was read, such as a
         // reference to an object that was not shared yet.
         private readonly HashSet<Component> _withLocalValues = new HashSet<Component>();
+        // Values that were refused, by path, with what everyone else has. They
+        // stay here, and are not sent again, until someone changes them again.
+        private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>> _refused =
+            new Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>>();
         private readonly Func<GameObject, string> _sharedIdOf;
         private readonly Func<string, GameObject> _objectOf;
         private readonly Predicate<Component> _sharesMaterialsApart;
@@ -49,6 +56,7 @@ namespace EunSung.TeamForge
             _changed.Clear();
             _isChanged.Clear();
             _withLocalValues.Clear();
+            _refused.Clear();
         }
 
         internal bool IsChanged(Component component) => _isChanged.Contains(component);
@@ -84,6 +92,8 @@ namespace EunSung.TeamForge
             foreach (var component in new List<Component>(_baselines.Keys))
                 if (component == null || (!Selection.Contains(component.gameObject) && !_isChanged.Contains(component)))
                     _baselines.Remove(component);
+            foreach (var component in new List<Component>(_refused.Keys))
+                if (component == null) _refused.Remove(component);
         }
 
         private Dictionary<string, TeamForgePropertyValue> Read(Component component, bool onlyOverrides = false) =>
@@ -123,7 +133,7 @@ namespace EunSung.TeamForge
                 foreach (var value in shared.values)
                     if (current.TryGetValue(value.path, out var shown)) baseline[value.path] = shown;
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
-            var edit = new Edit { Component = component, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
+            var edit = new Edit { Component = component, HadBaseline = known, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
             var values = new List<TeamForgeComponentValueDto>();
             var defaults = whole ? TeamForgeComponentDefaults.Of(component.GetType()) : null;
             foreach (var pair in candidates)
@@ -137,6 +147,12 @@ namespace EunSung.TeamForge
                     continue;
                 }
                 edit.Before[pair.Key] = wasKnown ? before : (TeamForgePropertyValue?)null;
+                // The baseline has what was refused; others still have this.
+                if (_refused.TryGetValue(component, out var refused) && refused.TryGetValue(pair.Key, out var others))
+                {
+                    edit.Before[pair.Key] = others;
+                    refused.Remove(pair.Key);
+                }
                 values.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text });
             }
             foreach (var value in current.Values)
@@ -153,6 +169,14 @@ namespace EunSung.TeamForge
         internal void PutBack(Edit edit)
         {
             if (edit.Component == null || !_baselines.TryGetValue(edit.Component, out var baseline)) return;
+            if (!edit.HadBaseline)
+            {
+                // Else all of them would count as changed here, and replace
+                // what a teammate changes meanwhile.
+                _baselines.Remove(edit.Component);
+                NoteChanged(edit.Component);
+                return;
+            }
             foreach (var value in edit.Values.values)
             {
                 // A newer shared value already replaced this one.
@@ -163,17 +187,66 @@ namespace EunSung.TeamForge
             NoteChanged(edit.Component);
         }
 
+        internal void Refuse(Edit edit, TeamForgeComponentEditDto shared)
+        {
+            if (edit.Component == null) return;
+            if (!_refused.TryGetValue(edit.Component, out var refused))
+                _refused[edit.Component] = refused = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
+            // What was shared when this was sent; a value that arrived since is newer.
+            foreach (var value in edit.Values.values)
+                refused[value.path] = edit.Before[value.path] ?? (shared != null && Array.Find(shared.values, other => other.path == value.path) is { } known
+                    ? new TeamForgePropertyValue(known.kind, known.value) : (TeamForgePropertyValue?)null);
+        }
+
+        // What a changed Component has to be compared with once scripts have
+        // compiled: by path, what the baseline says where that differs. Null
+        // when there is no baseline.
+        internal Dictionary<string, TeamForgePropertyValue?> Differences(Component component)
+        {
+            if (!_baselines.TryGetValue(component, out var baseline) || !(Read(component) is { } current)) return null;
+            var differences = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
+            foreach (var pair in current)
+                if (!baseline.TryGetValue(pair.Key, out var before)) differences[pair.Key] = null;
+                else if (!before.Equals(pair.Value)) differences[pair.Key] = before;
+            return differences;
+        }
+
+        internal IEnumerable<Component> WithRefusedValues => _refused.Keys;
+
+        internal Dictionary<string, TeamForgePropertyValue?> RefusedValues(Component component) =>
+            _refused.TryGetValue(component, out var refused) ? refused : null;
+
+        internal void Restore(Component component, bool isChanged, Dictionary<string, TeamForgePropertyValue?> differences,
+            Dictionary<string, TeamForgePropertyValue?> refused)
+        {
+            if (refused.Count != 0) _refused[component] = refused;
+            if (differences != null && Read(component) is { } baseline)
+            {
+                foreach (var pair in differences)
+                    if (pair.Value is { } before) baseline[pair.Key] = before;
+                    else baseline.Remove(pair.Key);
+                _baselines[component] = baseline;
+            }
+            if (isChanged) NoteChanged(component);
+        }
+
         // Brings a Component to the shared values, except where this Editor has
         // an unsent change of its own: that stays and is sent next. Returns what
         // could not be written, by path, or null when nothing was missing.
         internal Dictionary<string, string> Apply(Component component, TeamForgeComponentEditDto shared, Action<Component> beforeWrite)
         {
             _baselines.TryGetValue(component, out var baseline);
+            _refused.TryGetValue(component, out var refusedHere);
             var write = new List<TeamForgeComponentValueDto>();
             Dictionary<string, TeamForgePropertyValue> current = null;
             foreach (var value in TeamForgeComponentDefaults.Complete(component.GetType(), shared))
             {
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
+                if (refusedHere != null && refusedHere.TryGetValue(value.path, out var others))
+                {
+                    if (others is { } same && same.Equals(wanted)) continue;
+                    refusedHere.Remove(value.path);
+                }
                 if (baseline != null && baseline.TryGetValue(value.path, out var known) && known.Equals(wanted)) continue;
                 current ??= Read(component);
                 if (current == null) return new Dictionary<string, string> { [value.path] = "is in a Component too large to share" };
@@ -183,15 +256,26 @@ namespace EunSung.TeamForge
                     if (baseline != null) baseline[value.path] = wanted;
                     continue;
                 }
-                if (exists && baseline != null && baseline.TryGetValue(value.path, out known) && !known.Equals(now))
+                // Also an element that someone here added to a list.
+                if (exists && baseline != null && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))
                 {
+                    if (value.path.EndsWith(ArraySize, StringComparison.Ordinal)) ForgetElements(baseline, value);
                     baseline[value.path] = wanted;
                     NoteChanged(component);
                     continue;
                 }
                 write.Add(value);
             }
-            if (write.Count == 0) return null;
+            if (write.Count == 0)
+            {
+                // It shows what is shared, so a later edit can be told from it.
+                if (baseline == null && current != null)
+                {
+                    if (_baselines.Count >= MaximumBaselines) Trim();
+                    _baselines[component] = current;
+                }
+                return null;
+            }
 
             beforeWrite(component);
             var refused = TeamForgeComponentProperties.Write(component, write, _objectOf);
@@ -201,8 +285,26 @@ namespace EunSung.TeamForge
             if (baseline != null)
                 foreach (var pair in baseline)
                     if (current.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value)) after[pair.Key] = pair.Value;
+            // A list element that is new here and unsent stays unsent.
+            if (baseline != null)
+                foreach (var path in current.Keys)
+                    if (!baseline.ContainsKey(path) && !write.Exists(value => value.path == path)) after.Remove(path);
             _baselines[component] = after;
             return refused.Count == 0 ? null : refused;
+        }
+
+        private const string ArraySize = ".Array.size";
+
+        // Others have fewer elements now. When this Editor's longer list goes
+        // out, everything past that end has to go with it.
+        private static void ForgetElements(Dictionary<string, TeamForgePropertyValue> baseline, TeamForgeComponentValueDto size)
+        {
+            var element = size.path.Substring(0, size.path.Length - ArraySize.Length) + ".Array.data[";
+            if (!int.TryParse(size.value, NumberStyles.None, CultureInfo.InvariantCulture, out var count)) return;
+            foreach (var path in new List<string>(baseline.Keys))
+                if (path.StartsWith(element, StringComparison.Ordinal) && path.IndexOf(']', element.Length) is var end && end > 0 &&
+                    int.TryParse(path.Substring(element.Length, end - element.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
+                    index >= count) baseline.Remove(path);
         }
     }
 }

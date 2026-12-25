@@ -1,0 +1,116 @@
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import { ASSET_REFERENCE } from "./component-value-field.mjs";
+import { validateEnvelope, validateText } from "./protocol.mjs";
+
+// Asset files someone made during this Session, such as a new Material,
+// Prefab or Animator Controller, so that teammates have them before the next Project Baseline
+// (#1143). Only text files of Unity's own that hold data: no scripts, no
+// importers. The first file of a GUID stays: the values of a Material or
+// ScriptableObject change through asset edits, and any other changed file says
+// which one it was made from. A file travels compressed, as base64.
+
+const MAXIMUM_FILES = 1_024;
+const MAXIMUM_FILE_BYTES = 49_152;
+const MAXIMUM_TEXT_BYTES = 1_048_576;
+export const MAXIMUM_ASSET_FILE_BYTES = 4_194_304;
+const MAXIMUM_PATH_LENGTH = 200;
+const MAXIMUM_REPLACED = 32;
+// Those whose values change one by one, and those that change as a whole.
+const VALUES = /\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting)$/i;
+const WHOLE = /\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture)$/i;
+// Letters every file system takes, and nothing Unity hides or ignores.
+const SEGMENT = /^[^\s.\\/:*?"<>|\p{Cc}](?:[^\\/:*?"<>|\p{Cc}]*[^\s.~\\/:*?"<>|\p{Cc}])?$/u;
+const RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
+const HEADER = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!";
+const HASH = /^[0-9a-f]{32}$/;
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+// Material, MonoBehaviour (a ScriptableObject), the two physics materials,
+// Terrain Layer and Lighting Settings.
+const CLASSES = new Set(["21", "114", "134", "62", "1953259897", "850595691"]);
+// A Prefab, for one, holds Components of any type, but never code.
+const WHOLE_CLASS = /^(?!115$)[0-9]{1,10}$/;
+
+const bytesOf = file => Buffer.byteLength(JSON.stringify(file));
+
+export function isNewAssetPath(path) {
+  if (typeof path !== "string" || path.length > MAXIMUM_PATH_LENGTH || !path.isWellFormed() || !(VALUES.test(path) || WHOLE.test(path))) return false;
+  const [root, ...names] = path.split("/");
+  return root === "Assets" && names.length > 0 && names.every(name => SEGMENT.test(name) && !RESERVED.test(name));
+}
+
+function textOf(data) {
+  if (typeof data !== "string" || data.length === 0 || data.length > MAXIMUM_FILE_BYTES || !BASE64.test(data)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(gunzipSync(Buffer.from(data, "base64"), { maxOutputLength: MAXIMUM_TEXT_BYTES }));
+  } catch {
+    return null;
+  }
+}
+
+/** Names what a file says, whichever line endings a computer gave it. */
+export const assetFileHash = data => createHash("sha256").update(textOf(data).replaceAll("\r\n", "\n")).digest("hex").slice(0, 32);
+
+function fileError(file) {
+  if (typeof file.asset !== "string" || !ASSET_REFERENCE.test(file.asset)) return "asset must name a Project asset by GUID and local file id.";
+  if (!isNewAssetPath(file.path)) return "path must be a Material, ScriptableObject, Prefab, animation or similar file under Assets.";
+  if (bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES) return `A new asset file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
+  const text = textOf(file.data);
+  if (!text?.startsWith(HEADER)) return "data must be a compressed Unity text asset.";
+  const isWhole = WHOLE.test(file.path);
+  for (const [, id] of text.matchAll(/^--- !u!(\S*)/gm))
+    if (!(isWhole ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
+  if (file.replaces !== undefined && !(isWhole && Array.isArray(file.replaces) && file.replaces.length > 0 &&
+      file.replaces.length <= MAXIMUM_REPLACED && file.replaces.every(hash => typeof hash === "string" && HASH.test(hash))))
+    return "Only a Prefab or another file that changes as a whole can replace an earlier one, named by its hash.";
+  return null;
+}
+
+const guidOf = asset => asset.slice(0, 32);
+const copyOf = ({ asset, path, data, replaces }) => Object.freeze({ asset, path, data, ...(replaces === undefined ? {} : { replaces }) });
+// `changedFrom` names the file a changed one was made from.
+const fileOf = message => copyOf({ ...message, replaces: !message.changedFrom ? undefined : [message.changedFrom] });
+
+/** Empty data takes the file back: whoever joins later does not get it. */
+export function validateAssetFile(message) {
+  return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ?? validateText(message.userId, "userId", 128) ??
+    (message.replaces === undefined ? null : "replaces is the Coordinator's to say.") ??
+    (message.data === "" && typeof message.asset === "string" && ASSET_REFERENCE.test(message.asset) ? null : fileError(fileOf(message)));
+}
+
+/** "added", "changed", "kept" when nothing changed, or why the Session cannot take it. */
+export function commitAssetFile(session, message) {
+  const guid = guidOf(message.asset);
+  const prior = session.assetFiles.get(guid);
+  if (message.data === "") {
+    if (!prior) return "kept";
+    session.assetFiles.delete(guid);
+    session.assetFileBytes -= bytesOf(prior);
+    return "removed";
+  }
+  if (prior && !message.changedFrom) return "kept";
+  let file = !message.changedFrom ? copyOf(message) : fileOf(message);
+  if (prior) {
+    const was = assetFileHash(prior.data);
+    if (assetFileHash(message.data) === was) return "kept";
+    // Made from another file than everyone has: a teammate was faster.
+    if (message.changedFrom !== was || !WHOLE.test(prior.path)) return "asset_file_outdated";
+    const replaced = [...(prior.replaces ?? []).filter(hash => hash !== was), was];
+    // The first is what the Project Baseline has.
+    if (replaced.length > MAXIMUM_REPLACED) replaced.splice(1, replaced.length - MAXIMUM_REPLACED);
+    file = copyOf({ ...message, replaces: replaced });
+  }
+  const bytes = session.assetFileBytes + bytesOf(file) - (prior ? bytesOf(prior) : 0);
+  if ((!prior && session.assetFiles.size >= MAXIMUM_FILES) || bytes > MAXIMUM_ASSET_FILE_BYTES) return "asset_files_limit";
+  session.assetFiles.set(guid, file);
+  session.assetFileBytes = bytes;
+  return prior ? "changed" : "added";
+}
+
+export function restoreAssetFiles(session, files) {
+  if (files === undefined) return;
+  if (!Array.isArray(files)) throw new Error("The stored realtime Session has invalid asset files.");
+  for (const file of files)
+    if (file === null || typeof file !== "object" || fileError(copyOf(file)) || commitAssetFile(session, file) !== "added")
+      throw new Error("The stored realtime Session has invalid asset files.");
+}

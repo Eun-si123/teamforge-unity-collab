@@ -23,12 +23,16 @@ namespace EunSung.TeamForge
             internal static readonly Dictionary<string, List<TeamForgeTransformState>> Unanswered =
                 new Dictionary<string, List<TeamForgeTransformState>>(StringComparer.Ordinal);
             internal static readonly HashSet<string> Undecided = new HashSet<string>(StringComparer.Ordinal);
+            // The server grants no more locks for now.
+            internal static double NotBefore;
         }
 
         private static void EndKeptPoses()
         {
             using (FocusOn(KeptPoses.Sending)) ResetSelectionTracking();
             KeptPoses.Waiting.Clear();
+            KeptPoses.NotBefore = 0;
+            foreach (var target in TrackedTargetSnapshot()) target.KeptPose = false;
             if (!_recoverySnapshotReady) return; // Nothing newer than at the last end.
             KeptPoses.Unanswered.Clear();
             KeptPoses.Undecided.Clear();
@@ -60,6 +64,28 @@ namespace EunSung.TeamForge
                     TeamForgeTransformRecoveryStore.TargetKey(scope.Key, shared.SceneId, shared.ObjectId), out var error))
                 TeamForgeDiagnostics.Warning(error);
             KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, shared.Transform.Clone());
+            if (!(TargetFor(target) is { } selected)) return;
+            using (FocusOn(selected))
+            {
+                _focus.KeptPose = true;
+                _lastObservedState = shared.Transform.Clone();
+                _lastConfirmedState = shared.Transform.Clone();
+                _stateAtLockRequest = shared.Transform.Clone();
+            }
+        }
+
+        // Without the lock an edit is put back, as a teammate's lock allows no
+        // other. This one was made when nobody could know: it stays, and asks
+        // for the lock again once that is free.
+        private static bool HoldKeptPose(string status)
+        {
+            if (!_focus.KeptPose || _selectedObject == null) return false;
+            _focus.InitialAdmissionConnection = null;
+            _pendingLockRequestId = string.Empty;
+            _selectedLockGranted = false;
+            _selectedLockExpiresAt = 0;
+            SetStatus(status + " Your move is shared once it is free.");
+            return true;
         }
 
         // The pose to compare with when this object starts being tracked.
@@ -90,15 +116,36 @@ namespace EunSung.TeamForge
             if (shared != null) KeptPoses.Waiting[key] = (selected, shared);
         }
 
+        private static bool IsLockedByOther(string key)
+        {
+            var end = key.IndexOf('\n');
+            return Authority.Locks.TryGet(key.Substring(0, end), key.Substring(end + 1), out var held) && held.ownerConnectionId != Authority.ConnectionId;
+        }
+
+        private static void WaitWithKeptPose()
+        {
+            var (target, shared, key) = (_selectedObject, _lastConfirmedState ?? _lastObservedState, ObjectKey(_selectedSceneId, _selectedObjectId));
+            ResetSelectionTracking();
+            if (target != null && shared != null) KeptPoses.Waiting[key] = (target, shared.Clone());
+        }
+
         private static void SendKeptPoses()
         {
             if (!_recoverySnapshotReady || PlayModeActive || TeamForgeRemoteApplyScope.IsActive) return;
             var sending = KeptPoses.Sending;
             if (sending.Object == null)
             {
-                if (KeptPoses.Waiting.Count == 0) return;
+                if (KeptPoses.Waiting.Count == 0 || EditorApplication.timeSinceStartup < KeptPoses.NotBefore ||
+                    Selection.gameObjects.Length > MaximumTrackedSelection) return;
                 var next = default(KeyValuePair<string, (GameObject Target, TeamForgeTransformState Shared)>);
-                foreach (var pair in KeptPoses.Waiting) { next = pair; break; }
+                foreach (var pair in KeptPoses.Waiting)
+                {
+                    // It goes out when that teammate is done.
+                    if (IsLockedByOther(pair.Key)) continue;
+                    next = pair;
+                    break;
+                }
+                if (next.Key == null) return;
                 if (next.Value.Target == null || TargetFor(next.Value.Target) != null)
                 {
                     KeptPoses.Waiting.Remove(next.Key);
@@ -110,14 +157,27 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            // A teammate selected it first. The move stays until they are done.
+            if (IsLockedByOther(ObjectKey(sending.SceneId, sending.ObjectId)))
+            {
+                using (FocusOn(sending)) WaitWithKeptPose();
+                return;
+            }
+
             using (FocusOn(sending))
             {
                 UpdateTrackedTarget();
                 if (_selectedObject == null) return;
+                if (_lockLimitRefused)
+                {
+                    WaitWithKeptPose();
+                    KeptPoses.NotBefore = EditorApplication.timeSinceStartup + 5;
+                    return;
+                }
                 var settled = !_dirty && string.IsNullOrEmpty(_pendingLockRequestId) && !_awaitingColliderScene &&
                     !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) && _lastObservedState != null &&
                     _lastObservedState.ApproximatelyEquals(TeamForgeTransformState.Capture(_selectedObject.transform));
-                if (settled || _syncBlocked || _lockLimitRefused) FinishTrackingTarget(false);
+                if (settled || _syncBlocked) FinishTrackingTarget(false);
             }
         }
     }

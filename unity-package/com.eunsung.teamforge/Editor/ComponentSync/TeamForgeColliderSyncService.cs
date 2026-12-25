@@ -825,6 +825,7 @@ namespace EunSung.TeamForge
             {
                 if (!TeamForgeColliderProperty.TryObserve(pair.Value, out var actual, out var error, out var failure))
                 {
+                    if (TeamForgeHierarchySyncService.IsDeletedHere(pair.Value.SceneId, pair.Value.ObjectId)) continue;
                     if (_structureVersion == 1 && failure == TeamForgeColliderProperty.ObservationFailure.OutsideBounds)
                     {
                         // Only this exact field is unshareable. Recheck on the next

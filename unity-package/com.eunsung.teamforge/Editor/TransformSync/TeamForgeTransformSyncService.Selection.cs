@@ -822,6 +822,8 @@ namespace EunSung.TeamForge
             public bool AwaitingColliderScene;
             public bool SyncBlocked;
             public bool LockLimitRefused;
+            // Moved while the connection was gone, and no lock held since.
+            public bool KeptPose;
             public double NextTransformSendAt;
             public double NextLockRenewalAt;
             public double LockExpiresAt;
@@ -839,6 +841,7 @@ namespace EunSung.TeamForge
                     LastObserved = LastObserved?.Clone(),
                     LastConfirmed = LastConfirmed?.Clone(),
                     StateAtLockRequest = StateAtLockRequest?.Clone(),
+                    KeptPose = KeptPose,
                 };
             }
         }

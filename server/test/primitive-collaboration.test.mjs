@@ -750,29 +750,37 @@ test("M3 parented creation preserves local pose and exact sibling order, without
   assert.deepEqual(observedTopology.components,second.topology.components);
 });
 
-test("M3 deletion requires owned leases, refuses foreign subtree locks and preserves nonprimitive Collider owners",async t=>{
+test("deleting takes shared Colliders along, needs no lock of its own and respects a teammate's (#1143)",async t=>{
   const {f,a,initial}=await setup(t);
   const b=await f.connect("editor-b");await f.join(b);
   const cube=await create(f,a,initial);
-  assertRefused(await a.request(deletion(a,cube.topology,cube.message.objectId)),/lock|lease/);
   await f.lock(a,cube.message.objectId);
   const child=await create(f,a,cube.topology,{parentObjectId:cube.message.objectId,primitiveTemplate:"sphere-v1",name:"Child Sphere"});
   await f.lock(b,child.message.objectId);
-  assertRefused(await a.request(deletion(a,child.topology,cube.message.objectId)),/lock|lease/);
+  assertRefused(await a.request(deletion(a,child.topology,cube.message.objectId)),/^subtree_locked_by_other_user$/);
   let current=await f.snapshot(a,child.topology);
   assert.equal(current.serverRevision,child.topology.serverRevision);assert.deepEqual(current.components,child.topology.components);
-  await f.lock(a,gid(10));
-  const nonprimitive=hierarchy(a,current,"delete_object",{objectId:gid(10)});
-  assertRefused(await a.request(nonprimitive),/component_structure|collider|primitive/);
-  current=await f.snapshot(a,current);assert.equal(current.serverRevision,child.topology.serverRevision);
-  await f.release(b,child.message.objectId);await f.lock(a,child.message.objectId);
+  await f.release(b,child.message.objectId);await f.release(a,cube.message.objectId);
   const removed=await a.request(deletion(a,current,cube.message.objectId));
   assert.equal(removed.type,"hierarchy_applied",JSON.stringify(removed));
-  const deleted=await topologyAfter(a,removed);
-  assert.ok(removed.deletedObjectIds.includes(cube.message.objectId));assert.ok(removed.deletedObjectIds.includes(child.message.objectId));
-  assert.equal(deleted.components.length,initial.components.length);
+  assert.equal(removed.componentTopologyChanged,true);
+  const deleted=await topologyAfter(b,removed);
+  assert.deepEqual([...removed.deletedObjectIds].sort(),[cube.message.objectId,child.message.objectId].sort());
+  assert.deepEqual(deleted.components,initial.components);
   assert.ok(deleted.tombstones.some(row=>row.componentId===cube.collider.componentId));
   assert.ok(deleted.tombstones.some(row=>row.componentId===child.collider.componentId));
+
+  // An object of the saved Scene that has a Collider is no different.
+  const saved=hierarchy(a,deleted,"delete_object",{objectId:gid(10)});
+  assertRefused(await a.request(saved),/^component_structure_sync_required$/);
+  const gone=await a.request(deletion(a,deleted,gid(10)));
+  assert.equal(gone.type,"hierarchy_applied",JSON.stringify(gone));
+  const after=await topologyAfter(b,gone);
+  assert.deepEqual(after.components,initial.components.filter(row=>row.objectId!==gid(10)));
+  assert.ok(after.tombstones.some(row=>row.objectId===gid(10)));
+  assert.ok(after.properties.every(row=>row.objectId!==gid(10)));
+  const late=await f.connect("editor-late");
+  assertSnapshot(await f.join(late,after.serverRevision),{count:after.components.length});
 });
 
 test("a teammate moving something else refuses neither a new Cube nor its deletion (#1143)",async t=>{
@@ -797,7 +805,7 @@ test("a teammate moving something else refuses neither a new Cube nor its deleti
   await drag(2);
   const edited=await a.request(f.set(await f.snapshot(a,topology),collider.componentId,"m_Center",{x:1,y:0,z:0}));
   assert.equal(edited.type,"component_property_applied",JSON.stringify(edited));
-  assertRefused(await a.request(deletion(a,topology,cube.objectId)),/primitive_stale_revision/);
+  assertRefused(await a.request(deletion(a,topology,cube.objectId)),/^stale_revision$/);
   await drag(3);
   const deleted=await a.request(deletion(a,edited,cube.objectId,{componentEpoch:topology.epoch}));
   assert.equal(deleted.type,"hierarchy_applied",JSON.stringify(deleted));
@@ -2420,7 +2428,7 @@ test("Built-in surfaces negotiate across the entire Hierarchy without changing l
   assert.equal(invalid.ack.code, "invalid_hello");
 });
 
-test("stock Plane and Quad survive a Coordinator crash, reconnect and lease-checked deletion without phantom geometry", async t => {
+test("stock Plane and Quad survive a Coordinator crash, reconnect and deletion without phantom geometry", async t => {
   const f = await fixture(t, {empty:true, durable:true, subprocess:true});
   const modern = {surfaces:true, activeState:true, objectSettings:true};
   const a = await f.connect("creator", modern);
@@ -2467,8 +2475,6 @@ test("stock Plane and Quad survive a Coordinator crash, reconnect and lease-chec
   assertSnapshot(snapshot, {count:0});
   assertRefused(await resumed.request({...last,requestId:"old-epoch"}),/authority_epoch_mismatch/);
   for (const objectId of templates.keys()) {
-    assertRefused(await resumed.request(deletion(resumed, snapshot, objectId)), /lock/);
-    await f.lock(resumed, objectId);
     const removed = await resumed.request(deletion(resumed, snapshot, objectId));
     assert.deepEqual(removed.deletedObjectIds, [objectId]);
     snapshot = await topologyAfter(resumed, removed);

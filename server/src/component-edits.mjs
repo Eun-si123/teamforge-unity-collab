@@ -23,8 +23,9 @@ const MAXIMUM_COMPONENTS = 64;
 const MAXIMUM_VALUE_LENGTH = 16_384;
 
 // "<namespace>.<type>, <assembly>"
-const TYPE_NAME = /^[^\s,|:][^,|\p{Cc}]{0,383}, [^\s,|][^,|\p{Cc}]{0,126}$/u;
-const PROPERTY_PATH = /^[\p{L}_][^\p{Cc}]{0,255}$/u;
+export const TYPE_NAME = /^[^\s,|:][^,|\p{Cc}]{0,383}, [^\s,|][^,|\p{Cc}]{0,126}$/u;
+// "<Health>k__BackingField" is how Unity names [field: SerializeField].
+const PROPERTY_PATH = /^[\p{L}_<][^\p{Cc}]{0,255}$/u;
 const NUMBER = /^(?:-?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]{1,3})?|-?Infinity|NaN)$/;
 const OBJECT = "[^|\\p{Cc}]{1,512}";
 const REFERENCES = [/^$/, new RegExp(`^object:${OBJECT}$`, "u"), new RegExp(`^component:${OBJECT}\\|[0-9]{1,2}\\|[^|\\p{Cc}]{3,512}$`, "u")];
@@ -55,6 +56,18 @@ function valueError(value, name) {
   return null;
 }
 
+/** The first reason a list of values is wrong, or null. */
+export function valuesError(values, name) {
+  const paths = new Set();
+  for (const [position, value] of values.entries()) {
+    const error = valueError(value, `${name}[${position}]`);
+    if (error) return error;
+    if (paths.has(value.path)) return `${name}[${position}] names a property twice.`;
+    paths.add(value.path);
+  }
+  return null;
+}
+
 export function validateComponentEdits(edits, name = "componentEdits") {
   if (canonicalEdits.has(edits)) return null;
   if (!Array.isArray(edits) || edits.length === 0 || edits.length > MAXIMUM_COMPONENTS)
@@ -76,13 +89,8 @@ export function validateComponentEdits(edits, name = "componentEdits") {
     if (components.has(key)) return `${label} names a Component twice.`;
     components.add(key);
     if (edit.values.length === 0 && !edit.whole) return `${label}.values must not be empty.`;
-    const paths = new Set();
-    for (const [position, value] of edit.values.entries()) {
-      const error = valueError(value, `${label}.values[${position}]`);
-      if (error) return error;
-      if (paths.has(value.path)) return `${label}.values[${position}] names a property twice.`;
-      paths.add(value.path);
-    }
+    const error = valuesError(edit.values, `${label}.values`);
+    if (error) return error;
   }
   for (const [type, all] of byType)
     if (all.some(edit => edit.whole) && !all.every(edit => edit.whole && edit.count === all[0].count && all.length === Math.max(edit.count, 1)))
@@ -109,7 +117,7 @@ function canonical(edits) {
 }
 
 const ARRAY_SIZE = ".Array.size";
-function mergedValues(current, next) {
+export function mergedValues(current, next) {
   const values = new Map(current.map(value => [value.path, value]));
   for (const value of next) {
     if (value.path.endsWith(ARRAY_SIZE)) {

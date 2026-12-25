@@ -1,3 +1,5 @@
+import { MAXIMUM_ASSET_EDIT_BYTES } from "./asset-edits.mjs";
+import { MAXIMUM_ASSET_FILE_BYTES } from "./asset-files.mjs";
 import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
@@ -65,14 +67,14 @@ const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 // complete message that may reach it as several frames (#1143).
 const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
-const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update"]);
+const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file"]);
 // Requests that would change shared realtime state, acquire edit authority or
 // seed a signed Scene into the local ledger. A connection whose announced
 // signed Project Baseline is not the published one is refused these while it
 // still keeps its local work (#652). lock_release, snapshots, reports and
 // presence stay allowed so an outdated Editor can always let go of its locks
 // and see how to recover.
-const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request",
+const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "lock_request",
   "component_scene_join", "component_property_set", "component_structure_set"]);
 const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
 const CLIENT_ROLE = Object.freeze({
@@ -446,8 +448,8 @@ export function createTeamForgeServer(options = {}) {
     try {
       if (durableFaulted || !durable) throw new Error("Durable storage is unavailable.");
       if (session.operations.has(operationId)) return null;
-      const pending = (deferredGroup?.session === session ? deferredGroup.operationIds.length : 0) +
-        (durableGroup?.session === session ? durableGroup.operationIds.length : 0);
+      const pending = (deferredGroup?.session === session ? deferredGroup.receipts.length : 0) +
+        (durableGroup?.session === session ? durableGroup.receipts.length : 0);
       return durable.inspectOperation(connection, session, operationId, fingerprint, pending);
     } catch (error) {
       faultDurableStorage(error);
@@ -455,28 +457,25 @@ export function createTeamForgeServer(options = {}) {
     }
   };
 
-  // operationId: null, one accepted operation's ID, or a list of them.
+  // What the store keeps of an operation this Session just accepted. A batch
+  // takes it at once: one with more edits than the Session remembers recent
+  // operations would no longer find its first ones when it is saved (#1143).
+  function receiptOf(connection, session, operationId, result = null) {
+    const entry = session.operations.get(operationId);
+    if (!entry) throw new Error("An accepted operation is missing its authoritative result and fingerprint.");
+    return {operationId,userId:connection.userId,fingerprint:entry.fingerprint,result:result ?? entry.applied};
+  }
+
   // A deferred realtime batch of the same Session is saved first in the same
   // checkpoint, and its replies go out before the caller's (J5).
-  // owners: for a list, the connection that sent each operation.
-  function persistDurableResult(connection, session, operationId = null, response = null, owners = null) {
+  function persistDurableResult(connection, session, receipts = []) {
     if (deferredGroup && deferredGroup.session !== session) flushDeferredGroup();
     const pending = deferredGroup ? takeDeferredGroup() : null;
     try {
       if (durableFaulted || !durable || !session) throw new Error("Durable storage is unavailable.");
-      const record = (id, owner = connection, result = response) => {
-        const entry = session.operations.get(id);
-        if (!entry) throw new Error("An accepted operation is missing its authoritative result and fingerprint.");
-        return {operationId:id,userId:owner.userId,fingerprint:entry.fingerprint,result:result ?? entry.applied};
-      };
-      const own = operationId === null ? []
-        : Array.isArray(operationId) ? operationId.map((id, index) => record(id, owners?.[index] ?? connection))
-        : [record(operationId)];
-      const operation = pending
-        ? [...pending.operationIds.map((id, index) => record(id, pending.owners[index], null)), ...own]
-        : operationId === null ? null : Array.isArray(operationId) ? own : own[0];
+      const together = pending ? [...pending.receipts, ...receipts] : receipts;
       const startedAt = performance.now();
-      durable.commit(connection,session,operation);
+      durable.commit(connection,session,together.length ? together : null);
       const endedAt = performance.now();
       durableCommitTimes.set(session, {milliseconds:endedAt - startedAt, endedAt});
     } catch (error) {
@@ -665,7 +664,8 @@ export function createTeamForgeServer(options = {}) {
   // that ends soon after the last write instead waits, with its replies, for
   // the next write, which saves the Session's following batches, from any of
   // its Editors, with it (#1143). Any other command saves it first, so nothing
-  // overtakes it, and a small Scene still saves each batch at once.
+  // overtakes it, and a small Scene still saves each batch at once. The values
+  // of an asset, such as a dragged Material slider, wait in the same way.
   let deferredGroup = null;
   let deferredTimer = null;
   const durableCommitTimes = new WeakMap();
@@ -684,8 +684,7 @@ export function createTeamForgeServer(options = {}) {
   }
 
   function finishDurableGroupNow(group) {
-    if (group.operationIds.length > 0 &&
-        !persistDurableResult(group.connection, group.session, group.operationIds, null, group.owners)) return;
+    if (group.changed && !persistDurableResult(group.connection, group.session, group.receipts)) return;
     executeAuthorityEffects(group.effects);
   }
 
@@ -702,7 +701,7 @@ export function createTeamForgeServer(options = {}) {
 
   function finishDurableGroup(group) {
     const now = performance.now();
-    const deadline = group.operationIds.length > 0 ? deferredSaveDeadline(group, now) : 0;
+    const deadline = group.changed ? deferredSaveDeadline(group, now) : 0;
     if (!deadline) {
       finishDurableGroupNow(group);
       return;
@@ -711,6 +710,20 @@ export function createTeamForgeServer(options = {}) {
     deferredGroup = group;
     deferredTimer = setTimeout(flushDeferredGroup, Math.ceil(deadline - now));
     deferredTimer.unref?.();
+  }
+
+  function inDurableGroup(state, run) {
+    // The Session's next batch joins a batch still waiting to be saved.
+    if (deferredGroup && deferredGroup.session !== authority.activeSession(state)?.session) flushDeferredGroup();
+    const group = !durable ? null : deferredGroup ? takeDeferredGroup()
+      : {connection: state, session: null, receipts: [], changed: false, effects: []};
+    durableGroup = group;
+    try {
+      run();
+    } finally {
+      durableGroup = null;
+      if (group) finishDurableGroup(group);
+    }
   }
 
   function executeAuthorityCommand(command) {
@@ -735,13 +748,16 @@ export function createTeamForgeServer(options = {}) {
     // Set only while a realtime batch runs, for that batch's own items.
     const group = durableGroup;
     if (session && (session.revision !== revisionBefore || result.effects.some(effect =>
-        effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent))) {
-      const operationId = session.revision !== revisionBefore ? command.message.operationId.trim() : null;
-      if (group && operationId !== null && (group.session ?? session) === session) {
+        effect.message?.type === "asset_edit_applied" ||
+        (effect.message?.type === "asset_file_applied" && effect.message.outcome !== "kept") ||
+        (effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent)))) {
+      const receipts = session.revision !== revisionBefore
+        ? [receiptOf(command.connection, session, command.message.operationId.trim())] : [];
+      if (group && (group.session ?? session) === session) {
         group.session = session;
-        group.operationIds.push(operationId);
-        group.owners.push(command.connection);
-      } else if (!persistDurableResult(command.connection,session,operationId)) return {effects:[]};
+        group.changed = true;
+        group.receipts.push(...receipts);
+      } else if (!persistDurableResult(command.connection,session,receipts)) return {effects:[]};
     }
     if (group) group.effects.push(...result.effects);
     else executeAuthorityEffects(result.effects);
@@ -947,8 +963,17 @@ export function createTeamForgeServer(options = {}) {
     }));
   }
 
+  // "asset_edit" and "asset_file"
+  function handleAsset(socket, state, message) {
+    const run = () => executeAuthorityCommand({ type: message.type, connection: state, message, nowUnixMs: Date.now() });
+    withDurableSource(socket, state, message, message.type === "asset_edit" ? () => inDurableGroup(state, run) : run);
+  }
 
   function registerPresence(_socket, state, helloRequestId) {
+    // A waiting batch goes first here too: the snapshots below hold its edits,
+    // and a replaced connection's lock must not be granted after its release.
+    flushDeferredGroup();
+    if (durableFaulted) return;
     const result = authority.dispatch({
       type: "register_presence",
       connection: state,
@@ -1010,22 +1035,14 @@ export function createTeamForgeServer(options = {}) {
       socket.close(1008, "rate_limited");
       return;
     }
-    // The Session's next batch joins a batch still waiting to be saved.
-    if (deferredGroup && deferredGroup.session !== authority.activeSession(state)?.session) flushDeferredGroup();
-    const group = !durable ? null : deferredGroup ? takeDeferredGroup()
-      : {connection: state, session: null, operationIds: [], owners: [], effects: []};
-    durableGroup = group;
-    try {
+    inDurableGroup(state, () => {
       for (const item of message.messages) {
         if (socket.readyState !== WebSocket.OPEN) break;
         if (!admitRealtimeRequest(socket, state, item)) continue;
         // The batch was validated to hold only lock and Transform items.
         messageHandlers.get(item.type)(socket, state, item);
       }
-    } finally {
-      durableGroup = null;
-      if (group) finishDurableGroup(group);
-    }
+    });
   }
 
   function handleTransformUpdate(socket, state, message) {
@@ -1069,6 +1086,8 @@ export function createTeamForgeServer(options = {}) {
       }
     }
     const deliverComponent = result => {
+      // The answer tells of the Session's current revision.
+      flushDeferredGroup();
       if (!isLiveRealtimeConnection(socket, state)) return;
       if (result.error) { rejectComponent(result); return; }
       if (message.type === "component_scene_join") {
@@ -1125,8 +1144,10 @@ export function createTeamForgeServer(options = {}) {
         : message.type === "component_apply_report"
           ? componentCollaboration.report(state,message)
           : componentCollaboration.recover(state,message);
-      if (durable && !result.error && !result.replayed && ["component_property_set","component_structure_set"].includes(message.type) &&
-          !persistDurableResult(state,authority.activeSession(state)?.session,message.operationId,result)) return;
+      if (durable && !result.error && !result.replayed && ["component_property_set","component_structure_set"].includes(message.type)) {
+        const session = authority.activeSession(state).session;
+        if (!persistDurableResult(state,session,[receiptOf(state,session,message.operationId,result)])) return;
+      }
       deliverComponent(result);
     });
   }
@@ -1244,6 +1265,8 @@ export function createTeamForgeServer(options = {}) {
     ["presence_update", handlePresenceUpdate],
     ["hierarchy_seed", handleHierarchySeed],
     ["hierarchy_operation", handleHierarchyOperation],
+    ["asset_edit", handleAsset],
+    ["asset_file", handleAsset],
     ["lock_request", handleLockRequest],
     ["lock_release", handleLockRelease],
     ["transform_update", handleTransformUpdate],
@@ -1439,12 +1462,14 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
     state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
     state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
+    state.supportsAssetEdits = wants.supportsPresence && wants.supportsAssetEdits;
+    state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
     // snapshot travel in parts, and parts need Hierarchy Sync. Twice the
     // assembled budget may wait in this socket's send buffer, for those two
-    // snapshots sent back to back at join (#1143).
+    // snapshots sent back to back at join (#1143), and what assets have then.
     state.supportsMessageParts = wants.supportsHierarchySync && wants.supportsMessageParts &&
       hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
     if (state.supportsMessageParts) {
@@ -1453,6 +1478,7 @@ export function createTeamForgeServer(options = {}) {
       socket[MAX_ASSEMBLED_BYTES] = assembled;
       socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes + 2 * assembled;
     }
+    if (wants.supportsAssetEdits) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_EDIT_BYTES + MAXIMUM_ASSET_FILE_BYTES;
     const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
       state.supportsHierarchySiblingRecovery;
     state.userId = wants.supportsPresence || wants.supportsProjectTransfer ? message.userId.trim() : state.connectionId;
@@ -1542,6 +1568,8 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
       ...(state.supportsPrefabChildActive ? { prefabChildActiveEnabled: true } : {}),
       ...(state.supportsPrefabOverrides ? { prefabOverridesEnabled: true } : {}),
+      ...(state.supportsAssetEdits ? { assetEditsEnabled: true } : {}),
+      ...(state.supportsAssetFiles ? { assetFilesEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1683,6 +1711,8 @@ export function createTeamForgeServer(options = {}) {
       supportsPrefabChildScale: false,
       supportsPrefabChildActive: false,
       supportsPrefabOverrides: false,
+      supportsAssetEdits: false,
+      supportsAssetFiles: false,
       supportsComponentRecoveryPreview: false,
       supportsComponentPropertySync: false,
       supportsExtendedCollider: false,

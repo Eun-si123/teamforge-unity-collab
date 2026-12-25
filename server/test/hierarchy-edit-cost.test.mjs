@@ -74,6 +74,18 @@ function commit(state, prepared) {
   state.revision = prepared.serverRevision;
 }
 
+test("the remembered snapshot length counts only what Editors are sent of a changed value (#1143)", () => {
+  const settings = config(), state = seededState([saved("plain"), saved("lamp", "", 1)], settings);
+  hierarchySnapshotAdmissionByteLength(state);
+  for (const [kind, objectId, fields] of [["set_materials", "plain", { hasMaterials: true, materials: [""] }],
+    ["set_rigidbody", "lamp", { hasRigidbody: true, rigidbody: { present: false } }], ["delete_object", "plain", {}]]) {
+    const prepared = prepareHierarchyOperation(state, operation(state, kind, objectId, fields), editor, settings, false);
+    assert.equal(prepared.conflict, undefined, prepared.reason);
+    commit(state, prepared);
+    assert.equal(hierarchySnapshotAdmissionByteLength(state), measuredFresh(state), kind);
+  }
+});
+
 // A small deterministic generator, so a failure names a reproducible step.
 function generator(seed) {
   let value = seed >>> 0;
