@@ -303,6 +303,8 @@ namespace EunSung.TeamForge
             }
         }
 
+        internal static bool IsScene(string path) => Patterns.Scene.IsMatch(path);
+
         internal static bool IsWhole(string path) => Patterns.Whole.IsMatch(path);
 
         private static bool IsPrefab(string path) => path.EndsWith(PrefabExtension, StringComparison.OrdinalIgnoreCase);
@@ -586,7 +588,7 @@ namespace EunSung.TeamForge
                     EnsureFolder(folder);
                     if (File.Exists(path) || File.Exists(path + ".meta")) path = AssetDatabase.GenerateUniqueAssetPath(path);
                     var importer = IsPrefab(path) ? "PrefabImporter:\n  externalObjects: {}\n"
-                        : Patterns.Scene.IsMatch(path) ? "DefaultImporter:\n  externalObjects: {}\n"
+                        : IsScene(path) ? "DefaultImporter:\n  externalObjects: {}\n"
                         : $"NativeFormatImporter:\n  externalObjects: {{}}\n  mainObjectFileID: {file.asset.Substring(33)}\n";
                     File.WriteAllText(path + ".meta", $"fileFormatVersion: 2\nguid: {guid}\n{importer}");
                     File.WriteAllText(path, text);
@@ -713,11 +715,11 @@ namespace EunSung.TeamForge
             text = Unpack(data);
             if (text == null || !text.StartsWith(Header, StringComparison.Ordinal)) return false;
             foreach (Match match in Patterns.YamlObject.Matches(text))
-                if (!(IsWhole(path) || Patterns.Scene.IsMatch(path) ? Patterns.WholeClass.IsMatch(match.Groups[1].Value) : Classes.Contains(match.Groups[1].Value))) return false;
+                if (!(IsWhole(path) || IsScene(path) ? Patterns.WholeClass.IsMatch(match.Groups[1].Value) : Classes.Contains(match.Groups[1].Value))) return false;
             return true;
         }
 
-        internal static bool IsNewAssetPath(string path) => IsAssetPath(path) && (Patterns.Values.IsMatch(path) || IsWhole(path) || Patterns.Scene.IsMatch(path));
+        internal static bool IsNewAssetPath(string path) => IsAssetPath(path) && (Patterns.Values.IsMatch(path) || IsWhole(path) || IsScene(path));
 
         // Below Assets, and one every computer takes.
         internal static bool IsAssetPath(string path)

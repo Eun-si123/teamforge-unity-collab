@@ -43,7 +43,8 @@ export function isAssetPath(path) {
   return root === "Assets" && names.length > 0 && names.every(name => SEGMENT.test(name) && !RESERVED.test(name));
 }
 
-export const isNewAssetPath = path => isAssetPath(path) && (VALUES.test(path) || WHOLE.test(path) || SCENE.test(path));
+export const isScenePath = path => SCENE.test(path);
+export const isNewAssetPath = path => isAssetPath(path) && (VALUES.test(path) || WHOLE.test(path) || isScenePath(path));
 
 /** The text of compressed base64, or null. */
 export function textOf(data) {
@@ -66,7 +67,7 @@ function fileError(file) {
   if (!text?.startsWith(HEADER)) return "data must be a compressed Unity text asset.";
   const isWhole = WHOLE.test(file.path);
   for (const [, id] of text.matchAll(/^--- !u!(\S*)/gm))
-    if (!(isWhole || SCENE.test(file.path) ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
+    if (!(isWhole || isScenePath(file.path) ? WHOLE_CLASS.test(id) : CLASSES.has(id))) return "data holds an object of a type that is not shared this way.";
   if (file.replaces !== undefined && !(isWhole && isReplacedList(file.replaces)))
     return "Only a Prefab or another file that changes as a whole can replace an earlier one, named by its hash.";
   return null;
