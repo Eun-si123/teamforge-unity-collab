@@ -11,8 +11,9 @@ namespace EunSung.TeamForge
     // the two apart: where this Scene still shows it, the Session's newer value
     // is taken; where only this Scene changed, it stays, and the next scan
     // shares it as if it had been changed just now. The Session keeps what both
-    // changed. Without that record, a Scene with unsaved changes is still only
-    // accepted when it matches the Session.
+    // changed. Compiling scripts and Play Mode end a connection too; KeptScenes
+    // keeps that record meanwhile. Without it, a Scene with unsaved changes is
+    // still only accepted when it matches the Session.
     public static partial class TeamForgeHierarchySyncService
     {
         // Its state, cleared as one.
@@ -71,6 +72,7 @@ namespace EunSung.TeamForge
         {
             if (connected)
             {
+                RestoreKeptScenes();
                 var session = SessionOfSettings();
                 if (session != LastShared.Session)
                 {
@@ -84,9 +86,18 @@ namespace EunSung.TeamForge
             // A connection that ended before its snapshot agreed on nothing.
             if (!_receivedSnapshot) return;
             LastShared.Clear();
+            // Play Mode's objects are not those of the Scene. What was agreed on
+            // before it is kept until it ends.
+            if (UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode) return;
+            KeptScenes.Kept = null;
+            NoteLastShared();
+        }
+
+        private static void NoteLastShared()
+        {
             // Differences that wait for review, or for Edit Mode, are not all
             // changes someone made here.
-            if (_recoveryBlocked || PlayEdits.Count != 0 || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (_recoveryBlocked || PlayEdits.Count != 0) return;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (ReopenedSceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out _)) continue;
@@ -127,6 +138,7 @@ namespace EunSung.TeamForge
         // Its file can be older than what was shared.
         private static void ForgetLastShared(string sceneId)
         {
+            KeptScenes.Kept?.scenes.RemoveAll(scene => scene.sceneId == sceneId);
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);

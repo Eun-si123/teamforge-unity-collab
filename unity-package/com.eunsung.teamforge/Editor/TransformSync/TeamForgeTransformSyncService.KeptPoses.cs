@@ -46,6 +46,17 @@ namespace EunSung.TeamForge
             }
         }
 
+        // Compiling forgets these, and nobody should lose the choice by that.
+        internal static List<string> UndecidedPoses
+        {
+            get => new List<string>(_recoverySnapshotReady ? ProtectedConflictKeys : KeptPoses.Undecided);
+            set
+            {
+                KeptPoses.Undecided.Clear();
+                KeptPoses.Undecided.UnionWith(value);
+            }
+        }
+
         // Whether the pose the Session has now is still the one this Editor
         // last saw there, or came from here.
         internal static bool OnlyMovedHere(string sceneId, string objectId, TeamForgeTransformState before, TeamForgeTransformState now)

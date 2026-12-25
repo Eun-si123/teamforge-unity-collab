@@ -6,6 +6,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- Collaboration now goes on after Unity compiles scripts or you leave Play Mode while your Scene has unsaved changes, also when a teammate moved, renamed, added or deleted something meanwhile, or you had done so just before. Before, the Hierarchy was refused with "has unsaved local Hierarchy changes" or a similar message until you saved or reverted the Scene. Both sides are merged as after a short connection drop, and nothing you change in Play Mode is shared. A Scene opened again from disk meanwhile is not merged. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Values of a script that uses `[field: SerializeField]` are now shared. Before, the Coordinator refused every change to such a script. This needs an updated Coordinator. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Component changes that were not sent yet when Unity compiled scripts, or that you made while it did, are sent once the connection is back, also a script you just added with **Add Component > New Script**. Before, a teammate's values could replace them. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Component change that is refused no longer takes other changes to the same object with it, stays in your Scene, and is not sent again until you change it. A list that you and a teammate changed at once ends up the same for everyone. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

@@ -173,6 +173,10 @@ namespace EunSung.TeamForge
             return BindLogicalCore(logicalId, target, true);
         }
 
+        // After a reload that forgot whose it is. The Session has to name it
+        // before it counts for the current connection.
+        internal static bool BindAgain(string logicalId, GameObject target) => BindLogicalCore(logicalId, target, false);
+
         private static bool BindLogicalCore(string logicalId, GameObject target, bool sessionCanonical)
         {
             if (!IsLogicalId(logicalId) || target == null || !target.scene.IsValid() || !target.scene.isLoaded)
