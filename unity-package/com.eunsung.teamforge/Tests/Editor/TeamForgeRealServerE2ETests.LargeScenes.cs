@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using NUnit.Framework;
@@ -60,18 +59,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That((int)looks.GetValue(null) - before, Is.LessThan(pasted / 2));
                 Assert.That(teammate.Rows[SharedRow(last.gameObject).ObjectId].localPosition.x, Is.EqualTo(7f));
 
-                // And the other way.
+                // And the other way. Not timed: this teammate hears an answer only once in an Editor frame.
                 watch.Restart();
                 TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
                 Debug.Log($"[Measured] Looking up every new object: {watch.Elapsed.TotalMilliseconds:F1} ms.");
-                watch.Restart();
-                for (var idle = 0; idle < 20; idle++) yield return null;
-                Debug.Log($"[Measured] A frame without work: {watch.Elapsed.TotalMilliseconds / 20:F1} ms.");
-                var frame = Time.frameCount;
                 before = (int)looks.GetValue(null);
-                var spent = new Dictionary<string, double>();
-                var endMeasuring = MeasureWork(spent);
-                watch.Restart();
                 for (var index = 0; index < 50; index++)
                 {
                     teammate.SceneId = SharedRow(room).SceneId;
@@ -79,36 +71,10 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => teammate.IsAnswered, "the answer");
                 }
                 yield return Until(() => GameObject.Find("Theirs 49") != null, "the teammate's objects");
-                Debug.Log($"[Measured] 50 objects of a teammate arrived after {watch.Elapsed.TotalSeconds:F1} s, {Time.frameCount - frame} frames and {(int)looks.GetValue(null) - before} looks.");
-                endMeasuring();
-                foreach (var pair in spent) if (pair.Value >= 20.0) Debug.Log($"[Measured] {pair.Key}: {pair.Value:F0} ms.");
+                Debug.Log($"[Measured] 50 objects of a teammate arrived after {(int)looks.GetValue(null) - before} looks.");
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
-        }
-
-        // Whose work the time went to: every update, and what each message does.
-        private static Action MeasureWork(Dictionary<string, double> spent)
-        {
-            void Timed(string name, Action work)
-            {
-                var watch = Stopwatch.StartNew();
-                work();
-                spent.TryGetValue(name, out var before);
-                spent[name] = before + watch.Elapsed.TotalMilliseconds;
-            }
-            var updates = EditorApplication.update;
-            EditorApplication.update = null;
-            foreach (EditorApplication.CallbackFunction update in updates.GetInvocationList())
-                EditorApplication.update += () => Timed(update.Method.DeclaringType?.Name + "." + update.Method.Name, () => update());
-            var field = typeof(TeamForgeConnectionService).GetField("HierarchyMessageReceived", BindingFlags.Static | BindingFlags.NonPublic);
-            var received = (Action<string, string>)field.GetValue(null);
-            field.SetValue(null, (Action<string, string>)((type, json) => Timed(type, () => received(type, json))));
-            return () =>
-            {
-                EditorApplication.update = updates;
-                field.SetValue(null, received);
-            };
         }
     }
 }
