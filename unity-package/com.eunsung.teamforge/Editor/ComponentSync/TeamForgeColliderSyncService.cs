@@ -238,12 +238,35 @@ namespace EunSung.TeamForge
                 return;
             }
             var pin = CanRetainScene(scene) ? _pin : null;
+            var held = IsHeldInactive;
             PreserveBeforeDisconnect();
             _reopenedInbox = null;
+            _rejoinRequested = held && Recovery.Count == 0 && StructureRecovery.Count == 0;
             if (pin == null || Recovery.Count != 0 || StructureRecovery.Count != 0) return;
             _closedPin = pin;
             _reopenedScene = default;
             SetStatus("Shared Collider Scene closed. Reopening the same saved Scene will check the current shared state.");
+        }
+
+        // The connection on which this Scene was joined, while another open
+        // Scene is the active one. Its Colliders wait. Everything else in it is
+        // still shared, as in any Scene without Collider collaboration (#1143).
+        private static string _heldConnection = string.Empty;
+
+        private static bool IsHeldInactive => _heldConnection.Length != 0 && _heldConnection == TeamForgeConnectionService.ConnectionId;
+
+        internal static bool IsHeld(string sceneId) => IsHeldInactive && _sceneId == sceneId;
+
+        private static bool IsActive(string scenePath) => SceneManager.GetActiveScene() is var active && active.isLoaded && active.path == scenePath;
+
+        private static void ReturnToHeldScene()
+        {
+            if (_heldConnection.Length == 0 || !IsActive(_scenePath)) return;
+            _heldConnection = string.Empty;
+            if (_closedPin != null && CanRefreshClosedScene()) return;
+            // Edited meanwhile, or never saved: joined again as after a reconnect.
+            CancelAutomaticRefresh();
+            _rejoinRequested = !_manualRetryRequired;
         }
 
         // An additive active-Scene switch has no close/open callbacks for the
@@ -258,16 +281,17 @@ namespace EunSung.TeamForge
             // identity: the return snapshot targets the verified Scene below.
             if (string.IsNullOrEmpty(active.path) && PrefabStageUtility.GetCurrentPrefabStage() != null) return false;
             var shared = SceneManager.GetSceneByPath(_scenePath);
-            if (!shared.IsValid() || !shared.isLoaded || shared.path != _scenePath || !CanRetainScene(shared) ||
+            if (!shared.IsValid() || !shared.isLoaded || shared.path != _scenePath ||
+                _pin == null || _joinedConnection != TeamForgeConnectionService.ConnectionId ||
                 !TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var current, out _) ||
                 !_pin.Same(current)) return false;
 
-            var pin = _pin;
+            var (pin, isClean) = (_pin, CanRetainScene(shared));
             PreserveBeforeDisconnect();
             if (Recovery.Count == 0 && StructureRecovery.Count == 0)
             {
-                _closedPin = pin;
-                _reopenedScene = shared;
+                _heldConnection = pin.ConnectionId;
+                if (isClean) (_closedPin, _reopenedScene) = (pin, shared);
                 SetStatus("Shared Collider Scene inactive. Returning to it will check the current shared state.");
             }
             else SetStatus("Shared Collider Scene inactive. Review preserved local work before rejoining.");
@@ -375,6 +399,7 @@ namespace EunSung.TeamForge
             if (!knownSource && TeamForgeConnectionService.RequiredComponentSceneId != sceneId) return true;
             if (TeamForgeConnectionService.RequiredComponentStructureSceneId == sceneId &&
                 (!TeamForgeConnectionService.ComponentStructureSyncAvailable || _structureVersion != 1)) return false;
+            if (IsHeld(sceneId)) return !EditorApplication.isPlayingOrWillChangePlaymode;
             return _ready && _sceneId == sceneId &&
                 _joinedConnection == TeamForgeConnectionService.ConnectionId &&
                 _stateProjectId == projectId &&
@@ -646,7 +671,7 @@ namespace EunSung.TeamForge
             PreservePendingLocal(); PreservePendingStructure();
             _structurePending = null;
             _ready = false; _pending = null; _snapshotRequest = string.Empty; _reportRequest = string.Empty;
-            _rejoinRequested = false; _joinedConnection = string.Empty; _pin = null;
+            _rejoinRequested = false; _joinedConnection = string.Empty; _pin = null; _heldConnection = string.Empty;
             if (!Save()) { SetStatus(RestoreFailedStatus); return; }
             SetStatus("Disconnected — unconfirmed Collider work is preserved in the recovery inbox.");
         }
@@ -731,6 +756,7 @@ namespace EunSung.TeamForge
                     else if (!TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId)) ResumePrivatePlay();
                     return;
                 }
+                ReturnToHeldScene();
                 RefreshClosedScene();
                 if (_pausedForPlay && _privatePlay.Pin == null && string.IsNullOrEmpty(_snapshotRequest) &&
                     !TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId))
@@ -740,6 +766,8 @@ namespace EunSung.TeamForge
                 TryAutomaticAdmission(now);
                 if (!_manualRetryRequired && _rejoinRequested && string.IsNullOrEmpty(_snapshotRequest) && now >= _nextJoinAttempt &&
                     TeamForgeConnectionService.ComponentPropertySyncAvailable &&
+                    // The Session has Colliders in that Scene only, so it is joined once it is active again.
+                    (string.IsNullOrEmpty(_sceneId) || TeamForgeConnectionService.RequiredComponentSceneId != _sceneId || IsActive(_scenePath)) &&
                     TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out _))
                 {
                     _rejoinRequested = false;

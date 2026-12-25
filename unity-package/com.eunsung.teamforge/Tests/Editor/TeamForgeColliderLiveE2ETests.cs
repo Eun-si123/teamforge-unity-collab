@@ -701,7 +701,8 @@ namespace EunSung.TeamForge.Tests
                 if (SceneManager.GetActiveScene() != other) Assert.That(SceneManager.SetActiveScene(other), Is.True);
                 yield return Wait(() => !TeamForgeColliderSyncService.Ready, 10, "Suspend the inactive shared Scene");
                 Assert.That(shared.isLoaded, Is.True);
-                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.False);
+                Assert.That(TeamForgeColliderSyncService.IsHeld(target.SceneId), Is.True);
+                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True, "Only its Colliders wait.");
                 Assert.That(snapshots, Is.Empty);
 
                 Assert.That(SceneManager.SetActiveScene(shared), Is.True);

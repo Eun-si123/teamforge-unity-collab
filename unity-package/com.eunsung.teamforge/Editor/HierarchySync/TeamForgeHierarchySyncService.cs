@@ -1028,6 +1028,14 @@ namespace EunSung.TeamForge
                         waitingForDeletionPreflight = true;
                     continue;
                 }
+                // What is deleted can have Colliders, which wait until this Scene is active again.
+                if (TeamForgeColliderSyncService.IsHeld(sceneId) && currentByScene.ContainsKey(sceneId) &&
+                    Authoritative.SceneSnapshot(sceneId).Exists(row => !currentObjects.ContainsKey(Key(sceneId, row.ObjectId))))
+                {
+                    waitingForDeletionPreflight = true;
+                    SetStatus("What you deleted is shared once its Scene is the active Scene again.");
+                    continue;
+                }
                 // Closing a Scene removes it from capture; it does not delete
                 // its shared objects. A loaded empty Scene still has an entry.
                 if (!currentByScene.TryGetValue(sceneId, out var current))

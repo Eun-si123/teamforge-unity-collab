@@ -70,8 +70,16 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(ground.name, Is.EqualTo("Sand"));
 
-                // Who joins later has neither file.
+                // Back in the first one, which was not saved since.
                 EditorSceneManager.CloseScene(cave, true);
+                foreach (var name in new[] { "Dust", "Sand" })
+                {
+                    ground.name = name;
+                    yield return Until(() => teammate.Rows[groundId].name == name, "an edit in the first Scene again");
+                }
+                if (IsPackagedHost) yield return Until(() => TeamForgeColliderSyncService.Ready, "its Colliders");
+
+                // Who joins later has neither file.
                 yield return live.LeaveAndReopen();
                 AssetDatabase.DeleteAsset(cavePath);
                 AssetDatabase.DeleteAsset(hutPath);
