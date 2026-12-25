@@ -107,6 +107,8 @@ namespace EunSung.TeamForge
         public bool supportsAssetFiles = true;
         // Get an image, sound, model or font a teammate put into the Project (#1143).
         public bool supportsAssetMedia = true;
+        // Rename and move assets in the Project window for everyone (#1143).
+        public bool supportsAssetMoves = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -177,6 +179,7 @@ namespace EunSung.TeamForge
         public bool prefabOverridesEnabled;
         public bool assetEditsEnabled;
         public bool assetFilesEnabled;
+        public bool assetMovesEnabled;
         // The two limits are sent only with assetMediaEnabled.
         public bool assetMediaEnabled;
         public long maxAssetMediaFileBytes;
@@ -893,6 +896,34 @@ namespace EunSung.TeamForge
     public sealed class AssetFilesSnapshotMessage : ProtocolEnvelope
     {
         public TeamForgeAssetFileDto[] files;
+    }
+
+    // Where the asset with this GUID is now. An empty path forgets its move.
+    [Serializable]
+    public sealed class TeamForgeAssetMoveDto
+    {
+        public string asset;
+        public string path;
+    }
+
+    [Serializable]
+    public class AssetMovesMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public TeamForgeAssetMoveDto[] moves;
+    }
+
+    [Serializable]
+    public sealed class AssetMovesAppliedMessage : AssetMovesMessage
+    {
+        public string connectionId;
+        public string outcome;
+    }
+
+    [Serializable]
+    public sealed class AssetMovesSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetMoveDto[] moves;
     }
 
     // An image, sound, model or font: what it is, without its contents. An

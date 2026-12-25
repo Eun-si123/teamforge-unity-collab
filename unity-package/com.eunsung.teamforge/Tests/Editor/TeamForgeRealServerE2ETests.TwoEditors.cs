@@ -253,6 +253,9 @@ namespace EunSung.TeamForge.Tests
             internal readonly Dictionary<string, TeamForgeAssetMediaDto> Media = new Dictionary<string, TeamForgeAssetMediaDto>();
             internal readonly Dictionary<string, byte[]> Contents = new Dictionary<string, byte[]>();
             private readonly Dictionary<string, (string Sha256, byte[] Bytes)> _transfers = new Dictionary<string, (string, byte[])>();
+            // By GUID: where the Coordinator has what was moved, and how many of those moves this Editor made.
+            internal readonly Dictionary<string, string> Moves = new Dictionary<string, string>();
+            internal int MovesHeard;
             // Prefab assets by GUID, as "file" and "instance" of them came.
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
@@ -417,6 +420,14 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(JsonUtility.ToJson(message));
             }
 
+            internal void MoveAssets(params (string Guid, string Path)[] moves)
+            {
+                var message = new AssetMovesMessage { type = "asset_moves", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
+                    userId = _userId, moves = Array.ConvertAll(moves, move => new TeamForgeAssetMoveDto { asset = move.Guid, path = move.Path }) };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
             internal void MakeMedia(string guid, string path, byte[] bytes, string meta, string changedFrom = null)
             {
                 var message = new AssetMediaMessage { type = "asset_media", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
@@ -543,6 +554,11 @@ namespace EunSung.TeamForge.Tests
                         if (_unanswered.Remove(made.requestId)) break;
                         Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
                         if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
+                        break;
+                    case "asset_moves_applied":
+                        var places = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);
+                        if (!_unanswered.Remove(places.requestId)) MovesHeard += places.moves.Length;
+                        foreach (var move in places.moves) Moves[move.asset] = move.path;
                         break;
                     case "asset_media_applied":
                         var added = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);

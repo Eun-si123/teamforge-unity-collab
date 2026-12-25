@@ -271,6 +271,12 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // As a teammate did.
+        internal static void NoteMoved(string guid, string path, string stampBefore)
+        {
+            if (Stamps.TryGetValue(guid, out var stamp) && stamp == stampBefore) Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
+        }
+
         internal static void SendNoted()
         {
             if (Noted.Count > MaximumAtOnce)
@@ -766,15 +772,17 @@ namespace EunSung.TeamForge
                 ToRead.Insert(0, file.asset);
                 return false;
             }
-            if (TeamForgeMediaFiles.IsBehindLink(here ?? file.path))
+            // A teammate can have moved it since.
+            var place = TeamForgeAssetMoves.PathOf(file.asset, file.path);
+            if (TeamForgeMediaFiles.IsBehindLink(here ?? place))
             {
                 GiveUp(wanted, "its folder is a link to another place");
                 return false;
             }
             if (here == null)
             {
-                TeamForgeNewAssets.EnsureFolder(file.path.Substring(0, file.path.LastIndexOf('/')));
-                var path = File.Exists(file.path) || File.Exists(file.path + ".meta") ? AssetDatabase.GenerateUniqueAssetPath(file.path) : file.path;
+                TeamForgeNewAssets.EnsureFolder(place.Substring(0, place.LastIndexOf('/')));
+                var path = File.Exists(place) || File.Exists(place + ".meta") ? AssetDatabase.GenerateUniqueAssetPath(place) : place;
                 // One that Unity did not notice yet, which would lose its settings here.
                 if (File.Exists(path)) throw new IOException($"'{path}' is another file");
                 File.WriteAllText(path + ".meta", wanted.Meta);

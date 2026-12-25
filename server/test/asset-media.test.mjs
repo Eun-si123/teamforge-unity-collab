@@ -216,11 +216,12 @@ function connector(t, url, { projectId = "p", durable = false } = {}) {
       check();
     });
     const client = { socket, received, next, epoch: undefined };
-    client.send = message => socket.send(JSON.stringify({ protocolVersion: 1, ...message, userId, ...(client.epoch && message.type === "asset_media" ? { authorityEpoch: client.epoch } : {}) }));
+    client.send = message => socket.send(JSON.stringify({ protocolVersion: 1, ...message, userId, ...(client.epoch && ["asset_media", "asset_moves"].includes(message.type) ? { authorityEpoch: client.epoch } : {}) }));
     client.close = () => new Promise(resolve => { socket.once("close", resolve); socket.terminate(); });
     client.send({ type: "hello", requestId: "hello", userName: userId, userColor: "#12ABEF", projectId, sessionId: "s", supportsPresence: true,
       supportsAssetEdits: true, supportsAssetFiles: true, supportsAssetMedia: true,
-      ...(durable ? { supportsTransformSync: true, supportsHierarchySync: true, supportsProjectTransfer: true, supportsDurableSessionRecovery: true } : {}), ...hello });
+      ...(durable ? { supportsTransformSync: true, supportsHierarchySync: true, supportsProjectTransfer: true, supportsDurableSessionRecovery: true,
+        supportsAssetMoves: true } : {}), ...hello });
     client.ack = await next(message => message.type === "hello_ack", "the hello");
     client.epoch = client.ack.authorityEpoch;
     await next(message => message.type === "asset_edits_snapshot", "the snapshot");
@@ -354,7 +355,7 @@ test("of two people who change the same file, the one whose file arrives first i
   assert.equal(off.ack.assetMediaEnabled, undefined);
 });
 
-test("a durable Session has its media files after a restart, and says so when one is gone", async t => {
+test("a durable Session has its media files and moved assets after a restart, and says so when one is gone", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-media-durable-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const projectId = "media-project";
@@ -393,6 +394,8 @@ test("a durable Session has its media files after a restart, and says so when on
   assert.equal((await a.share(media(2, first), first)).outcome, "added");
   assert.equal((await a.share(media(2, second, { changedFrom: assetMediaHash(media(2, first)) }), second)).outcome, "changed");
   assert.equal((await a.share(media(3, partial), partial, { stopAt: 100_000 })).offset, 100_000);
+  a.send({ type: "asset_moves", requestId: "move", moves: [{ asset: guid(1), path: "Assets/Moved.png" }] });
+  assert.equal((await a.next(message => message.requestId === "move")).outcome, "moved");
   const [folder] = await readdir(path.join(root, "sessions.sqlite.media"));
   const directory = path.join(root, "sessions.sqlite.media", folder);
   assert.deepEqual((await readdir(directory)).sort(), [sha(first), sha(second), `${sha(partial)}.part`].sort());
@@ -402,6 +405,7 @@ test("a durable Session has its media files after a restart, and says so when on
   const b = await connect("b");
   const { files } = await b.next(message => message.type === "asset_media_snapshot");
   assert.deepEqual(files.map(file => file.sha256), [sha(first), sha(second)]);
+  assert.deepEqual((await b.next(message => message.type === "asset_moves_snapshot")).moves, [{ asset: guid(1), path: "Assets/Moved.png" }]);
   assert.deepEqual(await b.fetch(files[1]), second);
   assert.deepEqual((await readdir(directory)).sort(), [sha(first), sha(second)].sort());
   b.send(media(3, partial));

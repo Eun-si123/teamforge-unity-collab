@@ -1,5 +1,6 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
 import { assetMediaOutcome, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
+import { commitAssetMoves, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
 import { commitAssetFile, restoreAssetFiles, validateAssetFile } from "./asset-files.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
@@ -84,6 +85,9 @@ export function createSessionState() {
     assetMedia: new Map(),
     assetMediaStateBytes: 0,
     mediaStore: null,
+    // By GUID: where one is that was moved.
+    assetMoves: new Map(),
+    assetMoveBytes: 0,
     revision: 0,
   };
 }
@@ -110,6 +114,7 @@ export function captureRealtimeCheckpoint(session) {
     ...(session.assetEdits.size ? { assetEdits: [...session.assetEdits.values()] } : {}),
     ...(session.assetFiles.size ? { assetFiles: [...session.assetFiles.values()] } : {}),
     ...(session.assetMedia.size ? { assetMedia: [...session.assetMedia.values()] } : {}),
+    ...(session.assetMoves.size ? { assetMoves: [...session.assetMoves.values()] } : {}),
   };
 }
 
@@ -134,6 +139,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
   restoreAssetEdits(session, checkpoint.assetEdits);
   restoreAssetFiles(session, checkpoint.assetFiles);
   restoreAssetMedia(session, checkpoint.assetMedia);
+  restoreAssetMoves(session, checkpoint.assetMoves);
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -317,6 +323,9 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
       continue;
     }
     if (channel === "asset media" && !member.supportsAssetMedia) {
+      continue;
+    }
+    if (channel === "asset moves" && !member.supportsAssetMoves) {
       continue;
     }
     connectionIds.push(member.connectionId);
@@ -673,6 +682,8 @@ export class SessionAuthority {
         return this.#handleAssetFile(command.connection, command.message);
       case "asset_media":
         return this.#handleAssetMedia(command.connection, command.message);
+      case "asset_moves":
+        return this.#handleAssetMoves(command.connection, command.message);
       case "lock_request":
         return this.#handleLockRequest(command.connection, command.message, command.nowUnixMs);
       case "lock_release":
@@ -796,6 +807,7 @@ export class SessionAuthority {
       supportsAssetEdits: connection.supportsAssetEdits === true,
       supportsAssetFiles: connection.supportsAssetFiles === true,
       supportsAssetMedia: connection.supportsAssetMedia === true,
+      supportsAssetMoves: connection.supportsAssetMoves === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -830,6 +842,10 @@ export class SessionAuthority {
       serverTimestampUnixMs: timestamp,
     }));
 
+    // Before any file, so that one made during the Session is made where it is now.
+    if (connection.supportsAssetMoves)
+      for (const moves of listsOf(session.assetMoves.values()))
+        effects.push(send(connection.connectionId, { type: "asset_moves_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, moves }));
     // First, so that nobody uses a new Prefab before the new model in it is there.
     if (connection.supportsAssetMedia)
       for (const files of listsOf(session.assetMedia.values()))
@@ -1023,6 +1039,23 @@ export class SessionAuthority {
     const answer = { type: "asset_media_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, ...file, outcome };
     return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, "asset media", answer) : send(connection.connectionId, answer)] };
+  }
+
+  // As with values, the last place of an asset that arrives here counts, and
+  // everyone is told, the sender too, so all move it in that order.
+  #handleAssetMoves(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetMoves) return refuse("asset_moves_not_negotiated", "Moved assets must be enabled in the Hello message.");
+    const invalid = validateAssetMoves(message);
+    if (invalid) return refuse("invalid_asset_moves", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_moves_identity_mismatch", "Assets can only be moved with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const outcome = commitAssetMoves(active.session, message.moves);
+    if (outcome === "asset_moves_limit") return refuse(outcome, "This Session cannot hold more moved assets.");
+    const answer = { type: "asset_moves_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
+      connectionId: connection.connectionId, moves: message.moves.map(({ asset, path }) => ({ asset, path })), outcome };
+    return { effects: [outcome === "moved" ? broadcast(active.session, "asset moves", answer) : send(connection.connectionId, answer)] };
   }
 
   #handleHierarchySeed(connection, message, timestamp) {

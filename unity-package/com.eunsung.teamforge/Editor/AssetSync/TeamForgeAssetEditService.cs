@@ -354,6 +354,11 @@ namespace EunSung.TeamForge
                 TeamForgeMediaAssets.OnMessage(type, json, _connection);
                 return;
             }
+            if (type.StartsWith("asset_moves", StringComparison.Ordinal))
+            {
+                TeamForgeAssetMoves.OnMessage(type, json, _connection);
+                return;
+            }
             if (type.StartsWith("asset_file", StringComparison.Ordinal))
             {
                 TeamForgeNewAssets.OnMessage(type, json, _connection);
@@ -505,7 +510,8 @@ namespace EunSung.TeamForge
             foreach (var edit in new List<TeamForgeAssetEditDto>(Waiting.Values)) Apply(edit, false);
         }
 
-        private static void Notice(string reference, string message)
+        // Once in a Session.
+        internal static void Notice(string reference, string message)
         {
             if (Notices.Add(reference)) TeamForgeDiagnostics.Warning(message);
         }

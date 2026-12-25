@@ -18,7 +18,7 @@ namespace EunSung.TeamForge
     // Anything else that is new, such as a script, comes with the next Project Baseline.
     // A Prefab, animation or other file whose values are not shared one by one
     // replaces the same file everywhere when it is changed and saved, but never
-    // one that was changed there too.
+    // one that was changed there too. TeamForgeAssetMoves does what is moved.
     // TeamForgeAssetEditService owns the connection and calls this.
     internal static class TeamForgeNewAssets
     {
@@ -68,6 +68,9 @@ namespace EunSung.TeamForge
         // By GUID: the hash of a file that changes as a whole, as everyone has it. Those of the
         // Project Baseline are read little by little after joining.
         private static readonly Dictionary<string, string> Shared = new Dictionary<string, string>(StringComparer.Ordinal);
+        // By GUID: the text of a file into which Unity wrote a new name when it was moved as a
+        // teammate did, and the version it still is.
+        private static readonly Dictionary<string, (string Text, string Version)> Renamed = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
         private static readonly Queue<string> ToRead = new Queue<string>();
         // Prefabs with a model in them that is still on its way to the Coordinator.
         private static readonly List<string> AfterMedia = new List<string>();
@@ -90,6 +93,8 @@ namespace EunSung.TeamForge
             Offered.Clear();
             SentByRequest.Clear();
             Shared.Clear();
+            Renamed.Clear();
+            TeamForgeAssetMoves.Clear();
             ToRead.Clear();
             AfterMedia.Clear();
         }
@@ -100,6 +105,7 @@ namespace EunSung.TeamForge
             foreach (var sent in SentByRequest.Values) ToSend.Add(sent.Guid);
             SentByRequest.Clear();
             ToMake.Clear();
+            TeamForgeAssetMoves.Lost();
             TeamForgeMediaAssets.Lost();
         }
 
@@ -114,6 +120,10 @@ namespace EunSung.TeamForge
             public List<string> toRead = new List<string>();
             public List<string> shared = new List<string>();
             public List<string> hashes = new List<string>();
+            public List<string> renamed = new List<string>();
+            public List<string> renamedTexts = new List<string>();
+            public List<string> renamedVersions = new List<string>();
+            public TeamForgeAssetMoves.Kept moves;
             public TeamForgeMediaAssets.Kept media;
         }
 
@@ -131,6 +141,13 @@ namespace EunSung.TeamForge
             kept.toRead.AddRange(ToRead);
             kept.shared.AddRange(Shared.Keys);
             kept.hashes.AddRange(Shared.Values);
+            foreach (var pair in Renamed)
+            {
+                kept.renamed.Add(pair.Key);
+                kept.renamedTexts.Add(pair.Value.Text);
+                kept.renamedVersions.Add(pair.Value.Version);
+            }
+            kept.moves = TeamForgeAssetMoves.Keep();
             return kept;
         }
 
@@ -145,6 +162,8 @@ namespace EunSung.TeamForge
             ToSend.AddRange(kept.toSend);
             foreach (var guid in kept.toRead) ToRead.Enqueue(guid);
             for (var index = 0; index < kept.shared.Count; index++) Shared[kept.shared[index]] = kept.hashes[index];
+            for (var index = 0; index < kept.renamed.Count; index++) Renamed[kept.renamed[index]] = (kept.renamedTexts[index], kept.renamedVersions[index]);
+            TeamForgeAssetMoves.Restore(kept.moves);
             TeamForgeMediaAssets.Restore(kept.media);
         }
 
@@ -235,7 +254,11 @@ namespace EunSung.TeamForge
             private static void OnPostprocessAllAssets(string[] imported, string[] deleted, string[] moved, string[] movedFrom)
             {
                 if (_known == null) return;
-                Note(imported, deleted);
+                TeamForgeAssetMoves.Note(moved, movedFrom);
+                // Unity can write the new name into the file. One from outside Assets is new.
+                var changed = new HashSet<string>(imported, StringComparer.Ordinal);
+                changed.UnionWith(moved);
+                Note(changed, deleted);
                 TeamForgeHierarchySyncService.NotePrefabsChanged();
             }
         }
@@ -244,13 +267,15 @@ namespace EunSung.TeamForge
 
         private static bool IsPrefab(string path) => path.EndsWith(PrefabExtension, StringComparison.OrdinalIgnoreCase);
 
-        private static void Note(string[] imported, string[] deleted)
+        private static void Note(HashSet<string> imported, string[] deleted)
         {
             var made = new List<string>();
             foreach (var path in imported)
             {
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal) || AssetDatabase.IsValidFolder(path)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(path);
+                // What a teammate's move changes in it is not an edit of this user.
+                if (TeamForgeAssetMoves.IsPlacing(guid)) continue;
                 TeamForgeAssetEditService.NoteBaseline(path, _startedUtc);
                 if (path == _copy)
                 {
@@ -268,7 +293,7 @@ namespace EunSung.TeamForge
                 else if (Shared.TryGetValue(guid, out var shared))
                 {
                     // Unity also imports a file again when something it uses changed.
-                    if (HashOfFile(path) == shared) { OnlyHere.Remove(guid); continue; }
+                    if (VersionOf(guid, path) == shared) { OnlyHere.Remove(guid); continue; }
                     OnlyHere.Add(guid);
                     made.Add(guid);
                 }
@@ -281,6 +306,10 @@ namespace EunSung.TeamForge
             else foreach (var guid in made)
                 if (!ToSend.Contains(guid)) ToSend.Add(guid);
 
+            // Version control deletes files too, and a teammate can be using this one right now.
+            if (TeamForgeConnectionService.AssetFilesAvailable && Array.Find(deleted, path => TeamForgeAssetMoves.IsMovedPath(path) &&
+                !OnlyHere.Contains(AssetDatabase.AssetPathToGUID(path))) is { } gone)
+                TeamForgeAssetEditService.Notice("deleted", $"'{gone}' was deleted in your Project only. Teammates keep the files you delete until the next Project Baseline.");
             if (deleted.Length != 0) TeamForgeMediaAssets.NoteDeleted();
             if (deleted.Length == 0 || Offered.Count == 0) return;
             foreach (var guid in new List<string>(Offered.Keys))
@@ -307,6 +336,26 @@ namespace EunSung.TeamForge
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return null; }
         }
 
+        // The hash of a file that changes as a whole, or null for any other.
+        internal static string VersionOf(string guid, string path)
+        {
+            if (!IsWhole(path) || !(HashOfFile(path) is { } hash)) return null;
+            return Renamed.TryGetValue(guid, out var renamed) && renamed.Text == hash ? renamed.Version : hash;
+        }
+
+        // Before a teammate's move, which can change the text of one that was not read yet.
+        internal static string VersionToMove(string guid, string path)
+        {
+            var version = VersionOf(guid, path);
+            if (version != null && !OnlyHere.Contains(guid) && !Shared.ContainsKey(guid)) Shared[guid] = version;
+            return version;
+        }
+
+        internal static void NoteRenamed(string guid, string path, string version)
+        {
+            if (version != null && HashOfFile(path) is { } hash && hash != version) Renamed[guid] = (hash, version);
+        }
+
         internal static bool IsHere(string guid)
         {
             var path = AssetDatabase.GUIDToAssetPath(guid);
@@ -328,6 +377,8 @@ namespace EunSung.TeamForge
         internal static void Update()
         {
             if (EditorApplication.isUpdating) return;
+            // First, so that a file whose name Unity changed goes to its new place.
+            TeamForgeAssetMoves.Update();
             if (ToRead.Count != 0) ReadFiles();
             if (ToMake.Count != 0) Make();
             if (!TeamForgeConnectionService.AssetFilesAvailable) ToSend.Clear();
@@ -352,7 +403,7 @@ namespace EunSung.TeamForge
             var hash = HashOf(text);
             if (Shared.TryGetValue(guid, out var shared))
             {
-                if (hash == shared) return;
+                if (hash == shared || VersionOf(guid, path) == shared) return;
                 if (TeamForgeHierarchySyncService.IsPlacedInClosedScene(path))
                 {
                     NotShared(path, "a shared Scene that is not open here has an instance with other parts");
@@ -393,8 +444,9 @@ namespace EunSung.TeamForge
                     SentByRequest.Remove(applied.requestId);
                     Offered[sent.Guid] = applied.asset;
                     if (IsWhole(applied.path)) Shared[sent.Guid] = sent.Text;
+                    if (Renamed.TryGetValue(sent.Guid, out var renamed) && renamed.Version != sent.Text) Renamed.Remove(sent.Guid);
                     // Saved again while it was on its way.
-                    if (IsWhole(applied.path) && HashOfFile(AssetDatabase.GUIDToAssetPath(sent.Guid)) is { } now && now != sent.Text)
+                    if (IsWhole(applied.path) && VersionOf(sent.Guid, AssetDatabase.GUIDToAssetPath(sent.Guid)) is { } now && now != sent.Text)
                     {
                         if (!ToSend.Contains(sent.Guid)) ToSend.Add(sent.Guid);
                     }
@@ -409,6 +461,7 @@ namespace EunSung.TeamForge
         // The asset stays in this Project; it is not sent again by itself.
         internal static void OnRefused(ProtocolErrorMessage error)
         {
+            TeamForgeAssetMoves.OnRefused(error);
             TeamForgeMediaAssets.OnRefused(error);
             if (error?.requestId == null || !SentByRequest.TryGetValue(error.requestId, out var sent)) return;
             SentByRequest.Remove(error.requestId);
@@ -433,7 +486,7 @@ namespace EunSung.TeamForge
         private static void Make(bool now = false)
         {
             var waiting = WaitingPrefabs();
-            var files = now ? new List<TeamForgeAssetFileDto>(ToMake) : ToMake.FindAll(file => !IsBeingEdited(file) && !waiting.Contains(GuidOf(file.asset)));
+            var files = now ? new List<TeamForgeAssetFileDto>(ToMake) : ToMake.FindAll(file => !IsBeingEdited(GuidOf(file.asset), file.path) && !waiting.Contains(GuidOf(file.asset)));
             if (files.Count == 0) return;
             ToMake.RemoveAll(files.Contains);
             var paths = new List<string>();
@@ -464,18 +517,25 @@ namespace EunSung.TeamForge
                         var own = HashOf(ReadText(here));
                         // What differs from what everyone has already was changed here, and is still to be sent.
                         if (own != hash && !isNews) continue;
+                        var version = VersionOf(guid, here);
+                        Renamed.Remove(guid);
                         OnlyHere.Remove(guid);
                         ToSend.Remove(guid);
-                        var isEdited = IsBeingEdited(file);
+                        var isEdited = IsBeingEdited(guid, here);
                         if (own == hash && !isEdited) continue;
-                        if (isEdited || Array.IndexOf(file.replaces ?? Array.Empty<string>(), own) < 0) KeepCopy(here, isEdited);
+                        if (isEdited || Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0) KeepCopy(here, isEdited);
                         File.WriteAllText(here, text);
                         paths.Add(here);
                         replaced |= IsPrefab(here);
                         continue;
                     }
-                    EnsureFolder(file.path.Substring(0, file.path.LastIndexOf('/')));
-                    var path = File.Exists(file.path) || File.Exists(file.path + ".meta") ? AssetDatabase.GenerateUniqueAssetPath(file.path) : file.path;
+                    // Moved since. A new name comes after that: Unity writes it into the file.
+                    var place = TeamForgeAssetMoves.PathOf(guid, file.path);
+                    var folder = place.Substring(0, place.LastIndexOf('/'));
+                    var path = folder + file.path.Substring(file.path.LastIndexOf('/'));
+                    if (path != place) TeamForgeAssetMoves.PlaceLater(guid);
+                    EnsureFolder(folder);
+                    if (File.Exists(path) || File.Exists(path + ".meta")) path = AssetDatabase.GenerateUniqueAssetPath(path);
                     var importer = IsPrefab(path) ? "PrefabImporter:\n  externalObjects: {}\n"
                         : $"NativeFormatImporter:\n  externalObjects: {{}}\n  mainObjectFileID: {file.asset.Substring(33)}\n";
                     File.WriteAllText(path + ".meta", $"fileFormatVersion: 2\nguid: {guid}\n{importer}");
@@ -540,13 +600,13 @@ namespace EunSung.TeamForge
         }
 
         // Unity would ask what to do with the unsaved changes.
-        private static bool IsBeingEdited(TeamForgeAssetFileDto file)
+        internal static bool IsBeingEdited(string guid, string path)
         {
             if (PrefabStageUtility.GetCurrentPrefabStage() is { } stage && stage.scene.isDirty &&
-                AssetDatabase.AssetPathToGUID(stage.assetPath) == GuidOf(file.asset)) return true;
-            var path = AssetDatabase.GUIDToAssetPath(GuidOf(file.asset));
-            return IsWhole(file.path) && !IsPrefab(file.path) && !string.IsNullOrEmpty(path) &&
-                Array.Exists(AssetDatabase.LoadAllAssetsAtPath(path), part => part != null && EditorUtility.IsDirty(part));
+                AssetDatabase.AssetPathToGUID(stage.assetPath) == guid) return true;
+            var here = AssetDatabase.GUIDToAssetPath(guid);
+            return IsWhole(path) && !IsPrefab(path) && !string.IsNullOrEmpty(here) &&
+                Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part));
         }
 
         internal static void EnsureFolder(string folder)
