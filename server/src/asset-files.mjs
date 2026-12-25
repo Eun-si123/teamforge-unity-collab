@@ -78,7 +78,7 @@ const copyOf = ({ asset, path, data, replaces }) => Object.freeze({ asset, path,
 // `changedFrom` names the file a changed one was made from.
 const fileOf = message => copyOf({ ...message, replaces: !message.changedFrom ? undefined : [message.changedFrom] });
 
-/** Empty data takes the file back: whoever joins later does not get it. */
+/** Empty data requests withdrawal from future joins. */
 export function validateAssetFile(message) {
   return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ?? validateText(message.userId, "userId", 128) ??
     (message.replaces === undefined ? null : "replaces is the Coordinator's to say.") ??
@@ -100,7 +100,9 @@ export function commitAssetFile(session, message) {
   const guid = guidOf(message.asset);
   const prior = session.assetFiles.get(guid);
   if (message.data === "") {
-    if (!prior) return "kept";
+    // Removing a local copy does not retire the shared Hierarchy. A late
+    // joiner still needs its original Scene to resolve saved object IDs.
+    if (!prior || (isScenePath(prior.path) && session.hierarchySceneIds.has(guid))) return "kept";
     session.assetFiles.delete(guid);
     session.assetFileBytes -= bytesOf(prior);
     return "removed";

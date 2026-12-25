@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { DEFAULTS } from "../src/config.mjs";
@@ -163,15 +164,16 @@ async function fixture(t, { durable = false, componentSync = true, coalescing = 
     ownerKeyId: publication.descriptor.ownerKeyId, approvedAtUnixMs: Date.now(),
   }));
   const databasePath = path.join(root, "sessions.sqlite");
-  const server = createTeamForgeServer({
+  const options = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: componentSync,
     componentProjectManagedRoot: managedRoot,
     ...(durable ? { durableSessionDatabasePath: databasePath } : {}),
     ...(coalescing ? { durableCommitCoalescing: coalescing } : {}),
     maxRecentOperations,
     logger: silentLogger,
-  });
-  const address = await server.start();
+  };
+  let server = createTeamForgeServer(options);
+  let address = await server.start();
   const clients = [];
   t.after(async () => {
     await Promise.all(clients.map(client => client.close()));
@@ -183,9 +185,15 @@ async function fixture(t, { durable = false, componentSync = true, coalescing = 
     return descriptor;
   };
   return {
-    server, publication, baselineFields, databasePath,
+    get server() { return server; }, publication, baselineFields, databasePath,
     async stop() { await Promise.all(clients.map(client => client.close())); await server.stop(); },
-    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId, batch = false, assets = false, anyComponent = false } = {}) {
+    async restart() {
+      await Promise.all(clients.map(client => client.close()));
+      await server.stop();
+      server = createTeamForgeServer(options);
+      address = await server.start();
+    },
+    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId, batch = false, assets = false, assetFiles = false, anyComponent = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -196,6 +204,7 @@ async function fixture(t, { durable = false, componentSync = true, coalescing = 
         ...(durableCapability ? { supportsDurableSessionRecovery: true } : {}),
         ...(batch ? { supportsRealtimeBatch: true } : {}),
         ...(assets ? { supportsAssetEdits: true } : {}),
+        ...(assetFiles ? { supportsAssetFiles: true } : {}),
         ...(anyComponent ? { supportsAnyComponent: true } : {}),
       }));
       assert.equal(client.ack.type, "hello_ack", JSON.stringify(client.ack));
@@ -780,4 +789,46 @@ test("in a durable Session every batched item is admitted, committed and acknowl
   } finally {
     store.close();
   }
+});
+
+
+test("a durable Session retains a newly shared Scene file after local withdrawal and Coordinator restart (#1143)", async t => {
+  const f = await fixture(t, { durable: true });
+  const a = await f.connect({ userId: "scene-a", assets: true, assetFiles: true });
+  assert.equal(a.ack.durableSessionRecoveryEnabled, true);
+  await f.publishBaseline(a);
+  const b = await f.connect({ userId: "scene-b", assets: true, assetFiles: true });
+  const newScene = "77777777777777777777777777777777";
+  const objectId = `GlobalObjectId_V1-2-${newScene}-1234-0`;
+  const scene = { asset: newScene + ":102900000", path: "Assets/Cave.unity",
+    data: gzipSync("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &1234\nGameObject:\n  m_Name: Rock\n").toString("base64") };
+  const seed = await a.request(envelope("hierarchy_seed", { userId: a.userId, sceneId: newScene,
+    authorityEpoch: a.ack.authorityEpoch, baseRevision: 0, objects: [{ objectId, name: "Rock", parentObjectId: "", siblingIndex: 0,
+      localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } }] }));
+  assert.equal(seed.type, "hierarchy_seed_accepted", JSON.stringify(seed));
+  const added = await a.request(envelope("asset_file", { userId: a.userId, authorityEpoch: a.ack.authorityEpoch, ...scene }));
+  assert.deepEqual([added.type, added.outcome], ["asset_file_applied", "added"], JSON.stringify(added));
+  const removed = await b.request(envelope("asset_file", { userId: b.userId, authorityEpoch: b.ack.authorityEpoch,
+    asset: scene.asset, path: "", data: "" }));
+  assert.equal(removed.type, "asset_file_applied", JSON.stringify(removed));
+  const edited = await a.request(envelope("hierarchy_operation", { userId: a.userId, authorityEpoch: a.ack.authorityEpoch,
+    operationId: "rename-durable-scene", kind: "rename_object", sceneId: newScene, objectId, baseRevision: seed.serverRevision, name: "Boulder" }));
+  assert.equal(edited.type, "hierarchy_applied", JSON.stringify(edited));
+  await f.restart();
+  const late = await f.connect({ userId: "scene-late", assets: true, assetFiles: true });
+  assert.equal(late.ack.durableSessionId, a.ack.durableSessionId);
+  assert.notEqual(late.ack.authorityEpoch, a.ack.authorityEpoch);
+  const hierarchy = await late.next(m => m.type === "hierarchy_snapshot");
+  assert.deepEqual(hierarchy.sceneIds, [newScene]);
+  assert.equal(hierarchy.serverRevision, edited.serverRevision);
+  assert.deepEqual(hierarchy.objects.map(o => [o.objectId, o.name]), [[objectId, "Boulder"]]);
+  // The hello sends the asset-edits snapshot after all asset-file pages.
+  const files = [];
+  for (;;) {
+    const message = await late.next(m => m.type === "asset_files_snapshot" || m.type === "asset_edits_snapshot");
+    if (message.type === "asset_edits_snapshot") break;
+    files.push(...message.files);
+  }
+  assert.deepEqual(files, [scene]);
+  assert.equal(removed.outcome, "kept");
 });
