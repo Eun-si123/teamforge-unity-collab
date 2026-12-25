@@ -275,7 +275,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False, Kinds(scenario));
                 Assert.That(ChildNames(parent), Is.EqualTo("Empty, " + cube.name + ", Copy, First Scene Child, Sphere"));
-                Assert.That(Kinds(scenario), Is.EqualTo("create_object create_object create_object create_object" + (beforeTheAnswer ? " rename_object" : "")));
+                // Another edit goes on while the next primitive is created.
+                Assert.That(Kinds(scenario), Is.EqualTo("create_object create_object create_object " + (beforeTheAnswer ? "rename_object " : "") + "create_object"));
                 AssertSharedOrder(scenario, scenario.FirstRootId, parent);
                 if (beforeTheAnswer) Assert.That(cube.transform.localPosition, Is.EqualTo(Vector3.up));
                 AssertNothingToReview();
@@ -406,9 +407,10 @@ namespace EunSung.TeamForge.Tests
         // The Coordinator's second frame, with a scan before it.
         private static void AdoptCollider(SceneLifecycleScenario scenario, HierarchyOperationMessage sent, List<GameObject> made)
         {
-            var count = scenario.SentOperations.Count;
+            int Created() => scenario.SentOperations.FindAll(operation => operation.kind == "create_object").Count;
+            var count = Created();
             scenario.Update();
-            Assert.That(scenario.SentOperations, Has.Count.EqualTo(count), "One new primitive after another.");
+            Assert.That(Created(), Is.EqualTo(count), "One new primitive after another.");
             Assert.That(TeamForgeHierarchySyncService.Status, Does.Not.Contain("NOT shared"));
             var owner = made.Find(item => TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(item, out var id) && id == sent.objectId);
             var row = new TeamForgeColliderComponentCatalogRow
