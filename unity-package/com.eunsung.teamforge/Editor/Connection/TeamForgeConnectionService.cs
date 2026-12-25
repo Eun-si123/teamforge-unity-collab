@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
         internal static event Action<string, string> HierarchyMessageReceived;
         internal static event Action<string, string> ProjectMessageReceived;
         internal static event Action<string, string> ComponentMessageReceived;
+        internal static event Action<string, string> AssetMessageReceived;
         internal static event Action<ProtocolErrorMessage> ProtocolErrorReceived;
 
         public static TeamForgeConnectionSettings Settings => TeamForgeConnectionSettings.instance;
@@ -197,6 +198,7 @@ namespace EunSung.TeamForge
         internal static bool PrefabChildScaleAvailable { get; private set; }
         internal static bool PrefabChildActiveAvailable { get; private set; }
         internal static bool PrefabOverridesAvailable { get; private set; }
+        internal static bool AssetEditsAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
@@ -654,6 +656,15 @@ namespace EunSung.TeamForge
                         }
                         HierarchyMessageReceived?.Invoke(envelope.type, text);
                         break;
+                    case "asset_edits_snapshot":
+                    case "asset_edit_applied":
+                        if (State != TeamForgeConnectionState.Connected || !AssetEditsAvailable)
+                        {
+                            HandleConnectionLoss(epoch, transport, "Server sent asset values before the capability was negotiated.", false);
+                            return;
+                        }
+                        AssetMessageReceived?.Invoke(envelope.type, text);
+                        break;
                     case "project_registry_snapshot":
                     case "project_peer_joined":
                     case "project_peer_updated":
@@ -831,6 +842,7 @@ namespace EunSung.TeamForge
             PrefabChildScaleAvailable = PrefabSourceOrderAvailable && acknowledgement.prefabChildScaleEnabled;
             PrefabChildActiveAvailable = PrefabChildScaleAvailable && HierarchyActiveStateAvailable && acknowledgement.prefabChildActiveEnabled;
             PrefabOverridesAvailable = PrefabChildActiveAvailable && acknowledgement.prefabOverridesEnabled;
+            AssetEditsAvailable = acknowledgement.assetEditsEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
@@ -1104,6 +1116,9 @@ namespace EunSung.TeamForge
             RaiseChanged(); return true;
         }
 
+        internal static bool SendAssetEdit(AssetEditMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetEditsAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Asset values");
+
         internal static bool TryPrepareAuthorityCommand(string json, out string prepared)
         {
             if (TeamForgeDurableSessionWire.TryPrepare(json, DurableSessionRecoveryAvailable, AuthorityEpoch,
@@ -1138,6 +1153,7 @@ namespace EunSung.TeamForge
             PrefabChildScaleAvailable = false;
             PrefabChildActiveAvailable = false;
             PrefabOverridesAvailable = false;
+            AssetEditsAvailable = false;
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;
             ServerRateLimitPerSecond = 0;

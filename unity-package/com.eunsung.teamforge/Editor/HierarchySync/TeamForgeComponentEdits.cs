@@ -24,7 +24,7 @@ namespace EunSung.TeamForge
         internal const string Curve = "curve";
         internal const string Gradient = "gradient";
 
-        private static readonly Regex TypeName =
+        internal static readonly Regex TypeName =
             new Regex(@"\A[^\s,|:][^,|\p{Cc}]{0,383}, [^\s,|][^,|\p{Cc}]{0,126}\z", RegexOptions.CultureInvariant);
 
         // Checked again although the Coordinator did: these values are written
@@ -54,7 +54,7 @@ namespace EunSung.TeamForge
         internal static TeamForgeComponentEditDto RemovalOf(string type) =>
             new TeamForgeComponentEditDto { type = type, whole = true, values = Array.Empty<TeamForgeComponentValueDto>() };
 
-        private static bool IsKind(string kind) => kind == Boolean || kind == Integer || kind == Number || kind == Text ||
+        internal static bool IsKind(string kind) => kind == Boolean || kind == Integer || kind == Number || kind == Text ||
             kind == Reference || kind == Curve || kind == Gradient;
 
         internal static string FromBoolean(bool value) => value ? "1" : "0";

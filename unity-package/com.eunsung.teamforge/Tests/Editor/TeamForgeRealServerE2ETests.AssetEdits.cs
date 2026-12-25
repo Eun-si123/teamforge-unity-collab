@@ -1,0 +1,143 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    // Values of Project assets, edited while a teammate edits them too (#1143).
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        private const string Number = TeamForgeComponentEdits.Number;
+        private const string Integer = TeamForgeComponentEdits.Integer;
+        private const string Text = TeamForgeComponentEdits.Text;
+
+        [UnityTest]
+        public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
+        {
+            Material paint = null;
+            TeamForgeAssetEditProbe tuning = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                paint = NewAsset(new Material(Shader.Find("Standard")), "Paint.mat");
+                tuning = NewAsset(ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(), "Tuning.asset");
+                new GameObject("Wall", typeof(MeshRenderer)).GetComponent<MeshRenderer>().sharedMaterial = paint;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-assets");
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the assets of the Session");
+                var paintId = TeamForgeAssetReference.Of(paint);
+                var tuningId = TeamForgeAssetReference.Of(tuning);
+
+                // As the Inspector of the Wall does.
+                yield return Select(GameObject.Find("Wall"));
+                Undo.RecordObject(paint, "Color");
+                paint.color = new Color(0.25f, 1f, 1f, 1f);
+                yield return Until(() => teammate.AssetValue(paintId, "color:_Color.r") == "0.25", "the new color to be shared");
+                Assert.That(teammate.Assets[paintId].Keys, Is.EqualTo(new[] { "color:_Color.r" }), "Only what changed is sent.");
+                Undo.PerformUndo();
+                yield return Until(() => teammate.AssetValue(paintId, "color:_Color.r") == "1", "the undone color to be shared");
+
+                yield return Select(tuning);
+                Edit(tuning, "speed", property => property.floatValue = 2.5f);
+                Edit(tuning, "material", property => property.objectReferenceValue = paint);
+                yield return Until(() => teammate.AssetValue(tuningId, "material") == "asset:" + paintId, "the settings to be shared");
+                Assert.That(teammate.AssetValue(tuningId, "speed"), Is.EqualTo("2.5"));
+                Assert.That(teammate.Assets[tuningId], Has.Count.EqualTo(2));
+
+                teammate.EditAsset(paintId, typeof(Material), ("float:_Metallic", Number, "0.75"), ("texture:_MainTex.scale.x", Number, "3"),
+                    ("float:_TeamForgeNew", Number, "4"), ("keywords", Text, "_EMISSION"), ("m_CustomRenderQueue", Integer, "2450"));
+                teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("title", Text, "fast"), ("numbers.Array.size", Integer, "2"),
+                    ("numbers.Array.data[0]", Integer, "7"), ("numbers.Array.data[1]", Integer, "9"));
+                yield return Until(() => tuning.title == "fast" && teammate.IsAnswered, "the teammate's values");
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.75f));
+                Assert.That(paint.mainTextureScale, Is.EqualTo(new Vector2(3f, 1f)));
+                Assert.That(paint.IsKeywordEnabled("_EMISSION"), Is.True);
+                Assert.That(paint.renderQueue, Is.EqualTo(2450));
+                Assert.That(TeamForgeMaterialValues.Read(paint)["float:_TeamForgeNew"].Text, Is.EqualTo("4"));
+                Assert.That(tuning.numbers, Is.EqualTo(new[] { 7, 9 }));
+                Assert.That(tuning.speed, Is.EqualTo(2.5f));
+                Assert.That(EditorUtility.IsDirty(paint) && EditorUtility.IsDirty(tuning), Is.True, "Saving the Project writes them.");
+
+                // Both change the same value: everyone keeps the last one the Coordinator got.
+                for (var round = 0; round < 8; round++)
+                {
+                    Edit(tuning, "speed", property => property.floatValue = 10f + round);
+                    teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("speed", Number, (20 + round).ToString()), ("title", Text, "round " + round));
+                    for (var end = EditorApplication.timeSinceStartup + 0.07; EditorApplication.timeSinceStartup < end;) yield return null;
+                }
+                yield return UntilAssetsAgree(teammate, tuningId, tuning);
+                Assert.That(tuning.title, Is.EqualTo("round 7"));
+
+                // Away for a while, both go on.
+                yield return live.Drop();
+                Edit(tuning, "speed", property => property.floatValue = 100f);
+                Edit(tuning, "numbers.Array.data[0]", property => property.intValue = 70);
+                teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("title", Text, "meanwhile"), ("numbers.Array.data[0]", Integer, "71"));
+                yield return Until(() => teammate.IsAnswered, "the teammate's change");
+                yield return live.Connect("ci-assets");
+                yield return Until(() => teammate.AssetValue(tuningId, "speed") == "100", "the change made without a connection");
+                yield return UntilAssetsAgree(teammate, tuningId, tuning);
+                Assert.That(tuning.title, Is.EqualTo("meanwhile"));
+                Assert.That(tuning.numbers[0], Is.EqualTo(71), "The teammate's change of the same value was shared first.");
+
+                // An asset that gets here only after its change did.
+                var late = $"{live.Folder}/Late.mat";
+                var guid = Guid.NewGuid().ToString("N");
+                teammate.EditAsset(guid + ":2100000", typeof(Material), ("float:_Glossiness", Number, "0.125"));
+                teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("material", TeamForgeComponentEdits.Reference, $"asset:{guid}:2100000"),
+                    ("title", Text, "waits"));
+                LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("could not be applied: material"));
+                yield return Until(() => tuning.title == "waits", "the rest of the change");
+                Assert.That(tuning.material, Is.EqualTo(paint));
+                AssetDatabase.SaveAssets();
+                var source = AssetDatabase.GetAssetPath(paint);
+                File.WriteAllText(late + ".meta", File.ReadAllText(source + ".meta").Replace(AssetDatabase.AssetPathToGUID(source), guid));
+                File.WriteAllText(late, File.ReadAllText(source).Replace("m_Name: " + paint.name, "m_Name: Late"));
+                AssetDatabase.Refresh();
+                yield return Until(() => tuning.material != null && AssetDatabase.GetAssetPath(tuning.material) == late, "the new Material to be used");
+                Assert.That(tuning.material.GetFloat("_Glossiness"), Is.EqualTo(0.125f));
+                Assert.That(teammate.Refusals, Is.Empty);
+                Selection.activeObject = null;
+                foreach (var path in new[] { late, source, AssetDatabase.GetAssetPath(tuning) }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        // An Inspector shows it a moment before anyone can edit it.
+        private static IEnumerator Select(UnityEngine.Object target)
+        {
+            Selection.activeObject = target;
+            for (var end = EditorApplication.timeSinceStartup + 0.2; EditorApplication.timeSinceStartup < end;) yield return null;
+        }
+
+        private static T NewAsset<T>(T asset, string name) where T : UnityEngine.Object
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath($"{TemporaryFolder}/{name}");
+            AssetDatabase.CreateAsset(asset, path);
+            return asset;
+        }
+
+        private static IEnumerator UntilAssetsAgree(ProtocolTeammate teammate, string id, UnityEngine.Object asset)
+        {
+            string Difference()
+            {
+                if (TeamForgeAssetEditService.HasUnsent || !teammate.IsAnswered) return "something on its way";
+                var here = TeamForgeAssetEdits.Read(asset);
+                foreach (var pair in teammate.Assets[id])
+                    if (!here.TryGetValue(pair.Key, out var value) || value.Text != pair.Value) return $"{pair.Key}: {pair.Value} there, {value.Text} here";
+                return null;
+            }
+            // Longer than a message takes over the slow connection.
+            for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+            var deadline = EditorApplication.timeSinceStartup + 20.0;
+            while (Difference() != null && EditorApplication.timeSinceStartup < deadline) yield return null;
+            Assert.That(Difference(), Is.Null);
+        }
+    }
+}

@@ -93,14 +93,21 @@ namespace EunSung.TeamForge
         // differs from the Prefab asset; without `materials`, a Renderer's are
         // left to the row's own field.
         internal static Dictionary<string, TeamForgePropertyValue> Read(
-            Component component, Func<GameObject, string> sharedIdOf, bool onlyOverrides = false, bool materials = true)
+            Component component, Func<GameObject, string> sharedIdOf, bool onlyOverrides = false, bool materials = true) =>
+            ReadAll(component, component.gameObject, sharedIdOf, onlyOverrides, materials);
+
+        // An asset has no place in a Scene, so what it refers to there stays local.
+        internal static Dictionary<string, TeamForgePropertyValue> ReadAsset(Object asset) => ReadAll(asset, null, null, false, true);
+
+        private static Dictionary<string, TeamForgePropertyValue> ReadAll(
+            Object component, GameObject owner, Func<GameObject, string> sharedIdOf, bool onlyOverrides, bool materials)
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
             using (var serialized = new SerializedObject(component))
             {
                 // Hidden values too: a custom Inspector edits them, as Unity's
                 // own does with a Renderer's sorting order and every checkbox.
-                var managedReferences = component is MonoBehaviour && serialized.FindProperty("references.RefIds") != null;
+                var managedReferences = (component is MonoBehaviour || component is ScriptableObject) && serialized.FindProperty("references.RefIds") != null;
                 var property = serialized.GetIterator();
                 var enter = true;
                 while (property.Next(enter))
@@ -113,7 +120,7 @@ namespace EunSung.TeamForge
                         values[property.propertyPath] = new TeamForgePropertyValue(TeamForgePropertyValue.Local, property.arraySize + " elements");
                     else if (HasParts(property)) enter = true;
                     else if (!onlyOverrides || (property.prefabOverride && !property.isDefaultOverride))
-                        values[property.propertyPath] = Describe(property, component.gameObject, sharedIdOf);
+                        values[property.propertyPath] = Describe(property, owner, sharedIdOf);
                     if (values.Count > MaximumValues) return null;
                 }
             }
@@ -168,7 +175,7 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static TeamForgePropertyValue Describe(SerializedProperty property, GameObject owner, Func<GameObject, string> sharedIdOf)
+        internal static TeamForgePropertyValue Describe(SerializedProperty property, GameObject owner, Func<GameObject, string> sharedIdOf)
         {
             var kind = KindOf(property);
             string text;
@@ -216,7 +223,7 @@ namespace EunSung.TeamForge
             {
                 if (TeamForgeAssetReference.Of(value) is { } asset) return "asset:" + asset;
             }
-            else
+            else if (owner != null)
             {
                 var component = value as Component;
                 var target = component != null ? component.gameObject : value as GameObject;
@@ -233,7 +240,7 @@ namespace EunSung.TeamForge
 
         // Writes values a teammate changed. What cannot be written here stays
         // as it is and is returned by path with the reason.
-        internal static Dictionary<string, string> Write(Component component, IReadOnlyList<TeamForgeComponentValueDto> values,
+        internal static Dictionary<string, string> Write(Object component, IReadOnlyList<TeamForgeComponentValueDto> values,
             Func<string, GameObject> objectOf)
         {
             var refused = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -244,7 +251,7 @@ namespace EunSung.TeamForge
                 var ordered = new List<TeamForgeComponentValueDto>(values);
                 ordered.Sort((left, right) => SizeRank(left).CompareTo(SizeRank(right)));
                 foreach (var value in ordered)
-                    if (!TryWrite(component, serialized, value, objectOf, out var reason)) refused[value.path] = reason;
+                    if (!TryWrite(serialized, value, objectOf, out var reason)) refused[value.path] = reason;
                 serialized.ApplyModifiedPropertiesWithoutUndo();
             }
             return refused;
@@ -253,12 +260,16 @@ namespace EunSung.TeamForge
         private static int SizeRank(TeamForgeComponentValueDto value) =>
             value.path.EndsWith(ArraySize, StringComparison.Ordinal) ? value.path.Length : int.MaxValue;
 
-        private static bool TryWrite(Component component, SerializedObject serialized, TeamForgeComponentValueDto value,
+        private static bool TryWrite(SerializedObject serialized, TeamForgeComponentValueDto value,
             Func<string, GameObject> objectOf, out string reason)
         {
             reason = "is not a value this Component has here";
             if (IsInternal(value.path)) return false;
-            var property = serialized.FindProperty(value.path);
+            return TryWrite(serialized.FindProperty(value.path), value, objectOf, ref reason);
+        }
+
+        internal static bool TryWrite(SerializedProperty property, TeamForgeComponentValueDto value, Func<string, GameObject> objectOf, ref string reason)
+        {
             if (property == null || KindOf(property) != value.kind) return false;
             var text = value.value;
             switch (value.kind)
@@ -278,7 +289,7 @@ namespace EunSung.TeamForge
                     if (property.propertyType == SerializedPropertyType.ArraySize)
                     {
                         if (number < 0 || number > MaximumArraySize) return false;
-                        serialized.FindProperty(value.path.Substring(0, value.path.Length - ArraySize.Length)).arraySize = (int)number;
+                        property.serializedObject.FindProperty(property.propertyPath.Substring(0, property.propertyPath.Length - ArraySize.Length)).arraySize = (int)number;
                     }
                     else if (property.propertyType == SerializedPropertyType.Integer) property.longValue = number;
                     else if (number < int.MinValue || number > uint.MaxValue) return false;
@@ -332,12 +343,12 @@ namespace EunSung.TeamForge
                     reason = "uses an asset your Project does not have yet";
                     return false;
                 case "object":
-                    target = objectOf(name);
+                    target = objectOf?.Invoke(name);
                     break;
                 case "component":
                     var parts = name.Split('|');
                     if (parts.Length == 3 && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
-                        objectOf(parts[0]) is { } owner)
+                        objectOf?.Invoke(parts[0]) is { } owner)
                         foreach (var component in owner.GetComponents<Component>())
                             if (component != null && TypeNameOf(component) == parts[2] && index-- == 0) target = component;
                     break;

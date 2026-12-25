@@ -1,3 +1,4 @@
+import { assetEditLists, commitAssetEdit, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
 import { CAMERA } from "./camera-settings.mjs";
@@ -71,6 +72,9 @@ export function createSessionState() {
     // The revision that last changed which objects exist or their order.
     hierarchyStructureRevision: 0,
     operations: new Map(),
+    // Project assets have no place in a Scene, so no revision either.
+    assetEdits: new Map(),
+    assetEditBytes: 0,
     revision: 0,
   };
 }
@@ -94,6 +98,7 @@ export function captureRealtimeCheckpoint(session) {
       localScale: copyVector3(row.localScale),
       ...rectLayoutFieldOf(row),
     })),
+    ...(session.assetEdits.size ? { assetEdits: [...session.assetEdits.values()] } : {}),
   };
 }
 
@@ -115,6 +120,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
     ...(checkpoint.version >= 2 ? {prefabChildScaleUsed:true} : {}),
     ...(checkpoint.version >= 3 ? {prefabChildActiveUsed:true} : {}),
     ...(checkpoint.version === 4 ? {prefabOverridesUsed:true} : {})};
+  restoreAssetEdits(session, checkpoint.assetEdits);
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -289,6 +295,9 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
       continue;
     }
     if (channel === "hierarchy" && !member.supportsHierarchySync) {
+      continue;
+    }
+    if (channel === "assets" && !member.supportsAssetEdits) {
       continue;
     }
     connectionIds.push(member.connectionId);
@@ -639,6 +648,8 @@ export class SessionAuthority {
         return this.#handleHierarchySeed(command.connection, command.message, command.nowUnixMs);
       case "hierarchy_operation":
         return this.#handleHierarchyOperation(command.connection, command.message, command.nowUnixMs);
+      case "asset_edit":
+        return this.#handleAssetEdit(command.connection, command.message);
       case "lock_request":
         return this.#handleLockRequest(command.connection, command.message, command.nowUnixMs);
       case "lock_release":
@@ -759,6 +770,7 @@ export class SessionAuthority {
       supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
       supportsPrefabOverrides: connection.supportsPrefabOverrides === true,
+      supportsAssetEdits: connection.supportsAssetEdits === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -819,6 +831,12 @@ export class SessionAuthority {
           ? "The retained Transform snapshot exceeds this server's effective message budget."
           : "This Session has more moved objects than fit one message. Update TeamForge to join it.",
       ));
+    }
+    if (connection.supportsAssetEdits) {
+      const lists = assetEditLists(session);
+      for (const [index, assets] of (lists.length ? lists : [[]]).entries())
+        effects.push(send(connection.connectionId, { type: "asset_edits_snapshot", protocolVersion: PROTOCOL_VERSION, requestId,
+          assets, more: index + 1 < lists.length }));
     }
     return { effects, sessionKey: key };
   }
@@ -916,6 +934,24 @@ export class SessionAuthority {
         : "Transform Sync must be enabled in the Hello message.",
       requestId ?? "",
     ));
+  }
+
+  // The last value of each property wins, in the order the edits arrive here.
+  // Everyone is told, the sender too, so all apply them in that order.
+  #handleAssetEdit(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetEdits) return refuse("asset_edits_not_negotiated", "Asset values must be enabled in the Hello message.");
+    const invalid = validateAssetEdit(message);
+    if (invalid) return refuse("invalid_asset_edit", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_edit_identity_mismatch", "Asset values can only be sent with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const refused = commitAssetEdit(active.session, message);
+    if (refused) return refuse(refused, refused === "asset_edits_limit"
+      ? "This Session cannot hold more changed asset values." : "The asset is of another type for a teammate.");
+    const { asset, assetType, values } = message;
+    return { effects: [broadcast(active.session, "assets", { type: "asset_edit_applied", protocolVersion: PROTOCOL_VERSION,
+      requestId: message.requestId, userId: connection.userId, connectionId: connection.connectionId, asset, assetType, values })] };
   }
 
   #handleHierarchySeed(connection, message, timestamp) {

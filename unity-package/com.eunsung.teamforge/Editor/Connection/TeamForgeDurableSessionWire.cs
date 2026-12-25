@@ -8,7 +8,7 @@ namespace EunSung.TeamForge
     internal static class TeamForgeDurableSessionWire
     {
         private static readonly HashSet<string> BoundTypes = new HashSet<string>(StringComparer.Ordinal)
-        { "hierarchy_seed", "hierarchy_operation", "transform_update", "lock_request", "lock_release", "component_scene_join" };
+        { "hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "lock_request", "lock_release", "component_scene_join" };
 
         internal static bool IsCanonicalUuid(string value) =>
             Guid.TryParseExact(value, "D", out var parsed) && parsed != Guid.Empty && parsed.ToString("D") == value;

@@ -101,6 +101,8 @@ namespace EunSung.TeamForge
         public bool supportsPrefabChildActive = true;
         // Whatever an instance changes, and the objects of its asset it lacks.
         public bool supportsPrefabOverrides = true;
+        // Inspector values of Materials and other Project assets (#1143).
+        public bool supportsAssetEdits = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -169,6 +171,7 @@ namespace EunSung.TeamForge
         public bool prefabChildScaleEnabled;
         public bool prefabChildActiveEnabled;
         public bool prefabOverridesEnabled;
+        public bool assetEditsEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -809,6 +812,38 @@ namespace EunSung.TeamForge
         public long serverRevision;
         public TeamForgeHierarchyObjectRecord authoritativeObject;
         public long serverTimestampUnixMs;
+    }
+
+    // Changed values of one Project asset, "<asset GUID>:<local file id>" (#1143).
+    [Serializable]
+    public class TeamForgeAssetEditDto
+    {
+        public string asset;
+        public string assetType;
+        public TeamForgeComponentValueDto[] values;
+    }
+
+    [Serializable]
+    public class AssetEditMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public string asset;
+        public string assetType;
+        public TeamForgeComponentValueDto[] values;
+    }
+
+    [Serializable]
+    public sealed class AssetEditAppliedMessage : AssetEditMessage
+    {
+        public string connectionId;
+    }
+
+    // What a joining Editor needs. More of these follow while `more` is set.
+    [Serializable]
+    public sealed class AssetEditsSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetEditDto[] assets;
+        public bool more;
     }
 
     // Project Coordinator messages contain discovery and trust metadata only.

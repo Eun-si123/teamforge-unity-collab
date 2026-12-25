@@ -409,7 +409,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static void Edit(Component component, string path, Action<SerializedProperty> change)
+        private static void Edit(UnityEngine.Object component, string path, Action<SerializedProperty> change)
         {
             using (var serialized = new SerializedObject(component))
             {

@@ -175,6 +175,8 @@ namespace EunSung.TeamForge.Tests
             private Task _sending = Task.CompletedTask;
 
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
+            // By asset and then property, as the Coordinator put them in order.
+            internal readonly Dictionary<string, Dictionary<string, string>> Assets = new Dictionary<string, Dictionary<string, string>>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
             internal string SceneId;
@@ -306,6 +308,21 @@ namespace EunSung.TeamForge.Tests
             internal void AddComponent(string id, Type type) => EditComponents(id, new TeamForgeComponentEditDto
                 { type = TeamForgeComponentProperties.TypeNameOf(type), index = 0, count = 1, whole = true, values = Array.Empty<TeamForgeComponentValueDto>() });
 
+            internal void EditAsset(string asset, Type type, params (string Path, string Kind, string Value)[] values)
+            {
+                var message = new AssetEditMessage
+                {
+                    type = "asset_edit", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                    asset = asset, assetType = TeamForgeComponentProperties.TypeNameOf(type),
+                    values = Array.ConvertAll(values, value => new TeamForgeComponentValueDto { path = value.Path, kind = value.Kind, value = value.Value }),
+                };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
+            internal string AssetValue(string asset, string path) =>
+                Assets.TryGetValue(asset, out var values) && values.TryGetValue(path, out var value) ? value : null;
+
             private void EditComponents(string id, TeamForgeComponentEditDto edit) => Operate(TeamForgeComponentEdits.OperationKind, id, message =>
             {
                 message.hasComponentEdits = true;
@@ -393,6 +410,14 @@ namespace EunSung.TeamForge.Tests
                         foreach (var row in applied.changedObjects) Rows[row.objectId] = row;
                         Revision = applied.serverRevision;
                         _unanswered.Remove(applied.requestId ?? string.Empty);
+                        break;
+                    case "asset_edit_applied":
+                        var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
+                        if (!Assets.TryGetValue(edited.asset, out var held)) Assets[edited.asset] = held = new Dictionary<string, string>();
+                        foreach (var value in edited.values)
+                            if (value.kind == TeamForgeAssetEdits.Gone) held.Remove(value.path);
+                            else held[value.path] = value.value;
+                        _unanswered.Remove(edited.requestId);
                         break;
                     case "hierarchy_conflict":
                         var conflict = TeamForgeProtocol.Deserialize<HierarchyConflictMessage>(json);
