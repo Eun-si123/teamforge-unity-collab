@@ -423,6 +423,13 @@ namespace EunSung.TeamForge
                 return;
             }
             var values = edit.values;
+            // Of an object that is not here yet, and not of the one that still is.
+            if (Waiting.TryGetValue(edit.asset, out var waiting) && Array.Exists(waiting.values, type => TeamForgeManagedReferences.IsType(type.path) &&
+                Array.Exists(values, value => TeamForgeManagedReferences.IsPartOf(type.path, value.path)) && !Array.Exists(values, value => value.path == type.path)))
+            {
+                Merge(Waiting, edit.asset, edit.assetType, values);
+                values = Waiting[edit.asset].values;
+            }
             Forget(edit.asset, ByPath(values));
             Object asset;
             if (TeamForgeSceneEnvironment.IsReference(edit.asset))
@@ -458,15 +465,21 @@ namespace EunSung.TeamForge
                 !(now.TryGetValue(value.path, out var own)
                     ? entry.Shared.TryGetValue(value.path, out var shared) && shared.Equals(own) : !entry.Shared.ContainsKey(value.path)) &&
                 (!snapshot || Has(entry.Shared, value));
-            var objects = TeamForgeManagedReferences.Plan.Of(values, now, value => IsSent(value) || IsLater(value));
+            var objects = TeamForgeManagedReferences.Plan.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null, value => IsSent(value) || IsLater(value));
             foreach (var value in values)
             {
-                if (IsSent(value) || objects?.IsKept(value.path) == true) continue;
+                if (IsSent(value) || objects.IsKept(value.path))
+                {
+                    // Of a new object, also what this Editor sent before.
+                    if (objects.IsMade(value.path)) write.Add(_inFlight.Values[value.path]);
+                    continue;
+                }
                 var isLater = IsLater(value);
                 if (entry.Shared != null) Put(entry.Shared, value);
                 // All of a new object's values, whatever the one before it had.
-                if (objects?.IsMade(value.path) == true || (!Has(now, value) && !isLater)) write.Add(value);
+                if (objects.IsMade(value.path) || (!Has(now, value) && !isLater)) write.Add(value);
             }
+            objects.AddShared(write);
             if (write.Count != 0) Write(edit, entry, now, write);
             if (isLayers) TeamForgeLayerNames.NoteShared(values);
             if (!entry.Changed) entry.Shared ??= TeamForgeAssetEdits.Read(asset);

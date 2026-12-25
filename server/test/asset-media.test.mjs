@@ -60,8 +60,14 @@ test("text and shaders have the importer that Unity itself has for them, and nev
   for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
     ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
     ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
-    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath: Assets/Editor/a.cs\n`]])
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath: Assets/Editor/a.cs\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  "generateWrapperCode": 1\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n generateWrapperCode: 1\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\u2028  generateWrapperCode: 1\n`]])
     assert.match(errorOf(path, importer, settings), /meta/, `${path} ${importer} ${settings}`);
+  for (const hidden of [`ScriptedImporter:\n generateWrapperCode: 1\n userData:\n${input}  generateWrapperCode: 0\n`,
+    `ScriptedImporter:\n    generateWrapperCode: 1\n${input}  generateWrapperCode: 0\n`])
+    assert.match(validateAssetMedia(media(1, bytes, { path: "Assets/a.inputactions", meta: packed(`fileFormatVersion: 2\nguid: ${guid(1)}\n${hidden}`) })), /meta/);
 });
 
 test("what a file begins with has to fit its extension", () => {

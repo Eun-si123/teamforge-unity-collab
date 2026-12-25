@@ -179,6 +179,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(IsValid(path, settings), Is.True, path);
             foreach (var (path, settings) in new[] { ("Assets/a.json", graph), ("Assets/a.json", "DefaultImporter:\n"), ("Assets/a.shadergraph", "ScriptedImporter:\n"),
                 ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "1\n"),
+                // None of these is what Unity itself writes, and it would read another importer or a script to write.
+                ("Assets/a.inputactions", "ScriptedImporter:\n generateWrapperCode: 1\n userData:\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
+                ("Assets/a.inputactions", "ScriptedImporter:\n    generateWrapperCode: 1\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
+                ("Assets/a.inputactions", input + "0\n  \"generateWrapperCode\": 1\n"), ("Assets/a.inputactions", input + "0\u2028  generateWrapperCode: 1\n"),
                 ("Assets/StreamingAssets/a.json", "TextScriptImporter:\n") })
                 Assert.That(IsValid(path, settings), Is.False, path + " " + settings);
         }

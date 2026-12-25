@@ -33,7 +33,9 @@ namespace EunSung.TeamForge
             internal static readonly Regex Private = new Regex(@"/(?:(?:secrets|node_modules)/|(?:\.env|credentials)(?:\.[^/]*)?\z|" +
                 @"(?:(?:teamforge-)?owner-key(?:\.[^/]*)?|teamforgeproject)\.json\z)|[/_.-](?:bearer|auth|transfer|server)[_-]?(?:token|secret)(?=[_.-][^/]*\z)", Options);
             internal static readonly Regex MetaField = new Regex(@"\A(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})\z", RegexOptions.CultureInvariant);
-            internal static readonly Regex Unprintable = new Regex(@"[\u0000-\u0009\u000b-\u001f\u007f]", RegexOptions.CultureInvariant);
+            internal static readonly Regex Unprintable = new Regex(@"[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]", RegexOptions.CultureInvariant);
+            // One setting to a line, as Unity writes them: none is hidden in another or written another way.
+            internal static readonly Regex Setting = new Regex(@"\A  (?:[A-Za-z_][A-Za-z0-9_]*:(?: |\z)|- |  )", RegexOptions.CultureInvariant);
             internal static readonly Regex Sha256 = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
             internal static readonly Regex Guid = new Regex(@"\A(?!0{32}\z)[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
         }
@@ -109,7 +111,9 @@ namespace EunSung.TeamForge
                 if (found || !(lines[index] == importer || Patterns.MetaField.IsMatch(lines[index]))) return false;
                 found = lines[index] == importer;
             }
-            if (!found || IsCopied(path) || !Importers.TryGetValue(ExtensionOf(path), out var settings)) return found;
+            if (!found || IsCopied(path) || !Importers.TryGetValue(ExtensionOf(path), out var settings) || settings.Length == 1) return found;
+            for (int index = Array.IndexOf(lines, importer) + 1, first = index; index < lines.Length; index++)
+                if (lines[index].Length != 0 && !(Patterns.Setting.IsMatch(lines[index]) && (index != first || lines[index][2] != ' '))) return false;
             for (var index = 1; index < settings.Length; index++)
             {
                 var name = settings[index].Substring(0, settings[index].IndexOf(':') + 1);

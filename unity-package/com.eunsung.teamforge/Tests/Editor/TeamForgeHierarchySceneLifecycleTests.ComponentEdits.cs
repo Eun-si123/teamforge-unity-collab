@@ -209,6 +209,48 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The teammate still had the one from the saved Scene, which no row names.
+        [Test]
+        public void ATeammatesValueOfTheObjectThatWasReplacedHereIsNotForTheNewOne()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                probe.shape = new TeamForgeComponentEditProbe.Circle { label = "same" };
+                EditTracker.Observe(probe);
+                probe.shape = new TeamForgeComponentEditProbe.Square { label = "same" };
+                ReceiveComponentEdits(scenario, Value("shape.label", "text", "theirs"), Value("shape.radius", "number", "4"), Value("speed", "number", "6"));
+                Assert.That(probe.shape.label, Is.EqualTo("same"));
+                Assert.That(probe.speed, Is.EqualTo(6f));
+                EditTracker.NoteChanged(probe);
+                Settle(scenario);
+                Assert.That(Sent(scenario.SentOperations.Single()), Has.Member("shape.@type=" + SquareType).And.Member("shape.label=same"));
+            }
+        }
+
+        [Test]
+        public void AFieldThatSharesItsObjectGetsTheNewOneAsWell()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                probe.shape = new TeamForgeComponentEditProbe.Circle();
+                probe.shapes.Add(probe.shape);
+                EditTracker.Observe(probe);
+                ReceiveComponentEdits(scenario, Value("shape.@type", "text", SquareType), Value("shape.label", "text", "both"));
+                Assert.That(probe.shape, Is.InstanceOf<TeamForgeComponentEditProbe.Square>());
+                Assert.That(probe.shapes[0], Is.SameAs(probe.shape));
+
+                // A longer list, with an object of a script that is not here yet at its end.
+                ReceiveComponentEdits(scenario, Value("shapes.Array.size", "integer", "2"), Value("shapes.Array.data[1].@type", "text", "Gone.Shape, Gone"));
+                Assert.That(probe.shapes, Has.Count.EqualTo(2));
+                Assert.That(probe.shapes[1], Is.Null, "not the one before it once more");
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
         [Test]
         public void AnObjectOfATypeThatDoesNotFitIsRefusedWithItsValues()
         {

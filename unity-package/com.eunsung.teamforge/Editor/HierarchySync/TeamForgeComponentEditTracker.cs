@@ -258,13 +258,13 @@ namespace EunSung.TeamForge
                             all.Add(new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = string.Empty });
                 values = all;
             }
-            var objects = Array.Exists(shared.values, value => TeamForgeManagedReferences.IsType(value.path)) &&
-                (current ??= Read(component, shared: shared)) != null
-                    ? TeamForgeManagedReferences.Plan.Of(shared.values, current, value =>
+            var objects = (Array.Exists(shared.values, value => TeamForgeManagedReferences.IsType(value.path)) ||
+                    (baseline != null && TeamForgeManagedReferences.HasAny(baseline))) && (current ??= Read(component, shared: shared)) != null
+                    ? TeamForgeManagedReferences.Plan.Of(shared.values, current, baseline, value =>
                         (refusedHere != null && refusedHere.TryGetValue(value.path, out var others) && others is { } theirs &&
                             theirs.Equals(new TeamForgePropertyValue(value.kind, value.value))) ||
-                        (baseline != null && current.TryGetValue(value.path, out var now) &&
-                            !(baseline.TryGetValue(value.path, out var known) && known.Equals(now)))) : null;
+                        (baseline != null && (current.TryGetValue(value.path, out var now)
+                            ? !(baseline.TryGetValue(value.path, out var known) && known.Equals(now)) : baseline.ContainsKey(value.path)))) : null;
             foreach (var value in values)
             {
                 if (TeamForgeComponentProperties.IsDerived(component, value.path)) continue;
@@ -306,6 +306,7 @@ namespace EunSung.TeamForge
                 }
                 write.Add(value);
             }
+            objects?.AddShared(write);
             if (write.Count == 0)
             {
                 // It shows what is shared, so a later edit can be told from it.

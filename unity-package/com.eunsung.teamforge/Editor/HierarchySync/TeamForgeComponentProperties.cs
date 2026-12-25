@@ -276,13 +276,16 @@ namespace EunSung.TeamForge
                 var ordered = new List<TeamForgeComponentValueDto>(values);
                 ordered.Sort((left, right) => SizeRank(left).CompareTo(SizeRank(right)));
                 var missing = new List<string>();
+                var added = ordered.FindAll(value => TeamForgeManagedReferences.IsType(value.path) && !TeamForgeManagedReferences.IsHere(serialized, value.path));
                 foreach (var value in ordered)
                 {
                     if (TeamForgeTilemapValues.IsCells(value.path) && TeamForgeTilemapValues.Is(component)) continue;
                     var reason = "belongs to an object that is not here";
-                    if (!missing.Exists(type => TeamForgeManagedReferences.IsPartOf(type, value.path)) && TryWrite(serialized, value, objectOf, out reason)) continue;
+                    if (!missing.Exists(type => TeamForgeManagedReferences.IsPartOf(type, value.path) || TeamForgeManagedReferences.IsSameAs(value, type)) && TryWrite(serialized, value, objectOf, out reason)) continue;
                     refused[value.path] = reason;
-                    if (TeamForgeManagedReferences.IsType(value.path)) missing.Add(value.path);
+                    if (!TeamForgeManagedReferences.IsType(value.path)) continue;
+                    missing.Add(value.path);
+                    if (added.Contains(value)) TeamForgeManagedReferences.Empty(serialized, value.path);
                 }
                 serialized.ApplyModifiedPropertiesWithoutUndo();
             }

@@ -23,7 +23,10 @@ export const ASSET_GUID = /^(?!0{32}$)[0-9a-f]{32}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 // The Project Baseline leaves these folders and files out.
 const PRIVATE = /(?:^|\/)(?:(?:secrets|node_modules)\/|(?:\.env|credentials)(?:\.[^/]*)?$|(?:(?:teamforge-)?owner-key(?:\.[^/]*)?|teamforgeproject)\.json$)|[/_.-](?:bearer|auth|transfer|server)[_-]?(?:token|secret)(?=[_.-][^/]*$)/i;
-const UNPRINTABLE = /[\u0000-\u0009\u000b-\u001f\u007f]/;
+// Those that YAML takes for a new line too.
+const UNPRINTABLE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+// One setting to a line, as Unity writes them: none is hidden in another or written another way.
+const SETTING = /^  (?:[A-Za-z_][A-Za-z0-9_]*:(?: |$)|- |  )/;
 
 const startsWith = (...starts) => head => starts.some(start => head.subarray(0, start.length).equals(Buffer.from(start, "latin1")));
 const chunkFile = (outer, ...inner) => head => startsWith(...outer)(head) && inner.includes(head.toString("latin1", 8, 12));
@@ -98,6 +101,7 @@ function isMeta(text, asset, path) {
   const [version, guid, ...lines] = text.split("\n");
   const top = lines.filter(line => line !== "" && !line.startsWith(" "));
   return version === "fileFormatVersion: 2" && guid === `guid: ${asset}` && top.pop() === `${importer}:` &&
+    (settings.length === 0 || lines.slice(lines.indexOf(`${importer}:`) + 1).every((line, index) => line === "" || (SETTING.test(line) && (index > 0 || line[2] !== " ")))) &&
     settings.every(setting => lines.includes(setting) && lines.filter(line => line.startsWith(setting.slice(0, setting.indexOf(":") + 1))).length === 1) &&
     top.every(line => /^(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})$/.test(line));
 }

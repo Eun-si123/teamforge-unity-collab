@@ -613,6 +613,9 @@ namespace EunSung.TeamForge.Tests
                     case "asset_edit_applied":
                         var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
                         if (!Assets.TryGetValue(edited.asset, out var held)) Assets[edited.asset] = held = new Dictionary<string, string>();
+                        foreach (var type in edited.values)
+                            foreach (var old in new List<string>(held.Keys))
+                                if (TeamForgeManagedReferences.IsType(type.path) && TeamForgeManagedReferences.IsPartOf(type.path, old)) held.Remove(old);
                         foreach (var value in edited.values)
                             if (value.kind == TeamForgeAssetEdits.Gone) held.Remove(value.path);
                             else held[value.path] = value.value;

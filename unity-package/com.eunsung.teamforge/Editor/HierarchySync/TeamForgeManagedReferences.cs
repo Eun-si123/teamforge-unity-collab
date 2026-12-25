@@ -25,6 +25,27 @@ namespace EunSung.TeamForge
         // One of a type, and not none or the one of another field.
         internal static bool IsMade(TeamForgeComponentValueDto value) => IsType(value.path) && value.value.Length != 0 && value.value[0] != SameAs;
 
+        // Whether it is the object that `typePath` names, or one inside that.
+        internal static bool IsSameAs(TeamForgeComponentValueDto value, string typePath) =>
+            IsType(value.path) && value.value.Length != 0 && value.value[0] == SameAs && IsAtOrIn(typePath, value.value.Substring(1) + Suffix);
+
+        private static bool IsAtOrIn(string typePath, string path) => path == typePath || IsPartOf(typePath, path);
+
+        internal static bool HasAny<T>(Dictionary<string, T> values)
+        {
+            foreach (var path in values.Keys) if (IsType(path)) return true;
+            return false;
+        }
+
+        // False when this field is not there yet.
+        internal static bool IsHere(SerializedObject serialized, string typePath) => PropertyAt(serialized, typePath) != null;
+
+        // A longer list has its last object once more in each new element.
+        internal static void Empty(SerializedObject serialized, string typePath)
+        {
+            if (PropertyAt(serialized, typePath) is { } property) property.managedReferenceValue = null;
+        }
+
         // What the paths of its values begin with.
         private static string PartsOf(string typePath) => typePath.Substring(0, typePath.Length - Suffix.Length + 1);
 
@@ -70,7 +91,7 @@ namespace EunSung.TeamForge
         internal static bool TryWrite(SerializedObject serialized, TeamForgeComponentValueDto value, out string reason)
         {
             reason = "is not a value this Component has here";
-            var property = PropertyAt(serialized, value.path.Substring(0, value.path.Length - Suffix.Length));
+            var property = PropertyAt(serialized, value.path);
             if (property == null || value.kind != TeamForgeComponentEdits.Text) return false;
             if (value.value.Length == 0)
             {
@@ -81,7 +102,7 @@ namespace EunSung.TeamForge
             {
                 if (value.value[0] == SameAs)
                 {
-                    var other = PropertyAt(serialized, value.value.Substring(1));
+                    var other = PropertyAt(serialized, value.value.Substring(1) + Suffix);
                     if (other == null || other.managedReferenceId == ManagedReferenceUtility.RefIdNull) return false;
                     property.managedReferenceId = other.managedReferenceId;
                     return true;
@@ -105,8 +126,8 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static SerializedProperty PropertyAt(SerializedObject serialized, string path) =>
-            serialized.FindProperty(path) is { propertyType: SerializedPropertyType.ManagedReference } property ? property : null;
+        private static SerializedProperty PropertyAt(SerializedObject serialized, string typePath) =>
+            serialized.FindProperty(typePath.Substring(0, typePath.Length - Suffix.Length)) is { propertyType: SerializedPropertyType.ManagedReference } property ? property : null;
 
         // Of an object that is another one in `now`, no value was known before.
         internal static void ForgetReplaced(Dictionary<string, TeamForgePropertyValue> known, Dictionary<string, TeamForgePropertyValue> now)
@@ -134,17 +155,23 @@ namespace EunSung.TeamForge
         {
             private readonly List<string> _made = new List<string>();
             private readonly List<string> _kept = new List<string>();
+            private readonly List<TeamForgeComponentValueDto> _shared = new List<TeamForgeComponentValueDto>();
 
             internal bool IsMade(string path) => IsIn(_made, path);
             internal bool IsKept(string path) => IsIn(_kept, path);
 
-            // Null, as mostly, when there are no such objects.
+            // The other fields with an object that is made anew have the new one too.
+            internal void AddShared(List<TeamForgeComponentValueDto> write)
+            {
+                foreach (var value in _shared) if (!write.Exists(other => other.path == value.path)) write.Add(value);
+            }
+
+            // `known` is what everyone had, or null when nothing changed here since.
             internal static Plan Of(IEnumerable<TeamForgeComponentValueDto> values, Dictionary<string, TeamForgePropertyValue> current,
-                Predicate<TeamForgeComponentValueDto> isChangedHere)
+                Dictionary<string, TeamForgePropertyValue> known, Predicate<TeamForgeComponentValueDto> isChangedHere)
             {
                 var types = new List<TeamForgeComponentValueDto>();
                 foreach (var value in values) if (IsType(value.path)) types.Add(value);
-                if (types.Count == 0) return null;
                 var plan = new Plan();
                 types.Sort((left, right) => left.path.Length.CompareTo(right.path.Length));
                 foreach (var value in types)
@@ -152,6 +179,16 @@ namespace EunSung.TeamForge
                     if (plan.IsMade(value.path) || plan.IsKept(value.path)) continue;
                     if (current.TryGetValue(value.path, out var now) && now.Equals(new TeamForgePropertyValue(value.kind, value.value))) continue;
                     (isChangedHere(value) ? plan._kept : plan._made).Add(value.path);
+                }
+                foreach (var pair in current)
+                {
+                    if (!IsType(pair.Key)) continue;
+                    var value = types.Find(other => other.path == pair.Key);
+                    // The teammate meant the object that was here before.
+                    if (value == null && known != null && known.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value) &&
+                        !plan.IsMade(pair.Key) && !plan.IsKept(pair.Key)) plan._kept.Add(pair.Key);
+                    var here = new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text };
+                    if ((value == null || value.value == here.value) && plan._made.Exists(type => IsSameAs(here, type))) plan._shared.Add(here);
                 }
                 return plan;
             }
