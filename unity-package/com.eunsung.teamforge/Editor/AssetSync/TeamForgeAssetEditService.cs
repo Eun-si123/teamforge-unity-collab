@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using UnityEditor;
 using UnityEngine;
@@ -74,6 +75,7 @@ namespace EunSung.TeamForge
         {
             public string session;
             public List<KeptEntry> entries = new List<KeptEntry>();
+            public List<string> notices = new List<string>();
             public TeamForgeNewAssets.Kept files;
         }
 
@@ -93,6 +95,7 @@ namespace EunSung.TeamForge
             if (_session.Length == 0) return;
             if (_inFlight != null) MarkChanged(_inFlight.Reference);
             var kept = new Kept { session = _session, files = TeamForgeNewAssets.Keep() };
+            kept.notices.AddRange(Notices);
             foreach (var pair in Entries)
             {
                 if (pair.Value.Shared == null && !pair.Value.Changed) continue;
@@ -110,6 +113,7 @@ namespace EunSung.TeamForge
             SessionState.EraseString(KeptKey);
             if (text.Length == 0 || !(JsonUtility.FromJson<Kept>(text) is { } kept) || string.IsNullOrEmpty(kept.session)) return;
             _session = kept.session;
+            Notices.UnionWith(kept.notices);
             TeamForgeNewAssets.Restore(kept.files);
             foreach (var entry in kept.entries)
             {
@@ -171,12 +175,27 @@ namespace EunSung.TeamForge
 #else
                 var asset = EditorUtility.InstanceIDToObject(change.instanceId);
 #endif
+                if (!TeamForgeAssetEdits.IsShareable(asset)) NoteBaseline(AssetDatabase.GetAssetPath(asset), DateTime.MinValue);
                 if (!TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) continue;
                 var entry = EntryOf(reference, asset);
                 // Without a connection, only a change to what this Editor saw
                 // before can be told from what teammates did meanwhile.
                 if (entry.Shared != null || _connection.Length != 0) MarkChanged(reference);
             }
+        }
+
+        // Data that painting a Terrain or a bake writes: too large to send while
+        // it changes, and nothing in the Scene shows that teammates lack it.
+        private static readonly HashSet<string> BaselineTypes = new HashSet<string>(StringComparer.Ordinal)
+            { "TerrainData", "NavMeshData", "LightingDataAsset", "OcclusionCullingData" };
+
+        internal static void NoteBaseline(string path, DateTime changedSince)
+        {
+            if (_connection.Length == 0 || string.IsNullOrEmpty(path) || Notices.Contains(path) ||
+                !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) || !BaselineTypes.Contains(type.Name) ||
+                // Unity also imports a file again that nobody changed.
+                (changedSince != DateTime.MinValue && File.GetLastWriteTimeUtc(path) <= changedSince)) return;
+            Notice(path, $"'{path}' is not sent to teammates while you change it. They get it with the next Project Baseline.");
         }
 
         private static Entry EntryOf(string reference, Object asset)

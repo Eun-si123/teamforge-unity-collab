@@ -178,6 +178,42 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator RealServer_AChangedTerrainSaysOnceThatItIsNotSent()
+        {
+            // By name: a Project can be without Unity's Terrain module.
+            var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
+            if (type == null) Assert.Ignore("This Editor has no Terrain module.");
+            UnityEngine.Object hills = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                hills = NewAsset((UnityEngine.Object)Activator.CreateInstance(type), "Hills.asset");
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-terrain");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var path = AssetDatabase.GetAssetPath(hills);
+                int Notices() => TeamForgeDiagnostics.Snapshot().Split(new[] { $"'{path}' is not sent" }, StringSplitOptions.None).Length - 1;
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                Assert.That(Notices(), Is.Zero, "Nobody changed it.");
+                hills = AssetDatabase.LoadMainAssetAtPath(path);
+                for (var round = 1; round <= 2; round++)
+                {
+                    type.GetProperty("size").SetValue(hills, new Vector3(100f * round, 50f, 100f));
+                    EditorUtility.SetDirty(hills);
+                    AssetDatabase.SaveAssets();
+                    yield return Until(() => Notices() == 1, "the notice");
+                }
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(Notices(), Is.EqualTo(1));
+                Assert.That(live.Teammate.Files, Is.Empty);
+                Assert.That(live.Teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         // Three user Layers without a name, which they have again afterwards.
         private sealed class EmptyLayers : IDisposable
         {
