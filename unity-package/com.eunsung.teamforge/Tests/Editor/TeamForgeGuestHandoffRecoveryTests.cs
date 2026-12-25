@@ -176,6 +176,65 @@ namespace EunSung.TeamForge.Tests
                 Assert.Ignore("Preserve active collaboration.");
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void LoadedTargetActivationPreservesUnrelatedUnsavedScene(bool reconnect, bool dirtyInCallback)
+        {
+            RequireDisposableReconnectProject();
+            var prefix = "Assets/__TeamForgeLoaded_" + Guid.NewGuid().ToString("N");
+            var siblingPath = prefix + "_sibling.unity";
+            var targetPath = prefix + "_target.unity";
+            var prompts = 0;
+            bool Confirm() { prompts++; return false; }
+            void OnActivated(Scene previous, Scene next)
+            {
+                if (dirtyInCallback && next.path == targetPath) EditorSceneManager.MarkSceneDirty(next);
+            }
+
+            try
+            {
+                var sibling = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(EditorSceneManager.SaveScene(sibling, siblingPath), Is.True);
+                var target = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.That(EditorSceneManager.SaveScene(target, targetPath), Is.True);
+                Assert.That(SceneManager.SetActiveScene(sibling), Is.True);
+                var siblingBytes = File.ReadAllBytes(siblingPath);
+                var targetBytes = File.ReadAllBytes(targetPath);
+                var unsaved = new GameObject("Only in dirty sibling");
+                EditorSceneManager.MarkSceneDirty(sibling);
+                Assert.That(unsaved.scene.handle, Is.EqualTo(sibling.handle));
+                Assert.That(target.isDirty, Is.False);
+
+                var expected = new TeamForgeSceneBaseline
+                {
+                    scenePath = targetPath, sceneGuid = AssetDatabase.AssetPathToGUID(targetPath),
+                    sha256 = reconnect ? new string('f', 64) : TeamForgeBaselineFingerprint.HashBytes(targetBytes),
+                };
+                EditorSceneManager.activeSceneChangedInEditMode += OnActivated;
+                string error;
+                var accepted = reconnect
+                    ? TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, Confirm, out error)
+                    : TeamForgeBaselineFingerprint.TryOpenExpectedScene(Confirm, () => true,
+                        () => Assert.Fail("Should not reopen an already-loaded target."), out error, out _, expected);
+                Assert.That(accepted, Is.EqualTo(!dirtyInCallback), error);
+                Assert.That(prompts, Is.Zero);
+                Assert.That(SceneManager.GetActiveScene().handle, Is.EqualTo(target.handle));
+                Assert.That(SceneManager.sceneCount, Is.EqualTo(2));
+                Assert.That(sibling.isLoaded && sibling.isDirty && unsaved != null, Is.True);
+                Assert.That(File.ReadAllBytes(siblingPath), Is.EqualTo(siblingBytes));
+                Assert.That(File.ReadAllBytes(targetPath), Is.EqualTo(targetBytes));
+            }
+            finally
+            {
+                EditorSceneManager.activeSceneChangedInEditMode -= OnActivated;
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(siblingPath);
+                AssetDatabase.DeleteAsset(targetPath);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void VerifiedReconnectOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
