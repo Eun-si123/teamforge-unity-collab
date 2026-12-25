@@ -54,7 +54,13 @@ namespace EunSung.TeamForge.Tests
                     theirs.Add(teammate.Create("Theirs " + round, round % 3 == 2 ? shelfId : string.Empty));
                     if (round % 4 == 2) Undo.DestroyObjectImmediate(mine[round - 1]);
                     if (round % 4 == 3) Undo.SetTransformParent(mine[round - 1].transform, shelf.transform, "Move");
-                    if (round % 4 == 0 && round != 0) teammate.Delete(theirs[round - 2]);
+                    if (round % 4 == 0 && round != 0)
+                    {
+                        // Creating it can take a second try, and nobody deletes what is not there yet.
+                        var gone = theirs[round - 2];
+                        yield return Until(() => teammate.Rows.ContainsKey(gone), "the teammate's object to be shared");
+                        teammate.Delete(gone);
+                    }
                     if (round % 5 == 0) teammate.Rename(shelfId, "Shelf " + round);
                     teammate.SetText(lampId, typeof(TeamForgeComponentEditProbe), "title", "round " + round);
                     Edit(lamp.GetComponent<TeamForgeComponentEditProbe>(), "speed", property => property.floatValue = 100f + round);
@@ -175,6 +181,11 @@ namespace EunSung.TeamForge.Tests
             private Task _sending = Task.CompletedTask;
 
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
+            // By asset and then property, as the Coordinator put them in order.
+            internal readonly Dictionary<string, Dictionary<string, string>> Assets = new Dictionary<string, Dictionary<string, string>>();
+            internal readonly List<TeamForgeAssetFileDto> Files = new List<TeamForgeAssetFileDto>();
+            // Prefab assets by GUID, as "file" and "instance" of them came.
+            internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
             internal string SceneId;
@@ -270,9 +281,14 @@ namespace EunSung.TeamForge.Tests
             // As a drag does: with a lock, and released afterwards.
             internal void Move(string id, Vector3 position)
             {
+                _moves[id] = position;
+                Select(id);
+            }
+
+            internal void Select(string id)
+            {
                 var request = new LockRequestMessage { type = "lock_request", protocolVersion = TeamForgeProtocol.Version,
                     requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id };
-                _moves[id] = position;
                 _unanswered[id] = () => { };
                 _ = SendText(JsonUtility.ToJson(request));
             }
@@ -288,9 +304,12 @@ namespace EunSung.TeamForge.Tests
                     localRotation = row.localRotation, localScale = row.localScale,
                 }));
                 _moves.Remove(id);
+                Deselect(id);
+            }
+
+            internal void Deselect(string id) =>
                 _ = SendText(JsonUtility.ToJson(new LockReleaseMessage { type = "lock_release", protocolVersion = TeamForgeProtocol.Version,
                     requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id }));
-            }
 
             internal void Delete(string id) => Operate("delete_object", id, _ => { });
 
@@ -305,6 +324,30 @@ namespace EunSung.TeamForge.Tests
 
             internal void AddComponent(string id, Type type) => EditComponents(id, new TeamForgeComponentEditDto
                 { type = TeamForgeComponentProperties.TypeNameOf(type), index = 0, count = 1, whole = true, values = Array.Empty<TeamForgeComponentValueDto>() });
+
+            internal void EditAsset(string asset, Type type, params (string Path, string Kind, string Value)[] values)
+            {
+                var message = new AssetEditMessage
+                {
+                    type = "asset_edit", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                    asset = asset, assetType = TeamForgeComponentProperties.TypeNameOf(type),
+                    values = Array.ConvertAll(values, value => new TeamForgeComponentValueDto { path = value.Path, kind = value.Kind, value = value.Value }),
+                };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
+            internal void MakeAsset(string asset, string path, string text, string changedFrom = null)
+            {
+                var message = new AssetFileMessage { type = "asset_file", protocolVersion = TeamForgeProtocol.Version,
+                    requestId = Guid.NewGuid().ToString("N"), userId = _userId, asset = asset, path = path, data = TeamForgeNewAssets.Pack(text),
+                    changedFrom = changedFrom ?? string.Empty };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
+            internal string AssetValue(string asset, string path) =>
+                Assets.TryGetValue(asset, out var values) && values.TryGetValue(path, out var value) ? value : null;
 
             private void EditComponents(string id, TeamForgeComponentEditDto edit) => Operate(TeamForgeComponentEdits.OperationKind, id, message =>
             {
@@ -382,7 +425,9 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "lock_granted":
                         var granted = TeamForgeProtocol.Deserialize<LockStateMessage>(json).lockState;
-                        if (granted.ownerUserId == _userId && _moves.ContainsKey(granted.objectId)) MoveLocked(granted.objectId);
+                        if (granted.ownerUserId != _userId) break;
+                        if (_moves.ContainsKey(granted.objectId)) MoveLocked(granted.objectId);
+                        else _unanswered.Remove(granted.objectId);
                         break;
                     case "lock_denied":
                         Refusals.Add("lock_denied");
@@ -390,9 +435,27 @@ namespace EunSung.TeamForge.Tests
                     case "hierarchy_applied":
                         var applied = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
                         foreach (var id in applied.deletedObjectIds) Rows.Remove(id);
-                        foreach (var row in applied.changedObjects) Rows[row.objectId] = row;
+                        foreach (var row in applied.changedObjects)
+                        {
+                            if (!Rows.ContainsKey(row.objectId) && !string.IsNullOrEmpty(row.prefabAssetGuid)) Prefabs.Add("instance " + row.prefabAssetGuid);
+                            Rows[row.objectId] = row;
+                        }
                         Revision = applied.serverRevision;
                         _unanswered.Remove(applied.requestId ?? string.Empty);
+                        break;
+                    case "asset_file_applied":
+                        var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
+                        if (_unanswered.Remove(made.requestId)) break;
+                        Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
+                        if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
+                        break;
+                    case "asset_edit_applied":
+                        var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
+                        if (!Assets.TryGetValue(edited.asset, out var held)) Assets[edited.asset] = held = new Dictionary<string, string>();
+                        foreach (var value in edited.values)
+                            if (value.kind == TeamForgeAssetEdits.Gone) held.Remove(value.path);
+                            else held[value.path] = value.value;
+                        _unanswered.Remove(edited.requestId);
                         break;
                     case "hierarchy_conflict":
                         var conflict = TeamForgeProtocol.Deserialize<HierarchyConflictMessage>(json);

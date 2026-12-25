@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
 import { DEFAULTS } from "../src/config.mjs";
-import { hierarchySnapshotMessage, requiresHierarchyObjectSettings, validateHierarchyOperation } from "../src/hierarchy-model.mjs";
+import { hierarchySnapshotAdmissionByteLength, hierarchySnapshotMessage, requiresHierarchyObjectSettings, snapshotAdmissionByteLength,
+  validateHierarchyOperation } from "../src/hierarchy-model.mjs";
 import {
   captureRealtimeCheckpoint,
   createSessionAuthority,
@@ -614,4 +615,27 @@ test("others can have objects of their own inside an instance, and its parts sti
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true, supportsPrefabSourceOrder: true });
   assert.equal(operation("beside-an-older-one", "create_object", { objectId: id("9"), name: "Late", parentObjectId: id("b"), siblingIndex: 1, ...pose() })
     .effects.at(-1).message.reason, "hierarchy_prefab_overrides_peer_unsupported");
+});
+
+test("a marked Prefab part that becomes a UI object is stored and shared without its mark (#1143)", () => {
+  const editor = connection({ supportsPrefabSourceOrder: true, supportsPrefabChildScale: true, supportsPrefabChildActive: true });
+  const { authority, session, place } = setup(editor);
+  const placed = place("place", { prefabSourceOrderHash: "a6".repeat(32), prefabChildScaleIds: [id("b")], prefabChildActiveIds: [id("c")] });
+  assert.equal(placed.effects.at(-1).message.type, "hierarchy_applied");
+  const measured = hierarchySnapshotAdmissionByteLength(session);
+  for (const objectId of [id("b"), id("c")]) {
+    const send = (type, fields = {}) => authority.dispatch({ type, connection: editor, nowUnixMs: 4_000, message: {
+      requestId: type, userId: editor.userId, sceneId: "scene", objectId, ...fields } }).effects.at(-1).message;
+    send("lock_request");
+    // Unity turns the Transform into a RectTransform when someone adds an Image.
+    const moved = send("transform_update", { operationId: `layout-${objectId}`, baseRevision: session.revision, ...pose(), rectLayout: {
+      anchoredPosition: { x: 1, y: 2, z: 0 }, anchorMin: { x: 0, y: 0 }, anchorMax: { x: 1, y: 1 }, pivot: { x: 0.5, y: 0.5 }, sizeDelta: { x: 9, y: 9 } } });
+    assert.equal(moved.type, "transform_applied", JSON.stringify(moved));
+  }
+  const restored = restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))), config);
+  const rows = hierarchySnapshotMessage(session).objects;
+  assert.deepEqual(hierarchySnapshotMessage(restored).objects, rows);
+  assert.equal(rows.some(row => row.prefabChildScale || row.prefabChildActive), false);
+  assert.notEqual(hierarchySnapshotAdmissionByteLength(session), measured);
+  assert.equal(hierarchySnapshotAdmissionByteLength(session), snapshotAdmissionByteLength(hierarchySnapshotMessage(session)));
 });

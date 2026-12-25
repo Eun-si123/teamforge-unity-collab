@@ -14,7 +14,7 @@ import { inspectCompleteSavedColliderObservation, seedCompleteSavedColliderTrans
   from "./component-collider-completeness.mjs";
 import { activateComponentPropertyRuntime, commitComponentPropertyTransaction,
   readComponentPropertyTransaction, retireComponentPropertyTransaction, activateComponentStructureRuntime,
-  commitComponentStructureTransaction, preparePrimitiveTopologyTransaction, hasPrimitiveOwnerIdentity,
+  commitComponentStructureTransaction, preparePrimitiveTopologyTransaction, hasPrimitiveOwnerIdentity, hasColliderOwnedBy,
   captureColliderCheckpoint, restoreColliderCheckpoint, runtimeComponentPropertyFingerprint }
   from "./component-property-transaction.mjs";
 import { componentPropertyFingerprint } from "./component-operation-preflight.mjs";
@@ -607,7 +607,11 @@ export class ComponentCollaboration {
     }
     const deletesPrimitive = message.kind === "delete_object" && prepared.deletedObjectIds.some(id=>
       isPrimitiveTemplate(session.hierarchyObjects.get(JSON.stringify([message.sceneId.trim(),id]))?.primitiveTemplate));
-    if (!isPrimitiveTemplate(message.primitiveTemplate) && !deletesPrimitive) return null;
+    // An Editor that names its Component epoch deletes shared Colliders with
+    // their objects; one that does not keeps the refusal it always had.
+    const deletesCollider = message.kind === "delete_object" && Boolean(message.componentEpoch) &&
+      hasColliderOwnedBy(session,message.sceneId.trim(),prepared.deletedObjectIds);
+    if (!isPrimitiveTemplate(message.primitiveTemplate) && !deletesPrimitive && !deletesCollider) return null;
     const context = this.primitiveContext(connection,message,session);
     if (context.error) return context;
     const incompatible = message.kind === "create_object" && primitiveRequiresExtendedCollider(message.primitiveTemplate) &&

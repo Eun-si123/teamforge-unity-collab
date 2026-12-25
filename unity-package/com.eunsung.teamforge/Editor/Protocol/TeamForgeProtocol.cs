@@ -101,6 +101,9 @@ namespace EunSung.TeamForge
         public bool supportsPrefabChildActive = true;
         // Whatever an instance changes, and the objects of its asset it lacks.
         public bool supportsPrefabOverrides = true;
+        // Inspector values of Materials and other Project assets (#1143).
+        public bool supportsAssetEdits = true;
+        public bool supportsAssetFiles = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -169,6 +172,8 @@ namespace EunSung.TeamForge
         public bool prefabChildScaleEnabled;
         public bool prefabChildActiveEnabled;
         public bool prefabOverridesEnabled;
+        public bool assetEditsEnabled;
+        public bool assetFilesEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -809,6 +814,75 @@ namespace EunSung.TeamForge
         public long serverRevision;
         public TeamForgeHierarchyObjectRecord authoritativeObject;
         public long serverTimestampUnixMs;
+    }
+
+    // Changed values of one Project asset, "<asset GUID>:<local file id>" (#1143).
+    [Serializable]
+    public class TeamForgeAssetEditDto
+    {
+        public string asset;
+        public string assetType;
+        public TeamForgeComponentValueDto[] values;
+    }
+
+    [Serializable]
+    public class AssetEditMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public string asset;
+        public string assetType;
+        public TeamForgeComponentValueDto[] values;
+    }
+
+    [Serializable]
+    public sealed class AssetEditAppliedMessage : AssetEditMessage
+    {
+        public string connectionId;
+    }
+
+    // What a joining Editor needs. More of these follow while `more` is set.
+    [Serializable]
+    public sealed class AssetEditsSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetEditDto[] assets;
+        public bool more;
+    }
+
+    // A text asset someone made during the Session, compressed, as base64 (#1143).
+    [Serializable]
+    public sealed class TeamForgeAssetFileDto
+    {
+        public string asset;
+        public string path;
+        public string data;
+        // For a changed Prefab: the files it took the place of, by hash.
+        public string[] replaces;
+    }
+
+    // Empty data takes the file back.
+    [Serializable]
+    public class AssetFileMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public string asset;
+        public string path;
+        public string data;
+        // The file a changed Prefab was made from, by hash. Empty for a new one.
+        public string changedFrom;
+    }
+
+    [Serializable]
+    public sealed class AssetFileAppliedMessage : AssetFileMessage
+    {
+        public string connectionId;
+        public string outcome;
+        public string[] replaces;
+    }
+
+    [Serializable]
+    public sealed class AssetFilesSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetFileDto[] files;
     }
 
     // Project Coordinator messages contain discovery and trust metadata only.

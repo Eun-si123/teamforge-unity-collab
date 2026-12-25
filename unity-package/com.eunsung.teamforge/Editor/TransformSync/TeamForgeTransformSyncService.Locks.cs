@@ -267,6 +267,7 @@ namespace EunSung.TeamForge
             }
 
             _focus.InitialAdmissionConnection = null;
+            _focus.KeptPose = false;
             _selectedLockGranted = true;
             _pendingLockRequestId = string.Empty;
             _lastConfirmedState = _lastConfirmedState ?? _stateAtLockRequest?.Clone();
@@ -322,6 +323,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (HoldKeptPose($"Locked by {message.lockState.ownerDisplayName}.")) return;
             _focus.InitialAdmissionConnection = null;
             _pendingLockRequestId = string.Empty;
             _selectedLockGranted = false;
@@ -442,6 +444,7 @@ namespace EunSung.TeamForge
 
         private static void HandleSelectedLockLoss(string unlockedStatus)
         {
+            if (HoldKeptPose(unlockedStatus)) return;
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
             _pendingLockRequestId = string.Empty;

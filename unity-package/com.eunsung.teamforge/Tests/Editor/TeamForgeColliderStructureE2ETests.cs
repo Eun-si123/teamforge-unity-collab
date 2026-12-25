@@ -554,6 +554,54 @@ namespace EunSung.TeamForge.Tests
             Assert.That(native.gameObject.GetComponents<Collider>(), Has.Length.EqualTo(1));
         }
 
+        // The Delete key and Undo, not the TeamForge menu (#1143).
+        private IEnumerator ExerciseNativeDeletion(TeamForgeColliderComponentCatalogRow row, GameObject cube)
+        {
+            void Delete(GameObject target)
+            {
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(target);
+            }
+            bool Shared(int count) => CatalogReady(count) && TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeHierarchySyncService.HasPendingOperation;
+
+            var hierarchy = (TeamForgeHierarchyRegistry)typeof(TeamForgeHierarchySyncService).GetField("Authoritative",
+                BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            var name = cube.name;
+            Delete(cube);
+            yield return Wait(() => Shared(1) && FindRow(row.componentId) == null &&
+                TeamForgeHierarchySyncService.IsAuthoritativelyDeleted(row.sceneId, row.objectId), 20, "Delete key on a shared Cube");
+            var known = CatalogIds();
+            Undo.PerformUndo();
+            var again = GameObject.Find(name);
+            Assert.That(again, Is.Not.Null);
+            yield return Wait(() => Shared(2), 20, "Undo shares the Cube again");
+            var back = NewlyCreatedPrimitive(known, BoxType);
+            Assert.That(ResolvePrimitiveOwner(back), Is.SameAs(again));
+            Assert.That(back.objectId, Is.Not.EqualTo(row.objectId));
+            Assert.That(again.GetComponents<Collider>(), Has.Length.EqualTo(1));
+
+            // An object that is no built-in shape, but has a shared Collider.
+            var plain = new GameObject("Plain Collider owner");
+            Undo.RegisterCreatedObjectUndo(plain, "Create");
+            var plainId = string.Empty;
+            yield return Wait(() => Shared(2) && TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(plain, out plainId) &&
+                hierarchy.Contains(row.sceneId, plainId), 20, "Shared empty object");
+            Selection.activeGameObject = plain;
+            yield return Wait(OwnsSelectedLock, 15, "Plain owner lease");
+            Assert.That(TeamForgeColliderSyncService.AddColliderToSelection(BoxType, out var error), Is.True, error);
+            yield return Wait(() => Shared(3), 15, "Shared Collider on the plain object");
+            // Nobody has to have selected what goes.
+            Selection.activeObject = null;
+            yield return Wait(() => !TeamForgeAuthorityView.Current.Locks.TryGet(row.sceneId, plainId, out _), 15, "Released plain owner");
+            Delete(plain);
+            yield return Wait(() => Shared(2) && TeamForgeHierarchySyncService.IsAuthoritativelyDeleted(row.sceneId, plainId), 20,
+                "Delete key on an object with a shared Collider");
+            Delete(again);
+            yield return Wait(() => Shared(1) && TeamForgeHierarchySyncService.IsAuthoritativelyDeleted(row.sceneId, back.objectId), 20,
+                "Delete key on a Cube nobody has selected");
+            Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
+        }
+
         private IEnumerator ExerciseUnpolledCenter(string root, GameObject otherOwner,
             TeamForgeColliderComponentCatalogRow cube, BoxCollider box, List<string> properties, string peerPath)
         {
@@ -1076,10 +1124,7 @@ namespace EunSung.TeamForge.Tests
             Selection.activeGameObject = nativeCube;
             yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube shared edits lease");
             yield return ExerciseAdditionalPrimitiveCollider(nativeRow, nativeBox, appliedProperties);
-            Assert.That(TeamForgeHierarchySyncService.DeleteSelectedSharedPrimitive(out error), Is.True, error);
-            yield return Wait(() => CatalogReady(1) && FindRow(nativeRow.componentId) == null &&
-                !TeamForgeObjectIdentity.TryResolveGameObject(nativeRow.objectId, out _), 20,
-                "Normal Unity Cube exact shared deletion after M3 adoption");
+            yield return ExerciseNativeDeletion(nativeRow, nativeCube);
 
             // Both native shapes use a CapsuleCollider. The signed creation
             // must preserve each mesh and adopt Unity's exact component.

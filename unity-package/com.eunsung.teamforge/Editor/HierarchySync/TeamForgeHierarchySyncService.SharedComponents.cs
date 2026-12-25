@@ -53,10 +53,29 @@ namespace EunSung.TeamForge
                 ComponentEdits.NotBefore[sent.Key] = EditorApplication.timeSinceStartup + RetrySeconds;
                 return true;
             }
-            if (sent.Before != null) ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
-            NoticeComponentEdit("refused:" + reason, true,
-                $"Your change to '{state.Name}' stays in this Scene and is not shared: {(string.IsNullOrEmpty(detail) ? reason : detail)}");
+            KeepRefusedComponentEdits(sent, state, reason, string.IsNullOrEmpty(detail) ? reason : detail);
             return true;
+        }
+
+        private static void KeepRefusedComponentEdits(SentComponentEdits sent, TeamForgeHierarchyState state, string reason, string detail)
+        {
+            if (sent.Edits.Count > 1 && !sent.Alone)
+            {
+                PutBackComponentEdits(sent);
+                ComponentEdits.OneByOne.Add(sent.Key);
+                return;
+            }
+            if (sent.Before != null)
+            {
+                ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
+                ComponentEdits.Structure.Differ(sent.Key, sent.Differing);
+                foreach (var edit in sent.Edits) ComponentEdits.Refuse(sent.Key, edit.Values.type, edit.Values.count);
+            }
+            else
+                foreach (var edit in sent.Edits)
+                    ComponentEdits.Tracker.Refuse(edit, Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(),
+                        shared => shared.type == edit.Values.type && shared.index == edit.Values.index));
+            NoticeComponentEdit("refused:" + reason + sent.Key, true, $"Your change to '{state.Name}' stays in this Scene and is not shared: {detail}");
         }
 
         private static void ApplySharedComponentEdits(string key)
@@ -126,6 +145,12 @@ namespace EunSung.TeamForge
                 // One added for another that requires it is not an edit either.
                 var known = ComponentEdits.Structure.ChangedTypes(key, target);
                 known.ExceptWith(pending);
+                // A refused one is still only here, unless everyone has that type now.
+                if (ComponentEdits.Refused.TryGetValue(key, out var refused))
+                {
+                    refused.RemoveWhere(entry => counts.ContainsKey(entry.Type));
+                    foreach (var (type, _) in refused) known.Remove(type);
+                }
                 ComponentEdits.Structure.Accept(key, target, known);
                 // A new Renderer starts without the Materials the row has.
                 if (state.Materials is ITeamForgeComponentValues materials && materials.FindOn(target) != null)

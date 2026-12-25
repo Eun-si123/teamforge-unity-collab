@@ -205,7 +205,8 @@ namespace EunSung.TeamForge.Tests
                 Edit(crate.GetComponent<Rigidbody>(), "m_Mass", property => property.floatValue = 8f);
                 crate.AddComponent<TeamForgeComponentEditOther>();
                 Undo.RegisterCreatedObjectUndo(crate, "Duplicate");
-                yield return Until(() => SharedRow(crate) is { } row && row.ComponentEdits != null && row.Rigidbody != null, "the instance and its changes");
+                // What was added goes first, and values that changed after it.
+                yield return Until(() => SharedRow(crate) is { Rigidbody: { }, ComponentEdits: { Length: 2 } }, "the instance and its changes");
                 Assert.That(Array.Find(SharedRow(crate).ComponentEdits, edit => !edit.whole).values.Length, Is.EqualTo(1), "only the override");
 
                 yield return live.LeaveAndReopen();
@@ -412,7 +413,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static void Edit(Component component, string path, Action<SerializedProperty> change)
+        private static void Edit(UnityEngine.Object component, string path, Action<SerializedProperty> change)
         {
             using (var serialized = new SerializedObject(component))
             {

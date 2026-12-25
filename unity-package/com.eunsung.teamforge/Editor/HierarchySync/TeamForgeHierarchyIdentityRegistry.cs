@@ -263,6 +263,16 @@ namespace EunSung.TeamForge
             }
         }
 
+        // The object keeps nothing of this identity, not even in its saved Scene.
+        internal static void Forget(string logicalId)
+        {
+            ForgetLiveObject(logicalId);
+            if (!GlobalByLogical.TryGetValue(logicalId, out var globalObjectId)) return;
+            GlobalByLogical.Remove(logicalId);
+            if (LogicalByGlobal.TryGetValue(globalObjectId, out var current) && current == logicalId)
+                LogicalByGlobal.Remove(globalObjectId);
+        }
+
         public static void RefreshAndPersist()
         {
             var sessionIdentityChanged = false;

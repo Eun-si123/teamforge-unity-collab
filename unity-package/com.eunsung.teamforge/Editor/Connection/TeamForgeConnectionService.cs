@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
         internal static event Action<string, string> HierarchyMessageReceived;
         internal static event Action<string, string> ProjectMessageReceived;
         internal static event Action<string, string> ComponentMessageReceived;
+        internal static event Action<string, string> AssetMessageReceived;
         internal static event Action<ProtocolErrorMessage> ProtocolErrorReceived;
 
         public static TeamForgeConnectionSettings Settings => TeamForgeConnectionSettings.instance;
@@ -197,6 +198,8 @@ namespace EunSung.TeamForge
         internal static bool PrefabChildScaleAvailable { get; private set; }
         internal static bool PrefabChildActiveAvailable { get; private set; }
         internal static bool PrefabOverridesAvailable { get; private set; }
+        internal static bool AssetEditsAvailable { get; private set; }
+        internal static bool AssetFilesAvailable { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
@@ -654,6 +657,17 @@ namespace EunSung.TeamForge
                         }
                         HierarchyMessageReceived?.Invoke(envelope.type, text);
                         break;
+                    case "asset_files_snapshot":
+                    case "asset_file_applied":
+                    case "asset_edits_snapshot":
+                    case "asset_edit_applied":
+                        if (State != TeamForgeConnectionState.Connected || !AssetEditsAvailable)
+                        {
+                            HandleConnectionLoss(epoch, transport, "Server sent asset values before the capability was negotiated.", false);
+                            return;
+                        }
+                        AssetMessageReceived?.Invoke(envelope.type, text);
+                        break;
                     case "project_registry_snapshot":
                     case "project_peer_joined":
                     case "project_peer_updated":
@@ -831,6 +845,8 @@ namespace EunSung.TeamForge
             PrefabChildScaleAvailable = PrefabSourceOrderAvailable && acknowledgement.prefabChildScaleEnabled;
             PrefabChildActiveAvailable = PrefabChildScaleAvailable && HierarchyActiveStateAvailable && acknowledgement.prefabChildActiveEnabled;
             PrefabOverridesAvailable = PrefabChildActiveAvailable && acknowledgement.prefabOverridesEnabled;
+            AssetEditsAvailable = acknowledgement.assetEditsEnabled;
+            AssetFilesAvailable = AssetEditsAvailable && acknowledgement.assetFilesEnabled;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
             RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
@@ -994,6 +1010,12 @@ namespace EunSung.TeamForge
                     "A stale edit targeted an object that was already deleted. " +
                     "The authoritative deletion was kept and the stale edit was discarded.");
             }
+            else if (protocolError != null && protocolError.code == "asset_file_outdated")
+            {
+                // Two people changed one file at once. The user hears of it
+                // with the teammate's file, which is on its way or here already.
+                TeamForgeDiagnostics.Info(protocolError.message);
+            }
             else
             {
                 LastError = message;
@@ -1104,6 +1126,12 @@ namespace EunSung.TeamForge
             RaiseChanged(); return true;
         }
 
+        internal static bool SendAssetEdit(AssetEditMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetEditsAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Asset values");
+
+        internal static bool SendAssetFile(AssetFileMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetFilesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "New asset file");
+
         internal static bool TryPrepareAuthorityCommand(string json, out string prepared)
         {
             if (TeamForgeDurableSessionWire.TryPrepare(json, DurableSessionRecoveryAvailable, AuthorityEpoch,
@@ -1138,6 +1166,8 @@ namespace EunSung.TeamForge
             PrefabChildScaleAvailable = false;
             PrefabChildActiveAvailable = false;
             PrefabOverridesAvailable = false;
+            AssetEditsAvailable = false;
+            AssetFilesAvailable = false;
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;
             ServerRateLimitPerSecond = 0;
