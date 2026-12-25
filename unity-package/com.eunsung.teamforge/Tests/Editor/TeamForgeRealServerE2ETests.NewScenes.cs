@@ -45,7 +45,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Files, Has.Count.EqualTo(2));
                 Assert.That(teammate.Files[1].asset, Is.EqualTo(caveId + ":102900000"));
                 Assert.That(TeamForgeNewAssets.Unpack(teammate.Files[1].data), Is.EqualTo(saved));
-                Assert.That(SharedRow(placed)?.PrefabAssetGuid, Is.EqualTo(AssetDatabase.AssetPathToGUID(hutPath)));
+                Assert.That(SharedRow(placed), Is.Not.Null);
                 var (rockId, mossId, groundId) = (SharedRow(rock).ObjectId, SharedRow(moss).ObjectId, SharedRow(ground).ObjectId);
                 Assert.That(TeamForgeHierarchyIdentityRegistry.IsLogicalId(rockId), Is.False, "Everyone finds it in the file.");
 

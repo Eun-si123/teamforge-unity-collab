@@ -306,11 +306,12 @@ namespace EunSung.TeamForge.Tests
                     type = "hierarchy_seed", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
                     sceneId = sceneId, baseRevision = Revision, objects = new[] { new TeamForgeHierarchyState
                     {
-                        SceneId = sceneId, ObjectId = "tf:" + Guid.NewGuid().ToString("N"), Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-1234-0", Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
                     }.ToRecord() },
                 };
                 _unanswered[message.requestId] = () => { };
-                _ = SendText(JsonUtility.ToJson(message));
+                Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);
+                _ = SendText(json);
             }
 
             internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null)
