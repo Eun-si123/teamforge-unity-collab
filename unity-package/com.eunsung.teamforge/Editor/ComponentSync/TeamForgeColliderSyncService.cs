@@ -380,6 +380,8 @@ namespace EunSung.TeamForge
         internal static bool IsSceneEditReady(string sceneId)
         {
             if (!TeamForgeConnectionService.ComponentPropertySyncAvailable || string.IsNullOrEmpty(sceneId)) return true;
+            // What is known of another Session's Scene holds nothing here, except while someone joins it.
+            if (SharesWithOtherComponents && string.IsNullOrEmpty(_snapshotRequest)) return true;
             var projectId = (TeamForgeConnectionService.Settings.ProjectId ?? string.Empty).Trim();
             var sessionId = (TeamForgeConnectionService.Settings.SessionId ?? string.Empty).Trim();
             var knownSource = _source != null && _sceneId == sceneId &&
@@ -647,7 +649,7 @@ namespace EunSung.TeamForge
             var connected = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected;
             if (!connected && _wasConnected) PreserveBeforeDisconnect();
             if (connected && !_wasConnected && TeamForgeConnectionService.ComponentPropertySyncAvailable &&
-                !string.IsNullOrEmpty(_sceneId)) { _nextObservation = 0; _rejoinRequested = !_manualRetryRequired; }
+                !string.IsNullOrEmpty(_sceneId)) { _nextObservation = 0; _rejoinRequested = !_manualRetryRequired && !SharesWithOtherComponents; }
             _wasConnected = connected;
             RaiseChanged();
         }

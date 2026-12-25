@@ -605,6 +605,9 @@ namespace EunSung.TeamForge
         internal static string ColliderFingerprint(GameObject selected, string sceneId = null, string objectId = null)
         {
             var colliders = selected.GetComponents<Collider>();
+            // Those of a Plane or Quad, which have a Mesh.
+            if (TeamForgeColliderSyncService.SharesWithOtherComponents && colliders.Length == 1 &&
+                TeamForgeStockSurface.TryIdentify(selected, out var stock)) return TeamForgeEditComparison.Fingerprint("stock-surface", stock);
             // The order of those of one type is what everyone has in common.
             if (TeamForgeColliderSyncService.SharesWithOtherComponents && colliders.Length > 1)
             {

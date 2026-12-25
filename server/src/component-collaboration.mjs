@@ -338,6 +338,12 @@ export class ComponentCollaboration {
       return reply;
     }
     const policy = propertyPolicy();
+    // The Editor joins with what the Scene's file has. Where Colliders have
+    // been shared as other Components are, everyone goes on with that.
+    if (!context.state) for (const row of session.hierarchyObjects.values())
+      if (row.sceneId === message.sceneId && !row.objectId.startsWith("tf:") &&
+          row.componentEdits?.some(edit => policy.allowedProperties.has(edit.type.split(",")[0])))
+        return denied("component_scene_shared_otherwise", "Colliders of this Scene are shared with the other Components in this Session.");
     const identity = prepareComponentIdentityBaseline(session, {
       sceneId:message.sceneId, baseRevision:message.baseRevision, components:message.components,
     }, {maxComponents:MAX_COLLIDERS,supportedTypes:new Set(policy.allowedProperties.keys())});
