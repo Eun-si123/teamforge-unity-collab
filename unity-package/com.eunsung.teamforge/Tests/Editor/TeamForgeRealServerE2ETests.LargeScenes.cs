@@ -63,6 +63,9 @@ namespace EunSung.TeamForge.Tests
                 watch.Restart();
                 TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
                 Debug.Log($"[Measured] Looking up every new object: {watch.Elapsed.TotalMilliseconds:F1} ms.");
+                watch.Restart();
+                for (var idle = 0; idle < 20; idle++) yield return null;
+                Debug.Log($"[Measured] A frame without work: {watch.Elapsed.TotalMilliseconds / 20:F1} ms.");
                 var frame = Time.frameCount;
                 before = (int)looks.GetValue(null);
                 watch.Restart();
