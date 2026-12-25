@@ -29,6 +29,7 @@ namespace EunSung.TeamForge
         {
             using (FocusOn(KeptPoses.Sending)) ResetSelectionTracking();
             KeptPoses.Waiting.Clear();
+            foreach (var target in TrackedTargetSnapshot()) target.KeptPose = false;
             if (!_recoverySnapshotReady) return; // Nothing newer than at the last end.
             KeptPoses.Unanswered.Clear();
             KeptPoses.Undecided.Clear();
@@ -60,6 +61,28 @@ namespace EunSung.TeamForge
                     TeamForgeTransformRecoveryStore.TargetKey(scope.Key, shared.SceneId, shared.ObjectId), out var error))
                 TeamForgeDiagnostics.Warning(error);
             KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, shared.Transform.Clone());
+            if (!(TargetFor(target) is { } selected)) return;
+            using (FocusOn(selected))
+            {
+                _focus.KeptPose = true;
+                _lastObservedState = shared.Transform.Clone();
+                _lastConfirmedState = shared.Transform.Clone();
+                _stateAtLockRequest = shared.Transform.Clone();
+            }
+        }
+
+        // Without the lock an edit is put back, as a teammate's lock allows no
+        // other. This one was made when nobody could know: it stays, and asks
+        // for the lock again once that is free.
+        private static bool HoldKeptPose(string status)
+        {
+            if (!_focus.KeptPose || _selectedObject == null) return false;
+            _focus.InitialAdmissionConnection = null;
+            _pendingLockRequestId = string.Empty;
+            _selectedLockGranted = false;
+            _selectedLockExpiresAt = 0;
+            SetStatus(status + " Your move is shared once it is free.");
+            return true;
         }
 
         // The pose to compare with when this object starts being tracked.
@@ -98,12 +121,9 @@ namespace EunSung.TeamForge
 
         private static void WaitWithKeptPose()
         {
-            using (FocusOn(KeptPoses.Sending))
-            {
-                var (target, shared, key) = (_selectedObject, _lastConfirmedState ?? _lastObservedState, ObjectKey(_selectedSceneId, _selectedObjectId));
-                ResetSelectionTracking();
-                if (target != null && shared != null) KeptPoses.Waiting[key] = (target, shared.Clone());
-            }
+            var (target, shared, key) = (_selectedObject, _lastConfirmedState ?? _lastObservedState, ObjectKey(_selectedSceneId, _selectedObjectId));
+            ResetSelectionTracking();
+            if (target != null && shared != null) KeptPoses.Waiting[key] = (target, shared.Clone());
         }
 
         private static void SendKeptPoses()
@@ -136,7 +156,7 @@ namespace EunSung.TeamForge
             // A teammate selected it first. The move stays until they are done.
             if (IsLockedByOther(ObjectKey(sending.SceneId, sending.ObjectId)))
             {
-                WaitWithKeptPose();
+                using (FocusOn(sending)) WaitWithKeptPose();
                 return;
             }
 

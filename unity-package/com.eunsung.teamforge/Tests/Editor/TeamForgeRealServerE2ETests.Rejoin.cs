@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
             using (var live = new SavedSceneSession(() =>
             {
                 new GameObject("Lamp", typeof(TeamForgeComponentEditProbe));
-                foreach (var name in new[] { "Shelf", "Crate", "Box", "Old", "Bench", "Door", "Stool" }) new GameObject(name);
+                foreach (var name in new[] { "Shelf", "Crate", "Box", "Old", "Bench", "Door", "Stool", "Chair" }) new GameObject(name);
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -32,11 +32,13 @@ namespace EunSung.TeamForge.Tests
                 var bench = GameObject.Find("Bench");
                 var door = GameObject.Find("Door");
                 var stool = GameObject.Find("Stool");
-                yield return Until(() => SharedRow(door) != null && teammate.Rows.Count == 8, "the saved Scene to be shared");
+                var chair = GameObject.Find("Chair");
+                yield return Until(() => SharedRow(door) != null && teammate.Rows.Count == 9, "the saved Scene to be shared");
                 teammate.SceneId = SharedRow(lamp).SceneId;
                 string IdOf(GameObject target) => SharedRow(target).ObjectId;
                 var ids = new { Lamp = IdOf(lamp), Shelf = IdOf(shelf), Crate = IdOf(crate), Box = IdOf(box), Old = IdOf(old), Bench = IdOf(bench) };
                 var stoolId = IdOf(stool);
+                var chairId = IdOf(chair);
                 var earlier = new GameObject("Mine earlier");
                 Undo.RegisterCreatedObjectUndo(earlier, "Create");
                 yield return Until(() => SharedRow(earlier) != null, "a new object to be shared");
@@ -54,12 +56,15 @@ namespace EunSung.TeamForge.Tests
                 var theirs = teammate.Create("Theirs", ids.Shelf);
                 teammate.Delete(ids.Old);
                 teammate.Select(stoolId);
+                teammate.Select(chairId);
                 teammate.SetText(ids.Lamp, typeof(TeamForgeComponentEditProbe), "title", "theirs");
                 crate.name = "Crate of mine";
                 door.SetActive(false);
                 Undo.DestroyObjectImmediate(box);
                 lamp.transform.localPosition = new Vector3(0f, 3f, 0f);
                 stool.transform.localPosition = new Vector3(5f, 0f, 0f);
+                chair.transform.localPosition = new Vector3(6f, 0f, 0f);
+                Selection.activeGameObject = chair;
                 var offline = new GameObject("Mine offline");
                 Undo.RegisterCreatedObjectUndo(offline, "Create");
                 offline.transform.SetParent(earlier.transform, false);
@@ -67,12 +72,16 @@ namespace EunSung.TeamForge.Tests
 
                 yield return live.Connect("ci-drop-a");
                 yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
-                // The teammate has the Stool selected, and it alone waits.
+                // The teammate has the Stool and the Chair selected, and only they wait.
                 yield return Until(() => PositionOf(teammate.Rows[ids.Lamp]) == new Vector3(0f, 3f, 0f), "the Lamp to be moved for the teammate");
                 Assert.That(stool.transform.localPosition, Is.EqualTo(new Vector3(5f, 0f, 0f)));
+                Assert.That(chair.transform.localPosition, Is.EqualTo(new Vector3(6f, 0f, 0f)));
                 teammate.Deselect(stoolId);
+                teammate.Deselect(chairId);
                 yield return live.UntilSameAsServer(lamp.scene);
                 Assert.That(PositionOf(teammate.Rows[stoolId]), Is.EqualTo(new Vector3(5f, 0f, 0f)));
+                Assert.That(PositionOf(teammate.Rows[chairId]), Is.EqualTo(new Vector3(6f, 0f, 0f)));
+                Selection.activeObject = null;
                 Assert.That(teammate.Refusals, Is.Empty);
                 Assert.That(shelf.name, Is.EqualTo("Tall shelf"));
                 Assert.That(shelf.transform.childCount, Is.EqualTo(1));
@@ -84,8 +93,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(SharedRow(door).ActiveState, Is.EqualTo(TeamForgeHierarchyState.Inactive));
                 Assert.That(PositionOf(teammate.Rows[ids.Lamp]), Is.EqualTo(new Vector3(0f, 3f, 0f)));
                 Assert.That(lamp.GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("theirs"));
-                // Lamp, Shelf, Crate, Bench, Door, Stool, Theirs and three of mine.
-                Assert.That(teammate.Rows.Count, Is.EqualTo(10));
+                // Lamp, Shelf, Crate, Bench, Door, Stool, Chair, Theirs and three of mine.
+                Assert.That(teammate.Rows.Count, Is.EqualTo(11));
                 Assert.That(offline.transform.parent, Is.EqualTo(earlier.transform));
             }
         }

@@ -256,7 +256,8 @@ namespace EunSung.TeamForge
                     ObserveOwnedPlaySnapshotChoice(item.Message, item.State, snapshot.serverRevision);
                     continue;
                 }
-                if (KeptPoses.Waiting.ContainsKey(objectKey)) continue; // Moved only here.
+                if (KeptPoses.Waiting.ContainsKey(objectKey) || TargetFor(item.Message.sceneId, item.Message.objectId)?.KeptPose == true)
+                    continue; // Moved only here.
                 if (!ApplyOrDeferAuthoritativeTransform(
                         item.Message,
                         item.State,
@@ -330,7 +331,11 @@ namespace EunSung.TeamForge
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             var ownPending = RemovePendingOperation(message.operationId, message.requestId);
             // A teammate moved it after all.
-            if (!ownPending) KeptPoses.Waiting.Remove(objectKey);
+            if (!ownPending)
+            {
+                KeptPoses.Waiting.Remove(objectKey);
+                if (TargetFor(message.sceneId, message.objectId) is { } moved) moved.KeptPose = false;
+            }
             if (ownPending &&
                 message.sceneId == _selectedSceneId &&
                 message.objectId == _selectedObjectId)

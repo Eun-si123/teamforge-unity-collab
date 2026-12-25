@@ -766,6 +766,8 @@ namespace EunSung.TeamForge
             _selectedObjectId = resolution.ObjectId;
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
+            var kept = TakeKeptPose(selected);
+            _focus.KeptPose = kept != null;
             if (pending != null && pending.TryGetValue(selected, out var prior) &&
                 (prior.SelectionLease != null ||
                     (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId) &&
@@ -787,7 +789,7 @@ namespace EunSung.TeamForge
                 pending.TryGetValue(selected, out var navigation) && navigation.Object == selected &&
                 navigation.SceneId == _selectedSceneId && navigation.ObjectId == _selectedObjectId &&
                 navigation.ParentObjectId == _selectedParentObjectId && CanCarryNavigationDrag(navigation)
-                ? navigation.LastConfirmed : TakeKeptPose(selected) ?? TeamForgeTransformState.Capture(selected.transform);
+                ? navigation.LastConfirmed : kept ?? TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
             _dirty = false;
@@ -983,6 +985,11 @@ namespace EunSung.TeamForge
 
         private static void FinishTrackingTarget(bool sendFinalTransform, bool changingSelection = false)
         {
+            if (_focus.KeptPose && !_selectedLockGranted && !ReferenceEquals(_focus, KeptPoses.Sending))
+            {
+                WaitWithKeptPose();
+                return;
+            }
             if (changingSelection) RestoreRefusedFirstDragBeforeReset();
             // If selection beats Update, reject an ordinary view-only preview before
             // checkpointing it over a real draft. A failed revert still gets preserved.
@@ -1077,6 +1084,7 @@ namespace EunSung.TeamForge
         {
             if (_selectedObject == null ||
                 _selectedLockGranted ||
+                _focus.KeptPose ||
                 _lastConfirmedState == null ||
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
@@ -1114,6 +1122,7 @@ namespace EunSung.TeamForge
             _pendingLockConnectionId = null;
             _focus.InitialAdmissionConnection = null;
             _focus.Navigation = default;
+            _focus.KeptPose = false;
             ClearAdmissionRelease();
             _lastObservedState = null;
             _lastConfirmedState = null;
@@ -1242,6 +1251,7 @@ namespace EunSung.TeamForge
                 if (Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var existingLock) &&
                     existingLock.ownerConnectionId != Authority.ConnectionId)
                 {
+                    if (_focus.KeptPose) return;
                     TeamForgeTransformState.ApplyRemote(_selectedObject, _lastObservedState);
                     SetStatus($"Edit reverted: locked by {existingLock.ownerDisplayName}.");
                     return;
