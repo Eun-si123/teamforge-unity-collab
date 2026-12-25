@@ -1145,6 +1145,12 @@ namespace EunSung.TeamForge
                     }
                     if (UnsafePrefabKeys.Contains(Key(sceneId, state.ObjectId)) && !IsRemovedFromInstance(state))
                     {
+                        if (IsGoneFromAsset(state))
+                        {
+                            (incompleteSiblingGroups ??= new HashSet<string>()).Add(state.ParentObjectId);
+                            NoticeChangedPrefab();
+                            continue;
+                        }
                         RevertUnsafeLocalChange(
                             "An object inside a Prefab instance was deleted. Only a whole Prefab instance can be deleted from a shared Scene; undo the deletion or delete the instance from its root.",
                             state.SceneId,
@@ -1318,6 +1324,12 @@ namespace EunSung.TeamForge
                     {
                         if (target != null && CountsLocalPrefab(state) && !IsPrefabModeObject(target) &&
                             PrefabUtility.IsOutermostPrefabInstanceRoot(target)) continue;
+                        if (IsNewInAsset(target))
+                        {
+                            (incompleteSiblingGroups ??= new HashSet<string>()).Add(state.ParentObjectId);
+                            NoticeChangedPrefab();
+                            continue;
+                        }
                         RevertUnsafeLocalChange(
                             "Prefab instance/Prefab Mode Hierarchy creation is outside Phase 4 MVP scope.",
                             state.SceneId,

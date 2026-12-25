@@ -101,7 +101,7 @@ namespace EunSung.TeamForge.Tests
                 var source = AssetDatabase.GetAssetPath(paint);
                 File.WriteAllText(late + ".meta", File.ReadAllText(source + ".meta").Replace(AssetDatabase.AssetPathToGUID(source), guid));
                 File.WriteAllText(late, File.ReadAllText(source).Replace("m_Name: " + paint.name, "m_Name: Late"));
-                AssetDatabase.Refresh();
+                AssetDatabase.ImportAsset(late);
                 yield return Until(() => tuning.material != null && AssetDatabase.GetAssetPath(tuning.material) == late, "the new Material to be used");
                 Assert.That(tuning.material.GetFloat("_Glossiness"), Is.EqualTo(0.125f));
                 Assert.That(teammate.Refusals, Is.Empty);
@@ -246,6 +246,19 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, "Everything else is still shared.");
                 Assert.That(teammate.Prefabs, Has.Count.EqualTo(2));
                 Undo.DestroyObjectImmediate(changed);
+                Assert.That(placed.transform.Find("Chimney"), Is.Not.Null);
+                placed.transform.Find("Base").name = "Cellar";
+                yield return Until(() => SharedRow(placed.transform.Find("Cellar").gameObject)?.Name == "Cellar", "an edit next to the new part");
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath))
+                {
+                    UnityEngine.Object.DestroyImmediate(edit.prefabContentsRoot.transform.Find("Chimney").gameObject);
+                    UnityEngine.Object.DestroyImmediate(edit.prefabContentsRoot.transform.Find("Top").gameObject);
+                }
+                Assert.That(placed.transform.Find("Top"), Is.Null);
+                var after = new GameObject("After");
+                Undo.RegisterCreatedObjectUndo(after, "Create");
+                yield return Until(() => SharedRow(after) != null && teammate.Rows.Count == 14, "a new object after a part is gone");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, "Everything else is still shared.");
 
                 // Someone else joins later, without either asset.
                 yield return live.LeaveAndReopen();

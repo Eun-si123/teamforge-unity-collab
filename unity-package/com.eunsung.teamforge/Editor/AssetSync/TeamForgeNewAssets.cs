@@ -265,7 +265,7 @@ namespace EunSung.TeamForge
             }
             if (paths.Count == 0) return;
             AssetDatabase.StartAssetEditing();
-            try { foreach (var path in paths) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport); }
+            try { foreach (var path in paths) AssetDatabase.ImportAsset(path); }
             finally { AssetDatabase.StopAssetEditing(); }
             TeamForgeDiagnostics.Info($"Added {paths.Count} asset(s) a teammate made: {string.Join(", ", paths)}");
         }
