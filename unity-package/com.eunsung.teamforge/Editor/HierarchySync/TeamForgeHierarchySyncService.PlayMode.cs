@@ -17,10 +17,16 @@ namespace EunSung.TeamForge
         private sealed class PlayEdit
         {
             internal PlayFields Fields;
-            internal string Path, Connection, Epoch;
+            internal string Path, SavedId, Connection, Epoch;
             internal TeamForgeHierarchyState Before, Latest;
 
+            internal bool MatchesTarget(TeamForgeHierarchyState row, GameObject target) =>
+                !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
+                (SavedId == SavedPlayObjectId(row.ObjectId) &&
+                 TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(row.ObjectId, target));
+
             internal bool Matches(TeamForgeHierarchyState row) =>
+                SavedId == SavedPlayObjectId(row.ObjectId) &&
                 Latest.HierarchyRevision == row.HierarchyRevision && Latest.CreatedRevision == row.CreatedRevision &&
                 Latest.StructuralEquals(row) && Latest.ActiveState == row.ActiveState && SameSettings(Latest, row);
         }
@@ -47,14 +53,25 @@ namespace EunSung.TeamForge
             return activeOk && settingsOk;
         }
 
+        // A saved session-created object retains its logical authority key.
+        // Read the existing alias only: do not bind runtime Play objects.
+        private static string SavedPlayObjectId(string objectId)
+        {
+            if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId)) return objectId;
+            return TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(objectId)
+                ? TeamForgeHierarchyIdentityRegistry.SavedAliasFor(objectId) : string.Empty;
+        }
+
         private static bool DeferPlayEdit(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
         {
             if (!EditorApplication.isPlaying || changed.Count != 1 ||
                 !_wasConnected || !SnapshotReady || string.IsNullOrEmpty(Authority.ConnectionId) ||
                 message.objectId != changed[0].ObjectId || message.sceneId != changed[0].SceneId ||
                 !AuthoritativeSceneIds.Contains(message.sceneId) || ReopenedSceneIds.Contains(message.sceneId) ||
-                !TryFindLoadedScene(message.sceneId, out var scene) ||
-                !GlobalObjectId.TryParse(message.objectId, out var id) || id.identifierType != 2 ||
+                !TryFindLoadedScene(message.sceneId, out var scene)) return false;
+
+            var savedId = SavedPlayObjectId(message.objectId);
+            if (string.IsNullOrEmpty(savedId) || !GlobalObjectId.TryParse(savedId, out var id) || id.identifierType != 2 ||
                 id.targetObjectId == 0 || id.targetPrefabId != 0 || id.assetGUID.ToString() != message.sceneId) return false;
 
             // This is a received commit, not permission to send. The teammate
@@ -85,7 +102,7 @@ namespace EunSung.TeamForge
             if (!PlayEdits.TryGetValue(key, out var held))
             {
                 held = new PlayEdit {
-                    Before = prior, Path = scene.path,
+                    Before = prior, Path = scene.path, SavedId = savedId,
                     Connection = Authority.ConnectionId, Epoch = TeamForgeConnectionService.AuthorityEpoch,
                 };
                 PlayEdits.Add(key, held);
@@ -106,7 +123,7 @@ namespace EunSung.TeamForge
                 !Authoritative.TryPeekByKey(key, out var row) || !held.Matches(row) ||
                 held.Connection != Authority.ConnectionId || held.Epoch != TeamForgeConnectionService.AuthorityEpoch ||
                 ReopenedSceneIds.Contains(row.SceneId) ||
-                !TryRenameTarget(row, out target) || target.scene.path != held.Path ||
+                !TryRenameTarget(row, out target) || target.scene.path != held.Path || !held.MatchesTarget(row, target) ||
                 !TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) || id != row.ObjectId ||
                 !IsPlayEditGroup(held.Fields, held.Before, row)) return false;
             // A pre-Play change outside the accepted group remains local.
