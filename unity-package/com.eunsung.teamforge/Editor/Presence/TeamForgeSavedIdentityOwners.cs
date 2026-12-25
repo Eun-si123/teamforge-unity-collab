@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -16,8 +18,9 @@ namespace EunSung.TeamForge
         private readonly struct Owner
         {
             internal readonly EntityId Entity;
+            internal readonly Scene Scene;
             internal readonly string SceneGuid;
-            internal Owner(EntityId entity, string sceneGuid) => (Entity, SceneGuid) = (entity, sceneGuid);
+            internal Owner(GameObject target, string sceneGuid) => (Entity, Scene, SceneGuid) = (target.GetEntityId(), target.scene, sceneGuid);
         }
 
         private static readonly Dictionary<string, Owner> ById = new Dictionary<string, Owner>(StringComparer.Ordinal);
@@ -29,11 +32,20 @@ namespace EunSung.TeamForge
         {
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
             AssemblyReloadEvents.afterAssemblyReload += RestoreAfterReload;
+            EditorSceneManager.sceneClosing += (scene, _) => SceneRead(scene);
+            EditorSceneManager.sceneOpened += (scene, _) => SceneRead(scene);
+            EditorApplication.playModeStateChanged += state =>
+            {
+                if (state != PlayModeStateChange.ExitingEditMode) return;
+                ById.Clear();
+                Borrowed.Clear();
+            };
         }
 
         // Prefab instances get new objects for the same parts whenever their
         // asset changes, and Play Mode replaces everything.
-        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && id.targetPrefabId == 0UL && !EditorApplication.isPlaying;
+        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && id.targetPrefabId == 0UL &&
+            !EditorApplication.isPlayingOrWillChangePlaymode;
 
         internal static bool Owns(GameObject target, GlobalObjectId id, string objectId)
         {
@@ -47,13 +59,13 @@ namespace EunSung.TeamForge
             if (ById.TryGetValue(objectId, out var owner))
             {
                 if (owner.Entity == entity) return true;
-                if (IsStillThere(owner) || !WasSceneReadAgain(owner.SceneGuid))
+                if (IsStillThere(owner) || (owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid)))
                 {
                     Borrowed[entity] = objectId;
                     return false;
                 }
             }
-            ById[objectId] = new Owner(entity, id.assetGUID.ToString());
+            ById[objectId] = new Owner(target, id.assetGUID.ToString());
             return true;
         }
 
@@ -64,9 +76,11 @@ namespace EunSung.TeamForge
             return target != null;
         }
 
-        // What is in the file now has an identity of its own.
-        internal static void SceneSaved(string sceneGuid)
+        // What is in the file has an identity of its own: after saving it, and
+        // after reading it, which makes other objects.
+        internal static void SceneRead(Scene scene)
         {
+            var sceneGuid = AssetDatabase.AssetPathToGUID(scene.path);
             ForgetScene(sceneGuid);
             foreach (var entity in new List<EntityId>(Borrowed.Keys))
                 if (GlobalObjectId.TryParse(Borrowed[entity], out var id) && id.assetGUID.ToString() == sceneGuid) Borrowed.Remove(entity);
@@ -80,8 +94,8 @@ namespace EunSung.TeamForge
             return target != null && target.scene.isLoaded && AssetDatabase.AssetPathToGUID(target.scene.path) == owner.SceneGuid;
         }
 
-        // Opening the Scene again, or leaving Play Mode, replaces all its
-        // objects at once. A deletion leaves the others.
+        // Reverting a Scene replaces all its objects at once. A deletion leaves
+        // the others.
         private static bool WasSceneReadAgain(string sceneGuid)
         {
             foreach (var owner in ById.Values)
