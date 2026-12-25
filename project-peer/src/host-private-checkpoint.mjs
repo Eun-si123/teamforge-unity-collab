@@ -509,7 +509,7 @@ export async function exportPrivateHostCheckpoint(input, { bundleRoot, ...option
       fail("checkpoint_content_changed", "Exported file content failed verification.");
   }
   await verifyDestination();
-  await writePublicationMetadata(path.join(bundleRoot, "manifest.json"), manifest);
+  await writePublicationMetadata(path.join(bundleRoot, "manifest.json"), manifest, { isManifest: true });
   // Fresh exact source and A pin after all bytes were copied. If anything
   // changed, leave the incomplete private bundle without a descriptor.
   const rechecked = await readCandidate(input, options, "export");
@@ -836,7 +836,7 @@ async function stageLinuxPrivateManagedDraft(input, options, recovery) {
     const manifestPath=path.join(metadata,"manifests",manifest.manifestHash+".json");
     const descriptorPath=path.join(metadata,"descriptors",descriptor.descriptorHash+".json");
     if(!recovery){
-      await writePublicationMetadata(manifestPath,manifest);
+      await writePublicationMetadata(manifestPath,manifest,{isManifest:true});
       await syncDirectory(path.dirname(manifestPath));
     }
     const verified=await readCandidate(input,options,"export");

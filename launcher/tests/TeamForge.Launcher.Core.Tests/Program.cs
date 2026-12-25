@@ -1311,7 +1311,8 @@ static Task TestWp5RecoveryModelAsync()
     var metadata = RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext());
     Equal("Project sharing metadata is too large", metadata.Title);
     True(metadata.Message.Contains("not the total project size", StringComparison.Ordinal));
-    True(metadata.Message.Contains("If the file list is too large", StringComparison.Ordinal));
+    True(metadata.Message.Contains("Share diagnostics with the Host", StringComparison.Ordinal));
+    True(metadata.Message.Contains("TeamForge versions", StringComparison.Ordinal));
     True(metadata.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
     var metadataWithActive = RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext
     {

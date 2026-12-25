@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs, { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -24,6 +25,7 @@ import { TeamForgeProcessLifecycleManager } from "../src/process-lifecycle.mjs";
 import { TeamForgePeerError } from "../src/errors.mjs";
 import { validateLaunchSettings } from "../src/launch-settings.mjs";
 import { ChunkStore } from "../src/content-store.mjs";
+import { buildManifest } from "../src/manifest.mjs";
 import { CoordinatorClient } from "../src/coordinator-client.mjs";
 import { endpointWithAdvertisedHost, ProjectPeerEngine } from "../src/project-peer.mjs";
 import { validateBootstrapInvite } from "../src/bootstrap-invite.mjs";
@@ -1408,6 +1410,36 @@ test("Host planning reports a path collision privately and invalidates the earli
     await runner.stop();
     await cleanup(root);
   }
+});
+
+test("Host warns before approval only when this saved revision needs compact-capable Guests", { timeout: 60_000 }, async t => {
+  const root = await temporaryRoot("teamforge-compact-host-");
+  t.after(() => cleanup(root));
+  const f = await hostFixture(root);
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const plan = () => runner.planHost({ launchSettingsPath: f.launchPath });
+    const small = await plan();
+    assert.equal(small.state, "awaiting_publish_confirmation");
+    assert.equal(Object.hasOwn(small.review, "requiresCompactGuest"), false);
+    for (let offset = 0; offset < 5500; offset += 64)
+      await Promise.all(Array.from({ length: Math.min(64, 5500 - offset) }, (_, i) =>
+        writeFile(path.join(f.projectRoot, "Assets", "a".repeat(177) + (offset + i) + ".txt"), "")));
+    const large = await plan();
+    assert.equal(large.state, "awaiting_publish_confirmation", JSON.stringify(large.failure));
+    assert.equal(large.review.requiresCompactGuest, true);
+    assert.notEqual(large.reviewFingerprint, small.reviewFingerprint);
+    assert.equal(runner.seedHandle, null);
+    const refused = await runner.commitHost({ planId: large.planId, reviewFingerprint: large.reviewFingerprint, confirmation: "" });
+    assert.equal(refused.failure.rawCode, "publish_cancelled");
+    const ready = await runner.commitHost({ planId: large.planId, reviewFingerprint: large.reviewFingerprint, confirmation: "PUBLISH" });
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+    await runner.stop();
+    const reuse = await plan();
+    assert.equal(reuse.state, "awaiting_publish_confirmation", JSON.stringify(reuse.failure));
+    assert.equal(reuse.review.reuseExistingBaseline, true);
+    assert.equal(reuse.review.requiresCompactGuest, true);
+  } finally { await runner.stop(); }
 });
 
 test("a Host budget refusal retires an older approval before a corrected publication", async () => {
@@ -4560,3 +4592,141 @@ for (const finalAction of ["observe","close","lost-close","expired-close","commi
       await cleanup(root);
     }
   });
+
+// Exercise ordinary Git tools rather than approximating a branch switch with
+// a single write. Never use the developer's repository or Git configuration.
+async function fixtureGit(cwd, ...args) {
+  const { stdout } = await promisify(execFile)("git", [
+    "-c", "core.hooksPath=" + path.join(cwd, "unused-hooks"),
+    "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.invalid", ...args,
+  ], { cwd, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null" },
+    timeout: 15_000, maxBuffer: 131_072 });
+  return stdout.trim();
+}
+
+test("ordinary Git branch switch after Host review requires fresh approval and preserves staged/local edits", async t => {
+  const root = await temporaryRoot("teamforge-native-git-");
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    try { await fixtureGit(root, "--version"); }
+    catch (error) { if (error.code === "ENOENT") return t.skip("Git not installed"); throw error; }
+    const f = await hostFixture(root);
+    const g = (...args) => fixtureGit(f.projectRoot, ...args);
+    const asset = name => path.join(f.projectRoot, "Assets", name);
+    await writeFile(path.join(f.projectRoot, ".gitignore"), "/TeamForgeProjects/\n/ProjectSettings/TeamForgeProject.json\n/teamforge-project-peer.launch.json\n/Assets/Local.txt\n");
+    await g("init", "-b", "original");
+    await g("add", "Assets", "Packages", "ProjectSettings/ProjectVersion.txt", ".gitignore");
+    await g("commit", "-m", "Original project");
+    const originalCommit = await g("rev-parse", "HEAD");
+    await g("switch", "-c", "candidate");
+    await writeFile(asset("Host.txt"), "candidate branch bytes\n");
+    await g("add", "Assets/Host.txt");
+    await g("commit", "-m", "Candidate project");
+    const candidateCommit = await g("rev-parse", "HEAD");
+    await g("switch", "original");
+    await writeFile(asset("Local.txt"), "ordinary ignored local asset\n");
+    await writeFile(asset("Staged.txt"), "staged local asset\n");
+    await g("add", "Assets/Staged.txt");
+    const fingerprint = async () => [await g("rev-parse", "HEAD"), await g("status", "--porcelain=v1", "--untracked-files=all"),
+      await g("diff", "--cached", "--binary"), await g("diff", "--binary")];
+    const before = await fingerprint();
+    const first = await runner.planHost({ launchSettingsPath: f.launchPath });
+    assert.equal(first.state, "awaiting_publish_confirmation", JSON.stringify(first.failure));
+    assert.ok(first.review.addedPreview.includes("Assets/Local.txt"));
+    assert.ok(first.review.addedPreview.includes("Assets/Staged.txt"));
+    assert.deepEqual(await fingerprint(), before);
+    assert.equal(before[0], originalCommit);
+    await g("switch", "candidate"); // Git carries nonconflicting staged and ignored edits.
+    const switched = await fingerprint();
+    assert.equal(switched[0], candidateCommit);
+    const result = await runner.commitHost({planId:first.planId, reviewFingerprint:first.reviewFingerprint, confirmation:"PUBLISH"});
+    assert.equal(result.state, "needs_action");
+    assert.equal(result.failure.kind, "source_changed");
+    assert.equal(result.failure.action, "review_source_and_replan");
+    assert.equal(runner.coordinatorHandle, null);
+    assert.equal(runner.seedHandle, null);
+    assert.deepEqual(await fingerprint(), switched);
+    assert.equal(await readFile(asset("Host.txt"), "utf8"), "candidate branch bytes\n");
+    assert.equal(await readFile(asset("Local.txt"), "utf8"), "ordinary ignored local asset\n");
+    assert.equal(await readFile(asset("Staged.txt"), "utf8"), "staged local asset\n");
+    const engine = new ProjectPeerEngine({ managedRoot:path.join(f.projectRoot,"TeamForgeProjects") });
+    assert.equal(await engine.publishedBaseline(f.projectUuid), null);
+    const fresh = await runner.planHost({launchSettingsPath:f.launchPath});
+    assert.equal(fresh.state, "awaiting_publish_confirmation");
+    assert.notEqual(fresh.reviewFingerprint, first.reviewFingerprint);
+    assert.deepEqual(await fingerprint(), switched);
+    const ready = await runner.commitHost({planId:fresh.planId, reviewFingerprint:fresh.reviewFingerprint, confirmation:"PUBLISH",
+      preferredSeedPort:await unusedPort(), realtimeJoinCode:sessionJoinCode(f), requireRealtimeBootstrap:true});
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+    assert.equal(ready.baseline.revision, 1);
+    const publication = await engine.loadPublication({projectId:f.projectId,projectUuid:f.projectUuid,
+      manifestHash:ready.baseline.manifestHash,descriptorHash:ready.baseline.descriptorHash,requireApproved:true});
+    for (const name of ["Host.txt", "Local.txt", "Staged.txt"]) {
+      const file = publication.manifest.files.find(e=>e.path==="Assets/"+name);
+      assert.ok(file, name);
+      const bytes = Buffer.concat(await Promise.all(file.chunks.map(c=>publication.store.read(c.hash,c.size))));
+      assert.deepEqual(bytes, await readFile(asset(name)));
+    }
+    assert.deepEqual(await fingerprint(), switched);
+    assert.equal((await runner.stop()).state, "idle");
+  } finally { await runner.stop().catch(() => {}); await cleanup(root); }
+});
+
+test("ordinary Git ignored Unity Assets remain reviewable while nested repository/worktree metadata is omitted", async t => {
+  const root = await temporaryRoot("teamforge-native-git-manifest-");
+  try {
+    try { await fixtureGit(root, "--version"); }
+    catch (error) { if (error.code === "ENOENT") return t.skip("Git not installed"); throw error; }
+    const project = path.join(root, "project");
+    await createUnityProject(project, {
+      assetFiles: {"Assets/Tracked.txt":"tracked", "Assets/Tracked.txt.meta":"guid: aa1234567890abcdef1234567890abcd\n"},
+    });
+    await writeFile(path.join(project, ".gitignore"), "/Assets/Ignored.txt\n/Assets/Ignored.txt.meta\n/Packages/com.fixture.direct/\n/Packages/com.fixture.linked/\n");
+    const g = (...args) => fixtureGit(project, ...args);
+    await g("init", "-b", "main");
+    await g("add", "Assets", "Packages", "ProjectSettings", ".gitignore");
+    await g("commit", "-m", "Project");
+    await writeFile(path.join(project, "Assets/Ignored.txt"), "saved ordinary ignored Asset");
+    await writeFile(path.join(project, "Assets/Ignored.txt.meta"), "guid: bb1234567890abcdef1234567890abcd\n");
+    assert.equal(await g("check-ignore", "Assets/Ignored.txt"), "Assets/Ignored.txt");
+    const direct = path.join(project, "Packages/com.fixture.direct");
+    await mkdir(direct);
+    await writeFile(path.join(direct,"package.json"), JSON.stringify({name:"com.fixture.direct",version:"1.0.0"}));
+    await writeFile(path.join(direct,"Runtime.cs"), "class DirectFixture {}\n");
+    await fixtureGit(direct, "init", "-b", "main");
+    await fixtureGit(direct, "add", ".");
+    await fixtureGit(direct, "commit", "-m", "Embedded package");
+    const origin = path.join(root,"local-package");
+    const linked = path.join(project,"Packages/com.fixture.linked");
+    await mkdir(origin);
+    await writeFile(path.join(origin,"package.json"), JSON.stringify({name:"com.fixture.linked",version:"1.0.0"}));
+    await writeFile(path.join(origin,"Runtime.cs"), "class LinkedFixture {}\n");
+    await fixtureGit(origin, "init", "-b", "main");
+    await fixtureGit(origin, "add", ".");
+    await fixtureGit(origin, "commit", "-m", "Local package");
+    await fixtureGit(origin, "worktree", "add", "--detach", linked, "HEAD");
+    const pointer = await readFile(path.join(linked,".git"));
+    assert.match(pointer.toString("utf8"), /^gitdir: /);
+    const statusBefore = await g("status", "--porcelain=v1", "--untracked-files=all");
+    const directBefore = await fixtureGit(direct,"rev-parse","HEAD");
+    const linkedBefore = await fixtureGit(linked,"rev-parse","HEAD");
+    const store = new ChunkStore(path.join(root,"chunks"));
+    const {manifest} = await buildManifest({projectRoot:project, projectUuid:randomUUID(), baselineRevision:1, store});
+    const files = new Map(manifest.files.map(file => [file.path,file]));
+    for (const name of ["Assets/Tracked.txt","Assets/Tracked.txt.meta","Assets/Ignored.txt","Assets/Ignored.txt.meta",
+      "Packages/com.fixture.direct/package.json","Packages/com.fixture.direct/Runtime.cs",
+      "Packages/com.fixture.linked/package.json","Packages/com.fixture.linked/Runtime.cs"]) {
+      const entry = files.get(name);
+      assert.ok(entry, name);
+      const bytes = Buffer.concat(await Promise.all(entry.chunks.map(c => store.read(c.hash,c.size))));
+      assert.deepEqual(bytes, await readFile(path.join(project,...name.split("/"))), name);
+    }
+    assert.equal([...files.keys()].some(name=>name.split("/").some(p=>p.toLowerCase()===".git")),false);
+    assert.equal(files.has(".gitignore"),false);
+    assert.equal(await g("status","--porcelain=v1","--untracked-files=all"),statusBefore);
+    assert.equal(await fixtureGit(direct,"rev-parse","HEAD"),directBefore);
+    assert.equal(await fixtureGit(linked,"rev-parse","HEAD"),linkedBefore);
+    assert.deepEqual(await readFile(path.join(linked,".git")),pointer);
+  } finally { await cleanup(root); }
+});

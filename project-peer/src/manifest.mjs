@@ -109,11 +109,10 @@ function manifestFile(file, size, fileHash, chunks) {
 }
 
 function checkPublicationManifestFloor(files, chunkSize) {
-  // Standalone pretty JSON omits the extra indentation for nested entries.
-  // Ignore the Manifest header, the array separators and extra offset digits.
-  // This intentionally undercounts, so a project near the limit still goes
-  // through the exact post-hash saved-metadata validation.
-  const chunkFloor = BigInt(Buffer.byteLength(JSON.stringify(manifestChunk(SHA256_PLACEHOLDER, 1, 0), null, 2)));
+  // Compact JSON is the minimum supported representation. Ignore the
+  // header, separators and extra offset digits; exact saved size is checked
+  // after hashing.
+  const chunkFloor = BigInt(Buffer.byteLength(JSON.stringify(manifestChunk(SHA256_PLACEHOLDER, 1, 0))));
   const stride = BigInt(chunkSize);
   const limit = BigInt(SIGNED_PUBLICATION_METADATA_LIMIT_BYTES);
   let floor = 0n;
@@ -122,7 +121,7 @@ function checkPublicationManifestFloor(files, chunkSize) {
     if (size < 0n || size > BigInt(Number.MAX_SAFE_INTEGER)) {
       fail("source_changed", "Source file exceeds the supported manifest size.");
     }
-    floor += BigInt(Buffer.byteLength(JSON.stringify(manifestFile(file, Number(size), SHA256_PLACEHOLDER, []), null, 2))) +
+    floor += BigInt(Buffer.byteLength(JSON.stringify(manifestFile(file, Number(size), SHA256_PLACEHOLDER, [])))) +
       ((size + stride - 1n) / stride) * chunkFloor;
     if (floor > limit) {
       fail("metadata_too_large", `Project Manifest needs at least ${floor} UTF-8 bytes when saved. ` +
