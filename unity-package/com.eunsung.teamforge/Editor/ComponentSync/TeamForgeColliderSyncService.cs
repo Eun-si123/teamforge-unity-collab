@@ -908,6 +908,9 @@ namespace EunSung.TeamForge
                 !TeamForgeConnectionService.ComponentPropertySyncAvailable || !TeamForgeHierarchySyncService.SnapshotReady) return;
             var scene = SceneManager.GetActiveScene();
             if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
+            // The Session has this for another Scene. Colliders here are shared as other Components are.
+            var required = TeamForgeConnectionService.RequiredComponentSceneId;
+            if (!string.IsNullOrEmpty(required) && required != AssetDatabase.AssetPathToGUID(scene.path)) return;
             var key = AdmissionKey(scene);
             if (key == _automaticAdmissionKey) return;
             _nextJoinAttempt = now + 1;

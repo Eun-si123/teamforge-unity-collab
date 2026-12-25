@@ -413,10 +413,10 @@ namespace EunSung.TeamForge.Tests
 
             internal void Delete(string id) => Operate("delete_object", id, _ => { });
 
-            internal void SetText(string id, Type type, string path, string text) => EditComponents(id, new TeamForgeComponentEditDto
+            internal void SetText(string id, Type type, string path, string text, string kind = TeamForgeComponentEdits.Text) => EditComponents(id, new TeamForgeComponentEditDto
             {
                 type = TeamForgeComponentProperties.TypeNameOf(type), index = 0, count = 1,
-                values = new[] { new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = text } },
+                values = new[] { new TeamForgeComponentValueDto { path = path, kind = kind, value = text } },
             });
 
             internal void RemoveComponent(string id, Type type) =>

@@ -1023,7 +1023,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // Decided by the row, so that two Editors never disagree on it.
+        // Decided by the row and the Session's Collider Scene, so that two Editors never disagree on it.
         [Test]
         public void OnlyCollidersWithoutASharedIdentityTravelWithTheOtherComponents()
         {
@@ -1036,6 +1036,28 @@ namespace EunSung.TeamForge.Tests
                 {
                     Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "saved in the Scene");
                     Assert.That(TeamForgeComponentProperties.IsShareable(mesh), Is.True);
+                    RecordStructure(scenario.FirstRoot, scenario, scenario.FirstRootId);
+                    using (new NegotiatedCapability("RequiredComponentSceneId", scenario.FirstSceneId))
+                        Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.False, "the Scene that has them apart");
+                    using (new NegotiatedCapability("RequiredComponentSceneId", scenario.SecondSceneId))
+                    {
+                        Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.True, "any other Scene");
+                        NoteStructure(scenario.FirstRoot);
+                        InvokeHierarchy("TickComponentEdits");
+                        Assert.That(scenario.SentOperations, Is.Empty, "Nobody added it just now.");
+                        Selection.activeGameObject = scenario.FirstRoot;
+                        InvokeHierarchy("ObserveSelectedComponents");
+                        InvokeHierarchy("TickComponentEdits");
+                        box.size = new Vector3(4f, 1f, 1f);
+                        EditTracker.NoteChanged(box);
+                        ComponentEditScope.Wait();
+                        InvokeHierarchy("TickComponentEdits");
+                        Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                        var edit = scenario.SentOperations[0].componentEdits.Single();
+                        Assert.That((edit.type, edit.whole), Is.EqualTo((TeamForgeComponentProperties.TypeNameOf(box), false)));
+                        Assert.That(edit.values.Single().value, Is.EqualTo("4"));
+                        Selection.activeObject = null;
+                    }
                 }
                 Assert.That(TeamForgeComponentProperties.IsShareable(box), Is.True, "no Collider collaboration here");
 

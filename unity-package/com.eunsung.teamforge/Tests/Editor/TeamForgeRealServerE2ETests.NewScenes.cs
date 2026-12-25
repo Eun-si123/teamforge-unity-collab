@@ -30,7 +30,7 @@ namespace EunSung.TeamForge.Tests
                 var hut = PrefabUtility.SaveAsPrefabAsset(template, hutPath);
                 UnityEngine.Object.DestroyImmediate(template);
                 var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                var rock = new GameObject("Rock", typeof(MeshRenderer));
+                var rock = new GameObject("Rock", typeof(MeshRenderer), typeof(BoxCollider));
                 SceneManager.MoveGameObjectToScene(rock, cave);
                 var moss = new GameObject("Moss");
                 moss.transform.SetParent(rock.transform, false);
@@ -55,6 +55,18 @@ namespace EunSung.TeamForge.Tests
                 moss.name = "Fern";
                 ground.name = "Soil";
                 yield return Until(() => rock.name == "Boulder" && teammate.Rows[mossId].name == "Fern" && teammate.Rows[groundId].name == "Soil", "what each did");
+
+                // The packaged Host has the Colliders of the first Scene apart, and those here go with the other Components.
+                Selection.activeGameObject = rock;
+                for (var frame = 0; frame < 10; frame++) yield return null;
+                var box = rock.GetComponent<BoxCollider>();
+                Edit(box, "m_Size.x", property => property.floatValue = 2.5f);
+                yield return Until(() => HasShared(caveId, rockId, "m_Size.x", "2.5"), "the size of its Collider");
+                Selection.activeObject = null;
+                yield return Until(() => !IsLocked(rock), "the lock on it to end");
+                teammate.SetText(rockId, typeof(BoxCollider), "m_IsTrigger", "1", TeamForgeComponentEdits.Boolean);
+                yield return Until(() => box.isTrigger, "what the teammate changed in it");
+                Assert.That(box.size.x, Is.EqualTo(2.5f));
 
                 // Someone shares another Scene while something is on its way.
                 using (var third = new ProtocolTeammate("ci-third"))
@@ -91,6 +103,8 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => GameObject.Find("Boulder") != null && GameObject.Find("Boulder/Fern") != null, "the Scene as it is now");
                 yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation, "nothing more to send");
                 Assert.That(cave.rootCount, Is.EqualTo(2));
+                box = GameObject.Find("Boulder").GetComponent<BoxCollider>();
+                Assert.That((box.size.x, box.isTrigger), Is.EqualTo((2.5f, true)));
                 Assert.That(SharedRow(GameObject.Find("Boulder"))?.ObjectId, Is.EqualTo(rockId));
                 Assert.That(PrefabUtility.IsAnyPrefabInstanceRoot(cave.GetRootGameObjects()[1]), Is.True);
                 Assert.That(teammate.Files, Has.Count.EqualTo(2), "Nobody sends it again.");

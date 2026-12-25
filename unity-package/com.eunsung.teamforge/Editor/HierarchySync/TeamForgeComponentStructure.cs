@@ -68,6 +68,18 @@ namespace EunSung.TeamForge
             _differing.Remove(key);
         }
 
+        // Others have these too, though the record does not say so yet.
+        internal void Include(string key, GameObject target, Predicate<Component> isShared)
+        {
+            if (!IsRecorded(key, target)) return;
+            var record = _shared[key];
+            var more = Array.FindAll(KnownOn(target), component => isShared(component) && Array.IndexOf(record.Components, component) < 0);
+            if (more.Length == 0) return;
+            var components = new List<Component>(record.Components);
+            components.AddRange(more);
+            _shared[key] = (target, components.ToArray(), record.Missing);
+        }
+
         internal bool Contains(string key, Component component) =>
             _shared.TryGetValue(key, out var record) && Array.IndexOf(record.Components, component) >= 0;
 
