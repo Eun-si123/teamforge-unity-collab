@@ -48,10 +48,11 @@ test('the capture retains native controls and an unmodified no-script landscape 
   assert.match(read('site/homepage.css'), /video\[data-cut="stacked"\][^}]+aspect-ratio:1 \/ 1/);
 });
 
-test('the install path is the hero\'s primary action, with the docs beside it', () => {
+test('the preview status is the hero\'s primary action, with the docs beside it', () => {
   const actions = src.slice(src.indexOf('<div class="actions">'), src.indexOf('</div>', src.indexOf('<div class="actions">')));
-  assert.match(actions, /<a class="btn primary" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/source\/">Get started<\/a>/);
+  assert.match(actions, /<a class="btn primary" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/status\/">What works today<\/a>/);
   assert.match(actions, /<a class="text-link" href="https:\/\/eun-si123\.github\.io\/teamforge-unity-collab\/docs\/">Explore the docs <span aria-hidden="true">→<\/span><\/a>/);
+  assert.doesNotMatch(actions, /\/source\/|download|install|releases/i);
   // Nothing left to try in the browser, so no button pretends otherwise.
   assert.doesNotMatch(src, /Try the collaboration/);
 });
@@ -123,7 +124,7 @@ test('all published homepage translations have reviewed source and first-class r
 });
 
 test('every hero string is translated in every published locale', () => {
-  const required = ['>Get started<','>Actual Unity capture<','>Open video ↗<','>The working prototype.<',
+  const required = ['>What works today<','>Actual Unity capture<','>Open video ↗<','>The working prototype.<',
     '>Two Unity Editor instances sharing changes through TeamForge. Recorded development evidence; not a production-readiness claim.<',
     '>Read the validation boundaries →<'];
   for (const anchor of required) assert.ok(src.includes(anchor), anchor);
@@ -142,6 +143,16 @@ test('built static pages keep styles and the capture script on root and translat
   if (!existsSync(join(root,'index.html'))) return;
   assert.ok(existsSync(join(root,'homepage.css')));
   assert.ok(existsSync(join(root,'homepage-capture.js')));
+  const actions = code => {
+    const path = registry.locales.find(locale => locale.code === code).path ?? '';
+    return read(join(root, path, 'index.html')).match(/<div class="actions">([\s\S]*?)<\/div>/)[1];
+  };
+  assert.match(actions('en'), /\/status\/">What works today<\/a>/);
+  assert.match(actions('ko'), /\/ko\/status\/">지금 가능한 기능 보기<\/a>/);
+  assert.match(actions('ko'), /\/ko\/docs\/"/);
+  assert.match(actions('nl'), /\/status\/">Wat er nu werkt \(Engels\)<\/a>/);
+  assert.doesNotMatch(actions('nl'), /\/nl\/status\/|\/source\//);
+
   for (const locale of ['en','ko','ja','de','ar']) {
     const localRoot = registry.locales.find(entry => entry.code === locale)?.path ?? '';
     const html = read(join(root,localRoot,'index.html'));
