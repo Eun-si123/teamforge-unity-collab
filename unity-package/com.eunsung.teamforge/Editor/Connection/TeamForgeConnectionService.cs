@@ -1086,11 +1086,19 @@ namespace EunSung.TeamForge
             HandleConnectionLoss(epoch, transport, reason, true);
         }
 
+        // As after a short drop, whatever the setting for those is.
+        internal static void Reconnect(string reason)
+        {
+            if (State == TeamForgeConnectionState.Connected && _transport != null)
+                HandleConnectionLoss(_connectionEpoch, _transport, reason, true, isIntended: true);
+        }
+
         private static void HandleConnectionLoss(
             int epoch,
             IRealtimeTransport transport,
             string reason,
-            bool allowReconnect)
+            bool allowReconnect,
+            bool isIntended = false)
         {
             if (!IsCurrent(epoch, transport))
             {
@@ -1110,10 +1118,11 @@ namespace EunSung.TeamForge
             ResetComponentRecoveryPreviewState();
             ProjectTransferAvailable = false;
             LastError = string.IsNullOrWhiteSpace(reason) ? "Connection ended." : reason;
-            TeamForgeDiagnostics.Warning(LastError);
+            if (isIntended) TeamForgeDiagnostics.Info(LastError);
+            else TeamForgeDiagnostics.Warning(LastError);
 
             var connectionPolicy = ResolvedProfile.Connection;
-            if (_connectionDesired && allowReconnect && connectionPolicy.AutoReconnect && !_editorIsShuttingDown)
+            if (_connectionDesired && allowReconnect && (isIntended || connectionPolicy.AutoReconnect) && !_editorIsShuttingDown)
             {
                 _reconnectAttempt += 1;
                 var exponent = Math.Min(10, Math.Max(0, _reconnectAttempt - 1));

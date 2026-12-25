@@ -119,6 +119,30 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void WhatIsPaintedWhileASquareIsOnItsWayIsKept()
+        {
+            var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+            tracker.Observe(_mine);
+            _mine.SetTile(Vector3Int.zero, _red);
+            tracker.NoteChanged(_mine);
+            var sent = tracker.Take(_mine, out _, out _);
+            // Not sent yet, and here before the answer.
+            _mine.SetTile(new Vector3Int(1, 0, 0), _plain);
+            tracker.NoteChanged(_mine);
+            _theirs.SetTile(new Vector3Int(2, 0, 0), _plain);
+            tracker.MergeWhileSent(sent, new TeamForgeComponentEditDto { type = "Map", count = 1, values = Values(_theirs).ToArray() }, _ => { });
+            Assert.That(_mine.GetTile(new Vector3Int(2, 0, 0)), Is.EqualTo(_plain));
+
+            // The answer: what was sent replaced theirs for everyone.
+            tracker.Apply(_mine, sent.Values, _ => { });
+            Assert.That(_mine.GetTile(new Vector3Int(2, 0, 0)), Is.EqualTo(_plain));
+            Assert.That(tracker.IsChanged(_mine), Is.True);
+            var next = tracker.Take(_mine, out _, out _);
+            Assert.That(next.Values.values, Has.Length.EqualTo(1));
+            Assert.That(next.Values.values[0].value, Does.EndWith("|1,2*2,0*253"));
+        }
+
+        [Test]
         public void ATileThatIsNotInTheProjectChangesNothing()
         {
             _theirs.SetTile(Vector3Int.zero, _red);

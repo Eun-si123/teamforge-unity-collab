@@ -89,7 +89,7 @@ namespace EunSung.TeamForge
             LastShared.Clear();
             // Play Mode's objects are not those of the Scene. What was agreed on
             // before it is kept until it ends.
-            if (UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (IsPlayScene || KeptScenes.RejoinsAfterPlay) return;
             KeptScenes.Kept = null;
             NoteLastShared();
         }
