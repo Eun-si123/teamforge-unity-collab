@@ -261,6 +261,8 @@ namespace EunSung.TeamForge.Tests
 
             internal void Rename(string id, string name) => Operate("rename_object", id, message => message.name = name);
 
+            internal void SetActive(string id, string state) => Operate("set_active_state", id, message => message.activeState = state);
+
             internal void Reparent(string id, string parentId) => Operate("reparent_object", id, message =>
             {
                 var row = Rows[id];

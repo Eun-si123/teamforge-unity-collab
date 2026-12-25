@@ -352,6 +352,7 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            TeamForgeAnimationPreview.Follow();
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
@@ -392,10 +393,10 @@ namespace EunSung.TeamForge
             {
                 if (pair.Value == null || !Authoritative.TryPeekByKey(pair.Key, out var state)) continue;
                 if (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
-                    pair.Value.activeSelf != activeSelf)
+                    pair.Value.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(pair.Value))
                     return true;
                 if (definedTags != null && state.ObjectSettingsDiffer(pair.Value, definedTags)) return true;
-                if (ComponentValueEditKind(state, pair.Value) != null) return true;
+                if (!TeamForgeAnimationPreview.IsOn && ComponentValueEditKind(state, pair.Value) != null) return true;
             }
             return false;
         }
@@ -1898,6 +1899,8 @@ namespace EunSung.TeamForge
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || transform == null ||
                 !Authoritative.TryGet(sceneId, objectId, out var state) || revision < state.HierarchyRevision)
                 return;
+            if (TeamForgeAnimationPreview.IsOn && TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) &&
+                TeamForgeAnimationPreview.DrivesPose(target)) HoldForPreview(Key(sceneId, objectId));
             state.Transform = transform.Clone();
             Authoritative.Upsert(state);
         }
@@ -2103,6 +2106,7 @@ namespace EunSung.TeamForge
                     error = $"Parent identity for '{gameObject.name}' could not be resolved.";
                     return false;
                 }
+                Authoritative.TryPeekByKey(Key(sceneId, objectId), out var shared);
                 var state = new TeamForgeHierarchyState
                 {
                     SceneId = sceneId,
@@ -2110,12 +2114,13 @@ namespace EunSung.TeamForge
                     Name = gameObject.name,
                     ParentObjectId = parentObjectId ?? string.Empty,
                     SiblingIndex = gameObject.transform.GetSiblingIndex(),
-                    Transform = TeamForgeTransformState.Capture(gameObject.transform),
+                    Transform = OwnPose(gameObject, shared),
                     CreatedRevision = 0,
                     HierarchyRevision = Authority.SessionRevision,
                     // Report it only when negotiated; the server refuses it otherwise.
                     ActiveState = TeamForgeConnectionService.HierarchyActiveStateAvailable
-                        ? TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
+                        ? shared != null && TeamForgeAnimationPreview.DrivesActive(gameObject)
+                            ? shared.ActiveState : TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
                 CaptureComponentValues(state, gameObject);
@@ -2171,6 +2176,7 @@ namespace EunSung.TeamForge
                 {
                     continue;
                 }
+                if (SeedWaitsForPreview(scene.name)) return;
                 if (!TryCaptureScene(scene, true, out var states, out var objects, out var error))
                 {
                     TeamForgeDiagnostics.Warning($"Hierarchy baseline seed skipped for '{scene.name}': {error}");
@@ -3342,8 +3348,12 @@ namespace EunSung.TeamForge
             }
             if (keepLocalPose) applyTransform = false;
 
+            Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out var sharedBefore);
+            // A preview is put back when it ends, and this change with it.
+            if (exists && TeamForgeAnimationPreview.IsOn) HoldForPreview(Key(state.SceneId, state.ObjectId));
+
             var transformState = state.Transform ?? new TeamForgeTransformState();
-            var capturedTransform = TeamForgeTransformState.Capture(target.transform);
+            var capturedTransform = OwnPose(target, sharedBefore);
             // The create record traditionally applies pose only to the root.
             // A witnessed child has an independently authorized scale only on
             // first materialization; do not overwrite other native axes.
@@ -3360,7 +3370,7 @@ namespace EunSung.TeamForge
             var desiredActive = target.activeSelf;
             var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                                 TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out desiredActive) &&
-                                target.activeSelf != desiredActive;
+                                target.activeSelf != desiredActive && !(exists && TeamForgeAnimationPreview.DrivesActive(target));
             var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target);
             // Refuse before changing anything else, so no partial object is left.
             if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;

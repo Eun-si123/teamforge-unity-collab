@@ -6,6 +6,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- Scrubbing or recording in the Animation window, or previewing a Timeline, no longer sends the previewed poses and active states to teammates. What a teammate changes on such an object meanwhile shows when the preview ends; before, it was undone then. Objects that the preview does not animate can be moved as always, while changed Component values are sent when it ends. A Scene is shared for the first time only once the preview is off, and a warning says so. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When you or a teammate gives an empty user Layer a name, everyone in the Session gets the name. If that Layer already has another name of its own in your Project, yours stays and one warning says so. Before, teammates only got the number of the Layer. Both Editors need this version. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When a teammate makes a new Tag and uses it, the Tag is added to your Project too, and you are told once. Before, that object's change was skipped, placing a Prefab with the Tag stopped Hierarchy sync, and nobody without the Tag could join. During Play Mode no Tag is added. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Values of a script that uses `[field: SerializeField]` are now shared. Before, the Coordinator refused every change to such a script. This needs an updated Coordinator. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

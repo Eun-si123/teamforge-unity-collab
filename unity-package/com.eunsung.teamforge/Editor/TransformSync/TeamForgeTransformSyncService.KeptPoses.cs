@@ -141,7 +141,7 @@ namespace EunSung.TeamForge
                 foreach (var pair in KeptPoses.Waiting)
                 {
                     // It goes out when that teammate is done.
-                    if (IsLockedByOther(pair.Key)) continue;
+                    if (IsLockedByOther(pair.Key) || TeamForgeAnimationPreview.DrivesPose(pair.Value.Target)) continue;
                     next = pair;
                     break;
                 }
@@ -174,7 +174,7 @@ namespace EunSung.TeamForge
                     KeptPoses.NotBefore = EditorApplication.timeSinceStartup + 5;
                     return;
                 }
-                var settled = !_dirty && string.IsNullOrEmpty(_pendingLockRequestId) && !_awaitingColliderScene &&
+                var settled = !_dirty && !TeamForgeAnimationPreview.DrivesPose(_selectedObject) && string.IsNullOrEmpty(_pendingLockRequestId) && !_awaitingColliderScene &&
                     !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) && _lastObservedState != null &&
                     _lastObservedState.ApproximatelyEquals(TeamForgeTransformState.Capture(_selectedObject.transform));
                 if (settled || _syncBlocked) FinishTrackingTarget(false);

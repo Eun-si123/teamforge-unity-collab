@@ -241,7 +241,7 @@ namespace EunSung.TeamForge
         private static void TickComponentEdits()
         {
             // An animation preview is not an edit; it is put back when it ends.
-            if (!TracksComponentEdits || AnimationMode.InAnimationMode()) return;
+            if (!TracksComponentEdits || TeamForgeAnimationPreview.IsOn) return;
             var now = EditorApplication.timeSinceStartup;
             var end = now + TickBudgetSeconds;
             if (ComponentEdits.ToApply.Count != 0)

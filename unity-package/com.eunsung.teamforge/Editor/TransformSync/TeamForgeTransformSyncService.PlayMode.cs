@@ -54,6 +54,8 @@ namespace EunSung.TeamForge
         {
             if (!PlayModeActive)
             {
+                // Written once the animation preview of this object ends.
+                if (TeamForgeHierarchySyncService.HoldsPoseForPreview(message.sceneId, message.objectId)) return true;
                 return ApplyAuthoritativeTransform(message, state, fromSnapshot, initiallyDirtyScenes);
             }
 

@@ -104,7 +104,7 @@ namespace EunSung.TeamForge
                 if (!TryFindPlacementParent(sceneId, parentId, out parentGeneration, out var resolved) || parent != resolved) return false;
             }
             placement = new TeamForgeReparentPlacement { parentObjectId = parentId, parentCreatedRevision = parentGeneration,
-                siblingIndex = target.transform.GetSiblingIndex(), pose = TeamForgeTransformState.Capture(target.transform) };
+                siblingIndex = target.transform.GetSiblingIndex(), pose = OwnPose(target, TryFindSharedRow(target, out var shared) ? shared : null) };
             return placement.IsValid;
         }
 

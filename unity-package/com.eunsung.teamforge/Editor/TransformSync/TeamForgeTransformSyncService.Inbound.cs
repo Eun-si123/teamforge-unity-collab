@@ -396,6 +396,7 @@ namespace EunSung.TeamForge
             if (!ProtectedConflictKeys.Contains(objectKey) ||
                 !RecoverableTransformConflicts.IsLockRequired(_selectedSceneId, _selectedObjectId) ||
                 GUIUtility.hotControl != 0 ||
+                TeamForgeAnimationPreview.DrivesPose(_selectedObject) ||
                 HasPendingTransformForObject(_selectedSceneId, _selectedObjectId))
             {
                 return false;
