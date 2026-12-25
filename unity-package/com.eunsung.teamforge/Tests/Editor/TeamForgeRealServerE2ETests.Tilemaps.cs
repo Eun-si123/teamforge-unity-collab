@@ -85,7 +85,7 @@ namespace EunSung.TeamForge.Tests
                 lake.GetComponent<Tilemap>().SetTile(Vector3Int.zero, water);
                 Undo.RegisterCreatedObjectUndo(lake, "New Tilemap");
                 yield return Until(() => SharedRow(lake) != null && Square(SharedRow(lake).ObjectId, "tiles[0,0,0]") != null, "the new Tilemap");
-                Assert.That(teammate.Files.Exists(file => file.path.EndsWith("Water.asset")), Is.True);
+                yield return Until(() => teammate.Files.Exists(file => file.path.EndsWith("Water.asset")), "its tile");
 
                 // Who joins later opens the file from before.
                 teammate.SetText(id, typeof(Tilemap), "tiles[1,1,0]", string.Empty);
