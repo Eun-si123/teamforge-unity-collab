@@ -74,6 +74,7 @@ namespace EunSung.TeamForge.Tests
                 teammate.SetText(rockId, typeof(BoxCollider), "m_IsTrigger", "1", TeamForgeComponentEdits.Boolean);
                 yield return Until(() => box.isTrigger, "what the teammate changed in it");
                 Assert.That(box.size.x, Is.EqualTo(2.5f));
+                Assert.That(TeamForgeEditComparisonWindow.ColliderFingerprint(rock, caveId, rockId), Is.Not.EqualTo("-"), "Compare Edits covers it.");
 
                 // Someone shares another Scene while something is on its way.
                 using (var third = new ProtocolTeammate("ci-third"))
