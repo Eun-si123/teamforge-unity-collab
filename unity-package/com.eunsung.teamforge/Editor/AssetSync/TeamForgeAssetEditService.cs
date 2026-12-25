@@ -48,6 +48,8 @@ namespace EunSung.TeamForge
         private static string _connection = string.Empty;
         private static bool _ready;
         private static bool _anyChanged;
+        // Since the settings were last looked at.
+        private static bool _hasPlayed;
         private static Sent _inFlight;
         private static double _notBefore;
         private static double _nextEnvironmentCheck;
@@ -253,14 +255,26 @@ namespace EunSung.TeamForge
             NoteDifference(reference, entry);
         }
 
-        // Nor that a Layer got a name.
-        private static void NoteLayers()
+        // Nor that a Layer got a name, or that another setting changed.
+        private static void NoteSettings()
         {
             // It is typed letter by letter.
-            if (IsPlaying || EditorGUIUtility.editingTextField || !(TeamForgeLayerNames.Asset is { } layers)) return;
-            const string reference = TeamForgeLayerNames.Reference;
-            var entry = EntryOf(reference, layers);
-            entry.Shared ??= TeamForgeAssetEdits.Read(layers);
+            if (EditorGUIUtility.editingTextField) return;
+            NoteSettings(TeamForgeLayerNames.Reference, TeamForgeLayerNames.Asset);
+            foreach (var reference in TeamForgeProjectSettings.References)
+            {
+                // What a running game did to them is nobody's edit.
+                if (_hasPlayed && Entries.TryGetValue(reference, out var known) && !known.Changed) known.Shared = null;
+                NoteSettings(reference, TeamForgeProjectSettings.Of(reference));
+            }
+            _hasPlayed = false;
+        }
+
+        private static void NoteSettings(string reference, Object settings)
+        {
+            if (settings == null) return;
+            var entry = EntryOf(reference, settings);
+            entry.Shared ??= TeamForgeAssetEdits.Read(settings);
             if (!entry.Changed && _inFlight?.Reference != reference) NoteDifference(reference, entry);
         }
 
@@ -276,13 +290,14 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            _hasPlayed |= IsPlaying;
             if (_ready && !IsPlaying) TeamForgeNewAssets.Update();
             if (_connection.Length != 0) TeamForgeMediaAssets.Update();
             if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
                 NoteEnvironment();
-                NoteLayers();
+                NoteSettings();
             }
             if (!_anyChanged || !_ready || _inFlight != null || IsPlaying || EditorApplication.timeSinceStartup < _notBefore) return;
             foreach (var pair in Entries)
@@ -331,7 +346,8 @@ namespace EunSung.TeamForge
         }
 
         private static bool TryLoad(string reference, out Object asset) => reference == TeamForgeLayerNames.Reference
-            ? (asset = TeamForgeLayerNames.Asset) != null : TeamForgeAssetReference.TryLoad(reference, out asset);
+            ? (asset = TeamForgeLayerNames.Asset) != null
+            : TeamForgeProjectSettings.IsReference(reference) ? (asset = TeamForgeProjectSettings.Of(reference)) != null : TeamForgeAssetReference.TryLoad(reference, out asset);
 
         private static List<TeamForgeComponentValueDto> ChangedValues(Entry entry, Values now)
         {
@@ -447,7 +463,7 @@ namespace EunSung.TeamForge
                 return;
             }
             var isLayers = edit.asset == TeamForgeLayerNames.Reference;
-            var now = (isLayers || TeamForgeAssetEdits.IsShareable(asset)) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == edit.assetType
+            var now = (isLayers || TeamForgeProjectSettings.IsReference(edit.asset) || TeamForgeAssetEdits.IsShareable(asset)) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == edit.assetType
                 ? TeamForgeAssetEdits.Read(asset) : null;
             if (now == null)
             {

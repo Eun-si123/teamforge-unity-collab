@@ -316,6 +316,45 @@ namespace EunSung.TeamForge.Tests
             finally { SetSortingLayers(original); }
         }
 
+        [UnityTest]
+        public IEnumerator RealServer_WhichLayersCollideIsTheSameForEveryone()
+        {
+            var gravity = Physics.gravity;
+            var isIgnored = Physics.GetIgnoreLayerCollision(29, 30);
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-physics");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                    var id = System.Linq.Enumerable.First(TeamForgeProjectSettings.References);
+                    var settings = TeamForgeProjectSettings.Of(id);
+                    var before = TeamForgeAssetEdits.Read(settings);
+                    Physics.IgnoreLayerCollision(29, 30, !isIgnored);
+                    yield return Until(() => teammate.Assets.ContainsKey(id), "the collisions to be shared");
+                    Assert.That(teammate.Assets[id].Keys, Has.Count.EqualTo(2).And.All.StartsWith("m_LayerCollisionMatrix"));
+
+                    // The teammate undoes that, and changes something else.
+                    var undone = new List<(string, string, string)> { ("m_Gravity.y", Number, "-4") };
+                    foreach (var path in teammate.Assets[id].Keys) undone.Add((path, before[path].Kind, before[path].Text));
+                    teammate.EditAsset(id, settings.GetType(), undone.ToArray());
+                    yield return Until(() => Physics.gravity.y == -4f, "the teammate's gravity");
+                    Assert.That(Physics.GetIgnoreLayerCollision(29, 30), Is.EqualTo(isIgnored));
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                Physics.gravity = gravity;
+                Physics.IgnoreLayerCollision(29, 30, isIgnored);
+            }
+        }
+
         private static string SortingLayersNow() => TeamForgeLayerNames.Read()[TeamForgeSortingLayers.Path].Text;
 
         private static void SetSortingLayers(string list)
