@@ -245,8 +245,21 @@ namespace EunSung.TeamForge
             _refused.TryGetValue(component, out var refusedHere);
             var write = new List<TeamForgeComponentValueDto>();
             Dictionary<string, TeamForgePropertyValue> current = null;
-            foreach (var value in TeamForgeComponentDefaults.Complete(component.GetType(), shared))
+            var values = TeamForgeComponentDefaults.Complete(component.GetType(), shared);
+            if (shared.whole && TeamForgeTilemapValues.Is(component))
             {
+                // Such a one says everything that is painted on it.
+                current = Read(component, shared: shared);
+                var all = new List<TeamForgeComponentValueDto>(values);
+                if (current != null)
+                    foreach (var path in current.Keys)
+                        if (TeamForgeTilemapValues.IsCells(path) && !Array.Exists(shared.values, value => value.path == path))
+                            all.Add(new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = string.Empty });
+                values = all;
+            }
+            foreach (var value in values)
+            {
+                if (TeamForgeComponentProperties.IsDerived(component, value.path)) continue;
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
                 if (refusedHere != null && refusedHere.TryGetValue(value.path, out var others))
                 {
@@ -266,6 +279,10 @@ namespace EunSung.TeamForge
                 if (exists && baseline != null && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))
                 {
                     if (value.path.EndsWith(ArraySize, StringComparison.Ordinal)) ForgetElements(baseline, value);
+                    // Two people painted in one square of a Tilemap.
+                    if (TeamForgeTilemapValues.IsCells(value.path) && !now.IsLocal && !known.IsLocal &&
+                        TeamForgeTilemapValues.Merge(known.Text ?? string.Empty, now.Text, value.value) is var both && both != now.Text)
+                        write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
                     baseline[value.path] = wanted;
                     NoteChanged(component);
                     continue;

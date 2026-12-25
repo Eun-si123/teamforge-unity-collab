@@ -197,7 +197,11 @@ namespace EunSung.TeamForge
         {
             if (!TracksComponentEdits || instance == null) return;
             foreach (var component in instance.GetComponentsInChildren<Component>(true))
-                if (component != null) ComponentEdits.Tracker.Forget(component);
+                if (component != null)
+                {
+                    ComponentEdits.Tracker.Forget(component);
+                    if (TeamForgeTilemapValues.Is(component)) ComponentEdits.ToObserve.Enqueue(component.gameObject);
+                }
             // Every Editor's copy of the asset has what this one gained or lost.
             if (PrefabUtility.GetRemovedComponents(instance).Count == 0)
                 foreach (var transform in instance.GetComponentsInChildren<Transform>(true))

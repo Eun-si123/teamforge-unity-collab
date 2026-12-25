@@ -290,7 +290,13 @@ namespace EunSung.TeamForge
 
         internal static void RefreshSavedSceneAliases(Scene scene)
         {
-            if (!scene.IsValid() || !scene.isLoaded || scene.isDirty || string.IsNullOrEmpty(scene.path)) return;
+            if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
+            if (scene.isDirty)
+            {
+                // Something changed right after it was saved, but the IDs are new.
+                RefreshAndPersist();
+                return;
+            }
             TeamForgeSavedIdentityOwners.SceneRead(scene);
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())

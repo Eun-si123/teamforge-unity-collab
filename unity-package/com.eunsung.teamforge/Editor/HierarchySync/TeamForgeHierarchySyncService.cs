@@ -789,6 +789,7 @@ namespace EunSung.TeamForge
                         TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                     }
                     if (ownPending && message.kind == "create_object") ShareComponentsOfCreated(state, target);
+                    else if (message.kind == "create_object" && TeamForgeTilemapValues.On(target) != null) ComponentEdits.ToObserve.Enqueue(target);
                 }
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
@@ -1022,18 +1023,12 @@ namespace EunSung.TeamForge
                 if (!TeamForgeColliderSyncService.IsSceneEditReady(sceneId))
                 {
                     _colliderSceneReady = false;
-                    SetStatus("Waiting for Collider Scene admission before sharing local Hierarchy edits.");
+                    SetStatus(TryFindLoadedScene(sceneId, out var waiting) && waiting != SceneManager.GetActiveScene() && string.IsNullOrEmpty(TeamForgeColliderSyncService.SceneId)
+                        ? $"Make '{waiting.name}' the active Scene once, so that TeamForge can join its Colliders and share your edits in it."
+                        : "Waiting for Collider Scene admission before sharing local Hierarchy edits.");
                     if (currentByScene.ContainsKey(sceneId) &&
                         Authoritative.SceneSnapshot(sceneId).Exists(row => !currentObjects.ContainsKey(Key(sceneId, row.ObjectId))))
                         waitingForDeletionPreflight = true;
-                    continue;
-                }
-                // What is deleted can have Colliders, which wait until this Scene is active again.
-                if (TeamForgeColliderSyncService.IsHeld(sceneId) && currentByScene.ContainsKey(sceneId) &&
-                    Authoritative.SceneSnapshot(sceneId).Exists(row => !currentObjects.ContainsKey(Key(sceneId, row.ObjectId))))
-                {
-                    waitingForDeletionPreflight = true;
-                    SetStatus("What you deleted is shared once its Scene is the active Scene again.");
                     continue;
                 }
                 // Closing a Scene removes it from capture; it does not delete

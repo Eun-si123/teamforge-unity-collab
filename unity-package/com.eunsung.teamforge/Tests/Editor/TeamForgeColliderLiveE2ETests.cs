@@ -699,16 +699,10 @@ namespace EunSung.TeamForge.Tests
                 }
                 else Assert.That(other.path, Is.Empty);
                 if (SceneManager.GetActiveScene() != other) Assert.That(SceneManager.SetActiveScene(other), Is.True);
-                yield return Wait(() => !TeamForgeColliderSyncService.Ready, 10, "Suspend the inactive shared Scene");
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(shared.isLoaded, Is.True);
-                Assert.That(TeamForgeColliderSyncService.IsHeld(target.SceneId), Is.True);
-                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True, "Only its Colliders wait.");
-                Assert.That(snapshots, Is.Empty);
-
-                Assert.That(SceneManager.SetActiveScene(shared), Is.True);
-                yield return Wait(() => snapshots.Count > 0 && TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId),
-                    20, "Return to the loaded Scene without manual admission");
-                Assert.That(snapshots[0].sceneId, Is.EqualTo(target.SceneId));
+                Assert.That(TeamForgeColliderSyncService.Ready, Is.True, "Another active Scene changes nothing here.");
+                Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True);
                 Assert.That(messages, Has.Count.EqualTo(count));
                 Assert.That(box.isTrigger, Is.EqualTo(!trigger));
                 Selection.activeGameObject = box.gameObject;
@@ -727,8 +721,6 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ack.operationId, Is.Not.Null.And.Not.Empty);
                 Assert.That(ack.replayed, Is.False);
                 Assert.That(ack.userId, Is.EqualTo(TeamForgeConnectionService.Settings.UserId));
-                Assert.That(ack.epoch, Is.EqualTo(snapshots[0].epoch));
-                Assert.That(ack.serverRevision, Is.GreaterThan(snapshots[0].serverRevision));
                 Assert.That(TeamForgeColliderProperty.TryParseRow(messages[count], out var row, out var error), Is.True, error);
                 Assert.That(row.SceneId, Is.EqualTo(target.SceneId));
                 Assert.That(row.ObjectId, Is.EqualTo(target.ObjectId));
@@ -741,15 +733,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeColliderSyncService.Ready, Is.True);
                 Assert.That(TeamForgeColliderSyncService.RecoveryCount, Is.Zero);
                 Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
-                Assert.That(snapshots, Has.Count.EqualTo(1));
-                Assert.That(other.isLoaded && shared == SceneManager.GetActiveScene(), Is.True);
+                Assert.That(snapshots, Is.Empty);
+                Assert.That(other.isLoaded && other == SceneManager.GetActiveScene(), Is.True);
                 if (!saveOther) Assert.That(other.path, Is.Empty);
                 Assert.That(EditorSceneManager.CloseScene(other, true), Is.True);
                 Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(shared));
                 Assert.That(TeamForgeColliderSyncService.IsSceneEditReady(target.SceneId), Is.True);
                 _diagnostics += saveOther
-                    ? " | saved additive focus return: one snapshot; Box trigger enabled on same connection"
-                    : " | untitled additive focus return: one snapshot; Box trigger disabled on same connection";
+                    ? " | saved additive Scene active: Box trigger enabled on same connection"
+                    : " | untitled additive Scene active: Box trigger disabled on same connection";
             }
             finally { TeamForgeConnectionService.ComponentMessageReceived -= Capture; }
         }

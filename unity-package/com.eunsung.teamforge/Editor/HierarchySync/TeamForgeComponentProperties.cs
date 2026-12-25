@@ -115,9 +115,7 @@ namespace EunSung.TeamForge
                 while (property.Next(enter))
                 {
                     enter = false;
-                    if (property.depth == 0 && isTilemap && TeamForgeTilemapValues.IsDerived(property.propertyPath)) continue;
-                    // Every Editor builds these from the Colliders it is made of.
-                    if (property.depth == 0 && isComposite && (property.propertyPath == "m_ColliderPaths" || property.propertyPath == "m_CompositePaths")) continue;
+                    if (property.depth == 0 && (isTilemap || isComposite) && IsDerived(component, property.propertyPath)) continue;
                     if (property.depth == 0 && (IsInternal(property.propertyPath) ||
                         (!materials && property.propertyPath == "m_Materials" && component is Renderer) ||
                         (managedReferences && property.propertyPath == "references"))) continue;
@@ -134,11 +132,19 @@ namespace EunSung.TeamForge
             return values;
         }
 
-        private static bool IsInternal(string path)
+        private static bool IsInternal(string path) => InternalRoots.Contains(RootOf(path));
+
+        private static string RootOf(string path)
         {
             var end = path.IndexOf('.');
-            return InternalRoots.Contains(end < 0 ? path : path.Substring(0, end));
+            return end < 0 ? path : path.Substring(0, end);
         }
+
+        // What every Editor makes itself of the rest: the cells of a Tilemap by
+        // number, and the outline of the Colliders that a composite one is made of.
+        internal static bool IsDerived(Object component, string path) =>
+            TeamForgeTilemapValues.Is(component) ? TeamForgeTilemapValues.IsDerived(RootOf(path))
+                : component.GetType().FullName == "UnityEngine.CompositeCollider2D" && RootOf(path) is "m_ColliderPaths" or "m_CompositePaths";
 
         private static bool HasParts(SerializedProperty property)
         {

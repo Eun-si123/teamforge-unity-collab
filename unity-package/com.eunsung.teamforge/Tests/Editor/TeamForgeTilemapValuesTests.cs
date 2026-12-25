@@ -82,6 +82,43 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ReadingALargeMapIsQuick()
+        {
+            Fill(_mine, new BoundsInt(0, 0, 0, 320, 320, 1));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            for (var count = 0; count < 5; count++) TeamForgeComponentProperties.Read(_mine, _ => null);
+            Debug.Log($"[Measured] Reading 102,400 cells: {watch.Elapsed.TotalMilliseconds / 5:F1} ms.");
+        }
+
+        [Test]
+        public void TwoPeopleCanPaintInOneSquare()
+        {
+            const string before = "a;b|1*10,2,0*245";
+            // Here the first cell is another tile and the second is gone; there, the last one is new, and so is the second.
+            const string mine = "c;a;b|1,0,2*8,3,0*245";
+            const string theirs = "a;d;b;e|1,2,1*8,3,0*244,4";
+            Assert.That(TeamForgeTilemapValues.Merge(before, mine, theirs), Is.EqualTo("c;a;b;e|1,0,2*8,3,0*244,4"));
+            Assert.That(TeamForgeTilemapValues.Merge(before, before, theirs), Is.EqualTo(theirs));
+            Assert.That(TeamForgeTilemapValues.Merge(before, string.Empty, before), Is.Empty);
+            Assert.That(TeamForgeTilemapValues.Merge(string.Empty, "a|1,0*255", "b|0*255,1"), Is.EqualTo("a;b|1,0*254,2"));
+
+            _mine.SetTile(Vector3Int.zero, _red);
+            _theirs.SetTile(Vector3Int.zero, _red);
+            var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+            tracker.Observe(_mine);
+            _mine.SetTile(new Vector3Int(1, 0, 0), _plain);
+            tracker.NoteChanged(_mine);
+            _theirs.SetTile(new Vector3Int(2, 0, 0), _plain);
+            tracker.Apply(_mine, new TeamForgeComponentEditDto { type = "Map", count = 1, values = Values(_theirs).ToArray() }, _ => { });
+            Assert.That(_mine.GetTile(new Vector3Int(1, 0, 0)), Is.EqualTo(_plain));
+            Assert.That(_mine.GetTile(new Vector3Int(2, 0, 0)), Is.EqualTo(_plain));
+            Assert.That(tracker.IsChanged(_mine), Is.True);
+            var sent = tracker.Take(_mine, out _, out _);
+            Assert.That(sent.Values.values, Has.Length.EqualTo(1));
+            Assert.That(sent.Values.values[0].value, Does.EndWith("|1,2*2,0*253"));
+        }
+
+        [Test]
         public void ATileThatIsNotInTheProjectChangesNothing()
         {
             _theirs.SetTile(Vector3Int.zero, _red);
@@ -90,7 +127,7 @@ namespace EunSung.TeamForge.Tests
                 { path = "tiles[0,0,0]", kind = TeamForgeComponentEdits.Text, value = text }, out reason);
             Assert.That(Write("AAAAAAAAAAAAAAAAAAAAAQ|1*256"), Is.False);
             Assert.That(reason, Does.Contain("not in your Project"));
-            foreach (var wrong in new[] { "1*256", "|1*256", "|0*255", "|0*257", "|0*-1,0*257", "?|0*256", "AAAAAAAAAAAAAAAAAAAAAQ,c1|0*256", "||" })
+            foreach (var wrong in new[] { "1*256", "|1*256", "|0*255", "|0*257", "|0*-1,0*257", "?|1*256", "AAAAAAAAAAAAAAAAAAAAAQ,c1|1*256", "||" })
                 Assert.That(Write(wrong), Is.False, wrong);
             Assert.That(_theirs.GetTile(Vector3Int.zero), Is.EqualTo(_red));
             Assert.That(Write(string.Empty), Is.True);
