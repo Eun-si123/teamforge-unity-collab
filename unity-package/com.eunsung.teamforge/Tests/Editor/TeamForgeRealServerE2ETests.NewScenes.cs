@@ -114,5 +114,66 @@ namespace EunSung.TeamForge.Tests
                 foreach (var path in new[] { cavePath, hutPath, copyPath }) AssetDatabase.DeleteAsset(path);
             }
         }
+
+        [UnityTest]
+        public IEnumerator RealServer_RejoinRestoresTheSceneBehindTheSharedHierarchy()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground")))
+            {
+                var peer = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-scene-return");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var path = $"{live.Folder}/{Guid.NewGuid():N}.unity";
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var rock = new GameObject("Rock");
+                SceneManager.MoveGameObjectToScene(rock, scene);
+                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                var saved = File.ReadAllText(path);
+                yield return Until(() => peer.Files.Exists(file => file.path == path) && SharedRow(rock) != null &&
+                    !TeamForgeNewAssets.HasUnsent, "the Scene and its objects to be accepted");
+                var id = SharedRow(rock).ObjectId;
+                peer.SceneId = guid;
+                peer.Rename(id, "Boulder");
+                yield return Until(() => rock.name == "Boulder", "an edit beyond the saved Scene");
+                Assert.That(EditorSceneManager.CloseScene(scene, true), Is.True);
+
+                // Delete only this Editor's copy while still connected. Do not race the withdrawal with disconnect.
+                string outcome = null;
+                void Observe(string type, string json)
+                {
+                    if (type != "asset_file_applied") return;
+                    var reply = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
+                    if (reply.asset == guid + ":102900000" && reply.data == "" &&
+                        reply.connectionId == TeamForgeConnectionService.ConnectionId) outcome = reply.outcome;
+                }
+                TeamForgeConnectionService.AssetMessageReceived += Observe;
+                try
+                {
+                    Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
+                    yield return Until(() => outcome != null, "the reply to local removal");
+                    Assert.That(outcome, Is.EqualTo("kept"));
+                    Assert.That(File.Exists(path), Is.False);
+                }
+                finally { TeamForgeConnectionService.AssetMessageReceived -= Observe; }
+
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-scene-return");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && File.Exists(path), "the original Scene on rejoin");
+                Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(guid));
+                Assert.That(File.ReadAllText(path), Is.EqualTo(saved));
+                scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+                rock = scene.GetRootGameObjects()[0];
+                yield return Until(() => rock.name == "Boulder" && SharedRow(rock)?.ObjectId == id, "the same edited object");
+                rock.name = "Cliff";
+                yield return Until(() => peer.Rows[id].name == "Cliff" && !TeamForgeHierarchySyncService.HasPendingOperation, "an accepted edit after rejoin");
+                Assert.That(peer.Refusals, Is.Empty);
+                Assert.That(peer.Files.FindAll(file => file.path == path), Has.Count.EqualTo(1));
+                EditorSceneManager.CloseScene(scene, true);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
     }
 }

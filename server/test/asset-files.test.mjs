@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { WebSocket } from "ws";
@@ -81,7 +82,7 @@ test("a changed Prefab replaces the file it was made from, and no other (#1143)"
   assert.deepEqual([[...restored.assetFiles], restored.assetFileBytes], [[...session.assetFiles], session.assetFileBytes]);
 });
 
-test("everyone gets a new file once, and who joins later before its values", async t => {
+async function assetSession(t, supportsHierarchySync = false) {
   const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
   const endpoint = await server.start();
   t.after(() => server.stop());
@@ -100,13 +101,18 @@ test("everyone gets a new file once, and who joins later before its values", asy
         assert.ok(tries < 500, JSON.stringify(received));
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      return received.splice(0).filter(message => message.type.startsWith("asset_") || message.type === "error");
+      return received.splice(0).filter(message => message.type.startsWith("asset_") ||
+        message.type.startsWith("hierarchy_") || message.type === "error");
     };
     send({ type: "hello", protocolVersion: 1, requestId: "hello", userName: userId, userColor: "#12ABEF", projectId: "p", sessionId: "s",
-      supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles });
-    await settle();
-    return { send, settle };
+      supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles, supportsTransformSync: supportsHierarchySync, supportsHierarchySync });
+    return { socket, send, settle, initial: await settle() };
   };
+  return { connect, endpoint };
+}
+
+test("everyone gets a new file once, and who joins later before its values", async t => {
+  const { connect, endpoint } = await assetSession(t);
   const a = await connect("a");
   const b = await connect("b");
   const older = await connect("older", false);
@@ -154,4 +160,56 @@ test("everyone gets a new file once, and who joins later before its values", asy
   const [files, edits] = await joined;
   const { asset, path, data } = file(2);
   assert.deepEqual([files.type, files.files, edits.type], ["asset_files_snapshot", [{ asset, path, data }], "asset_edits_snapshot"]);
+});
+
+test("a local deletion cannot strand a shared Scene's Hierarchy on late join (#1143)", async t => {
+  const { connect } = await assetSession(t, true);
+  const a = await connect("a"), b = await connect("b");
+  const sceneId = guid(7), objectId = `GlobalObjectId_V1-2-${sceneId}-1234-0`;
+  const scene = { asset: `${sceneId}:102900000`, path: "Assets/Cave.unity",
+    data: packed(`${header}--- !u!1 &1234\nGameObject:\n  m_Name: Rock\n`) };
+  a.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", sceneId, baseRevision: 0,
+    objects: [{ objectId, name: "Rock", parentObjectId: "", siblingIndex: 0, localPosition: { x: 0, y: 0, z: 0 },
+      localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } }] });
+  assert.equal((await a.settle())[0].type, "hierarchy_seed_accepted");
+  a.send(file(7, scene));
+  assert.equal((await a.settle())[0].outcome, "added");
+  assert.equal((await b.settle()).find(m => m.type === "asset_file_applied").data, scene.data);
+
+  // A Scene without a shared Hierarchy retains ordinary withdrawal semantics.
+  const other = file(8, { ...scene, asset: `${guid(8)}:102900000`, path: "Assets/Other.unity" });
+  b.send(other);
+  assert.equal((await b.settle())[0].outcome, "added");
+  assert.equal((await a.settle())[0].asset, other.asset);
+  b.send({ ...other, path: "", data: "" });
+  assert.equal((await b.settle())[0].outcome, "removed");
+
+  // The Editor taking its copy out of Assets sends only the reference.
+  b.send(file(7, { asset: scene.asset, path: "", data: "" }));
+  const receipt = await b.settle();
+  const late = await connect("late");
+  const hierarchy = late.initial.find(m => m.type === "hierarchy_snapshot");
+  assert.deepEqual(hierarchy.sceneIds, [sceneId]);
+  assert.equal(hierarchy.objects[0].objectId, objectId);
+  assert.deepEqual(late.initial.filter(m => m.type === "asset_files_snapshot").flatMap(m => m.files), [scene]);
+  assert.equal(receipt[0].outcome, "kept");
+
+  late.send({ type: "hierarchy_operation", protocolVersion: 1, requestId: "edit", operationId: "rename",
+    kind: "rename_object", sceneId, objectId, baseRevision: hierarchy.serverRevision, name: "Boulder" });
+  for (const editor of [late, a, b]) {
+    const [edit] = await editor.settle();
+    assert.equal(edit.type, "hierarchy_applied");
+    assert.equal(edit.sceneId, sceneId);
+    assert.deepEqual(edit.changedObjects.map(row => [row.objectId, row.name]), [[objectId, "Boulder"]]);
+    assert.equal(edit.serverRevision, hierarchy.serverRevision + 1);
+  }
+
+  const closed = once(b.socket, "close");
+  b.socket.close();
+  await closed;
+  const { initial } = await connect("b");
+  assert.deepEqual(initial.filter(m => m.type === "asset_files_snapshot").flatMap(m => m.files), [scene]);
+  const current = initial.find(m => m.type === "hierarchy_snapshot");
+  assert.equal(current.serverRevision, hierarchy.serverRevision + 1);
+  assert.deepEqual(current.objects.map(row => [row.objectId, row.name]), [[objectId, "Boulder"]]);
 });
