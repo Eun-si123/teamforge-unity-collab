@@ -327,12 +327,15 @@ namespace EunSung.TeamForge
             foreach (var value in edit.Values.values)
             {
                 if (!TeamForgeTilemapValues.IsCells(value.path) || !(Array.Find(shared.values, other => other.path == value.path)?.value is { } theirs)) continue;
-                var before = edit.Before[value.path] is { IsLocal: false } known ? known.Text : string.Empty;
+                var was = edit.Before[value.path];
+                var before = was?.Text ?? string.Empty;
                 if (theirs == before) continue;
                 current ??= Read(edit.Component, shared: shared);
                 if (current == null) return;
                 if (!current.TryGetValue(value.path, out var now) || now.IsLocal) continue;
                 edit.Before[value.path] = new TeamForgePropertyValue(value.kind, theirs);
+                // Nothing says which cells changed here.
+                if (!edit.HadBaseline || was?.IsLocal == true) continue;
                 var both = TeamForgeTilemapValues.Merge(before, now.Text, theirs);
                 if (both != now.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
             }

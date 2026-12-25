@@ -228,6 +228,7 @@ namespace EunSung.TeamForge
 
         private static void OnColliderSceneClosing(Scene scene, bool removingScene)
         {
+            FollowSceneFile();
             if (scene.path != _scenePath) return;
             // Even with fast Play, Unity can close the runtime Scene while
             // restoring the Editor backup. Only this single transition can
@@ -271,6 +272,7 @@ namespace EunSung.TeamForge
             var restoring = _playReturn == PlayReturn.Closing && _privatePlay.Pin != null &&
                 _privatePlay.Admission == _admissionEpoch;
             _admissionEpoch++;
+            FollowSceneFile();
             if (scene.path != _scenePath || !scene.isLoaded || EditorSceneManager.IsPreviewScene(scene)) return;
             if (restoring)
             {

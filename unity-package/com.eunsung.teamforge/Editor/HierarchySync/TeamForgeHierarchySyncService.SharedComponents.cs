@@ -33,7 +33,7 @@ namespace EunSung.TeamForge
                 Authoritative.Upsert(shared);
                 // A name or checkbox held for the end of Play Mode is still the shared one.
                 if (playEdit != null) playEdit.Latest = shared;
-                if (!isOurs) MergeWhileSent(key, shared);
+                if (!isOurs && TracksComponentEdits && !TeamForgeAnimationPreview.IsOn) MergeWhileSent(key, shared);
                 ReadSharedComponentEdits(shared);
             }
             _appliedHierarchyRevision = Math.Max(_appliedHierarchyRevision, message.serverRevision);
