@@ -17,7 +17,9 @@ namespace EunSung.TeamForge.Tests
         public IEnumerator RealServer_ALargePasteInALargeSceneIsSharedSoon()
         {
             const int existing = 2000;
-            const int pasted = 100;
+            const int plain = 100;
+            const int pasted = plain + 20;
+            GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
             {
                 for (var group = 0; group < existing / 20; group++)
@@ -25,6 +27,9 @@ namespace EunSung.TeamForge.Tests
                     var parent = new GameObject("Group " + group);
                     for (var index = 1; index < 20; index++) new GameObject("Item " + index).transform.SetParent(parent.transform);
                 }
+                var hut = new GameObject("Hut");
+                asset = PrefabUtility.SaveAsPrefabAsset(hut, $"{TemporaryFolder}/LargeHut.prefab");
+                UnityEngine.Object.DestroyImmediate(hut);
             }))
             {
                 var teammate = live.Teammate;
@@ -38,12 +43,16 @@ namespace EunSung.TeamForge.Tests
                 Debug.Log($"[Measured] One look at {existing} objects: {watch.Elapsed.TotalMilliseconds / 5:F1} ms.");
 
                 var room = new GameObject("Room");
-                for (var index = 1; index < pasted; index++) new GameObject("Chair " + index, typeof(MeshRenderer)).transform.SetParent(room.transform);
+                for (var index = 1; index < plain; index++) new GameObject("Chair " + index, typeof(MeshRenderer)).transform.SetParent(room.transform);
                 Undo.RegisterCreatedObjectUndo(room, "Paste");
+                for (var index = plain; index < pasted; index++) Undo.RegisterCreatedObjectUndo(PrefabUtility.InstantiatePrefab(asset), "Paste");
+                var looks = typeof(TeamForgeHierarchySyncService).GetNestedType("LastLook", BindingFlags.NonPublic).GetField("Count", BindingFlags.Static | BindingFlags.NonPublic);
+                var before = (int)looks.GetValue(null);
                 watch.Restart();
                 for (var deadline = EditorApplication.timeSinceStartup + 120.0; teammate.Rows.Count < existing + pasted && EditorApplication.timeSinceStartup < deadline;) yield return null;
-                Debug.Log($"[Measured] {teammate.Rows.Count - existing} of {pasted} pasted objects arrived after {watch.Elapsed.TotalSeconds:F1} s.");
+                Debug.Log($"[Measured] {teammate.Rows.Count - existing} of {pasted} pasted objects arrived after {watch.Elapsed.TotalSeconds:F1} s and {(int)looks.GetValue(null) - before} looks.");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(existing + pasted));
+                Assert.That((int)looks.GetValue(null) - before, Is.LessThan(pasted / 2));
 
                 // And the other way.
                 watch.Restart();
@@ -56,6 +65,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => GameObject.Find("Theirs 49") != null, "the teammate's objects");
                 Debug.Log($"[Measured] 50 objects of a teammate arrived after {watch.Elapsed.TotalSeconds:F1} s.");
                 Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
         }
     }

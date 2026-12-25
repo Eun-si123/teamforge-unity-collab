@@ -199,6 +199,7 @@ namespace EunSung.TeamForge
             _retrySeedScanInEditMode = false;
             _newSceneSaved = false;
             _newSceneWaits = false;
+            LastLook.Forget();
             ResetPrimitiveOperations();
             RetriedSeedSceneIds.Clear();
             RejectedSeedSceneIds.Clear();
@@ -377,11 +378,12 @@ namespace EunSung.TeamForge
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
             }
             if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
-            if (!_scanScheduled)
+            if (!_scanScheduled && !LastLook.GoesOn)
             {
                 TickComponentEdits();
                 return;
             }
+            if (EditorApplication.timeSinceStartup < LastLook.NextAt) return;
 
             // Their answers give rows a newer revision, which an edit sent
             // before them would not have seen. An asset made just now has to
@@ -395,8 +397,13 @@ namespace EunSung.TeamForge
                 if (PendingSeeds.Count != 0) return;
             }
 
+            var goesOn = !_scanScheduled && LastLook.IsRecent;
             _scanScheduled = false;
-            ProcessOneLocalDifference();
+            LastLook.GoesOn = false;
+            ProcessOneLocalDifference(goesOn);
+            // What no event tells of can have changed since that look.
+            if (goesOn && _pendingOperation == null && !_recoveryBlocked) ProcessOneLocalDifference(false);
+            LastLook.Finish();
         }
 
         private static bool LocalObjectFlagsDiffer()
@@ -826,7 +833,8 @@ namespace EunSung.TeamForge
                     completed.ObjectId);
             }
             SetStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
-            _scanScheduled = true;
+            if (!_scanScheduled && ownPending && LastLook.CanGoOn(message)) LastLook.GoesOn = true;
+            else _scanScheduled = true;
             RaiseChanged();
         }
 
@@ -990,7 +998,8 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void ProcessOneLocalDifference()
+        // With `goesOn`, by what the last look at the Scenes found.
+        private static void ProcessOneLocalDifference(bool goesOn)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
@@ -998,14 +1007,8 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            BindReturnedObjects();
-            ApplyMissedRows();
-            FollowObjectsToOtherScenes();
-            if (!TryCaptureAllLoadedScenes(false, out var currentByScene, out var currentObjects, out var captureError))
-            {
-                SetStatus(captureError);
-                return;
-            }
+            if (!goesOn && !LastLook.Take()) return;
+            var (currentByScene, currentObjects) = (LastLook.ByScene, LastLook.Objects);
 
             // A single Unity Undo group can delete objects in several additive Scenes.
             // Look at all of them before publishing the first delete.
@@ -1031,7 +1034,11 @@ namespace EunSung.TeamForge
                 var previous = Authoritative.SceneSnapshot(sceneId);
                 var previousById = ToDictionary(previous);
                 var currentById = ToDictionary(current);
-                if (HoldChanges(sceneId, previous, previousById, currentById, currentObjects, ref current)) currentById = ToDictionary(current);
+                if (HoldChanges(sceneId, previous, previousById, currentById, currentObjects, ref current))
+                {
+                    currentById = ToDictionary(current);
+                    LastLook.IsAsFound = false;
+                }
                 NoteSharedOrders(sceneId, previousById, current);
 
                 // Check every missing root in this Scene before sending the first ordinary delete.
