@@ -167,7 +167,7 @@ namespace EunSung.TeamForge
             {
                 var key = RenameKey(scope, state);
                 if (!ReparentRecovery.TryGet(key, out var row) || row.createdRevision != state.CreatedRevision ||
-                    !TryReadSharedPlacement(state, out var shared) || !row.desired.Matches(shared)) continue;
+                    !TryReadSharedPlacement(state, out var shared) || !row.desired.IsSharedAs(shared)) continue;
                 if (!ReparentRecovery.Remove(key, out var error)) SetStatus(error);
             }
         }
