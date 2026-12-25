@@ -2464,7 +2464,10 @@ namespace EunSung.TeamForge.Tests
             { phase = "durable-sibling-concurrent-delete", sceneId = sceneId, objectId = before.deletedObjectId }));
             var resultPath = Path.Combine(fixtureRoot, "durable-sibling-concurrent-result.json");
             yield return Wait(() => File.Exists(resultPath) && RootIds(scene).SequenceEqual(sharedOrder) &&
-                TeamForgeHierarchySyncService.SnapshotReady, 30, "Restore the previous root order before applying Node's deletion");
+                TeamForgeHierarchySyncService.SnapshotReady, 30, "Restore the previous root order before applying Node's deletion",
+                () => $"mover={movedId} result={File.Exists(resultPath)} order={string.Join(",", RootIds(scene))} " +
+                    $"conflicts={TeamForgeHierarchySyncService.ConflictCount} locked={TeamForgeAuthorityView.Current.Locks.TryGet(sceneId, movedId, out var held)} " +
+                    $"by={held?.ownerUserId} later={string.Join(" ", appliedPlacements.Skip(committedCount).Select(row => row.serverRevision + ":" + row.kind + ":" + row.objectId))}");
             Assert.That(appliedPlacements, Has.Count.EqualTo(committedCount));
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(before.deletedObjectId, out _), Is.False);
             Assert.That(TeamForgeHierarchySyncService.RecoverySiblingRows().Any(row => row.sceneId == sceneId && row.objectId == movedId), Is.False,
@@ -2838,14 +2841,14 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeConnectionService.Disconnect();
         }
 
-        private IEnumerator Wait(Func<bool> predicate, double seconds, string step)
+        private IEnumerator Wait(Func<bool> predicate, double seconds, string step, Func<string> detail = null)
         {
             var until = EditorApplication.timeSinceStartup + seconds;
             while (!predicate() && EditorApplication.timeSinceStartup < until) yield return null;
             _diagnostics = step + " | " + TeamForgeConnectionService.State + " | " +
                 TeamForgeColliderSyncService.Status + " | pending=" + TeamForgeColliderSyncService.Pending +
                 " ready=" + TeamForgeColliderSyncService.Ready + " catalog=" + TeamForgeColliderSyncService.CatalogRows().Count +
-                " | Hierarchy=" + TeamForgeHierarchySyncService.Status;
+                " | Hierarchy=" + TeamForgeHierarchySyncService.Status + (detail == null ? string.Empty : " | " + detail());
             Assert.That(predicate(), Is.True, _diagnostics + " | " + TeamForgeConnectionService.LastError);
         }
 

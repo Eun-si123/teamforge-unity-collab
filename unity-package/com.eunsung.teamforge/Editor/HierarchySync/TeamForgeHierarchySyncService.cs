@@ -1712,11 +1712,11 @@ namespace EunSung.TeamForge
             // conditions. A successful target check returns an empty error.
             if (!ValidateEditableTarget(currentObjects, state, true, out var error))
             {
-                RevertUnsafeLocalChange(error, state.SceneId, state.ObjectId);
+                RevertUnsafeLocalChange(error, state.SceneId, state.ObjectId, isPlacement: true);
                 return true;
             }
             if (!ParentLockedByOther(state.SceneId, state.ParentObjectId)) return false;
-            RevertUnsafeLocalChange(parentLockReason, state.SceneId, state.ObjectId);
+            RevertUnsafeLocalChange(parentLockReason, state.SceneId, state.ObjectId, isPlacement: true);
             return true;
         }
 
@@ -1730,7 +1730,8 @@ namespace EunSung.TeamForge
         private static void RevertUnsafeLocalChange(
             string reason,
             string sceneId,
-            string objectId)
+            string objectId,
+            bool isPlacement = false)
         {
             _conflictCount += 1;
             try
@@ -1750,6 +1751,7 @@ namespace EunSung.TeamForge
                     var kind = (!string.IsNullOrEmpty(state.ParentObjectId) && ResolveParent(state) == null) ||
                                target.transform.parent != ResolveParent(state)
                         ? "reparent_object"
+                        : isPlacement ? "reorder_sibling"
                         : NameOf(target) != state.Name ? "rename_object"
                         : TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var authoritativeActive) &&
                           target.activeSelf != authoritativeActive ? "set_active_state"

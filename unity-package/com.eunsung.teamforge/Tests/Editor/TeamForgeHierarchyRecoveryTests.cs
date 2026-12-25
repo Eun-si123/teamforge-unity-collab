@@ -65,6 +65,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("reorder_sibling", "parent")]
         [TestCase("reparent_object", "target")]
         [TestCase("reorder_sibling", "unlocked")]
+        [TestCase("reorder_sibling", "target")]
         [TestCase("reparent_object", "missing-authority")]
         public void ParentEditRefusalPreservesReasonAndUnrelatedWork(string kind, string mode)
         {
@@ -116,6 +117,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeAuthorityView.ReplaceLocks(locks, out var lockError), Is.True, lockError);
                 if (mode == "missing-authority") scenario.Registry.Remove(scenario.SceneId, scenario.TargetId, false);
                 scenario.MakeUnrelatedEdit();
+                // Something else that is not shared yet does not keep it there.
+                if (kind == "reorder_sibling" && mode == "target") scenario.Target.name = "Not shared yet";
                 var reason = kind == "reparent_object" ? "Reparent was blocked by another editor's parent lock."
                     : "Sibling reorder was blocked by another editor's parent lock.";
                 var method = typeof(TeamForgeHierarchySyncService).GetMethod("RejectUnsafeParentEdit", BindingFlags.NonPublic | BindingFlags.Static);
