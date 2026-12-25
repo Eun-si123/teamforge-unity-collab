@@ -272,6 +272,7 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             if (_ready && !IsPlaying) TeamForgeNewAssets.Update();
+            if (_connection.Length != 0) TeamForgeMediaAssets.Update();
             if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
@@ -348,6 +349,11 @@ namespace EunSung.TeamForge
         private static void OnMessage(string type, string json)
         {
             FollowConnection();
+            if (type.StartsWith("asset_media", StringComparison.Ordinal))
+            {
+                TeamForgeMediaAssets.OnMessage(type, json, _connection);
+                return;
+            }
             if (type.StartsWith("asset_file", StringComparison.Ordinal))
             {
                 TeamForgeNewAssets.OnMessage(type, json, _connection);

@@ -249,6 +249,10 @@ namespace EunSung.TeamForge.Tests
             // By asset and then property, as the Coordinator put them in order.
             internal readonly Dictionary<string, Dictionary<string, string>> Assets = new Dictionary<string, Dictionary<string, string>>();
             internal readonly List<TeamForgeAssetFileDto> Files = new List<TeamForgeAssetFileDto>();
+            // By GUID, and the contents by SHA-256 once all of them came.
+            internal readonly Dictionary<string, TeamForgeAssetMediaDto> Media = new Dictionary<string, TeamForgeAssetMediaDto>();
+            internal readonly Dictionary<string, byte[]> Contents = new Dictionary<string, byte[]>();
+            private readonly Dictionary<string, (string Sha256, byte[] Bytes)> _transfers = new Dictionary<string, (string, byte[])>();
             // Prefab assets by GUID, as "file" and "instance" of them came.
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
@@ -413,6 +417,30 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(JsonUtility.ToJson(message));
             }
 
+            internal void MakeMedia(string guid, string path, byte[] bytes, string meta, string changedFrom = null)
+            {
+                var message = new AssetMediaMessage { type = "asset_media", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
+                    userId = _userId, asset = guid, path = path, sha256 = TeamForgeMediaFiles.Sha256Of(new MemoryStream(bytes)), size = bytes.Length,
+                    meta = TeamForgeNewAssets.Pack(meta), changedFrom = changedFrom ?? string.Empty };
+                _transfers[message.requestId] = (message.sha256, bytes);
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
+            internal byte[] ContentsOf(string guid) => Media.TryGetValue(guid, out var file) && Contents.TryGetValue(file.sha256, out var bytes) ? bytes : null;
+
+            private void Fetch(TeamForgeAssetMediaDto file)
+            {
+                Media[file.asset] = file;
+                if (Contents.ContainsKey(file.sha256)) return;
+                var requestId = Guid.NewGuid().ToString("N");
+                _transfers[requestId] = (file.sha256, new byte[file.size]);
+                FetchPart(requestId, 0);
+            }
+
+            private void FetchPart(string requestId, long offset) => _ = SendText(JsonUtility.ToJson(new AssetMediaPartMessage { type = "asset_media_get",
+                protocolVersion = TeamForgeProtocol.Version, requestId = requestId, sha256 = _transfers[requestId].Sha256, offset = offset, length = 100000 }));
+
             internal string AssetValue(string asset, string path) =>
                 Assets.TryGetValue(asset, out var values) && values.TryGetValue(path, out var value) ? value : null;
 
@@ -515,6 +543,27 @@ namespace EunSung.TeamForge.Tests
                         if (_unanswered.Remove(made.requestId)) break;
                         Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
                         if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
+                        break;
+                    case "asset_media_applied":
+                        var added = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
+                        if (_unanswered.Remove(added.requestId)) break;
+                        if (TeamForgeMediaFiles.IsModel(added.path)) Prefabs.Add("model " + added.asset);
+                        Fetch(new TeamForgeAssetMediaDto { asset = added.asset, path = added.path, sha256 = added.sha256, size = added.size, meta = added.meta, replaces = added.replaces });
+                        break;
+                    case "asset_media_wanted":
+                        var wanted = TeamForgeProtocol.Deserialize<AssetMediaPartMessage>(json);
+                        var source = _transfers[wanted.requestId];
+                        _ = SendText(JsonUtility.ToJson(new AssetMediaChunkMessage { type = "asset_media_chunk", protocolVersion = TeamForgeProtocol.Version,
+                            requestId = wanted.requestId, sha256 = source.Sha256, offset = wanted.offset,
+                            data = Convert.ToBase64String(source.Bytes, (int)wanted.offset, Math.Min(100000, source.Bytes.Length - (int)wanted.offset)) }));
+                        break;
+                    case "asset_media_chunk":
+                        var chunk = TeamForgeProtocol.Deserialize<AssetMediaChunkMessage>(json);
+                        var target = _transfers[chunk.requestId];
+                        var data = Convert.FromBase64String(chunk.data);
+                        data.CopyTo(target.Bytes, chunk.offset);
+                        if (chunk.offset + data.Length < target.Bytes.Length) FetchPart(chunk.requestId, chunk.offset + data.Length);
+                        else Contents[target.Sha256] = target.Bytes;
                         break;
                     case "asset_edit_applied":
                         var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);

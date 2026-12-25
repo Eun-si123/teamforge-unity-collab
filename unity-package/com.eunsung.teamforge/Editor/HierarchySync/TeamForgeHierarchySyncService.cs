@@ -1197,14 +1197,17 @@ namespace EunSung.TeamForge
                 }
                 if (prefabSlots != null)
                 {
-                    var message = "The new Prefab instance and its new local parents were NOT shared. " +
+                    // A new model takes a moment to reach the Coordinator.
+                    var isOnItsWay = TeamForgeMediaAssets.IsAnyModelOnItsWay;
+                    var message = isOnItsWay ? "The new Prefab instance is shared as soon as its new model is." :
+                        "The new Prefab instance and its new local parents were NOT shared. " +
                         (TeamForgeConnectionService.PrefabOverridesAvailable
                             ? "Only an instance of a Prefab in Assets whose changes TeamForge can send "
                             : "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, ") +
                         "is shared with compatible Editors. Dependent placements stay local. " +
                         "Publish a saved Project baseline to include the Prefab.";
                     SetStatus(message);
-                    if (!_componentOnlyCreationWarningIssued)
+                    if (!_componentOnlyCreationWarningIssued && !isOnItsWay)
                     {
                         _componentOnlyCreationWarningIssued = true;
                         TeamForgeDiagnostics.Warning(message);
