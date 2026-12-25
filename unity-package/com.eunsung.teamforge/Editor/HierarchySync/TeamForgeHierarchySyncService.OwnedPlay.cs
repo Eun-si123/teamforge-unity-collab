@@ -21,7 +21,7 @@ namespace EunSung.TeamForge
             var scene = SceneManager.GetActiveScene();
             const int maxRoots = 512;
             if (!scene.IsValid() || !scene.isLoaded || !scene.isDirty ||
-                scene.rootCount == 0 || scene.rootCount > maxRoots || !TryGetSceneId(scene, out var sceneId))
+                ChildCountOf(null, scene) is var rootCount && (rootCount == 0 || rootCount > maxRoots) || !TryGetSceneId(scene, out var sceneId))
                 return false;
 
             TeamForgeOwnedPlayPoseFence candidate = null;
@@ -36,7 +36,7 @@ namespace EunSung.TeamForge
                     continue;
                 var pose = TeamForgeTransformState.Capture(target.transform);
                 if (pose == null || pose.HasRectLayout || pose.ApproximatelyEquals(shared.Transform)) continue;
-                if (candidate != null || NameOf(target) != shared.Name || target.transform.GetSiblingIndex() != shared.SiblingIndex ||
+                if (candidate != null || NameOf(target) != shared.Name || SiblingIndexOf(target.transform) != shared.SiblingIndex ||
                     (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                      TeamForgeHierarchyState.TryGetActiveSelf(shared.ActiveState, out var active) && target.activeSelf != active) ||
                     (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && shared.ObjectSettingsDiffer(target)))

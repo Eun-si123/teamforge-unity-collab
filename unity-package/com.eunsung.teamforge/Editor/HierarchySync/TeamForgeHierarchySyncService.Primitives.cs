@@ -142,7 +142,7 @@ namespace EunSung.TeamForge
             state.ObjectId = objectId;
             state.Name = NameOf(target);
             state.ParentObjectId = parentObjectId;
-            state.SiblingIndex = target.transform.GetSiblingIndex();
+            state.SiblingIndex = SiblingIndexOf(target.transform);
             state.Transform = TeamForgeTransformState.Capture(target.transform);
             state.HierarchyRevision = Authority.SessionRevision;
             if (!TryShareNativePrimitive(state, target, out error, retryRefusedShare: true))
@@ -609,6 +609,7 @@ namespace EunSung.TeamForge
             foreach (var transform in owner.GetComponentsInChildren<Transform>(true))
             {
                 var target = transform.gameObject;
+                if (Generated.Includes(transform)) continue;
                 if (!IsPrefabModeObject(target) &&
                     (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) && ids.Contains(id) ||
                      IsPreservedNativeDeletion(target, ids) ||

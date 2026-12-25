@@ -362,6 +362,39 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As TextMesh Pro does for a second font.
+        [Test]
+        public void ObjectsThatUnityNeverSavesAreNobodysBusiness()
+        {
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var root = scenario.FirstRoot.transform;
+                var part = new GameObject("Part") { hideFlags = HideFlags.DontSave };
+                part.transform.SetParent(root, false);
+                part.transform.SetAsFirstSibling();
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Is.Empty);
+                var mine = new GameObject("Mine");
+                mine.transform.SetParent(root, false);
+                ScanLocalChanges(scenario);
+                AcceptAll(scenario);
+                Assert.That(Kinds(scenario), Is.EqualTo("create_object"));
+                Assert.That(scenario.SentOperations[0].siblingIndex, Is.EqualTo(1));
+                TeammateCreates(scenario, "Theirs", scenario.FirstRootId, 0);
+                Assert.That(ChildNames(root), Is.EqualTo("Part, Theirs, First Scene Child, Mine"));
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "Nothing moved.");
+                mine.transform.SetSiblingIndex(1);
+                ScanLocalChanges(scenario);
+                AcceptAll(scenario);
+                Assert.That(scenario.SentOperations[1].kind, Is.EqualTo("reorder_sibling"));
+                Assert.That(scenario.SentOperations[1].siblingIndex, Is.Zero);
+                scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                Assert.That(ChildNames(root), Is.EqualTo("Part, Mine, Theirs"));
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+            }
+        }
+
         [Test]
         public void ALaterSnapshotDoesNotUndoWhatWasJustDone()
         {

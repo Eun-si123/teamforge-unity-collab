@@ -203,14 +203,24 @@ namespace EunSung.TeamForge.Tests
         {
             var objects = new List<GameObject>();
             foreach (var root in scene.GetRootGameObjects())
-                foreach (var transform in root.GetComponentsInChildren<Transform>(true)) objects.Add(transform.gameObject);
+                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                    if (transform.gameObject.hideFlags != HideFlags.DontSave) objects.Add(transform.gameObject);
+            int PlaceOf(Transform target)
+            {
+                var place = 0;
+                foreach (Transform other in target.parent)
+                    if (other == target) break;
+                    else if (other.gameObject.hideFlags != HideFlags.DontSave) place++;
+                return place;
+            }
             string IdOf(GameObject target) => TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) ? id : string.Empty;
             foreach (var target in objects)
             {
                 if (!rows.TryGetValue(IdOf(target), out var row)) return $"'{target.name}' is only here";
                 var parent = target.transform.parent == null ? string.Empty : IdOf(target.transform.parent.gameObject);
-                if (target.name != row.name || parent != row.parentObjectId || target.transform.GetSiblingIndex() != row.siblingIndex)
-                    return $"'{target.name}' at {target.transform.GetSiblingIndex()} is '{row.name}' at {row.siblingIndex}, or has another parent";
+                var place = target.transform.parent == null ? target.transform.GetSiblingIndex() : PlaceOf(target.transform);
+                if (target.name != row.name || parent != row.parentObjectId || place != row.siblingIndex)
+                    return $"'{target.name}' at {place} is '{row.name}' at {row.siblingIndex}, or has another parent";
                 if (Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
                     return $"'{target.name}' is at {target.transform.localPosition}, not {PositionOf(row)}";
                 if (!row.hasComponentEdits) continue;

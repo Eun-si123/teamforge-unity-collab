@@ -128,10 +128,10 @@ namespace EunSung.TeamForge
 
         private static bool HasChildPlacementDifference(Transform instance, Transform source)
         {
-            if (instance.childCount != source.childCount) return true;
-            for (var index = 0; index < instance.childCount; index++)
+            if (ChildCountOf(instance) != source.childCount) return true;
+            for (var index = 0; index < source.childCount; index++)
             {
-                var child = instance.GetChild(index);
+                var child = ChildOf(instance, index);
                 var original = source.GetChild(index);
                 if (!child.localScale.Equals(original.localScale) || child.gameObject.activeSelf != original.gameObject.activeSelf ||
                     PrefabRootSettingsDifference(child.gameObject, original.gameObject) != 0 ||
@@ -333,7 +333,7 @@ namespace EunSung.TeamForge
         {
             if (PrefabUtility.GetNearestPrefabInstanceRoot(node.gameObject) != root ||
                 PrefabUtility.GetCorrespondingObjectFromSource(node.gameObject) != source.gameObject ||
-                node.childCount != source.childCount) return false;
+                ChildCountOf(node) != source.childCount) return false;
 
             if (node.gameObject != root)
             {
@@ -362,8 +362,8 @@ namespace EunSung.TeamForge
                 if (!string.Equals(node.name, source.name, StringComparison.Ordinal))
                     renamed.Add(source.gameObject, node.name);
             }
-            for (var index = 0; index < node.childCount; index++)
-                if (!TryCollectOrderedPrefabNames(node.GetChild(index), source.GetChild(index), root, renamed, scaledChildren, canScaleChildren, activeChildren, canToggleChild))
+            for (var index = 0; index < source.childCount; index++)
+                if (!TryCollectOrderedPrefabNames(ChildOf(node, index), source.GetChild(index), root, renamed, scaledChildren, canScaleChildren, activeChildren, canToggleChild))
                     return false;
             return true;
         }
@@ -376,11 +376,11 @@ namespace EunSung.TeamForge
             foreach (var row in changed)
             {
                 if (!LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var target) || target == null ||
-                    target.transform.parent == null || target.transform.GetSiblingIndex() == row.SiblingIndex ||
+                    target.transform.parent == null || SiblingIndexOf(target.transform) == row.SiblingIndex ||
                     !HasPrefabDefinedPlacement(target) || IsHeldGroup(row.SceneId, row.ParentObjectId)) continue;
                 var before = 0;
-                for (var index = 0; index < target.transform.GetSiblingIndex(); index++)
-                    if (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target.transform.parent.GetChild(index).gameObject, out var id) &&
+                for (var index = 0; index < SiblingIndexOf(target.transform); index++)
+                    if (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(ChildOf(target.transform.parent, index).gameObject, out var id) &&
                         (Authoritative.TryPeekByKey(Key(row.SceneId, id), out _) || changed.Exists(other => other.ObjectId == id))) before++;
                 if (before == row.SiblingIndex) continue;
                 error = $"Authoritative placement of {ShortId(row.ObjectId)} would restructure a Prefab instance or Prefab Mode object.";
@@ -427,7 +427,7 @@ namespace EunSung.TeamForge
         {
             var parts = new List<Transform>();
             foreach (Transform child in node)
-                if (!PrefabUtility.IsAddedGameObjectOverride(child.gameObject)) parts.Add(child);
+                if (!Generated.Is(child) && !PrefabUtility.IsAddedGameObjectOverride(child.gameObject)) parts.Add(child);
             return parts;
         }
 
@@ -444,8 +444,8 @@ namespace EunSung.TeamForge
                 var target = instance.transform;
                 foreach (var step in place.Split('/'))
                 {
-                    if (!int.TryParse(step, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || index >= target.childCount) return false;
-                    target = target.GetChild(index);
+                    if (!int.TryParse(step, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || index >= ChildCountOf(target)) return false;
+                    target = ChildOf(target, index);
                 }
                 targets.Add(target.gameObject);
             }
@@ -521,7 +521,7 @@ namespace EunSung.TeamForge
                 var child = children[index].gameObject;
                 if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(child, out var id) ||
                     !currentById.TryGetValue(id, out var row) || row.ParentObjectId != ownerId ||
-                    row.SiblingIndex != child.transform.GetSiblingIndex() || !IsNewSessionObject(sceneId, child, id, previousById)) return false;
+                    row.SiblingIndex != SiblingIndexOf(child.transform) || !IsNewSessionObject(sceneId, child, id, previousById)) return false;
                 var part = PrefabPartOf(row);
                 part.siblingIndex = index;
                 parts.Add(part);
@@ -866,7 +866,7 @@ namespace EunSung.TeamForge
             {
                 var part = parentTransform == null ? null
                     : PrefabParts.Sources.TryGetValue(state.ObjectId, out var source) ? PartFrom(parentTransform, source)
-                    : state.SiblingIndex >= 0 && state.SiblingIndex < parentTransform.childCount ? parentTransform.GetChild(state.SiblingIndex) : null;
+                    : state.SiblingIndex >= 0 && state.SiblingIndex < ChildCountOf(parentTransform) ? ChildOf(parentTransform, state.SiblingIndex) : null;
                 if (part == null)
                 {
                     error = $"Prefab part {ShortId(state.ObjectId)} has no object at its place in the instance.";

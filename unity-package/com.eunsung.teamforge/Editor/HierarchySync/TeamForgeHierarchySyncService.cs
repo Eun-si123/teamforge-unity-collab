@@ -153,7 +153,7 @@ namespace EunSung.TeamForge
 
             return NameOf(target) != authoritative.Name ||
                    target.transform.parent != authoritativeParent ||
-                   (target.transform.GetSiblingIndex() != authoritative.SiblingIndex && !IsHeldGroup(sceneId, authoritative.ParentObjectId) &&
+                   (SiblingIndexOf(target.transform) != authoritative.SiblingIndex && !IsHeldGroup(sceneId, authoritative.ParentObjectId) &&
                     !Held.InOrder.Contains(Key(sceneId, authoritative.ParentObjectId)));
         }
 
@@ -177,7 +177,7 @@ namespace EunSung.TeamForge
 
             var parent = ResolveParent(shared);
             return (string.IsNullOrEmpty(shared.ParentObjectId) || parent != null) &&
-                   target.transform.parent == parent && target.transform.GetSiblingIndex() == shared.SiblingIndex;
+                   target.transform.parent == parent && SiblingIndexOf(target.transform) == shared.SiblingIndex;
         }
 
         private static void OnConnectionChanged()
@@ -1547,6 +1547,7 @@ namespace EunSung.TeamForge
             // can commit while a visual child is silently omitted from its peers.
             foreach (var transform in root.GetComponentsInChildren<Transform>(true))
             {
+                if (Generated.Includes(transform)) continue;
                 foreach (var component in transform.GetComponents<Component>())
                 {
                     if (component == null) return false;
@@ -1892,7 +1893,7 @@ namespace EunSung.TeamForge
                     state.Transform.WritePose(target.transform);
                     TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, objectId, state.Transform);
                 }
-                target.transform.SetSiblingIndex(HasOtherSiblingsHere(state, parent, target.scene) ? PlaceBehindShared(state) : state.SiblingIndex);
+                SetSiblingIndexOf(target.transform, HasOtherSiblingsHere(state, parent, target.scene) ? PlaceBehindShared(state) : state.SiblingIndex);
                 RecordPrefabOverride(target.transform, target);
             }
             EditorSceneManager.MarkSceneDirty(target.scene);
@@ -1949,17 +1950,8 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var gameObjects = new List<GameObject>();
-            foreach (var root in scene.GetRootGameObjects())
-            {
-                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
-                {
-                    if (PrefabStageUtility.GetPrefabStage(transform.gameObject) == null)
-                    {
-                        gameObjects.Add(transform.gameObject);
-                    }
-                }
-            }
+            Generated.Invalidate();
+            var gameObjects = ObjectsIn(scene);
 
             var renewed = new HashSet<GameObject>();
             if (!seedMode)
@@ -2023,7 +2015,7 @@ namespace EunSung.TeamForge
                     ObjectId = objectId,
                     Name = NameOf(gameObject),
                     ParentObjectId = parentObjectId ?? string.Empty,
-                    SiblingIndex = gameObject.transform.GetSiblingIndex(),
+                    SiblingIndex = SiblingIndexOf(gameObject.transform),
                     Transform = OwnPose(gameObject, shared),
                     CreatedRevision = 0,
                     HierarchyRevision = Authority.SessionRevision,
@@ -2236,32 +2228,24 @@ namespace EunSung.TeamForge
                     if (tombstone.sceneId == sceneId) authoritativeIds.Add(tombstone.objectId);
                 }
 
-                foreach (var root in scene.GetRootGameObjects())
+                foreach (var target in ObjectsIn(scene))
                 {
-                    foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                    if (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var logicalId) &&
+                        authoritativeIds.Contains(logicalId))
                     {
-                        var target = transform.gameObject;
-                        if (PrefabStageUtility.GetPrefabStage(target) != null)
-                        {
-                            continue;
-                        }
-                        if (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var logicalId) &&
-                            authoritativeIds.Contains(logicalId))
-                        {
-                            continue;
-                        }
-                        if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) &&
-                            authoritativeIds.Remove(globalObjectId))
-                        {
-                            continue;
-                        }
-
-                        error =
-                            $"Scene '{scene.name}' contains clean local object '{target.name}' that is not in the authoritative " +
-                            "Hierarchy snapshot. TeamForge will not guess identity or duplicate the object; open the matching " +
-                            "Project baseline or start a new Hierarchy session.";
-                        return false;
+                        continue;
                     }
+                    if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) &&
+                        authoritativeIds.Remove(globalObjectId))
+                    {
+                        continue;
+                    }
+
+                    error =
+                        $"Scene '{scene.name}' contains clean local object '{target.name}' that is not in the authoritative " +
+                        "Hierarchy snapshot. TeamForge will not guess identity or duplicate the object; open the matching " +
+                        "Project baseline or start a new Hierarchy session.";
+                    return false;
                 }
 
                 // A clean Scene can also be missing a saved object. Check all loaded
@@ -2297,40 +2281,31 @@ namespace EunSung.TeamForge
             }
 
             var localById = new Dictionary<string, GameObject>(StringComparer.Ordinal);
-            foreach (var root in scene.GetRootGameObjects())
+            foreach (var target in ObjectsIn(scene))
             {
-                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                string objectId = null;
+                if (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var logicalId) &&
+                    authoritativeById.ContainsKey(logicalId))
                 {
-                    var target = transform.gameObject;
-                    if (PrefabStageUtility.GetPrefabStage(target) != null)
-                    {
-                        continue;
-                    }
+                    objectId = logicalId;
+                }
+                else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) &&
+                         authoritativeById.ContainsKey(globalObjectId))
+                {
+                    objectId = globalObjectId;
+                }
 
-                    string objectId = null;
-                    if (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var logicalId) &&
-                        authoritativeById.ContainsKey(logicalId))
-                    {
-                        objectId = logicalId;
-                    }
-                    else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) &&
-                             authoritativeById.ContainsKey(globalObjectId))
-                    {
-                        objectId = globalObjectId;
-                    }
-
-                    if (string.IsNullOrEmpty(objectId))
-                    {
-                        error =
-                            $"Scene '{scene.name}' contains unsaved local object '{target.name}' ({ShortId(logicalId)}) that is not in the " +
-                            "authoritative Hierarchy snapshot. Save/revert and reconnect; TeamForge will not overwrite it silently.";
-                        return false;
-                    }
-                    if (!localById.TryAdd(objectId, target))
-                    {
-                        error = $"Scene '{scene.name}' contains duplicate local identity {ShortId(objectId)}.";
-                        return false;
-                    }
+                if (string.IsNullOrEmpty(objectId))
+                {
+                    error =
+                        $"Scene '{scene.name}' contains unsaved local object '{target.name}' ({ShortId(logicalId)}) that is not in the " +
+                        "authoritative Hierarchy snapshot. Save/revert and reconnect; TeamForge will not overwrite it silently.";
+                    return false;
+                }
+                if (!localById.TryAdd(objectId, target))
+                {
+                    error = $"Scene '{scene.name}' contains duplicate local identity {ShortId(objectId)}.";
+                    return false;
                 }
             }
 
@@ -2374,7 +2349,7 @@ namespace EunSung.TeamForge
                 }
 
                 var currentTransform = TeamForgeTransformState.Capture(target.transform);
-                var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex;
+                var siblingChanged = SiblingIndexOf(target.transform) != state.SiblingIndex;
                 if (siblingChanged && !savedSiblingGroups.ContainsKey(state.ParentObjectId))
                     savedSiblingGroups.Add(state.ParentObjectId, IsSavedSiblingDraft(scene, state, states));
                 if ((NameOf(target) != state.Name && !IsSavedRename(state, target)) ||
@@ -2501,7 +2476,7 @@ namespace EunSung.TeamForge
             foreach (var target in targets)
             {
                 if (removedWithAncestor.Contains(target) ||
-                    (target.transform.childCount == 0 && !PrefabUtility.IsPartOfPrefabInstance(target))) continue;
+                    (ChildCountOf(target.transform) == 0 && !PrefabUtility.IsPartOfPrefabInstance(target))) continue;
                 var covered = false;
                 for (var ancestor = target.transform.parent; ancestor != null && !covered; ancestor = ancestor.parent)
                     covered = named.Contains(ancestor.gameObject);
@@ -2762,7 +2737,7 @@ namespace EunSung.TeamForge
                 if ((row.ObjectId == message.objectId) != (i == mover) || row.SceneId != message.sceneId ||
                     row.ParentObjectId != first.ParentObjectId || row.SiblingIndex != first.SiblingIndex + i ||
                     row.HierarchyRevision != message.serverRevision || !TryRenameTarget(row, out var target) ||
-                    target.transform.parent != parent || target.transform.GetSiblingIndex() != row.SiblingIndex - shift ||
+                    target.transform.parent != parent || SiblingIndexOf(target.transform) != row.SiblingIndex - shift ||
                     !OnlyShiftedSibling(row, target, shift) ||
                     TeamForgeTransformState.Capture(target.transform)?.ApproximatelyEquals(row.Transform) != true) return false;
             }
@@ -2790,8 +2765,8 @@ namespace EunSung.TeamForge
                 known != target || !MatchesRemovedTree(message, target) ||
                 ParentLockedByOther(message.sceneId, removed.ParentObjectId) ||
                 !TryFindPlacementParent(message.sceneId, removed.ParentObjectId, out _, out var parent) ||
-                target.transform.parent != parent || target.transform.GetSiblingIndex() != removed.SiblingIndex) return false;
-            var count = parent == null ? target.scene.rootCount : parent.childCount;
+                target.transform.parent != parent || SiblingIndexOf(target.transform) != removed.SiblingIndex) return false;
+            var count = ChildCountOf(parent, target.scene);
             if (count - removed.SiblingIndex - 1 != changed.Count) return false;
             for (var i = 0; i < changed.Count; i++)
             {
@@ -2803,7 +2778,7 @@ namespace EunSung.TeamForge
                     !Authoritative.TryPeekByKey(rowKey, out var prior) || prior.ParentObjectId != row.ParentObjectId ||
                     prior.SiblingIndex != priorIndex || prior.CreatedRevision != row.CreatedRevision ||
                     !LocalObjectByKey.TryGetValue(rowKey, out var current) || current == null || current.scene != target.scene ||
-                    current.transform.parent != parent || current.transform.GetSiblingIndex() != priorIndex) return false;
+                    current.transform.parent != parent || SiblingIndexOf(current.transform) != priorIndex) return false;
             }
             return true;
         }
@@ -2814,9 +2789,9 @@ namespace EunSung.TeamForge
         private static bool MatchesRemovedTree(HierarchyAppliedMessage message, GameObject root)
         {
             var ids = message.deletedObjectIds;
-            if (ids.Length == 1) return root.transform.childCount == 0;
+            if (ids.Length == 1) return ChildCountOf(root.transform) == 0;
             var members = new Dictionary<string, Transform>(StringComparer.Ordinal) { [message.objectId] = root.transform };
-            var remaining = ids.Length - 1 - root.transform.childCount;
+            var remaining = ids.Length - 1 - ChildCountOf(root.transform);
             for (var i = 1; i < ids.Length; i++)
             {
                 var id = ids[i];
@@ -2826,8 +2801,8 @@ namespace EunSung.TeamForge
                 if (!Authoritative.TryPeekByKey(key, out var row) || !string.IsNullOrEmpty(row.PrimitiveTemplate) ||
                     !members.TryGetValue(row.ParentObjectId, out var parent) || !TryRenameTarget(row, out var target) ||
                     !LocalObjectByKey.TryGetValue(key, out var known) || known != target ||
-                    target.transform.parent != parent || target.transform.GetSiblingIndex() != row.SiblingIndex) return false;
-                remaining -= target.transform.childCount;
+                    target.transform.parent != parent || SiblingIndexOf(target.transform) != row.SiblingIndex) return false;
+                remaining -= ChildCountOf(target.transform);
                 members.Add(id, target.transform);
             }
             return remaining == 0;
@@ -2846,7 +2821,7 @@ namespace EunSung.TeamForge
                 ParentLockedByOther(created.SceneId, created.ParentObjectId) ||
                 !TryFindPlacementParent(created.SceneId, created.ParentObjectId, out _, out var parent) ||
                 !TryFindLoadedScene(created.SceneId, out var scene)) return false;
-            var count = parent == null ? scene.rootCount : parent.childCount;
+            var count = ChildCountOf(parent, scene);
             if (count - created.SiblingIndex != changed.Count - 1) return false;
             for (var i = 1; i < changed.Count; i++)
             {
@@ -2979,12 +2954,12 @@ namespace EunSung.TeamForge
                 ParentLockedByOther(before.SceneId, before.ParentObjectId) || ParentLockedByOther(move.SceneId, move.ParentObjectId) ||
                 !TryFindPlacementParent(before.SceneId, before.ParentObjectId, out _, out var source) ||
                 !TryFindPlacementParent(move.SceneId, move.ParentObjectId, out _, out var destination) ||
-                source == destination || moving.transform.parent != source || moving.transform.GetSiblingIndex() != before.SiblingIndex ||
+                source == destination || moving.transform.parent != source || SiblingIndexOf(moving.transform) != before.SiblingIndex ||
                 (destination != null && (destination == moving.transform || destination.IsChildOf(moving.transform))) ||
                 TeamForgeTransformState.Capture(moving.transform)?.ApproximatelyEquals(before.Transform) != true) return false;
 
-            var leavingCount = (source == null ? moving.scene.rootCount : source.childCount) - before.SiblingIndex - 1;
-            var enteringCount = (destination == null ? moving.scene.rootCount : destination.childCount) - move.SiblingIndex;
+            var leavingCount = ChildCountOf(source, moving.scene) - before.SiblingIndex - 1;
+            var enteringCount = ChildCountOf(destination, moving.scene) - move.SiblingIndex;
             if (enteringCount < 0 || leavingCount + enteringCount != changed.Count - 1 ||
                 (primary != 0 && primary != leavingCount)) return false;
             var from = before.SiblingIndex + 1;
@@ -2999,7 +2974,7 @@ namespace EunSung.TeamForge
                     row.ParentObjectId != (leaving ? before.ParentObjectId : move.ParentObjectId) ||
                     row.HierarchyRevision != message.serverRevision || row.SiblingIndex != index + (leaving ? -1 : 1) ||
                     !TryRenameTarget(row, out var target) || target.transform.parent != (leaving ? source : destination) ||
-                    target.transform.GetSiblingIndex() != index || !OnlyShiftedSibling(row, target, leaving ? -1 : 1) ||
+                    SiblingIndexOf(target.transform) != index || !OnlyShiftedSibling(row, target, leaving ? -1 : 1) ||
                     TeamForgeTransformState.Capture(target.transform)?.ApproximatelyEquals(row.Transform) != true) return false;
             }
             return true;
@@ -3030,9 +3005,9 @@ namespace EunSung.TeamForge
                 !TryFindPlacementParent(row.SceneId, prior.ParentObjectId, out _, out var source) ||
                 !TryFindPlacementParent(row.SceneId, row.ParentObjectId, out _, out var destination) ||
                 source == destination || target.transform.parent != source ||
-                target.transform.GetSiblingIndex() != prior.SiblingIndex) return false;
-            return prior.SiblingIndex == (source == null ? target.scene.rootCount : source.childCount) - 1 &&
-                row.SiblingIndex == (destination == null ? target.scene.rootCount : destination.childCount);
+                SiblingIndexOf(target.transform) != prior.SiblingIndex) return false;
+            return prior.SiblingIndex == ChildCountOf(source, target.scene) - 1 &&
+                row.SiblingIndex == ChildCountOf(destination, target.scene);
         }
 
         // The Coordinator sorts by parent and index. If an exact ordinary
@@ -3073,9 +3048,9 @@ namespace EunSung.TeamForge
             // Only the actual suffixes at or after the two insertion indices
             // can shift. Prove each affected native member; avoid scanning or
             // cloning a full Scene registry for a single live move.
-            var sourceCount = sourceParent != null ? sourceParent.childCount : moving.scene.rootCount;
-            var destinationCount = destinationParent != null ? destinationParent.childCount : moving.scene.rootCount;
-            if (before.SiblingIndex < 0 || moving.transform.GetSiblingIndex() != before.SiblingIndex ||
+            var sourceCount = ChildCountOf(sourceParent, moving.scene);
+            var destinationCount = ChildCountOf(destinationParent, moving.scene);
+            if (before.SiblingIndex < 0 || SiblingIndexOf(moving.transform) != before.SiblingIndex ||
                 primary != sourceCount - before.SiblingIndex - 1 ||
                 move.SiblingIndex < 0 || move.SiblingIndex > destinationCount ||
                 changed.Count - primary - 1 != destinationCount - move.SiblingIndex) return changed;
@@ -3096,7 +3071,7 @@ namespace EunSung.TeamForge
                     (pending != null && (row.HierarchyRevision != message.serverRevision ||
                         !OnlyShiftedSibling(row, target, fromSource ? -1 : 1))) ||
                     target.transform.parent != (fromSource ? sourceParent : destinationParent) ||
-                    target.transform.GetSiblingIndex() != priorIndex ||
+                    SiblingIndexOf(target.transform) != priorIndex ||
                     NameOf(target) != row.Name ||
                     (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                         TeamForgeHierarchyState.TryGetActiveSelf(row.ActiveState, out var active) && target.activeSelf != active) ||
@@ -3270,7 +3245,7 @@ namespace EunSung.TeamForge
             var parentChanged = target.transform.parent != parentTransform;
             // An object the Prefab defines moves only as others come and go
             // beside it. Its place is checked once they all have.
-            var siblingChanged = target.transform.GetSiblingIndex() != state.SiblingIndex &&
+            var siblingChanged = SiblingIndexOf(target.transform) != state.SiblingIndex &&
                 (parentChanged || !HasPrefabDefinedPlacement(target));
             var desiredActive = target.activeSelf;
             var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
@@ -3380,9 +3355,9 @@ namespace EunSung.TeamForge
                 target.transform.localScale = transformState.LocalScale;
             }
             // SetParent can change the index even when the old index matched.
-            if (parentChanged ? target.transform.GetSiblingIndex() != state.SiblingIndex : siblingChanged)
+            if (parentChanged ? SiblingIndexOf(target.transform) != state.SiblingIndex : siblingChanged)
             {
-                target.transform.SetSiblingIndex(Mathf.Max(0, state.SiblingIndex));
+                SetSiblingIndexOf(target.transform, Mathf.Max(0, state.SiblingIndex));
             }
             var reopening = exists && (activeChanged || settingsChanged) && ReopenedSceneIds.Contains(state.SceneId) &&
                 ClosedInspectorFlags.TryGetValue(state.SceneId, out var saved) && saved.Rows.ContainsKey(state.ObjectId) ? saved : null;

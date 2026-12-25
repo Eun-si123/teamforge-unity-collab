@@ -361,8 +361,8 @@ namespace EunSung.TeamForge
             var here = row.Clone();
             var parent = ResolveParent(row);
             here.SiblingIndex = LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var target) && target != null && target.transform.parent == parent
-                ? target.transform.GetSiblingIndex()
-                : parent != null ? parent.childCount : TryFindLoadedScene(row.SceneId, out var scene) ? scene.rootCount : 0;
+                ? SiblingIndexOf(target.transform)
+                : parent != null ? ChildCountOf(parent) : TryFindLoadedScene(row.SceneId, out var scene) ? ChildCountOf(null, scene) : 0;
             return here;
         }
 
@@ -379,7 +379,7 @@ namespace EunSung.TeamForge
                 {
                     var here = row.Clone();
                     here.ParentObjectId = parentId;
-                    here.SiblingIndex = target.transform.GetSiblingIndex();
+                    here.SiblingIndex = SiblingIndexOf(target.transform);
                     here.Transform = TeamForgeTransformState.Capture(target.transform) ?? here.Transform;
                     return here;
                 }
@@ -390,7 +390,7 @@ namespace EunSung.TeamForge
         // An object that is only in this Scene counts among its siblings here and
         // not for teammates, so what stands behind it has another index here.
         private static bool HasOtherSiblingsHere(TeamForgeHierarchyState row, Transform parent, Scene scene) =>
-            (parent == null ? scene.rootCount : parent.childCount) != Authoritative.ChildCount(row.SceneId, row.ParentObjectId);
+            ChildCountOf(parent, scene) != Authoritative.ChildCount(row.SceneId, row.ParentObjectId);
 
         private static void KeepLocalSiblingsInPlace(List<TeamForgeHierarchyState> changed)
         {
@@ -417,8 +417,8 @@ namespace EunSung.TeamForge
             if (before == null) return row.SiblingIndex;
             // Taking it out of the list first moves what stands behind it up.
             var comesFromAhead = LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var own) && own != null &&
-                own.transform.parent == parent && own.transform.GetSiblingIndex() < before.GetSiblingIndex();
-            return before.GetSiblingIndex() + (comesFromAhead ? 0 : 1);
+                own.transform.parent == parent && SiblingIndexOf(own.transform) < SiblingIndexOf(before);
+            return SiblingIndexOf(before) + (comesFromAhead ? 0 : 1);
         }
 
         private static void NoteSharedOrders(string sceneId, Dictionary<string, TeamForgeHierarchyState> previousById, List<TeamForgeHierarchyState> current)
@@ -457,11 +457,11 @@ namespace EunSung.TeamForge
                     {
                         if (!LocalObjectByKey.TryGetValue(Key(member.SceneId, member.ObjectId), out var target) || target == null ||
                             target.transform.parent != parent) continue;
-                        if (last != null && target.transform.GetSiblingIndex() < last.GetSiblingIndex() && !HasPrefabDefinedPlacement(target))
+                        if (last != null && SiblingIndexOf(target.transform) < SiblingIndexOf(last) && !HasPrefabDefinedPlacement(target))
                         {
                             // Moved here just now, which is still to be shared.
                             if (!placed.Contains(Key(member.SceneId, member.ObjectId))) continue;
-                            target.transform.SetSiblingIndex(last.GetSiblingIndex());
+                            SetSiblingIndexOf(target.transform, SiblingIndexOf(last));
                             RecordPrefabOverride(target.transform, target);
                             EditorSceneManager.MarkSceneDirty(target.scene);
                         }
