@@ -1,0 +1,59 @@
+using System;
+using System.Collections;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    // Moves that the selection does not tell about, or that are too many to lock together (#1143).
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        [UnityTest]
+        public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
+        {
+            const int count = 150;
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Lamp");
+                for (var index = 0; index < count; index++) new GameObject("Stone " + index);
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moves");
+                var lamp = GameObject.Find("Lamp");
+                yield return Until(() => teammate.Rows.Count == count + 1 && SharedRow(lamp) != null, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(lamp).SceneId;
+                var stones = new GameObject[count];
+                for (var index = 0; index < count; index++) stones[index] = GameObject.Find("Stone " + index);
+                var ids = Array.ConvertAll(stones, stone => SharedRow(stone).ObjectId);
+
+                // An Editor tool moves what is not selected.
+                Selection.activeGameObject = lamp;
+                yield return Until(() => IsLocked(lamp), "the lock on what is selected");
+                Undo.RecordObject(stones[3].transform, "Snap");
+                stones[3].transform.localPosition = new Vector3(3f, 0f, 0f);
+                yield return Until(() => teammate.Rows[ids[3]].localPosition.x == 3f, "what the tool moved");
+                Assert.That(IsLocked(lamp), Is.True);
+
+                Assert.That(count, Is.GreaterThan(TeamForgeTransformSyncService.MaximumTrackedSelection));
+                Selection.objects = stones;
+                yield return null;
+                Undo.RecordObjects(Array.ConvertAll(stones, stone => (UnityEngine.Object)stone.transform), "Move");
+                foreach (var stone in stones) stone.transform.localPosition += Vector3.up * 2f;
+                yield return Until(() => Array.TrueForAll(ids, id => teammate.Rows[id].localPosition.y == 2f), "what moved with a large selection");
+                Assert.That(teammate.Rows[ids[3]].localPosition.x, Is.EqualTo(3f));
+
+                // Nothing stays locked, and what the teammate moves then is not put back.
+                yield return Until(() => !Array.Exists(stones, IsLocked), "their locks to end");
+                teammate.Move(ids[5], new Vector3(5f, 6f, 7f));
+                yield return Until(() => stones[5].transform.localPosition == new Vector3(5f, 6f, 7f), "the teammate's move");
+                for (var frame = 0; frame < 60; frame++) yield return null;
+                Assert.That(teammate.Rows[ids[5]].localPosition.x, Is.EqualTo(5f));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+    }
+}

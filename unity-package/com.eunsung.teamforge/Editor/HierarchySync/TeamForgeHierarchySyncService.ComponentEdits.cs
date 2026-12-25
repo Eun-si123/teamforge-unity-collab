@@ -165,13 +165,13 @@ namespace EunSung.TeamForge
         }
 
 #if UNITY_6000_6_OR_NEWER
-        private static UnityEngine.Object ObjectOf(ChangeGameObjectOrComponentPropertiesEventArgs change) => Resources.EntityIdToObject(change.entityId);
-        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureEventArgs change) => Resources.EntityIdToObject(change.entityId);
-        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureHierarchyEventArgs change) => Resources.EntityIdToObject(change.entityId);
+        internal static UnityEngine.Object ObjectOf(ChangeGameObjectOrComponentPropertiesEventArgs change) => Resources.EntityIdToObject(change.entityId);
+        internal static UnityEngine.Object ObjectOf(ChangeGameObjectStructureEventArgs change) => Resources.EntityIdToObject(change.entityId);
+        internal static UnityEngine.Object ObjectOf(ChangeGameObjectStructureHierarchyEventArgs change) => Resources.EntityIdToObject(change.entityId);
 #else
-        private static UnityEngine.Object ObjectOf(ChangeGameObjectOrComponentPropertiesEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
-        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
-        private static UnityEngine.Object ObjectOf(ChangeGameObjectStructureHierarchyEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
+        internal static UnityEngine.Object ObjectOf(ChangeGameObjectOrComponentPropertiesEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
+        internal static UnityEngine.Object ObjectOf(ChangeGameObjectStructureEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
+        internal static UnityEngine.Object ObjectOf(ChangeGameObjectStructureHierarchyEventArgs change) => EditorUtility.InstanceIDToObject(change.instanceId);
 #endif
 
         private static void NoteKnownComponents(GameObject root)
@@ -241,7 +241,7 @@ namespace EunSung.TeamForge
             LocalObjectByKey.TryGetValue(Key(sceneId, objectId), out var target) ? target : null;
 
         // The row of an object that is shared and open here. Read only.
-        private static bool TryFindSharedRow(GameObject target, out TeamForgeHierarchyState state)
+        internal static bool TryFindSharedRow(GameObject target, out TeamForgeHierarchyState state)
         {
             state = null;
             return target != null && TryGetSceneId(target.scene, out var sceneId) && !IsPrefabModeObject(target) &&

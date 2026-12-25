@@ -148,6 +148,7 @@ namespace EunSung.TeamForge
             EditorSceneManager.sceneDirtied += OnSceneDirtied;
             EditorApplication.playModeStateChanged += OnTransformPlayModeStateChanged;
             Undo.postprocessModifications += OnPostprocessModifications;
+            ObjectChangeEvents.changesPublished += NoteMoves;
             Undo.undoRedoPerformed += OnUndoRedo;
             // End the Editor-wide UI lease first. Recovery can publish a
             // synchronous state change while a foreign lock is still visible.
@@ -830,7 +831,7 @@ namespace EunSung.TeamForge
             {
                 return SelectionResolution(null, TeamForgeTransformSelectionRejection.NoSelection);
             }
-            if (Selection.gameObjects != null && Selection.gameObjects.Length > MaximumTrackedSelection)
+            if (Selection.gameObjects != null && Selection.gameObjects.Length > MaximumTrackedSelection && !IsSendingKeptPose)
             {
                 return SelectionResolution(selected, TeamForgeTransformSelectionRejection.MultipleSelection);
             }
@@ -951,8 +952,8 @@ namespace EunSung.TeamForge
                     break;
                 case TeamForgeTransformSelectionRejection.MultipleSelection:
                     SetStatus(
-                        $"Transform Sync shares at most {MaximumTrackedSelection} selected GameObjects at once; " +
-                        $"{Selection.gameObjects?.Length ?? 0} are selected. Moves of this selection are not shared.");
+                        $"{Selection.gameObjects?.Length ?? 0} GameObjects are selected, more than the {MaximumTrackedSelection} that can be locked together. " +
+                        "What you move is shared a few at a time.");
                     break;
                 case TeamForgeTransformSelectionRejection.PrefabStage:
                     SetStatus("Prefab Mode is outside the Phase 2 Transform Sync scope.");
@@ -988,7 +989,7 @@ namespace EunSung.TeamForge
 
         private static void FinishTrackingTarget(bool sendFinalTransform, bool changingSelection = false)
         {
-            if (_focus.KeptPose && !_selectedLockGranted && !ReferenceEquals(_focus, KeptPoses.Sending))
+            if (_focus.KeptPose && !_selectedLockGranted && !IsSendingKeptPose)
             {
                 WaitWithKeptPose();
                 return;
@@ -1182,7 +1183,7 @@ namespace EunSung.TeamForge
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
             RefreshNativeHandleVisibility();
-            if (!_wasConnected || (TrackedSelectionCount == 0 && KeptPoses.Waiting.Count == 0 && KeptPoses.Sending.Object == null))
+            if (!_wasConnected || (TrackedSelectionCount == 0 && KeptPoses.IsIdle))
             {
                 return;
             }
