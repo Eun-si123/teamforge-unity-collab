@@ -270,7 +270,7 @@ const emptyScene = Buffer.from("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" +
 
 async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = false, maximumBytes = 65536,
   enabled = true, enableStructure = true, maximumTombstones = 4096, maxRecentOperations = 4096,
-  maxSnapshotBytes, durable = false, subprocess = false, savedCapsule = false, enableRetirement = false } = {}) {
+  maxSnapshotBytes, durable = false, subprocess = false, savedCapsule = false, enableRetirement = false, enablePrivateOfflinePause = false } = {}) {
   const extraOwner = prefabOwner ? signedExtraOwner.replace("m_PrefabInstance: {fileID: 0}","m_PrefabInstance: {fileID: 999}") : signedExtraOwner;
   const capsuleType = "UnityEngine.CapsuleCollider";
   const signedScene = savedCapsule
@@ -318,7 +318,7 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
   const serverOptions = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: true,
     enableComponentStructureSync: enableStructure, enablePrimitiveTemplateSync: enabled,
-    enableComponentLedgerRetirement: enableRetirement,
+    enableComponentLedgerRetirement: enableRetirement, enablePrivateOfflinePause,
     componentProjectManagedRoot: managedRoot, maxRecentOperations,
     maxProjectPeersPerSession: 32, maxMessageBytes: maximumBytes, maxHierarchyTombstones:maximumTombstones,
     ...(maxSnapshotBytes === undefined ? {} : { maxSnapshotBytes }),
@@ -361,12 +361,12 @@ async function fixture(t, { empty = false, forgedOwner = false, prefabOwner = fa
     },
     async connect(userId = "editor-a", { capability = true, primitive = true, hierarchy = true,
         presence = true, transform = true, property = true, sessionId = "m3-wire-session", expected = "hello_ack",
-        surfaces = false, recovery = durable, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
+        surfaces = false, recovery = durable, requestedProjectId = projectId, renameRecovery, reparentRecovery, siblingRecovery, extended = property, objectSettings = false, activeState = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
       client.ack = await client.request(envelope("hello", {
-        projectId, sessionId, userId, userName: userId, userColor: "#AABBCC",
+        projectId:requestedProjectId, sessionId, userId, userName: userId, userColor: "#AABBCC",
         supportsPresence: presence, supportsTransformSync: transform, supportsHierarchySync: hierarchy,
         supportsProjectTransfer: true, supportsComponentPropertySync: property,
         supportsComponentStructureSync: capability, supportsPrimitiveTemplateSync: primitive,
@@ -750,29 +750,66 @@ test("M3 parented creation preserves local pose and exact sibling order, without
   assert.deepEqual(observedTopology.components,second.topology.components);
 });
 
-test("M3 deletion requires owned leases, refuses foreign subtree locks and preserves nonprimitive Collider owners",async t=>{
+test("deleting takes shared Colliders along, needs no lock of its own and respects a teammate's (#1143)",async t=>{
   const {f,a,initial}=await setup(t);
   const b=await f.connect("editor-b");await f.join(b);
   const cube=await create(f,a,initial);
-  assertRefused(await a.request(deletion(a,cube.topology,cube.message.objectId)),/lock|lease/);
   await f.lock(a,cube.message.objectId);
   const child=await create(f,a,cube.topology,{parentObjectId:cube.message.objectId,primitiveTemplate:"sphere-v1",name:"Child Sphere"});
   await f.lock(b,child.message.objectId);
-  assertRefused(await a.request(deletion(a,child.topology,cube.message.objectId)),/lock|lease/);
+  assertRefused(await a.request(deletion(a,child.topology,cube.message.objectId)),/^subtree_locked_by_other_user$/);
   let current=await f.snapshot(a,child.topology);
   assert.equal(current.serverRevision,child.topology.serverRevision);assert.deepEqual(current.components,child.topology.components);
-  await f.lock(a,gid(10));
-  const nonprimitive=hierarchy(a,current,"delete_object",{objectId:gid(10)});
-  assertRefused(await a.request(nonprimitive),/component_structure|collider|primitive/);
-  current=await f.snapshot(a,current);assert.equal(current.serverRevision,child.topology.serverRevision);
-  await f.release(b,child.message.objectId);await f.lock(a,child.message.objectId);
+  await f.release(b,child.message.objectId);await f.release(a,cube.message.objectId);
   const removed=await a.request(deletion(a,current,cube.message.objectId));
   assert.equal(removed.type,"hierarchy_applied",JSON.stringify(removed));
-  const deleted=await topologyAfter(a,removed);
-  assert.ok(removed.deletedObjectIds.includes(cube.message.objectId));assert.ok(removed.deletedObjectIds.includes(child.message.objectId));
-  assert.equal(deleted.components.length,initial.components.length);
+  assert.equal(removed.componentTopologyChanged,true);
+  const deleted=await topologyAfter(b,removed);
+  assert.deepEqual([...removed.deletedObjectIds].sort(),[cube.message.objectId,child.message.objectId].sort());
+  assert.deepEqual(deleted.components,initial.components);
   assert.ok(deleted.tombstones.some(row=>row.componentId===cube.collider.componentId));
   assert.ok(deleted.tombstones.some(row=>row.componentId===child.collider.componentId));
+
+  // An object of the saved Scene that has a Collider is no different.
+  const saved=hierarchy(a,deleted,"delete_object",{objectId:gid(10)});
+  assertRefused(await a.request(saved),/^component_structure_sync_required$/);
+  const gone=await a.request(deletion(a,deleted,gid(10)));
+  assert.equal(gone.type,"hierarchy_applied",JSON.stringify(gone));
+  const after=await topologyAfter(b,gone);
+  assert.deepEqual(after.components,initial.components.filter(row=>row.objectId!==gid(10)));
+  assert.ok(after.tombstones.some(row=>row.objectId===gid(10)));
+  assert.ok(after.properties.every(row=>row.objectId!==gid(10)));
+  const late=await f.connect("editor-late");
+  assertSnapshot(await f.join(late,after.serverRevision),{count:after.components.length});
+});
+
+test("a teammate moving something else refuses neither a new Cube nor its deletion (#1143)",async t=>{
+  const {f,a,initial}=await setup(t);
+  const b=await f.connect("editor-b");await f.join(b);
+  await f.lock(b,gid(10));
+  const drag=async x=>{
+    const moved=await b.request(envelope("transform_update",{operationId:`drag-${++sequence}`,userId:b.userId,sceneId,objectId:gid(10),
+      baseRevision:initial.serverRevision,localPosition:{x,y:0,z:0},localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}}));
+    assert.equal(moved.type,"transform_applied",JSON.stringify(moved));
+    return moved.serverRevision;
+  };
+  // A sent both before it heard of the last move.
+  const beforeCube=await drag(1);
+  const cube=hierarchy(a,initial);
+  const created=await a.request(cube);
+  assert.equal(created.type,"hierarchy_applied",JSON.stringify(created));
+  assert.equal(created.baseRevision,beforeCube);
+  const topology=await topologyAfter(a,created);
+  const collider=topology.components.find(row=>row.objectId===cube.objectId);
+  await f.lock(a,cube.objectId);
+  await drag(2);
+  const edited=await a.request(f.set(await f.snapshot(a,topology),collider.componentId,"m_Center",{x:1,y:0,z:0}));
+  assert.equal(edited.type,"component_property_applied",JSON.stringify(edited));
+  assertRefused(await a.request(deletion(a,topology,cube.objectId)),/^stale_revision$/);
+  await drag(3);
+  const deleted=await a.request(deletion(a,edited,cube.objectId,{componentEpoch:topology.epoch}));
+  assert.equal(deleted.type,"hierarchy_applied",JSON.stringify(deleted));
+  assert.deepEqual((await topologyAfter(b,deleted)).components,initial.components);
 });
 
 test("M3 complete hierarchy and Collider projections refuse budget overflow without publishing a partial primitive",async t=>{
@@ -2391,7 +2428,7 @@ test("Built-in surfaces negotiate across the entire Hierarchy without changing l
   assert.equal(invalid.ack.code, "invalid_hello");
 });
 
-test("stock Plane and Quad survive a Coordinator crash, reconnect and lease-checked deletion without phantom geometry", async t => {
+test("stock Plane and Quad survive a Coordinator crash, reconnect and deletion without phantom geometry", async t => {
   const f = await fixture(t, {empty:true, durable:true, subprocess:true});
   const modern = {surfaces:true, activeState:true, objectSettings:true};
   const a = await f.connect("creator", modern);
@@ -2438,8 +2475,6 @@ test("stock Plane and Quad survive a Coordinator crash, reconnect and lease-chec
   assertSnapshot(snapshot, {count:0});
   assertRefused(await resumed.request({...last,requestId:"old-epoch"}),/authority_epoch_mismatch/);
   for (const objectId of templates.keys()) {
-    assertRefused(await resumed.request(deletion(resumed, snapshot, objectId)), /lock/);
-    await f.lock(resumed, objectId);
     const removed = await resumed.request(deletion(resumed, snapshot, objectId));
     assert.deepEqual(removed.deletedObjectIds, [objectId]);
     snapshot = await topologyAfter(resumed, removed);
@@ -2472,4 +2507,163 @@ test("a returning legacy Editor never receives retired stock surfaces through a 
   assertSnapshot(await f.join(older, after.serverRevision), {count:0});
   assertRefused(await older.request({...rename, requestId:"old-rename-receipt"}), /stock_surface_editor_required/);
   assert.equal(older.frames.some(frame => JSON.stringify(frame).includes("plane-v1")), false);
+});
+
+test("M5 owner-local offline pause preserves acknowledged A, refuses new A members and resumes only on matching cancel", async t => {
+  const f = await fixture(t, {empty:true,durable:true,enablePrivateOfflinePause:true});
+  const cut = {projectId,descriptorHash:f.publication.descriptor.descriptorHash};
+  const a = await f.connect("editor-a");
+  const revision = await f.bootstrap(a);
+  const move = (client,baseRevision,x,operationId) => client.request(envelope("transform_update", {
+    userId:client.userId,authorityEpoch:client.ack.authorityEpoch,sceneId,objectId:gid(10),
+    operationId,baseRevision,localPosition:{x,y:2,z:3},localRotation:{x:0,y:0,z:0,w:1},
+    localScale:{x:1,y:1,z:1},
+  }));
+  await f.lock(a);
+  const first = await move(a,revision,17,"pause-before-edit");
+  assert.equal(first.type,"transform_applied",JSON.stringify(first));
+  assert.throws(()=>f.server.preparePrivateOfflinePause(cut),{code:"private_pause_project_busy"});
+  await a.close();
+  const drain = async () => {
+    const end = Date.now()+2000;
+    while (f.server.connectionCount && Date.now()<end) await new Promise(r=>setTimeout(r,5));
+    assert.equal(f.server.connectionCount,0);
+  };
+  await drain();
+  assert.throws(()=>f.server.preparePrivateOfflinePause({...cut,descriptorHash:"f".repeat(64)}),{code:"private_pause_checkpoint_mismatch"});
+  const pause = f.server.preparePrivateOfflinePause(cut);
+  assert.equal(pause.checkpoints.length,1);
+  assert.equal(pause.checkpoints[0].revision,first.serverRevision);
+  assert.equal(pause.checkpoints[0].epoch,a.ack.authorityEpoch);
+  assert.equal(pause.checkpoints[0].lineageId,a.ack.durableSessionId);
+  assert.match(pause.checkpoints[0].checksum,/^[a-f0-9]{64}$/);
+  assert.equal(pause.commitPermitted,false);
+  assert.equal(pause.editorResumePermitted,false);
+  assert.throws(()=>f.server.preparePrivateOfflinePause(cut),{code:"private_pause_exists"});
+  for (const opts of [{},{hierarchy:false,property:false,presence:false,transform:false,capability:false,primitive:false}]) {
+    const blocked = await f.connect("blocked",{...opts,expected:"error"});
+    assert.equal(blocked.ack.code,"private_project_paused");
+    await blocked.close();
+  }
+  const unrelated = await f.connect("other",{requestedProjectId:"other-project"});
+  assert.equal(unrelated.ack.type,"hello_ack");
+  await unrelated.close();
+  assert.equal(f.server.cancelPrivateOfflinePause({...cut,token:"wrong"}),false);
+  assert.equal(f.server.cancelPrivateOfflinePause({...cut,token:pause.token}),true);
+  assert.equal(f.server.cancelPrivateOfflinePause({...cut,token:pause.token}),false);
+  await drain();
+  const resumed = await f.connect("editor-a");
+  assert.equal(resumed.ack.authorityEpoch,a.ack.authorityEpoch);
+  assert.equal(resumed.ack.durableSessionId,a.ack.durableSessionId);
+  const snapshot = await resumed.next(m=>m.type==="transform_snapshot");
+  assert.equal(snapshot.transforms.find(m=>m.objectId===gid(10)).localPosition.x,17);
+  await f.lock(resumed);
+  const second = await move(resumed,first.serverRevision,31,"pause-after-edit");
+  assert.equal(second.type,"transform_applied",JSON.stringify(second));
+  assert.equal(second.serverRevision,first.serverRevision+1);
+  await resumed.close();
+  await drain();
+  const expiring = f.server.preparePrivateOfflinePause({...cut,ttlMilliseconds:10});
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(f.server.cancelPrivateOfflinePause({...cut,token:expiring.token}),false);
+  const again = await f.connect("editor-a");
+  assert.equal(again.ack.authorityEpoch,a.ack.authorityEpoch);
+  await f.stop();
+  const store = openDurableSessionStore({filePath:f.databasePath});
+  try {
+    const record = store.loadAll().find(r=>r.scope.projectId===projectId);
+    assert.equal(record.revision,second.serverRevision);
+    assert.equal(record.epoch,pause.checkpoints[0].epoch);
+    assert.equal(record.checkpoint.lineageId,pause.checkpoints[0].lineageId);
+    assert.equal(record.checkpoint.realtime.transforms.find(m=>m.objectId===gid(10)).localPosition.x,31);
+    for (const [operationId,baseRevision,x,expectedRevision] of [
+      ["pause-before-edit",revision,17,first.serverRevision],
+      ["pause-after-edit",first.serverRevision,31,second.serverRevision],
+    ]) {
+      const fingerprint=JSON.stringify({messageType:"transform_update",operationId,userId:"editor-a",
+        sceneId,objectId:gid(10),baseRevision,localPosition:{x,y:2,z:3},
+        localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}});
+      const receipt=store.findOperation({scope:record.scope,epoch:record.epoch,operationId,userId:"editor-a",fingerprint});
+      assert.equal(receipt.revision,expectedRevision);
+      assert.equal(receipt.result.localPosition.x,x);
+    }
+  } finally {store.close();}
+});
+
+test("M5 offline pause refuses a disconnected request still awaiting durable approval", async t => {
+  const f = await fixture(t,{empty:true,durable:true,enablePrivateOfflinePause:true});
+  const a = await f.connect("editor-pending");
+  const revision = await f.bootstrap(a);
+  await f.lock(a);
+  let enter, release;
+  const entered = new Promise(r=>enter=r), gate = new Promise(r=>release=r);
+  const approve = DurableSessionRuntime.prototype.approveProject;
+  const cached = DurableSessionRuntime.prototype.approvedFor;
+  let hold = true;
+  t.mock.method(DurableSessionRuntime.prototype,"approvedFor",function(...args){
+    return hold ? null : cached.apply(this,args);
+  });
+  t.mock.method(DurableSessionRuntime.prototype,"approveProject",async function(...args){
+    const prior = await approve.apply(this,args);
+    enter();
+    await gate;
+    return prior;
+  });
+  a.send(envelope("transform_update",{userId:a.userId,authorityEpoch:a.ack.authorityEpoch,sceneId,objectId:gid(10),
+    operationId:"pending-disconnected",baseRevision:revision,localPosition:{x:999,y:0,z:0},
+    localRotation:{x:0,y:0,z:0,w:1},localScale:{x:1,y:1,z:1}}));
+  try {
+    await entered;
+    await a.close();
+    const end = Date.now()+2000;
+    while (f.server.connectionCount && Date.now()<end) await new Promise(r=>setTimeout(r,5));
+    assert.equal(f.server.connectionCount,0);
+    const cut = {projectId,descriptorHash:f.publication.descriptor.descriptorHash};
+    assert.throws(()=>f.server.preparePrivateOfflinePause(cut),{code:"private_pause_project_busy"});
+    hold=false; release();
+    const deadline = Date.now()+2000;
+    let prepared;
+    while (!prepared && Date.now()<deadline) {
+      try {prepared=f.server.preparePrivateOfflinePause(cut);}
+      catch(error){if(error.code!=="private_pause_project_busy")throw error;await new Promise(r=>setTimeout(r,5));}
+    }
+    assert.ok(prepared);
+    assert.equal(prepared.checkpoints[0].revision,revision);
+    assert.equal(f.server.cancelPrivateOfflinePause({...cut,token:prepared.token}),true);
+  } finally {hold=false;release();}
+});
+
+test("M5 offline pause is disabled by default and does not accept a non-durable server", async t => {
+  const a = await fixture(t,{empty:true,durable:true});
+  assert.throws(()=>a.server.preparePrivateOfflinePause({projectId,descriptorHash:a.publication.descriptor.descriptorHash}),{code:"private_pause_unavailable"});
+  const b = await fixture(t,{empty:true,enablePrivateOfflinePause:true});
+  assert.throws(()=>b.server.preparePrivateOfflinePause({projectId,descriptorHash:b.publication.descriptor.descriptorHash}),{code:"private_pause_unavailable"});
+});
+
+test("M5 offline pause preserves a real Collider edit and rejects a stale checkpoint projection", async t => {
+  const {f,a,initial} = await setup(t,{durable:true,enablePrivateOfflinePause:true});
+  const id = initial.properties.find(row=>row.propertyPath==="m_Center").componentId;
+  await f.lock(a, initial.properties.find(row=>row.componentId===id).objectId);
+  const edit = f.set(initial,id,"m_Center",{x:4,y:5,z:6});
+  const applied = await a.request(edit);
+  assert.equal(applied.type,"component_property_applied",JSON.stringify(applied));
+  await a.close();
+  const end = Date.now()+2000;
+  while (f.server.connectionCount && Date.now()<end) await new Promise(r=>setTimeout(r,5));
+  assert.equal(f.server.connectionCount,0);
+  const cut={projectId,descriptorHash:f.publication.descriptor.descriptorHash};
+  const read=ComponentCollaboration.prototype.captureCheckpoint;
+  const mock=t.mock.method(ComponentCollaboration.prototype,"captureCheckpoint",function(session){
+    const captured=read.call(this,session);
+    return captured ? {...captured,collider:{...captured.collider,serverRevision:captured.collider.serverRevision+1}} : captured;
+  });
+  assert.throws(()=>f.server.preparePrivateOfflinePause(cut),{code:"private_pause_checkpoint_mismatch"});
+  mock.mock.restore();
+  const pause=f.server.preparePrivateOfflinePause(cut);
+  assert.equal(pause.checkpoints[0].revision,applied.serverRevision);
+  assert.equal(f.server.cancelPrivateOfflinePause({...cut,token:pause.token}),true);
+  const b=await f.connect("editor-a");
+  const snap=await f.join(b,applied.serverRevision);
+  assertSnapshot(snap);
+  assert.deepEqual(snap.properties.find(row=>row.componentId===id && row.propertyPath==="m_Center").value,{x:4,y:5,z:6});
 });

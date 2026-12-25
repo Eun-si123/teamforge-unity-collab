@@ -18,6 +18,8 @@ import {
 } from "./constants.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { validateManifest } from "./manifest.mjs";
+import { encodePublicationManifest } from "./publication-metadata.mjs";
+import { inspectGuestStagingSpace } from "./guest-staging-space.mjs";
 import { normalizeRelativePath, sameSourceIdentity } from "./path-policy.mjs";
 import { fail, TeamForgePeerError, throwIfDownloadCancelled } from "./errors.mjs";
 import { hasExactOwnKeys } from "./exact-keys.mjs";
@@ -121,11 +123,11 @@ function rethrowStagedPathError(error) {
   throw error;
 }
 
-async function writeJsonAtomic(destination, value, { flush = false } = {}) {
+async function writeJsonAtomic(destination, value, { flush = false, serialized = undefined } = {}) {
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = `${destination}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600, flush });
+    await writeFile(temporary, serialized ?? `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600, flush });
     await rename(temporary, destination);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
@@ -261,11 +263,12 @@ async function assertSafeTree(root, maximumEntries = 1_000_000) {
   }
 }
 
-export async function materializeProjectFiles(projectPath, manifest, chunkStore, signal, onActivationProgress) {
+export async function materializeProjectFiles(projectPath, manifest, chunkStore, signal, onActivationProgress, stagingSpace = undefined) {
   const totalFiles = manifest.files.length;
   let completedFiles = 0;
   let lastReport = performance.now();
-  onActivationProgress?.({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
+  onActivationProgress?.({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles,
+    ...(stagingSpace ? { stagingSpace } : {}) });
   throwIfDownloadCancelled(signal);
   await mkdir(projectPath, { recursive: false }).catch(rethrowStagedPathError);
   await mkdir(path.join(projectPath, "Assets"), { recursive: true }).catch(rethrowStagedPathError);
@@ -318,7 +321,8 @@ export async function materializeProjectFiles(projectPath, manifest, chunkStore,
       const now = performance.now();
       if (completedFiles === totalFiles || now - lastReport >= MATERIALIZATION_PROGRESS_INTERVAL_MS) {
         lastReport = now;
-        onActivationProgress({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles });
+        onActivationProgress({ state: DOWNLOAD_STATES.Materializing, completedFiles, totalFiles,
+          ...(stagingSpace ? { stagingSpace } : {}) });
       }
     }
   }
@@ -547,7 +551,7 @@ export class ManagedProjectStore {
       expectedProjectUuid: this.projectUuid,
       expectedManifestHash: manifest.manifestHash,
     });
-    validateManifest(manifest, {
+    const { totalBytes } = validateManifest(manifest, {
       expectedProjectUuid: this.projectUuid,
       expectedManifestHash: descriptor.manifestHash,
     });
@@ -595,7 +599,12 @@ export class ManagedProjectStore {
     });
     let committedActivation;
     try {
-      const restoredAssetFolders = !orphan && await materializeProjectFiles(stagedProjectPath, manifest, this.chunkStore, signal, onActivationProgress);
+      const stagingSpace = !orphan && onActivationProgress
+        ? await inspectGuestStagingSpace(stagingPath, totalBytes) : undefined;
+      throwIfDownloadCancelled(signal);
+      const restoredAssetFolders = !orphan && await materializeProjectFiles(
+        stagedProjectPath, manifest, this.chunkStore, signal, onActivationProgress, stagingSpace,
+      );
       throwIfDownloadCancelled(signal);
       onActivationProgress?.({ state: DOWNLOAD_STATES.Verifying });
       throwIfDownloadCancelled(signal);
@@ -616,7 +625,7 @@ export class ManagedProjectStore {
         });
       }
       await writeJsonAtomic(path.join(stagingPath, "descriptor.json"), descriptor);
-      await writeJsonAtomic(path.join(stagingPath, "manifest.json"), manifest);
+      await writeJsonAtomic(path.join(stagingPath, "manifest.json"), manifest, { serialized: encodePublicationManifest(manifest).serialized });
 
       const trustSummary = {
         projectId: descriptor.projectId,

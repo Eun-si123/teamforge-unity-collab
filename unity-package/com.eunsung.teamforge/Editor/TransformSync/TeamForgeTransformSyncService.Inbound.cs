@@ -256,6 +256,8 @@ namespace EunSung.TeamForge
                     ObserveOwnedPlaySnapshotChoice(item.Message, item.State, snapshot.serverRevision);
                     continue;
                 }
+                if (KeptPoses.Waiting.ContainsKey(objectKey) || TargetFor(item.Message.sceneId, item.Message.objectId)?.KeptPose == true)
+                    continue; // Moved only here.
                 if (!ApplyOrDeferAuthoritativeTransform(
                         item.Message,
                         item.State,
@@ -315,7 +317,9 @@ namespace EunSung.TeamForge
 
             BeforeRecoveryReceipt(message, state);
             ObserveRecoveryTransform(message, state);
-            if (message.serverRevision > Authority.SessionRevision + 1)
+            // Not when the changes before it wait for a file.
+            if (message.serverRevision > Authority.SessionRevision + 1 &&
+                TeamForgeConnectionService.KnownRevision(message.serverRevision) == message.serverRevision)
             {
                 TeamForgeDiagnostics.Warning(
                     $"Transform revision gap detected: local {Authority.SessionRevision}, received {message.serverRevision}. " +
@@ -328,6 +332,12 @@ namespace EunSung.TeamForge
                 message.sceneId, message.objectId, state, message.serverRevision);
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             var ownPending = RemovePendingOperation(message.operationId, message.requestId);
+            // A teammate moved it after all.
+            if (!ownPending)
+            {
+                KeptPoses.Waiting.Remove(objectKey);
+                if (TargetFor(message.sceneId, message.objectId) is { } moved) moved.KeptPose = false;
+            }
             if (ownPending &&
                 message.sceneId == _selectedSceneId &&
                 message.objectId == _selectedObjectId)
@@ -388,6 +398,7 @@ namespace EunSung.TeamForge
             if (!ProtectedConflictKeys.Contains(objectKey) ||
                 !RecoverableTransformConflicts.IsLockRequired(_selectedSceneId, _selectedObjectId) ||
                 GUIUtility.hotControl != 0 ||
+                TeamForgeAnimationPreview.DrivesPose(_selectedObject) ||
                 HasPendingTransformForObject(_selectedSceneId, _selectedObjectId))
             {
                 return false;
@@ -513,6 +524,8 @@ namespace EunSung.TeamForge
             // The ordinary return value is an intake decision; holding or
             // skipping a missing target is not a reconciled Scene object.
             reconciled = false;
+            // A teammate still moves what waits here to be deleted for everyone.
+            if (TeamForgeHierarchySyncService.IsDeletedHere(message.sceneId, message.objectId)) return true;
             if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(message.objectId) &&
                 !TeamForgeHierarchyIdentityRegistry.IsSessionCanonicalLogicalId(message.objectId))
             {
@@ -567,6 +580,8 @@ namespace EunSung.TeamForge
                 !Baseline.MatchesParent(message.sceneId, message.objectId, actualParentObjectId))
             {
                 HierarchyBlockedKeys.Add(ObjectKey(message.sceneId, message.objectId));
+                // Moved while the connection was gone. Its new place is shared next, with where it is there.
+                if (protectInitiallyDirtyScene && TeamForgeHierarchySyncService.IsReconciliationPendingFor(message.sceneId, message.objectId, target)) return true;
                 TeamForgeDiagnostics.Warning(
                     $"Ignored Transform for {target.name}: parent differs from the clean Scene baseline.");
                 return false;

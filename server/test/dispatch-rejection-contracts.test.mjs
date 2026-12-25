@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { DEFAULTS } from "../src/config.mjs";
@@ -22,6 +23,7 @@ import { inspectSerializedColliderSceneValues } from "../src/serialized-collider
 import { inspectCurrentSignedProjectForRecoveryPreview } from "../src/component-recovery-project-gate.mjs";
 import { ComponentCollaboration } from "../src/component-collaboration.mjs";
 import { openDurableSessionStore } from "../src/durable-session-store.mjs";
+import { DurableSessionRuntime } from "../src/durable-session-runtime.mjs";
 import { createDescriptor } from "../../project-peer/src/descriptor.mjs";
 import { ChunkStore } from "../../project-peer/src/content-store.mjs";
 import { temporaryRoot, publicationFixture, cleanup } from "../../project-peer/test/helpers.mjs";
@@ -131,7 +133,7 @@ async function plainFixture(t) {
   };
 }
 
-async function fixture(t, { durable = false, componentSync = true } = {}) {
+async function fixture(t, { durable = false, componentSync = true, coalescing = undefined, maxRecentOperations = 4_096 } = {}) {
   const root = await temporaryRoot("teamforge-751-wire-");
   const publication = await publicationFixture(root, {
     projectId, projectUuid, assetFiles: { [scenePath]: sceneBytes, [scenePath + ".meta"]: metaBytes },
@@ -162,13 +164,16 @@ async function fixture(t, { durable = false, componentSync = true } = {}) {
     ownerKeyId: publication.descriptor.ownerKeyId, approvedAtUnixMs: Date.now(),
   }));
   const databasePath = path.join(root, "sessions.sqlite");
-  const server = createTeamForgeServer({
+  const options = {
     host: "127.0.0.1", port: 0, enableComponentPropertySync: componentSync,
     componentProjectManagedRoot: managedRoot,
     ...(durable ? { durableSessionDatabasePath: databasePath } : {}),
+    ...(coalescing ? { durableCommitCoalescing: coalescing } : {}),
+    maxRecentOperations,
     logger: silentLogger,
-  });
-  const address = await server.start();
+  };
+  let server = createTeamForgeServer(options);
+  let address = await server.start();
   const clients = [];
   t.after(async () => {
     await Promise.all(clients.map(client => client.close()));
@@ -180,9 +185,15 @@ async function fixture(t, { durable = false, componentSync = true } = {}) {
     return descriptor;
   };
   return {
-    server, publication, baselineFields, databasePath,
+    get server() { return server; }, publication, baselineFields, databasePath,
     async stop() { await Promise.all(clients.map(client => client.close())); await server.stop(); },
-    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId, batch = false } = {}) {
+    async restart() {
+      await Promise.all(clients.map(client => client.close()));
+      await server.stop();
+      server = createTeamForgeServer(options);
+      address = await server.start();
+    },
+    async connect({ userId = "editor-a", capability = true, durable: durableCapability = durable, targetSession = sessionId, batch = false, assets = false, assetFiles = false, anyComponent = false } = {}) {
       const client = await openClient(`ws://127.0.0.1:${address.port}${address.wsPath}`);
       clients.push(client);
       client.userId = userId;
@@ -192,6 +203,9 @@ async function fixture(t, { durable = false, componentSync = true } = {}) {
         supportsProjectTransfer: true, supportsComponentPropertySync: capability,
         ...(durableCapability ? { supportsDurableSessionRecovery: true } : {}),
         ...(batch ? { supportsRealtimeBatch: true } : {}),
+        ...(assets ? { supportsAssetEdits: true } : {}),
+        ...(assetFiles ? { supportsAssetFiles: true } : {}),
+        ...(anyComponent ? { supportsAnyComponent: true } : {}),
       }));
       assert.equal(client.ack.type, "hello_ack", JSON.stringify(client.ack));
       return client;
@@ -558,6 +572,192 @@ test("a durable batch saves its edits in one checkpoint and acknowledges each af
   }
 });
 
+// A slow checkpoint write (a large Scene) is shared by the same Editor's next
+// batches, and nothing is acknowledged before it is on disk (#1143). The
+// policy below makes every write count as slow so the test does not depend on
+// timing; a long window keeps the batches waiting until something saves them.
+const slowWrites = { slowCommitMs: 0, minWindowMs: 5_000, maxDelayMs: 300 };
+function batchedMove(client, revision, objectId, x) {
+  return envelope("transform_update", { operationId: `operation-${++sequence}`, userId: client.userId, sceneId,
+    objectId, baseRevision: revision, localPosition: { x, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 },
+    localScale: { x: 1, y: 1, z: 1 }, authorityEpoch: client.ack.authorityEpoch });
+}
+async function lockedBatchEditor(f) {
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true });
+  const revision = await f.bootstrap(a);
+  for (const objectId of [gid(10), gid(11)])
+    assert.equal((await a.request(envelope("lock_request", { userId: a.userId, sceneId, objectId,
+      authorityEpoch: a.ack.authorityEpoch }))).type, "lock_granted");
+  return { a, revision };
+}
+function frameOrder(client) {
+  const order = [];
+  client.socket.on("message", data => order.push(JSON.parse(data.toString("utf8"))));
+  return order;
+}
+async function storedOperations(databasePath, revision) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    return {
+      checkpoint: { ...db.prepare("SELECT revision, checksum FROM session_checkpoints WHERE session_id = ?").get(sessionId) },
+      rows: db.prepare("SELECT operation_id, revision, checkpoint_checksum FROM operation_results " +
+        "WHERE session_id = ? AND revision > ? ORDER BY revision").all(sessionId, revision).map(row => ({ ...row })),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test("a slow durable Session saves the same Editor's next batches with one write, after their wait", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const first = batchedMove(a, revision, gid(10), 1), second = batchedMove(a, revision, gid(11), 2);
+  const sentAt = performance.now();
+  a.send(envelope("realtime_batch", { messages: [first] }));
+  a.send(envelope("realtime_batch", { messages: [second] }));
+  const applied = [await a.next(reply => reply.requestId === first.requestId),
+    await a.next(reply => reply.requestId === second.requestId)];
+  assert.deepEqual(applied.map(reply => [reply.type, reply.serverRevision]),
+    [["transform_applied", revision + 1], ["transform_applied", revision + 2]]);
+  assert.ok(performance.now() - sentAt >= 250, "the replies waited for the shared write");
+  await f.stop();
+  const stored = await storedOperations(f.databasePath, revision);
+  assert.equal(stored.checkpoint.revision, revision + 2);
+  assert.deepEqual(stored.rows.map(row => [row.operation_id, row.checkpoint_checksum]),
+    [[first.operationId, stored.checkpoint.checksum], [second.operationId, stored.checkpoint.checksum]],
+    "both batches were written in the same checkpoint");
+});
+
+test("a dragged Material value waits for the shared write like a move, and is saved without one (#1143)", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true, assets: true });
+  const revision = await f.bootstrap(a);
+  assert.equal((await a.request(envelope("lock_request", { userId: a.userId, sceneId, objectId: gid(10),
+    authorityEpoch: a.ack.authorityEpoch }))).type, "lock_granted");
+  const drag = value => envelope("asset_edit", { userId: a.userId, asset: `${"a".repeat(32)}:2100000`, assetType: "UnityEngine.Material, UnityEngine.CoreModule",
+    values: [{ path: "float:_Metallic", kind: "number", value }], authorityEpoch: a.ack.authorityEpoch });
+  const edits = [drag("0.1"), drag("0.2")], move = batchedMove(a, revision, gid(10), 1);
+  const sentAt = performance.now();
+  a.send(edits[0]);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  a.send(edits[1]);
+  const replies = [];
+  for (const { requestId } of [edits[0], move, edits[1]]) replies.push((await a.next(reply => reply.requestId === requestId)).type);
+  assert.deepEqual(replies, ["asset_edit_applied", "transform_applied", "asset_edit_applied"]);
+  assert.ok(performance.now() - sentAt >= 250, "the replies waited for the shared write");
+  await f.stop();
+  const store = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    const { checkpoint, revision: saved } = store.load({ projectId, sessionId, projectUuid });
+    assert.equal(saved, revision + 1);
+    assert.match(JSON.stringify(checkpoint), /"value":"0\.2"/);
+  } finally {
+    store.close();
+  }
+});
+
+test("any other command saves a waiting batch first, and its replies keep their order", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const order = frameOrder(a);
+  const move = batchedMove(a, revision, gid(10), 1);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  const release = envelope("lock_release", { userId: a.userId, sceneId, objectId: gid(11),
+    authorityEpoch: a.ack.authorityEpoch });
+  const released = await a.request(release);
+  const ids = order.map(frame => frame.requestId);
+  assert.ok(ids.indexOf(move.requestId) >= 0 && ids.indexOf(move.requestId) < ids.indexOf(released.requestId),
+    "the waiting batch's reply went out before the next command's");
+  await f.stop();
+  const stored = await storedOperations(f.databasePath, revision);
+  assert.deepEqual(stored.rows.map(row => row.operation_id), [move.operationId]);
+});
+
+test("a waiting batch goes out before a replacing connection takes its locks and before a Collider answer (#1143)", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const joined = await f.join(a, revision);
+  const b = await f.connect({ userId: "editor-b", durable: true, batch: true });
+  assert.equal((await f.join(b, revision)).type, "component_snapshot");
+  const seenByA = frameOrder(a), seenByB = frameOrder(b);
+  const batchOf = move => envelope("realtime_batch", { messages: [envelope("lock_request", { userId: a.userId, sceneId,
+    objectId: gid(10), authorityEpoch: a.ack.authorityEpoch }), move] });
+  const first = batchedMove(a, revision, gid(10), 1), second = batchedMove(a, revision + 1, gid(10), 2);
+  a.send(batchOf(first));
+  assert.equal((await f.snapshot(a, joined)).serverRevision, revision + 1);
+  assert.deepEqual(seenByA.map(frame => frame.type), ["lock_granted", "transform_applied", "component_snapshot"]);
+  a.send(batchOf(second));
+  await a.request(envelope("ping", { clientTimestampUnixMs: 1 }));
+  const replacement = await f.connect({ userId: "editor-a", durable: true, batch: true });
+  await b.request(envelope("ping", { clientTimestampUnixMs: 1 }));
+  assert.deepEqual(seenByB.filter(frame => /^lock_|^transform_|^presence_/u.test(frame.type)).map(frame => frame.type),
+    ["lock_state_changed", "transform_applied", "lock_state_changed", "transform_applied", "lock_released", "lock_released", "presence_updated"]);
+  assert.equal(replacement.ack.type, "hello_ack");
+});
+
+test("an edit of any size or text, and a batch longer than the remembered operations, is saved (#1143)", async t => {
+  const f = await fixture(t, { durable: true, maxRecentOperations: 1 });
+  const a = await f.connect({ userId: "editor-a", durable: true, batch: true, anyComponent: true });
+  let revision = await f.bootstrap(a);
+  const edit = (objectId, values) => envelope("hierarchy_operation", { userId: a.userId, operationId: `operation-${++sequence}`,
+    kind: "set_component_edits", sceneId, objectId, baseRevision: revision, authorityEpoch: a.ack.authorityEpoch, hasComponentEdits: true,
+    componentEdits: [{ type: "Game.Sign, Assembly-CSharp", index: 0, count: 1, values: values.map((value, index) =>
+      ({ path: `m_Text${index}`, kind: "text", value })) }] });
+  const large = edit(gid(10), Array.from({ length: 4 }, () => "x".repeat(10_000)));
+  for (const message of [large, edit(gid(11), ["delete\u007f"])]) {
+    const applied = await a.request(message);
+    assert.equal(applied.type, "hierarchy_applied", JSON.stringify(applied).slice(0, 300));
+    assert.equal(applied.serverRevision, ++revision);
+  }
+  assert.equal((await a.request({ ...large, requestId: "again" })).code, "operation_already_recorded");
+  for (const objectId of [gid(10), gid(11)]) assert.equal((await f.lock(a, objectId)).type, "lock_granted");
+  const moves = [batchedMove(a, revision, gid(10), 1), batchedMove(a, revision, gid(11), 2)];
+  a.send(envelope("realtime_batch", { messages: moves }));
+  for (const { requestId } of moves)
+    assert.equal((await a.next(reply => reply.requestId === requestId || reply.code === "durable_storage_unavailable")).serverRevision, ++revision);
+  await f.stop();
+  assert.equal((await storedOperations(f.databasePath, 0)).rows.length, 4);
+});
+
+test("stopping the Coordinator saves a batch that is still waiting", async t => {
+  const f = await fixture(t, { durable: true, coalescing: { ...slowWrites, maxDelayMs: 1_000 } });
+  const { a, revision } = await lockedBatchEditor(f);
+  const move = batchedMove(a, revision, gid(10), 1);
+  const applied = a.next(reply => reply.requestId === move.requestId);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const stopping = f.server.stop();
+  assert.equal((await applied).serverRevision, revision + 1, "the reply went out once the batch was on disk");
+  await stopping;
+  const store = openDurableSessionStore({ filePath: f.databasePath });
+  try {
+    assert.equal(store.load({ projectId, sessionId, projectUuid }).revision, revision + 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("a failed write of a waiting batch stops editing and sends none of its replies", async t => {
+  const f = await fixture(t, { durable: true, coalescing: slowWrites });
+  const { a, revision } = await lockedBatchEditor(f);
+  const peer = await f.connect({ userId: "editor-b", durable: true, batch: true });
+  const order = frameOrder(a);
+  const move = batchedMove(a, revision, gid(10), 1);
+  a.send(envelope("realtime_batch", { messages: [move] }));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const mocked = t.mock.method(DurableSessionRuntime.prototype, "commit", () => {
+    throw Object.assign(new Error("Injected checkpoint failure"), { code: "STORAGE_ERROR" });
+  });
+  try {
+    const outcomes = [a, peer].map(client => client.next(frame => frame.code === "durable_storage_unavailable"));
+    await Promise.all(outcomes);
+    assert.equal(order.some(frame => frame.requestId === move.requestId), false);
+  } finally {
+    mocked.mock.restore();
+  }
+});
+
 test("in a durable Session every batched item is admitted, committed and acknowledged as if sent alone", async t => {
   const f = await fixture(t, { durable: true });
   const a = await f.connect({ userId: "editor-a", durable: true, batch: true });
@@ -589,4 +789,46 @@ test("in a durable Session every batched item is admitted, committed and acknowl
   } finally {
     store.close();
   }
+});
+
+
+test("a durable Session retains a newly shared Scene file after local withdrawal and Coordinator restart (#1143)", async t => {
+  const f = await fixture(t, { durable: true });
+  const a = await f.connect({ userId: "scene-a", assets: true, assetFiles: true });
+  assert.equal(a.ack.durableSessionRecoveryEnabled, true);
+  await f.publishBaseline(a);
+  const b = await f.connect({ userId: "scene-b", assets: true, assetFiles: true });
+  const newScene = "77777777777777777777777777777777";
+  const objectId = `GlobalObjectId_V1-2-${newScene}-1234-0`;
+  const scene = { asset: newScene + ":102900000", path: "Assets/Cave.unity",
+    data: gzipSync("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &1234\nGameObject:\n  m_Name: Rock\n").toString("base64") };
+  const seed = await a.request(envelope("hierarchy_seed", { userId: a.userId, sceneId: newScene,
+    authorityEpoch: a.ack.authorityEpoch, baseRevision: 0, objects: [{ objectId, name: "Rock", parentObjectId: "", siblingIndex: 0,
+      localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } }] }));
+  assert.equal(seed.type, "hierarchy_seed_accepted", JSON.stringify(seed));
+  const added = await a.request(envelope("asset_file", { userId: a.userId, authorityEpoch: a.ack.authorityEpoch, ...scene }));
+  assert.deepEqual([added.type, added.outcome], ["asset_file_applied", "added"], JSON.stringify(added));
+  const removed = await b.request(envelope("asset_file", { userId: b.userId, authorityEpoch: b.ack.authorityEpoch,
+    asset: scene.asset, path: "", data: "" }));
+  assert.equal(removed.type, "asset_file_applied", JSON.stringify(removed));
+  const edited = await a.request(envelope("hierarchy_operation", { userId: a.userId, authorityEpoch: a.ack.authorityEpoch,
+    operationId: "rename-durable-scene", kind: "rename_object", sceneId: newScene, objectId, baseRevision: seed.serverRevision, name: "Boulder" }));
+  assert.equal(edited.type, "hierarchy_applied", JSON.stringify(edited));
+  await f.restart();
+  const late = await f.connect({ userId: "scene-late", assets: true, assetFiles: true });
+  assert.equal(late.ack.durableSessionId, a.ack.durableSessionId);
+  assert.notEqual(late.ack.authorityEpoch, a.ack.authorityEpoch);
+  const hierarchy = await late.next(m => m.type === "hierarchy_snapshot");
+  assert.deepEqual(hierarchy.sceneIds, [newScene]);
+  assert.equal(hierarchy.serverRevision, edited.serverRevision);
+  assert.deepEqual(hierarchy.objects.map(o => [o.objectId, o.name]), [[objectId, "Boulder"]]);
+  // The hello sends the asset-edits snapshot after all asset-file pages.
+  const files = [];
+  for (;;) {
+    const message = await late.next(m => m.type === "asset_files_snapshot" || m.type === "asset_edits_snapshot");
+    if (message.type === "asset_edits_snapshot") break;
+    files.push(...message.files);
+  }
+  assert.deepEqual(files, [scene]);
+  assert.equal(removed.outcome, "kept");
 });

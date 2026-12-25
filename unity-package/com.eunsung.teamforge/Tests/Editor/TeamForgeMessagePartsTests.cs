@@ -219,6 +219,64 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeDurableSessionWire.TryPrepare(operation, true, epoch, out _, out _), Is.False);
         }
 
+        // A teammate places a new model that is still on its way here.
+        [Test]
+        public void WhatGoesPastAHeldMessageDoesNotCountUntilThatIsHandled()
+        {
+            const string model = "0123456789abcdef0123456789abcdee";
+            using (var connection = new ConnectionScope())
+            {
+                var handled = new List<string>();
+                void Handle(string type, string json)
+                {
+                    var message = JsonUtility.FromJson<HierarchyConflictMessage>(json);
+                    handled.Add($"{message.objectId} {message.serverRevision} after {TeamForgeAuthorityView.Current.SessionRevision}");
+                    TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
+                }
+                void Receive(string type, string objectId, string more) =>
+                    connection.Receive($"{{\"type\":\"{type}\",\"protocolVersion\":1,\"sceneId\":\"s\",\"objectId\":\"{objectId}\"{more}}}");
+                connection.OnHierarchy(Handle);
+                connection.OnTransform(Handle);
+                connection.ConnectAs("me");
+                try
+                {
+                    TeamForgeMediaAssets.OnMessage("asset_media_applied", JsonUtility.ToJson(new AssetMediaAppliedMessage
+                    {
+                        type = "asset_media_applied", asset = model, path = "Assets/Rock.fbx", sha256 = new string('a', 64), size = 1, connectionId = "teammate",
+                        meta = TeamForgeNewAssets.Pack($"fileFormatVersion: 2\nguid: {model}\nModelImporter:\n  a: 1\n"),
+                    }), "me");
+                    TeamForgeAuthorityView.ResetSession();
+                    TeamForgeAuthorityView.ObserveRevision(9);
+                    Assert.That(TeamForgeAuthorityView.UpsertLock(new TeamForgeLockRecord { sceneId = "s", objectId = "mine", ownerUserId = "me", ownerConnectionId = "me",
+                        ownerDisplayName = "Me", ownerColor = "#64B5F6", expiresAtUnixMs = 123456 }, out var error), Is.True, error);
+
+                    Receive("hierarchy_applied", "rock", $",\"serverRevision\":10,\"prefabAssetGuid\":\"{model}\",\"siblings\":[\"wall\",\"mine\"]");
+                    Receive("transform_applied", "cube", ",\"serverRevision\":11");
+                    Receive("transform_applied", "rock", ",\"serverRevision\":12");
+                    Receive("hierarchy_applied", "cube", ",\"serverRevision\":13");
+                    Receive("lock_released", "wall", string.Empty);
+                    Receive("lock_released", "mine", string.Empty);
+                    Receive("transform_applied", "tree", ",\"serverRevision\":14");
+                    Assert.That(handled, Is.EqualTo(new[] { "cube 11 after 9", "mine 0 after 9", "tree 14 after 9" }));
+                    Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(9), "An edit from here does not know the new rock.");
+                    TeamForgeConnectionService.ReleaseHeldForAssets();
+                    Assert.That(handled, Has.Count.EqualTo(3), "The model is not here yet.");
+
+                    handled.Clear();
+                    TeamForgeMediaAssets.Lost();
+                    TeamForgeConnectionService.ReleaseHeldForAssets();
+                    Assert.That(handled, Is.EqualTo(new[] { "rock 10 after 9", "rock 12 after 11", "cube 13 after 12", "wall 0 after 14" }));
+                    Assert.That(TeamForgeAuthorityView.Current.SessionRevision, Is.EqualTo(14));
+                }
+                finally
+                {
+                    TeamForgeMediaAssets.Clear();
+                    TeamForgeConnectionService.ReleaseHeldForAssets();
+                    TeamForgeAuthorityView.ResetSession();
+                }
+            }
+        }
+
         // JSON text with every kind of character the escaper treats differently.
         private static string Payload(int approximateLength)
         {
@@ -265,6 +323,8 @@ namespace EunSung.TeamForge.Tests
                 Set("_maxAssembledMessageBytes", parts ? 4L * 1024 * 1024 : 0L);
                 Set("_messageParts", parts ? new TeamForgeMessagePartAssembler(4L * 1024 * 1024) : null);
             }
+
+            internal void ConnectAs(string id) => Set("<ConnectionId>k__BackingField", id);
 
             internal void OnHierarchy(Action<string, string> handler) => Set("HierarchyMessageReceived", handler);
 

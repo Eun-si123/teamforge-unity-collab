@@ -1,0 +1,399 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEngine;
+
+namespace EunSung.TeamForge
+{
+    // An asset someone renames or moves in the Project window during a Session,
+    // alone or with its folder, moves in every teammate's Project too (#1143).
+    // It is known by its GUID, so also a file of the Project Baseline can be
+    // moved, and the last place that reaches the Coordinator counts. Nothing is
+    // written over: where another file has the place, the asset gets a number.
+    // Code and Scenes stay where they are, and so does a whole folder with one in it.
+    // TeamForgeNewAssets notices the moves and calls this.
+    internal static class TeamForgeAssetMoves
+    {
+        private const int MaximumInMessage = 50;
+        // More at once is a new order of the whole Project.
+        private const int MaximumAtOnce = 1000;
+        private const double RetrySeconds = 1.0;
+
+        // Mirrors server/src/asset-moves.mjs.
+        private static readonly Regex OtherData = new Regex(@"\.(?:txt|json|xml|ya?ml|csv|md|bytes|html?|shadergraph|shadersubgraph|vfx|spriteatlas|spriteatlasv2|cubemap|" +
+            @"flare|guiskin|fontsettings|brush|preset|signal|uxml|uss|tss|inputactions|blend|dae|3ds|max|m[ab]|svg|mp4|m4v|mov|webm|avi)\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        // By GUID: where the Session has an asset that was moved.
+        private static readonly Dictionary<string, string> Paths = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly List<string> ToSend = new List<string>();
+        // Moved before, and now to where teammates cannot follow.
+        private static readonly List<string> ToForget = new List<string>();
+        private static readonly List<TeamForgeAssetMoveDto> InFlight = new List<TeamForgeAssetMoveDto>();
+        private static string _requestId;
+        // Teammates' moves to be done here.
+        private static readonly HashSet<string> ToPlace = new HashSet<string>(StringComparer.Ordinal);
+        // By GUID: where one is instead of its shared place.
+        private static readonly Dictionary<string, string> Elsewhere = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> Placing = new HashSet<string>(StringComparer.Ordinal);
+        private static double _nextTry;
+
+        internal static bool IsPlacing(string guid) => Placing.Contains(guid);
+
+        internal static void Clear()
+        {
+            Paths.Clear();
+            ToSend.Clear();
+            ToForget.Clear();
+            InFlight.Clear();
+            _requestId = null;
+            ToPlace.Clear();
+            Elsewhere.Clear();
+            _nextTry = 0;
+        }
+
+        // Whether it arrived shows in the next snapshot. It is sent again in any
+        // case, and what a teammate did after it is news then.
+        internal static void Lost()
+        {
+            foreach (var move in InFlight) if (move.path.Length != 0) Paths[move.asset] = move.path;
+            Queue(InFlight);
+            InFlight.Clear();
+            _requestId = null;
+        }
+
+        private static void Queue(List<TeamForgeAssetMoveDto> moves)
+        {
+            foreach (var move in moves)
+                if (!ToSend.Contains(move.asset) && !ToForget.Contains(move.asset)) (move.path.Length != 0 ? ToSend : ToForget).Add(move.asset);
+        }
+
+        [Serializable]
+        internal sealed class Kept
+        {
+            public List<string> moved = new List<string>();
+            public List<string> paths = new List<string>();
+            public List<string> toSend = new List<string>();
+            public List<string> toForget = new List<string>();
+            public List<string> toPlace = new List<string>();
+        }
+
+        internal static Kept Keep()
+        {
+            Lost();
+            var kept = new Kept();
+            kept.moved.AddRange(Paths.Keys);
+            kept.paths.AddRange(Paths.Values);
+            kept.toSend.AddRange(ToSend);
+            kept.toForget.AddRange(ToForget);
+            kept.toPlace.AddRange(ToPlace);
+            return kept;
+        }
+
+        internal static void Restore(Kept kept)
+        {
+            if (kept == null) return;
+            for (var index = 0; index < kept.moved.Count; index++) Paths[kept.moved[index]] = kept.paths[index];
+            ToSend.AddRange(kept.toSend);
+            ToForget.AddRange(kept.toForget);
+            ToPlace.UnionWith(kept.toPlace);
+        }
+
+        // Where a teammate's file belongs that is made here only now.
+        internal static string PathOf(string guid, string path) =>
+            Paths.TryGetValue(guid, out var moved) && IsSameKind(moved, path) ? moved : path;
+
+        internal static void PlaceLater(string guid) => ToPlace.Add(guid);
+
+        // Below Assets, at a place every computer has, and no code. The Project Baseline names
+        // its Scene by path, so Scenes stay where they are.
+        internal static bool IsMovedPath(string path) => TeamForgeNewAssets.IsAssetPath(path) && TeamForgeMediaFiles.IsPortablePath(path) &&
+            !TeamForgeNewAssets.IsScene(path) && (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
+
+        private static bool IsSameKind(string path, string other) =>
+            string.Equals(Path.GetExtension(path), Path.GetExtension(other), StringComparison.OrdinalIgnoreCase);
+
+        private static string FolderOf(string path) => path.Substring(0, path.LastIndexOf('/'));
+
+        // What Unity says was moved in this Project, by whoever.
+        internal static void Note(string[] moved, string[] movedFrom)
+        {
+            var mine = new List<(string Guid, string Path)>();
+            // What teammates cannot follow: a file, or the outermost folder that was moved with it.
+            var held = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < moved.Length; index++)
+            {
+                var path = moved[index];
+                if (!movedFrom[index].StartsWith("Assets/", StringComparison.Ordinal) || AssetDatabase.IsValidFolder(path)) continue;
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                if (Placing.Contains(guid) || (Elsewhere.TryGetValue(guid, out var here) && here == path)) continue;
+                var isQueued = ToSend.Remove(guid) | ToForget.Remove(guid) | IsInFlight(guid);
+                ToPlace.Remove(guid);
+                Elsewhere.Remove(guid);
+                if (!isQueued && Paths.TryGetValue(guid, out var shared) && shared == path) continue;
+                mine.Add((guid, path));
+                if (IsMovedPath(path) && IsSameKind(path, movedFrom[index])) continue;
+                var outermost = path;
+                foreach (var folder in moved)
+                    if (folder.Length < outermost.Length && path.StartsWith(folder + "/", StringComparison.Ordinal)) outermost = folder;
+                held.Add(outermost);
+            }
+            foreach (var place in held)
+            {
+                if (AssetDatabase.IsValidFolder(place)) TeamForgeAssetEditService.Notice("move " + place,
+                    $"The new place or name of '{place}' is not shared, because it holds a script, a Scene or another file that TeamForge does not move. Teammates get it with the next Project Baseline.");
+                else TeamForgeAssetEditService.Notice("move",
+                    $"The new place or name of '{place}' is not shared: scripts, Scenes and names that not every computer takes are not. Teammates get it with the next Project Baseline.");
+            }
+            if (mine.Count > MaximumAtOnce) TeamForgeAssetEditService.Notice("moves",
+                $"{mine.Count} assets were moved together. Teammates get their new places with the next Project Baseline.");
+            foreach (var (guid, path) in mine)
+            {
+                var isHeld = mine.Count > MaximumAtOnce || held.Contains(path);
+                foreach (var place in held) isHeld |= path.StartsWith(place + "/", StringComparison.Ordinal);
+                if (!isHeld) ToSend.Add(guid);
+                // Or whoever joins next would get it back to where it was.
+                else if (Paths.ContainsKey(guid) || IsInFlight(guid)) ToForget.Add(guid);
+            }
+        }
+
+        private static bool IsInFlight(string guid) => InFlight.Exists(move => move.asset == guid);
+
+        // Outside Play Mode, once this Session's assets are known.
+        internal static void Update()
+        {
+            if (!TeamForgeConnectionService.AssetMovesAvailable)
+            {
+                ToSend.Clear();
+                ToForget.Clear();
+                return;
+            }
+            Send();
+            Place();
+        }
+
+        private static void Send()
+        {
+            if (_requestId != null || ToSend.Count + ToForget.Count == 0) return;
+            var moves = new List<TeamForgeAssetMoveDto>();
+            for (; moves.Count < MaximumInMessage && ToForget.Count != 0; ToForget.RemoveAt(0))
+                moves.Add(new TeamForgeAssetMoveDto { asset = ToForget[0], path = string.Empty });
+            for (; moves.Count < MaximumInMessage && ToSend.Count != 0; ToSend.RemoveAt(0))
+                // Or it was deleted since.
+                if (TeamForgeNewAssets.IsHere(ToSend[0]) && AssetDatabase.GUIDToAssetPath(ToSend[0]) is var path && IsMovedPath(path))
+                    moves.Add(new TeamForgeAssetMoveDto { asset = ToSend[0], path = path });
+            if (moves.Count == 0) return;
+            var message = new AssetMovesMessage
+            {
+                type = "asset_moves",
+                protocolVersion = TeamForgeProtocol.Version,
+                requestId = Guid.NewGuid().ToString("N"),
+                userId = TeamForgeConnectionService.Settings.UserId.Trim(),
+                moves = moves.ToArray(),
+            };
+            if (TeamForgeConnectionService.SendAssetMoves(message))
+            {
+                _requestId = message.requestId;
+                InFlight.AddRange(moves);
+            }
+            else Queue(moves);
+        }
+
+        internal static void OnMessage(string type, string json, string connection)
+        {
+            if (type == "asset_moves_snapshot")
+            {
+                foreach (var move in TeamForgeProtocol.Deserialize<AssetMovesSnapshotMessage>(json)?.moves ?? Array.Empty<TeamForgeAssetMoveDto>()) Receive(move, true);
+                return;
+            }
+            var applied = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);
+            if (applied?.moves == null) return;
+            if (applied.connectionId != connection) foreach (var move in applied.moves) Receive(move, false);
+            else if (applied.requestId == _requestId)
+            {
+                foreach (var move in InFlight) Put(move);
+                InFlight.Clear();
+                _requestId = null;
+            }
+        }
+
+        // The assets stay where the user put them.
+        internal static void OnRefused(ProtocolErrorMessage error)
+        {
+            if (error?.requestId == null || error.requestId != _requestId) return;
+            var path = AssetDatabase.GUIDToAssetPath(InFlight[0].asset);
+            InFlight.Clear();
+            _requestId = null;
+            TeamForgeAssetEditService.Notice("moves refused", $"The new place or name of '{path}' is not shared: " +
+                (error.code == "asset_moves_limit" ? "this Session cannot hold more moved assets" : "the Coordinator did not take it") +
+                ". Teammates get it with the next Project Baseline.");
+        }
+
+        private static void Put(TeamForgeAssetMoveDto move)
+        {
+            if (move.path.Length != 0) Paths[move.asset] = move.path;
+            else Paths.Remove(move.asset);
+        }
+
+        // Checked again although the Coordinator did: this moves the user's own files.
+        private static void Receive(TeamForgeAssetMoveDto move, bool isSnapshot)
+        {
+            if (!TeamForgeMediaFiles.IsGuid(move?.asset) || move.path == null || (move.path.Length != 0 && !IsMovedPath(move.path)))
+            {
+                TeamForgeDiagnostics.Warning("Rejected an invalid move of an asset.");
+                return;
+            }
+            var guid = move.asset;
+            var isNews = !(Paths.TryGetValue(guid, out var before) && before == move.path);
+            Put(move);
+            // Mine reaches the Coordinator after this one, unless a teammate moved it while this Editor was away.
+            if (!isNews || IsInFlight(guid) || (!isSnapshot && (ToSend.Contains(guid) || ToForget.Contains(guid)))) return;
+            ToSend.Remove(guid);
+            ToForget.Remove(guid);
+            Elsewhere.Remove(guid);
+            if (move.path.Length != 0) ToPlace.Add(guid);
+            else ToPlace.Remove(guid);
+        }
+
+        // Never while a script compiles or in the middle of a drag.
+        private static void Place()
+        {
+            var now = EditorApplication.timeSinceStartup;
+            if (ToPlace.Count == 0 || now < _nextTry || GUIUtility.hotControl != 0 || EditorApplication.isCompiling) return;
+            _nextTry = now + RetrySeconds;
+            var steps = new List<(string Guid, string From, string To, bool IsLast)>();
+            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var guid in new List<string>(ToPlace))
+            {
+                var from = AssetDatabase.GUIDToAssetPath(guid);
+                // One that is not here yet is made at its place.
+                if (!TeamForgeNewAssets.IsHere(guid) || !Paths.TryGetValue(guid, out var path) || from == path)
+                {
+                    ToPlace.Remove(guid);
+                    continue;
+                }
+                if (!from.StartsWith("Assets/", StringComparison.Ordinal) || !IsSameKind(from, path) || TeamForgeMediaFiles.IsBehindLink(from) || TeamForgeMediaFiles.IsBehindLink(path))
+                {
+                    GiveUp(guid, from, "it is another kind of asset here, or its folder is a link to another place");
+                    continue;
+                }
+                // Unity would ask what to do with the unsaved changes.
+                if (TeamForgeNewAssets.IsBeingEdited(guid, from) || (AssetImporter.GetAtPath(from) is { } importer && EditorUtility.IsDirty(importer))) continue;
+                var to = StepOf(guid, from, path, out var isLast);
+                if (to == from)
+                {
+                    ToPlace.Remove(guid);
+                    Elsewhere[guid] = from;
+                }
+                else if (to != null && taken.Add(to)) steps.Add((guid, from, to, isLast));
+            }
+            if (steps.Count == 0) return;
+            Move(steps);
+            _nextTry = 0;
+        }
+
+        private static void GiveUp(string guid, string from, string reason)
+        {
+            ToPlace.Remove(guid);
+            Elsewhere[guid] = from;
+            TeamForgeDiagnostics.Warning($"A teammate moved '{from}' to '{Paths[guid]}'. It stays where it is in your Project: {reason}.");
+        }
+
+        // Where it can go now: null to wait, or `from` to stay.
+        private static string StepOf(string guid, string from, string path, out bool isLast)
+        {
+            isLast = true;
+            if (string.Equals(from, path, StringComparison.OrdinalIgnoreCase))
+            {
+                // Not worth a second folder where the letters' case does not count.
+                if (Path.GetFileName(from) == Path.GetFileName(path)) return from;
+            }
+            else
+            {
+                if (!File.Exists(path) && !File.Exists(path + ".meta") && !Directory.Exists(path)) return path;
+                if (!ToPlace.Contains(GuidAt(path))) return IsBeside(from, path) ? from : FreePathFor(path);
+                // The one that has the place leaves too, unless it waits for this one.
+                if (!IsInCircle(guid)) return null;
+            }
+            // Aside first, and from there to its place.
+            isLast = false;
+            return FreePathFor(path.Insert(path.LastIndexOf('.'), " 1"));
+        }
+
+        // Null while Unity has not noticed a file that is there.
+        private static string FreePathFor(string path) => AssetDatabase.GenerateUniqueAssetPath(path) is var free && !File.Exists(free) ? free : null;
+
+        private static string GuidAt(string path) => AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets);
+
+        // Such as two that change names with each other.
+        private static bool IsInCircle(string guid)
+        {
+            var next = guid;
+            for (var count = 0; count < ToPlace.Count; count++)
+            {
+                next = Paths.TryGetValue(next, out var path) ? GuidAt(path) : string.Empty;
+                if (next == guid) return true;
+                if (!ToPlace.Contains(next)) return false;
+            }
+            return false;
+        }
+
+        // It has a number already because its place was taken.
+        private static bool IsBeside(string from, string path)
+        {
+            var extension = Path.GetExtension(path);
+            var name = path.Substring(0, path.Length - extension.Length) + " ";
+            return from.Length > name.Length + extension.Length && from.StartsWith(name, StringComparison.Ordinal) &&
+                int.TryParse(from.Substring(name.Length, from.Length - name.Length - extension.Length), out _);
+        }
+
+        private static void Move(List<(string Guid, string From, string To, bool IsLast)> steps)
+        {
+            var before = steps.ConvertAll(step =>
+            {
+                TeamForgeNewAssets.EnsureFolder(FolderOf(step.To));
+                // A Material's values are shared already and only wait for the user to save the Project.
+                if (!TeamForgeNewAssets.IsWhole(step.From)) AssetDatabase.SaveAssetIfDirty(new GUID(step.Guid));
+                return (Version: TeamForgeNewAssets.VersionToMove(step.Guid, step.From), Stamp: TeamForgeMediaFiles.StampOf(step.From));
+            });
+            var errors = new string[steps.Count];
+            foreach (var step in steps) Placing.Add(step.Guid);
+            var done = new List<string>();
+            try
+            {
+                AssetDatabase.StartAssetEditing();
+                try { for (var index = 0; index < steps.Count; index++) errors[index] = AssetDatabase.MoveAsset(steps[index].From, steps[index].To); }
+                finally { AssetDatabase.StopAssetEditing(); }
+                for (var index = 0; index < steps.Count; index++)
+                {
+                    var (guid, from, _, isLast) = steps[index];
+                    if (!string.IsNullOrEmpty(errors[index]))
+                    {
+                        GiveUp(guid, from, errors[index]);
+                        continue;
+                    }
+                    var here = AssetDatabase.GUIDToAssetPath(guid);
+                    TeamForgeNewAssets.NoteRenamed(guid, here, before[index].Version);
+                    TeamForgeMediaAssets.NoteMoved(guid, here, before[index].Stamp);
+                    if (here != Paths[guid]) Elsewhere[guid] = here;
+                    else Elsewhere.Remove(guid);
+                    if (!isLast) continue;
+                    ToPlace.Remove(guid);
+                    done.Add($"'{from}' to '{here}'");
+                }
+                foreach (var step in steps) RemoveEmptied(FolderOf(step.From));
+            }
+            finally { Placing.Clear(); }
+            if (done.Count != 0) TeamForgeDiagnostics.Info($"Moved {done.Count} asset(s) as a teammate did: {string.Join(", ", done)}");
+        }
+
+        // The folder that was moved is gone for the teammate too.
+        private static void RemoveEmptied(string folder)
+        {
+            for (; folder != "Assets" && Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length == 0; folder = FolderOf(folder))
+                if (!AssetDatabase.DeleteAsset(folder)) return;
+        }
+    }
+}

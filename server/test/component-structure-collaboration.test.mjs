@@ -421,6 +421,52 @@ test("M2 stale epoch, stale target version and foreign lock refuse without revis
   assert.equal(after.properties.find(row => row.componentId === add.componentId && row.propertyPath === "m_IsTrigger").value, true);
 });
 
+test("M2 a teammate moving something else refuses no Collider edit, structure change or join", async t => {
+  const { f, a, initial } = await setup(t);
+  const b = await f.connect("editor-b");
+  await f.join(b);
+  await f.lock(a);
+  await f.lock(b, gid(12));
+  let x = 0;
+  const move = async () => {
+    const moved = await b.request(envelope("transform_update", {
+      userId: b.userId, sceneId, objectId: gid(12), operationId: `drag-${++x}`,
+      baseRevision: initial.serverRevision, localPosition: { x, y: 0, z: 0 },
+      localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+    }));
+    assert.equal(moved.type, "transform_applied", JSON.stringify(moved));
+    return moved.serverRevision;
+  };
+
+  let latest = await move();
+  const box = initial.components.find(row => row.objectId === gid(10)).componentId;
+  const edit = f.set(initial, box, "m_IsTrigger", true);
+  const edited = await a.request(edit);
+  assert.equal(edited.type, "component_property_applied", JSON.stringify(edited));
+  assert.equal(edited.baseRevision, latest);
+  assert.equal(edited.serverRevision, latest + 1);
+
+  latest = await move();
+  const add = f.structure(initial);
+  const added = await a.request(add);
+  assertSnapshot(added, { type: "component_structure_applied", count: 3 });
+  assert.equal(added.baseRevision, latest);
+  assert.equal(added.serverRevision, latest + 1);
+
+  latest = await move();
+  const removed = await a.request(remove(f, added, add.componentId));
+  assertSnapshot(removed, { type: "component_structure_applied", count: 2 });
+  assert.equal(removed.baseRevision, latest);
+
+  // Only the edited property or Component decides whether an edit is outdated.
+  assertRejected(await a.request({ ...edit, requestId: "again", operationId: "same-edit-again" }), /component_property_conflict/);
+  assertRejected(await a.request({ ...add, requestId: "add-again", operationId: "same-add-again" }), /identity_reused/);
+
+  const c = await f.connect("editor-c");
+  await move();
+  assertSnapshot(await f.join(c, initial.serverRevision), { count: 2 });
+});
+
 test("M2 property-only peers cannot join, acquire locks, transform or edit Hierarchy in a structure Scene", async t => {
   const { f, a, initial } = await setup(t);
   const legacy = await f.connect("property-only", false);

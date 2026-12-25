@@ -835,7 +835,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(PrimitiveType.Sphere)]
         [TestCase(PrimitiveType.Capsule)]
         [TestCase(PrimitiveType.Cylinder)]
-        public void InactiveCopyRequiresExactCheckboxFromCaptureThroughAdoption(PrimitiveType shape)
+        public void InactiveCopyRequiresExactCheckboxAtCapture(PrimitiveType shape)
         {
             var original = GameObject.CreatePrimitive(shape);
             GameObject copy = null;
@@ -850,16 +850,16 @@ namespace EunSung.TeamForge.Tests
                     "An Editor without the negotiated checkbox must not create a visible copy.");
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out var template, captured), Is.True);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    copy, template, collider, captured), Is.True);
+                    copy, template, collider), Is.True);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    copy, template, original.GetComponent<Collider>(), captured), Is.False);
+                    copy, template, original.GetComponent<Collider>()), Is.False);
                 collider.isTrigger = true;
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _, captured), Is.False);
                 collider.isTrigger = false;
                 copy.SetActive(true);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _, captured), Is.False);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    copy, template, collider, captured), Is.False, "A later local toggle must invalidate pending adoption.");
+                    copy, template, collider), Is.True, "A later local toggle is an ordinary edit.");
                 Assert.That(copy.activeSelf, Is.True);
             }
             finally
@@ -889,19 +889,19 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _), Is.False);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
                     copy, out var template, capturedSettings: settings), Is.True);
-                bool CanAdopt() => TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    copy, template, collider, capturedSettings: settings);
-                Assert.That(CanAdopt(), Is.True);
+                bool CanShare() => TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _, capturedSettings: settings);
                 copy.layer = 0;
-                Assert.That(CanAdopt(), Is.False);
+                Assert.That(CanShare(), Is.False);
                 copy.layer = 2;
                 copy.tag = "Untagged";
-                Assert.That(CanAdopt(), Is.False);
+                Assert.That(CanShare(), Is.False);
                 copy.tag = "Player";
                 GameObjectUtility.SetStaticEditorFlags(copy, StaticEditorFlags.OccluderStatic);
-                Assert.That(CanAdopt(), Is.False);
+                Assert.That(CanShare(), Is.False);
+                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(copy, template, collider), Is.True,
+                    "A setting changed after the creation was sent is an ordinary edit.");
                 GameObjectUtility.SetStaticEditorFlags(copy, StaticEditorFlags.BatchingStatic);
-                Assert.That(CanAdopt(), Is.True);
+                Assert.That(CanShare(), Is.True);
                 collider.includeLayers = 1 << 8;
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
                     copy, out _, capturedSettings: settings), Is.False, "A Collider override is not a GameObject layer.");
@@ -951,16 +951,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(copy, out _), Is.True);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
                     copy, out _, capturedSettings: captured), Is.True);
-                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    copy, TeamForgePrimitiveTemplateRuntime.Cube, copy.GetComponent<Collider>(),
-                    capturedSettings: captured), Is.True);
                 copy.tag = "Player";
                 captured.CaptureObjectSettings(copy);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
                     copy, out _, capturedSettings: captured), Is.EqualTo(supported));
-                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    copy, TeamForgePrimitiveTemplateRuntime.Cube, copy.GetComponent<Collider>(),
-                    capturedSettings: captured), Is.EqualTo(supported));
                 copy.tag = "Untagged";
                 GameObjectUtility.SetStaticEditorFlags(copy, StaticEditorFlags.BatchingStatic);
                 captured.CaptureObjectSettings(copy);
@@ -971,9 +965,6 @@ namespace EunSung.TeamForge.Tests
                 captured.CaptureObjectSettings(copy);
                 Assert.That(TeamForgePrimitiveTemplateRuntime.TryIdentifyNativeDefault(
                     copy, out _, capturedSettings: captured), Is.EqualTo(supported));
-                Assert.That(TeamForgePrimitiveTemplateRuntime.IsDefaultNativeColliderForTemplate(
-                    copy, TeamForgePrimitiveTemplateRuntime.Cube, copy.GetComponent<Collider>(),
-                    capturedSettings: captured), Is.EqualTo(supported));
             }
             finally
             {

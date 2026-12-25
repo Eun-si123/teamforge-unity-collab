@@ -8,6 +8,11 @@ using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
+    // Names, places and orders that never reached the Session are kept on disk
+    // when a Scene is saved or its connection, scripts or Editor end. Going on in
+    // the same Editor shares them like any other edit; after a crash or a
+    // restart they are offered in Session Recovery, as are those an earlier
+    // version left (#1143). An edit being made is never held back for one.
     public static partial class TeamForgeHierarchySyncService
     {
         private static readonly TeamForgeHierarchyRenameRecoveryStore RenameRecovery = new TeamForgeHierarchyRenameRecoveryStore(
@@ -21,7 +26,6 @@ namespace EunSung.TeamForge
         private sealed class PendingRenameRecovery
         {
             internal string Key, OperationId, NameAtSend, DesiredName;
-            internal bool Reviewed;
         }
 
         [Serializable]
@@ -82,37 +86,25 @@ namespace EunSung.TeamForge
             TryRenameScope(out _);
         }
 
-        private static bool PrepareRenameConnection(bool connected, out string error)
+        private static void PrepareRenameConnection(bool connected)
         {
-            error = string.Empty;
             _renamePending = null;
             _reparentPending = null;
             _siblingPending = null;
             if (!connected)
             {
                 PreserveRenamesBeforeDisconnect();
-                return true;
+                return;
             }
-            if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && !string.IsNullOrEmpty(RenameRecoveryArchiveError))
-            { error = RenameRecoveryArchiveError; return false; }
-            if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && !string.IsNullOrEmpty(ReparentRecoveryArchiveError))
-            { error = ReparentRecoveryArchiveError; return false; }
-            if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && !string.IsNullOrEmpty(SiblingRecoveryArchiveError))
-            { error = SiblingRecoveryArchiveError; return false; }
-            // The new Hello confirms lineage while the previous verified
-            // Hierarchy still holds before-images for offline edits.
+            // What changed since the last connection, while the rows it is
+            // compared with are still here.
             if (_renameScope != null && _renameScope.durableSessionId == TeamForgeConnectionService.DurableSessionId && MatchesLocalRenameScope(_renameScope))
-            {
-                if (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && !PreserveLocalRenames(_renameScope, true, default, out error)) return false;
-                if (TeamForgeConnectionService.HierarchyReparentRecoveryAvailable && !PreserveLocalReparents(_renameScope, true, default, out error)) return false;
-                if (TeamForgeConnectionService.HierarchySiblingRecoveryAvailable && !PreserveLocalSiblingOrders(_renameScope, true, default, out error)) return false;
-            }
+                PreserveLocalEdits(_renameScope, true, default);
             _renameScope = null;
             _renameAuthorityEpoch = null;
             _renameScopeEnabled = false;
             _reparentScopeEnabled = false;
             _siblingScopeEnabled = false;
-            return true;
         }
 
         private static bool MatchesLocalRenameScope(TeamForgeTransformRecoveryScope scope)
@@ -127,51 +119,49 @@ namespace EunSung.TeamForge
         private static void PreserveRenamesBeforeDisconnect()
         {
             if (!TryRenameScope(out var scope)) scope = _renameScope;
-            if (scope == null || !MatchesLocalRenameScope(scope)) return;
-            if (!PreserveLocalRenames(scope, true, default, out var captureError)) SetStatus(captureError);
-            if (!PreserveLocalReparents(scope, true, default, out var reparentError)) SetStatus(reparentError);
-            if (_reparentScopeEnabled) RetireReparentRows(scope);
-            if (!PreserveLocalSiblingOrders(scope, true, default, out var siblingError)) SetStatus(siblingError);
-            if (_siblingScopeEnabled) RetireSiblingRows(scope);
-            if (!_renameScopeEnabled) return;
-            foreach (var row in RenameRecovery.Rows())
-            {
-                if (row.needsReview || row.scope.Key != scope.Key) continue;
-                row.needsReview = true;
-                if (!RenameRecovery.Put(row, out var error)) SetStatus(error);
-            }
+            if (scope != null && MatchesLocalRenameScope(scope)) PreserveLocalEdits(scope, true, default);
         }
 
         private static void PreserveSavedRenames(Scene scene)
         {
-            if (_wasConnected && TryRenameScope(out var scope))
-            {
-                if (!PreserveLocalRenames(scope, false, scene, out var saveError)) SetStatus(saveError);
-                if (!PreserveLocalReparents(scope, false, scene, out var reparentError)) SetStatus(reparentError);
-                if (!PreserveLocalSiblingOrders(scope, false, scene, out var siblingError)) SetStatus(siblingError);
-            }
-            else if (!_wasConnected && _renameScope != null && MatchesLocalRenameScope(_renameScope))
-            {
-                if (!PreserveLocalRenames(_renameScope, true, scene, out var offlineSaveError)) SetStatus(offlineSaveError);
-                if (!PreserveLocalReparents(_renameScope, true, scene, out var offlineReparentError)) SetStatus(offlineReparentError);
-                if (!PreserveLocalSiblingOrders(_renameScope, true, scene, out var offlineSiblingError)) SetStatus(offlineSiblingError);
-            }
+            if (_wasConnected && TryRenameScope(out var scope)) PreserveLocalEdits(scope, false, scene);
+            else if (!_wasConnected && _renameScope != null && MatchesLocalRenameScope(_renameScope)) PreserveLocalEdits(_renameScope, true, scene);
         }
 
-        private static bool PreserveLocalRenames(TeamForgeTransformRecoveryScope scope, bool review, Scene scene, out string error)
+        // Without a Scene, of all of them.
+        private static void PreserveLocalEdits(TeamForgeTransformRecoveryScope scope, bool review, Scene scene)
         {
-            error = string.Empty;
-            if (!_renameScopeEnabled || EditorApplication.isPlaying) return true;
+            // Play Mode's objects are not those of the Scene, and what came from
+            // teammates meanwhile is not in it yet.
+            if (EditorApplication.isPlaying || PlayEdits.Count != 0) return;
+            PreserveLocalRenames(scope, review, scene);
+            PreserveLocalReparents(scope, review, scene);
+            PreserveLocalSiblingOrders(scope, review, scene);
+        }
+
+        // One read again from its file can just be older than the Session.
+        private static IEnumerable<string> SceneIdsWithOwnEdits(Scene only)
+        {
             foreach (var sceneId in AuthoritativeSceneIds)
-            {
+                if (!ReopenedSceneIds.Contains(sceneId) && TryFindLoadedScene(sceneId, out var scene) &&
+                    (only.IsValid() ? scene == only : _receivedSnapshot || scene.isDirty || LastShared.SceneIds.Contains(sceneId))) yield return sceneId;
+        }
+
+        // A draft from while the connection was there is written again from
+        // what is still different.
+        private static bool IsOutdatedDraft(bool needsReview, TeamForgeTransformRecoveryScope drafted, string scenePath,
+            TeamForgeTransformRecoveryScope scope, Scene scene) =>
+            !needsReview && drafted.Key == scope.Key && (!scene.IsValid() || scenePath == scene.path);
+
+        private static void PreserveLocalRenames(TeamForgeTransformRecoveryScope scope, bool review, Scene scene)
+        {
+            if (!_renameScopeEnabled) return;
+            foreach (var row in RenameRecovery.Rows())
+                if (IsOutdatedDraft(row.needsReview, row.scope, row.scenePath, scope, scene) && !RenameRecovery.Remove(row.Key, out var error)) SetStatus(error);
+            foreach (var sceneId in SceneIdsWithOwnEdits(scene))
                 foreach (var shared in Authoritative.SceneSnapshot(sceneId))
-                {
-                    if (!TryRenameTarget(shared, out var target) || (scene.IsValid() && target.scene != scene) ||
-                        target.name == shared.Name || IsPlayRenameBaseline(scope, shared, target)) continue;
-                    if (!ArchiveRename(scope, shared, target, review, null, out _, out error)) return false;
-                }
-            }
-            return true;
+                    if (TryRenameTarget(shared, out var target) && NameOf(target) != shared.Name)
+                        ArchiveRename(scope, shared, target, review);
         }
 
         private static bool TryRenameTarget(TeamForgeHierarchyState shared, out GameObject target)
@@ -186,95 +176,35 @@ namespace EunSung.TeamForge
         private static string RenameKey(TeamForgeTransformRecoveryScope scope, TeamForgeHierarchyState shared) =>
             TeamForgeTransformRecoveryStore.TargetKey(scope.Key, shared.SceneId, shared.ObjectId);
 
-        private static bool ArchiveRename(TeamForgeTransformRecoveryScope scope, TeamForgeHierarchyState shared,
-            GameObject target, bool review, string operationId, out TeamForgeHierarchyRenameRecoveryRow row, out string error)
+        private static void ArchiveRename(TeamForgeTransformRecoveryScope scope, TeamForgeHierarchyState shared, GameObject target, bool review)
         {
-            var key = RenameKey(scope, shared);
-            RenameRecovery.TryGet(key, out var previous);
-            var previousIsExact = previous != null && previous.createdRevision == shared.CreatedRevision && previous.scenePath == target.scene.path;
-            if (previous != null && !previousIsExact)
-            {
-                row = null;
-                error = "An archived rename belongs to a different saved target. Review it before sharing this name.";
-                return false;
-            }
-            row = new TeamForgeHierarchyRenameRecoveryRow {
+            RenameRecovery.TryGet(RenameKey(scope, shared), out var previous);
+            // A draft of another object that had this identity stays as it is.
+            if (previous != null && (previous.createdRevision != shared.CreatedRevision || previous.scenePath != target.scene.path)) return;
+            var row = new TeamForgeHierarchyRenameRecoveryRow {
                 scope = scope, sceneId = shared.SceneId, scenePath = target.scene.path, objectId = shared.ObjectId,
                 createdRevision = shared.CreatedRevision, authorityEpoch = _renameAuthorityEpoch,
-                beforeName = shared.Name, desiredName = target.name,
-                operationId = operationId ?? previous?.operationId ?? string.Empty,
+                beforeName = shared.Name, desiredName = NameOf(target), operationId = previous?.operationId ?? string.Empty,
                 needsReview = review || (previous?.needsReview ?? false),
             };
             if (previous != null && previous.desiredName == row.desiredName && previous.beforeName == row.beforeName &&
-                previous.operationId == row.operationId && previous.authorityEpoch == row.authorityEpoch && previous.needsReview == row.needsReview)
-            {
-                error = string.Empty;
-                return true;
-            }
-            return RenameRecovery.Put(row, out error);
+                previous.authorityEpoch == row.authorityEpoch && previous.needsReview == row.needsReview) return;
+            if (!RenameRecovery.Put(row, out var error)) SetStatus(error);
         }
 
-        private static bool SendDurableLocalRename(TeamForgeHierarchyState current, TeamForgeHierarchyState shared)
+        // What Session Recovery sent again. Everything else is an ordinary edit.
+        private static bool SendReviewedRename(ReviewedRenameCommand command, TeamForgeHierarchyRenameRecoveryRow row, string nameAtSend)
         {
-            if (!TryRenameScope(out var scope))
-            {
-                SetStatus("Wait for the matching signed Project registry before sharing this rename.");
-                return false;
-            }
-            // Unbound Hierarchy-only creations use their existing path. They
-            // have no stable saved target to offer for offline recovery.
-            if (!TryRenameTarget(shared, out var target)) return false;
-            var operation = CreateOperation("rename_object", current, shared);
-            var lockedByOther = ParentLockedByOther(shared.SceneId, shared.ObjectId);
-            if (!ArchiveRename(scope, shared, target, lockedByOther, null, out var row, out var error))
-            {
-                SetStatus(error);
-                return false;
-            }
-            if (row.needsReview)
-            {
-                SetStatus("A local name is preserved in Session Recovery for review.");
-                return false;
-            }
-            row.operationId = operation.operationId;
-            if (!RenameRecovery.Put(row, out error)) { SetStatus(error); return false; }
-            return SendTrackedRename(operation, operation.requestId, row, target.name, false);
-        }
-
-        private static bool SendTrackedRename(object command, string requestId, TeamForgeHierarchyRenameRecoveryRow row,
-            string nameAtSend, bool reviewed)
-        {
-            _renamePending = new PendingRenameRecovery { Key = row.Key, OperationId = row.operationId,
-                DesiredName = row.desiredName, NameAtSend = nameAtSend, Reviewed = reviewed };
-            var pending = new TeamForgePendingHierarchyOperation(row.operationId, requestId, row.sceneId, row.objectId, "rename_object");
-            if (TrySendOperation(command, pending)) return true;
-            MarkRenameForReview(pending, "The rename was not sent.");
+            _renamePending = new PendingRenameRecovery { Key = row.Key, OperationId = row.operationId, DesiredName = row.desiredName, NameAtSend = nameAtSend };
+            if (TrySendOperation(command, new TeamForgePendingHierarchyOperation(row.operationId, command.requestId, row.sceneId, row.objectId, "rename_object"))) return true;
+            _renamePending = null;
             return false;
         }
 
         private static bool MarkRenameForReview(TeamForgePendingHierarchyOperation pending, string explanation)
         {
             if (_renamePending?.OperationId != pending.OperationId) return false;
-            var rename = _renamePending;
             _renamePending = null;
-            if (RenameRecovery.TryGet(rename.Key, out var row))
-            {
-                // An ordinary rename was already archived at send. Its
-                // private runtime clone is not a newer personal edit.
-                if ((!EditorApplication.isPlaying || rename.Reviewed) &&
-                    TryRenameScope(out var scope) && row.scope.Key == scope.Key &&
-                    Authoritative.TryGet(row.sceneId, row.objectId, out var shared) &&
-                    TryRenameTarget(shared, out var target) && target.name != rename.NameAtSend && target.name != shared.Name)
-                {
-                    if (!ArchiveRename(scope, shared, target, true, null, out _, out var archiveError))
-                    { SetStatus(archiveError); return true; }
-                }
-                else if (!row.needsReview)
-                {
-                    row.needsReview = true;
-                    if (!RenameRecovery.Put(row, out var error)) { SetStatus(error); return true; }
-                }
-            }
             SetStatus(explanation + " The saved name remains available in Session Recovery.");
             return true;
         }
@@ -294,17 +224,8 @@ namespace EunSung.TeamForge
                 error = "The rename acknowledgement does not match the pending operation.";
                 return false;
             }
-            // Validate the receipt above even in Play, but don't treat
-            // a runtime-only name as a follow-up to the submitted edit.
-            if (!pending.Reviewed && EditorApplication.isPlaying) return true;
-            if (!TryRenameTarget(changed[0], out var target)) return true;
-            if (target.name != pending.NameAtSend && target.name != pending.DesiredName)
-            {
-                return TryRenameScope(out var scope)
-                    ? ArchiveRename(scope, changed[0], target, true, null, out _, out error)
-                    : FailRenameContext(out error);
-            }
-            if (pending.Reviewed) ApplyRecoveryName(target, pending.DesiredName);
+            // One changed again meanwhile is shared by the next scan.
+            if (TryRenameTarget(changed[0], out var target) && NameOf(target) == pending.NameAtSend) ApplyRecoveryName(target, pending.DesiredName);
             return true;
         }
 
@@ -319,34 +240,18 @@ namespace EunSung.TeamForge
             return TeamForgeConnectionService.HierarchyRenameRecoveryAvailable && TryRenameScope(out var scope) &&
                 TryRenameTarget(state, out var exact) && exact == target &&
                 RenameRecovery.TryGet(RenameKey(scope, state), out var row) && row.createdRevision == state.CreatedRevision &&
-                row.scenePath == target.scene.path && row.desiredName == target.name;
+                row.scenePath == target.scene.path && row.CoversSnapshotName(NameOf(target), state.Name, state.HierarchyRevision);
         }
 
-        private static bool PreserveRenameBeforeApply(TeamForgeHierarchyState state, GameObject target, out string error)
+        // A Scene that was opened with a draft can have been renamed again since,
+        // before its first snapshot. That name is offered instead.
+        private static void KeepNewerDraftName(TeamForgeHierarchyState state, GameObject target)
         {
-            error = string.Empty;
-            var receipt = _applyingReopenNames;
-            if (receipt?.RenameScope != null && receipt.Rows.TryGetValue(state.ObjectId, out var row))
-            {
-                // A stale disk name is not a new personal draft. The exact
-                // preflight must still hold when this row is about to change.
-                if (receipt.StaleNames == null || !receipt.StaleNames.TryGetValue(state, out var reopened) ||
-                    target != reopened || target.scene.path != receipt.Path || target.name != row.Baseline.Name ||
-                    !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var id) || id != row.GlobalId ||
-                    !CanApplySavedRename(receipt, state, target)) return FailRenameContext(out error);
-                return true;
-            }
-            if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable) return true;
-            if (!TryRenameScope(out var scope)) return FailRenameContext(out error);
-            if (!TryRenameTarget(state, out var exact) || exact != target) return true;
-            Authoritative.TryGet(state.SceneId, state.ObjectId, out var before);
-            if (before == null)
-            {
-                if (!RenameRecovery.TryGet(RenameKey(scope, state), out var saved) || saved.createdRevision != state.CreatedRevision ||
-                    saved.scenePath != target.scene.path || target.name == saved.beforeName || target.name == saved.desiredName) return true;
-                before = state;
-            }
-            return target.name == before.Name || ArchiveRename(scope, before, target, true, null, out _, out error);
+            if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || !TryRenameScope(out var scope) ||
+                !TryRenameTarget(state, out var exact) || exact != target ||
+                !RenameRecovery.TryGet(RenameKey(scope, state), out var saved) ||
+                NameOf(target) == saved.beforeName || NameOf(target) == saved.desiredName) return;
+            ArchiveRename(scope, state, target, true);
         }
 
         private static void ConfirmSharedRenames(IEnumerable<TeamForgeHierarchyState> states)
@@ -409,9 +314,9 @@ namespace EunSung.TeamForge
             if (!TryRecoveryRenameTarget(key, out var row, out var shared, out var target, out error)) return false;
             if (IsOperationPendingFor(row.sceneId, row.objectId))
             { error = "Wait for this target's Hierarchy result before restoring its name."; return false; }
-            if (target.name != shared.Name && target.name != row.desiredName)
+            if (NameOf(target) != shared.Name && NameOf(target) != row.desiredName)
             {
-                if (!ArchiveRename(row.scope, shared, target, true, null, out _, out error)) return false;
+                ArchiveRename(row.scope, shared, target, true);
                 error = "The newer local name was preserved. Review it before restoring the shared name.";
                 RaiseChanged();
                 return false;
@@ -424,7 +329,7 @@ namespace EunSung.TeamForge
         internal static bool RequestRecoveryRenameLock(string key, out string error)
         {
             if (!TryRecoveryRenameTarget(key, out var row, out var shared, out var target, out error)) return false;
-            if (target.name != shared.Name || Selection.activeGameObject != target || Selection.gameObjects.Length != 1 ||
+            if (NameOf(target) != shared.Name || Selection.activeGameObject != target || Selection.gameObjects.Length != 1 ||
                 TeamForgeTransformSyncService.TrackedObject != target || TeamForgeTransformSyncService.SelectedObjectId != row.objectId)
             {
                 error = "Restore and select this exact target before requesting its lock.";
@@ -443,7 +348,7 @@ namespace EunSung.TeamForge
             if (reviewedRevision != shared.HierarchyRevision)
             { error = "The shared Hierarchy changed. Review the current name before resubmitting."; return false; }
             if (row.desiredName == shared.Name) return RenameRecovery.Remove(key, out error);
-            if (_pendingOperation != null || PendingSeeds.Count != 0 || target.name != shared.Name ||
+            if (_pendingOperation != null || PendingSeeds.Count != 0 || NameOf(target) != shared.Name ||
                 Selection.activeGameObject != target || Selection.gameObjects.Length != 1 ||
                 !TeamForgeTransformSyncService.TryGetSelectedLock(out var lease) ||
                 lease.sceneId != row.sceneId || lease.objectId != row.objectId || lease.ownerConnectionId != Authority.ConnectionId ||
@@ -460,10 +365,11 @@ namespace EunSung.TeamForge
             };
             row.beforeName = shared.Name;
             row.operationId = command.operationId;
+            row.reviewedCommitRevision = command.baseRevision + 1;
             row.authorityEpoch = TeamForgeConnectionService.AuthorityEpoch;
             row.needsReview = true;
             if (!RenameRecovery.Put(row, out error)) return false;
-            if (SendTrackedRename(command, command.requestId, row, target.name, true)) return true;
+            if (SendReviewedRename(command, row, NameOf(target))) return true;
             error = "The reviewed rename could not be sent. Its recovery entry remains available.";
             return false;
         }
@@ -473,7 +379,7 @@ namespace EunSung.TeamForge
             if (_renamePending?.Key == key)
             { error = "Wait for the pending rename result or disconnect before discarding this entry."; return false; }
             if (TryGetRecoveryRename(key, out var row, out var shared) && TryRenameTarget(shared, out var target) &&
-                row.scenePath == target.scene.path && target.name != shared.Name)
+                row.scenePath == target.scene.path && NameOf(target) != shared.Name)
             { error = "Restore the shared name before discarding this entry so the local name is not sent as a new edit."; return false; }
             if (!RenameRecovery.Remove(key, out error)) return false;
             RaiseChanged();
@@ -482,7 +388,7 @@ namespace EunSung.TeamForge
 
         private static void ApplyRecoveryName(GameObject target, string name)
         {
-            if (target.name == name) return;
+            if (NameOf(target) == name) return;
             using (TeamForgeRemoteApplyScope.Enter())
             {
                 Undo.ClearUndo(target);

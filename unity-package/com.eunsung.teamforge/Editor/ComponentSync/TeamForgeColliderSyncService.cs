@@ -34,11 +34,11 @@ namespace EunSung.TeamForge
                 new ConditionalWeakTable<TeamForgeColliderProperty, UnlockedEdit>();
             internal TeamForgeColliderProperty Before;
             internal EntityId? Target;
-            private readonly Scene scene = SceneManager.GetActiveScene();
+            private readonly Scene scene = SharedScene;
             private readonly int admission = _admissionEpoch;
             internal TeamForgeLockRecord RetypeLease()
             {
-                if (!Target.HasValue || admission != _admissionEpoch || scene != SceneManager.GetActiveScene() ||
+                if (!Target.HasValue || admission != _admissionEpoch || scene != SharedScene ||
                     !Authoritative.TryGetValue(Before.Key, out var current) || !Current(current) ||
                     !TeamForgeColliderComponentBindings.TryResolve(Before.SceneId, Before.ObjectId,
                         Before.ComponentId, Before.TypeName, out var target, out _) ||
@@ -81,6 +81,7 @@ namespace EunSung.TeamForge
         private static string _stateProjectId = string.Empty;
         private static string _stateSessionId = string.Empty;
         private static string _sceneId = string.Empty;
+        // Where its file is here. The Coordinator goes on with the one of the source.
         private static string _scenePath = string.Empty;
         private static string _epoch = string.Empty;
         private static string _durableSessionId = string.Empty;
@@ -101,6 +102,9 @@ namespace EunSung.TeamForge
         private static string _reportedEpoch = string.Empty;
         private static bool _rejoinRequested;
         private static bool _manualRetryRequired;
+        // Only Play Mode paused a joined Scene. Afterwards it is joined again as
+        // after a reconnect, whether it had unsaved changes or not.
+        private static bool _pausedForPlay;
         private static string _rejectedCheckpointPath;
         private const string RestoreFailedStatus = "Local Collider session could not be restored. Existing Scene values and the checkpoint file were preserved.";
         // Ordinary users never open the Collider window: a connected Editor
@@ -188,6 +192,7 @@ namespace EunSung.TeamForge
             public string[] properties;
             public string[] recovery;
             public bool manualRetryRequired;
+            public bool pausedForPlay;
             public int structureVersion;
             public long structureRevision;
             public TeamForgeColliderComponentCatalogRow[] components;
@@ -223,6 +228,7 @@ namespace EunSung.TeamForge
 
         private static void OnColliderSceneClosing(Scene scene, bool removingScene)
         {
+            FollowSceneFile();
             if (scene.path != _scenePath) return;
             // Even with fast Play, Unity can close the runtime Scene while
             // restoring the Editor backup. Only this single transition can
@@ -234,47 +240,39 @@ namespace EunSung.TeamForge
                 return;
             }
             var pin = CanRetainScene(scene) ? _pin : null;
+            var wasJoined = _ready && _joinedConnection == TeamForgeConnectionService.ConnectionId;
             PreserveBeforeDisconnect();
             _reopenedInbox = null;
+            // Closed with changes that were not saved: once it is open again, it is joined as after a reconnect.
+            _rejoinRequested = pin == null && wasJoined && !_manualRetryRequired && Recovery.Count == 0 && StructureRecovery.Count == 0;
             if (pin == null || Recovery.Count != 0 || StructureRecovery.Count != 0) return;
             _closedPin = pin;
             _reopenedScene = default;
             SetStatus("Shared Collider Scene closed. Reopening the same saved Scene will check the current shared state.");
         }
 
-        // An additive active-Scene switch has no close/open callbacks for the
-        // shared Scene. Keep only its live handle, never admit the other Scene.
-        private static bool TryHoldInactiveScene()
-        {
-            var active = SceneManager.GetActiveScene();
-            if (!_ready || !string.IsNullOrEmpty(_snapshotRequest) || string.IsNullOrEmpty(_scenePath) ||
-                !active.IsValid() || !active.isLoaded || active.path == _scenePath ||
-                EditorSceneManager.IsPreviewScene(active)) return false;
-            // An untitled additive Scene only took focus. It needs no saved
-            // identity: the return snapshot targets the verified Scene below.
-            if (string.IsNullOrEmpty(active.path) && PrefabStageUtility.GetCurrentPrefabStage() != null) return false;
-            var shared = SceneManager.GetSceneByPath(_scenePath);
-            if (!shared.IsValid() || !shared.isLoaded || shared.path != _scenePath || !CanRetainScene(shared) ||
-                !TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var current, out _) ||
-                !_pin.Same(current)) return false;
+        // The joined Scene, whichever open Scene is the active one.
+        private static Scene SharedScene => string.IsNullOrEmpty(_scenePath) ? default : SceneManager.GetSceneByPath(_scenePath);
 
-            var pin = _pin;
-            PreserveBeforeDisconnect();
-            if (Recovery.Count == 0 && StructureRecovery.Count == 0)
-            {
-                _closedPin = pin;
-                _reopenedScene = shared;
-                SetStatus("Shared Collider Scene inactive. Returning to it will check the current shared state.");
-            }
-            else SetStatus("Shared Collider Scene inactive. Review preserved local work before rejoining.");
-            return true;
+        // Someone here renamed the file of the Scene or moved it to another folder.
+        private static void FollowSceneFile()
+        {
+            if (string.IsNullOrEmpty(_sceneId) || string.IsNullOrEmpty(_scenePath)) return;
+            var path = AssetDatabase.GUIDToAssetPath(_sceneId);
+            if (path != _scenePath && AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets) == _sceneId) _scenePath = path;
         }
+
+        // A Session has Colliders in one Scene, and that one is joined again.
+        private static bool IsJoinedForGood => !string.IsNullOrEmpty(_sceneId) && TeamForgeConnectionService.RequiredComponentSceneId == _sceneId;
+
+        private static Scene SceneToJoin => IsJoinedForGood && SharedScene is var shared && shared.isLoaded ? shared : SceneManager.GetActiveScene();
 
         private static void OnColliderSceneOpened(Scene scene, OpenSceneMode mode)
         {
             var restoring = _playReturn == PlayReturn.Closing && _privatePlay.Pin != null &&
                 _privatePlay.Admission == _admissionEpoch;
             _admissionEpoch++;
+            FollowSceneFile();
             if (scene.path != _scenePath || !scene.isLoaded || EditorSceneManager.IsPreviewScene(scene)) return;
             if (restoring)
             {
@@ -299,7 +297,6 @@ namespace EunSung.TeamForge
 
         private static void CancelAutomaticRefresh()
         {
-            _sibling = null; _inspectorGesture = default;
             // Losing the receipt before an exact reply must keep the
             // persisted pause even on a new epoch of the same Session.
             if (_privatePlay.Pin != null) { _manualRetryRequired = true; _rejoinRequested = false; }
@@ -317,7 +314,7 @@ namespace EunSung.TeamForge
 
         private static bool UnchangedColliderScene(TeamForgeWp6PreviewSourceGate.ProjectPin pin)
         {
-            var scene = SceneManager.GetActiveScene();
+            var scene = SharedScene;
             if (!AutomaticAdmission || Pending || Recovery.Count != 0 || StructureRecovery.Count != 0 ||
                 _source == null || pin == null || EditorApplication.isPlaying ||
                 !scene.IsValid() || !scene.isLoaded || scene.isDirty || scene != _reopenedScene ||
@@ -348,10 +345,11 @@ namespace EunSung.TeamForge
         private static void RefreshClosedScene()
         {
             if (_closedPin == null || !string.IsNullOrEmpty(_snapshotRequest) || !_reopenedScene.IsValid() ||
-                !_reopenedScene.isLoaded || _reopenedScene != SceneManager.GetActiveScene() ||
+                !_reopenedScene.isLoaded ||
                 TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId)) return;
             if (!CanRefreshClosedScene())
             {
+                if (TryRejoinReopenedScene()) return;
                 CancelAutomaticRefresh();
                 SetStatus("Automatic Collider refresh paused. Review the reopened Scene and use Join Scene to retry.");
                 return;
@@ -359,6 +357,18 @@ namespace EunSung.TeamForge
             _pin = _closedPin;
             _joinedConnection = _pin.ConnectionId;
             RequestSnapshot();
+        }
+
+        // What teammates did meanwhile was written to it, or someone here edits
+        // it already. It is joined as after a reconnect, which keeps both.
+        private static bool TryRejoinReopenedScene()
+        {
+            if (_privatePlay.Pin != null || _manualRetryRequired || Pending || Recovery.Count != 0 || StructureRecovery.Count != 0) return false;
+            CancelAutomaticRefresh();
+            _pin = null; _joinedConnection = string.Empty;
+            _snapshotRequest = string.Empty; _requestDeadline = 0;
+            _rejoinRequested = true;
+            return true;
         }
 
         internal static bool IsSceneEditReady(string sceneId)
@@ -418,7 +428,7 @@ namespace EunSung.TeamForge
             CancelAutomaticRefresh();
             _rejoinRequested = false;
             if (!TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out error)) return false;
-            var scene = SceneManager.GetActiveScene();
+            var scene = SceneToJoin;
             var guid = scene.IsValid() ? AssetDatabase.AssetPathToGUID(scene.path) : string.Empty;
             if (TeamForgeConnectionService.RequiredComponentStructureSceneId == guid &&
                 !TeamForgeConnectionService.ComponentStructureSyncAvailable)
@@ -470,7 +480,7 @@ namespace EunSung.TeamForge
             var join = new TeamForgeComponentJoin
             {
                 type = "component_scene_join", protocolVersion = TeamForgeProtocol.Version,
-                requestId = Guid.NewGuid().ToString("N"), sceneId = guid, scenePath = scene.path,
+                requestId = Guid.NewGuid().ToString("N"), sceneId = guid, scenePath = _source.scenePath,
                 baseRevision = TeamForgeAuthorityView.Current.SessionRevision,
                 sceneFileSha256 = _source.sceneFileSha256, sceneMetaSha256 = _source.sceneMetaSha256,
             };
@@ -509,13 +519,14 @@ namespace EunSung.TeamForge
         {
             return source != null && _source != null && source.projectUuid == _source.projectUuid &&
                 source.baselineRevision == _source.baselineRevision && source.manifestHash == _source.manifestHash &&
-                source.descriptorHash == _source.descriptorHash && source.scenePath == _scenePath && Hash(source.sceneFileSha256) && Hash(source.sceneMetaSha256) &&
+                source.descriptorHash == _source.descriptorHash && source.scenePath == _source.scenePath && Hash(source.sceneFileSha256) && Hash(source.sceneMetaSha256) &&
                 (_awaitingJoinSnapshot || source.sceneFileSha256 == _source.sceneFileSha256 &&
                  source.sceneMetaSha256 == _source.sceneMetaSha256);
         }
         private static bool CurrentContext()
         {
-            var scene = SceneManager.GetActiveScene();
+            FollowSceneFile();
+            var scene = SharedScene;
             return !EditorApplication.isPlayingOrWillChangePlaymode && _pin != null && scene.IsValid() && scene.isLoaded && scene.path == _scenePath &&
                 AssetDatabase.AssetPathToGUID(scene.path) == _sceneId &&
                 TeamForgeConnectionService.ConnectionId == _joinedConnection &&
@@ -564,7 +575,11 @@ namespace EunSung.TeamForge
                     !string.IsNullOrEmpty(epoch) && string.IsNullOrEmpty(_snapshotRequest) &&
                     CanRefreshUnchangedScene(pin) && SameSavedScene();
             }
-            finally { PauseRequests("Collider collaboration paused before entering Play Mode."); }
+            finally
+            {
+                if (!_manualRetryRequired && pin != null && pin.ConnectionId == _joinedConnection) _pausedForPlay = true;
+                PauseRequests("Collider collaboration paused before entering Play Mode.");
+            }
             if (resume) _privatePlay = (pin, epoch, admission);
         }
 
@@ -613,7 +628,7 @@ namespace EunSung.TeamForge
             _joinedConnection = string.Empty; _pin = null; _awaitingJoinSnapshot = false;
             Undoable.Clear(); Redoable.Clear(); ReceivedOperations.Clear();
             TeamForgeColliderComponentBindings.ClearContext();
-            if (differentLineage) { _manualRetryRequired = true; _rejoinRequested = false; }
+            if (differentLineage) { _manualRetryRequired = true; _rejoinRequested = false; _pausedForPlay = false; }
             else if (sameLocalScope) _durableSessionId = durableSessionId ?? string.Empty;
             if (!Save()) { SetStatus(RestoreFailedStatus); return; }
             SetStatus(differentLineage
@@ -645,7 +660,6 @@ namespace EunSung.TeamForge
         }
         private static void CaptureUnconfirmedChanges()
         {
-            _inspectorGesture = default;
             _retyped = default;
             _continued = default;
             // Exiting Edit Mode still owns real editor objects. Once Play is
@@ -713,6 +727,7 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            FollowSceneFile();
             var now = EditorApplication.timeSinceStartup;
             if (!_ready)
             {
@@ -726,9 +741,16 @@ namespace EunSung.TeamForge
                     return;
                 }
                 RefreshClosedScene();
+                if (_pausedForPlay && _privatePlay.Pin == null && string.IsNullOrEmpty(_snapshotRequest) &&
+                    !TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId))
+                {
+                    _pausedForPlay = false; _manualRetryRequired = false; _rejoinRequested = true;
+                }
                 TryAutomaticAdmission(now);
                 if (!_manualRetryRequired && _rejoinRequested && string.IsNullOrEmpty(_snapshotRequest) && now >= _nextJoinAttempt &&
                     TeamForgeConnectionService.ComponentPropertySyncAvailable &&
+                    // Not before its Scene is open, with what its file did not have.
+                    (!IsJoinedForGood || (SharedScene.isLoaded && !TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId))) &&
                     TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out _, out _))
                 {
                     _rejoinRequested = false;
@@ -741,9 +763,9 @@ namespace EunSung.TeamForge
                 }
                 return;
             }
+            _pausedForPlay = false;
             if (!CurrentContext())
             {
-                if (TryHoldInactiveScene()) return;
                 PreserveBeforeDisconnect(); SetStatus("Scene or signed Project changed — join the intended Scene again."); return;
             }
             if (_structurePending != null)
@@ -755,21 +777,12 @@ namespace EunSung.TeamForge
             }
             if (now < _nextObservation) return;
             _nextObservation = now + 0.25;
-            var gesture = _inspectorGesture;
-            _inspectorGesture = default;
-            if (TryFindColliderEdit(out var before, out var desired)) Send(before, desired, string.Empty, 0, gesture: gesture);
+            if (TryFindColliderEdit(out var before, out var desired)) Send(before, desired, string.Empty, 0);
         }
 
         private static UndoPropertyModification[] ObserveInspectorRetry(UndoPropertyModification[] modifications)
         {
             _nextObservation = 0;
-            // Also invalidate while waiting for a requested snapshot, when
-            // !Ready would otherwise hide an edit that returned to its value.
-            _sibling = null;
-            _inspectorGesture = _ready && !Pending && Recovery.Count == 0 && _structureVersion == 1 &&
-                !Undo.isProcessing && !TeamForgeRemoteApplyScope.IsActive && modifications?.Length == 1 &&
-                modifications[0].currentValue?.target is Collider target && target != null
-                ? new SiblingEdit(target, modifications[0]) : null;
             _retyped = default;
             if (!_ready || Pending || Recovery.Count == 0 || Undo.isProcessing || TeamForgeRemoteApplyScope.IsActive ||
                 modifications == null || modifications.Length != 1) return modifications;
@@ -836,6 +849,7 @@ namespace EunSung.TeamForge
             {
                 if (!TeamForgeColliderProperty.TryObserve(pair.Value, out var actual, out var error, out var failure))
                 {
+                    if (TeamForgeHierarchySyncService.IsDeletedHere(pair.Value.SceneId, pair.Value.ObjectId)) continue;
                     if (_structureVersion == 1 && failure == TeamForgeColliderProperty.ObservationFailure.OutsideBounds)
                     {
                         // Only this exact field is unshareable. Recheck on the next
@@ -852,7 +866,13 @@ namespace EunSung.TeamForge
                 if (actual.SameValue(pair.Value)) continue;
                 if (Recovery.TryGetValue(pair.Key, out var heldDraft) &&
                     (retry.Draft != heldDraft || !actual.SameValue(heldDraft) || retry.Lease == null ||
-                     !UnlockedEdit.Drafts.TryGetValue(heldDraft, out var origin) || origin.RetypeLease() != retry.Lease)) continue;
+                     !UnlockedEdit.Drafts.TryGetValue(heldDraft, out var origin) || origin.RetypeLease() != retry.Lease))
+                {
+                    // Typing another value while holding the lock replaces the
+                    // draft. The same value can be one that only came back.
+                    if (actual.SameValue(heldDraft) || !OwnsLock(pair.Value)) continue;
+                    Recovery.Remove(pair.Key);
+                }
                 before = pair.Value; desired = actual;
                 return true;
             }
@@ -968,7 +988,6 @@ namespace EunSung.TeamForge
 
         private static void OnUndoRedo(in UndoRedoInfo info)
         {
-            _sibling = null; _inspectorGesture = default;
             _retyped = default;
             _continued = default;
             if (_pending != null) _pending.InspectorLease = null;
@@ -1059,8 +1078,7 @@ namespace EunSung.TeamForge
             }
         }
         private static bool Send(TeamForgeColliderProperty before, TeamForgeColliderProperty desired,
-            string compensates, int historyDirection, bool reviewedResubmission = false,
-            SiblingEdit gesture = null)
+            string compensates, int historyDirection, bool reviewedResubmission = false)
         {
             if (!_ready || Pending || !CurrentContext()) return false;
             if (!OwnsLock(before))
@@ -1099,7 +1117,6 @@ namespace EunSung.TeamForge
                 HistoryDirection = historyDirection, SentAt = EditorApplication.timeSinceStartup, SendAttempts = 1, Json = json,
             };
             _continued = default;
-            _sibling = null; _inspectorGesture = default;
             if (historyDirection == 0 && !reviewedResubmission &&
                 !Recovery.ContainsKey(before.Key) &&
                 TeamForgeColliderComponentBindings.TryResolve(before.SceneId, before.ObjectId, before.ComponentId,
@@ -1107,14 +1124,10 @@ namespace EunSung.TeamForge
             {
                 _pending.InspectorLease = TeamForgeTransformSyncService.LiveColliderLease(before.SceneId, before.ObjectId, target.gameObject);
                 _pending.InspectorTarget = target.GetEntityId();
-                if (gesture != null && Recovery.Count == 0 && liveAtSend.SameValue(desired) &&
-                    string.IsNullOrEmpty(compensates) && gesture.Attach(_pending, metadata.baseRevision))
-                    _sibling = gesture;
             }
             if (!TeamForgeConnectionService.SendComponentJson(json, "Collider property edit"))
-            { Keep(desired); _pending = null; _sibling = null; Save(); return false; }
-            if (!SaveColliderCheckpoint(out var saved) || !saved) _sibling = null;
-            SetStatus("Sending Collider edit — server acceptance pending."); return true;
+            { Keep(desired); _pending = null; Save(); return false; }
+            Save(); SetStatus("Sending Collider edit — server acceptance pending."); return true;
         }
 
         internal static bool UndoOwnEdit()
@@ -1250,13 +1263,12 @@ namespace EunSung.TeamForge
             ClearStructureState(); TeamForgeColliderComponentBindings.ClearContext();
             _pending = null; _ready = false; _sceneId = string.Empty; _scenePath = string.Empty;
             _epoch = string.Empty; _durableSessionId = string.Empty; _source = null; _pin = null; _joinedConnection = string.Empty; _snapshotRequest = string.Empty;
-            _awaitingJoinSnapshot = false; _manualRetryRequired = false; _rejoinRequested = false; _requestDeadline = 0;
+            _awaitingJoinSnapshot = false; _manualRetryRequired = false; _rejoinRequested = false; _pausedForPlay = false; _requestDeadline = 0;
             Save(); SetStatus("Left shared Collider Scene. Current local Scene values are preserved."); return true;
         }
 
         internal static void DiscardRecovery()
         {
-            _sibling = null; _inspectorGesture = default;
             _continued = default;
             _reopenedInbox = null;
             Recovery.Clear(); StructureRecovery.Clear(); Save(); SetStatus("Recovery inbox cleared explicitly. Shared server state retained.");
@@ -1325,15 +1337,17 @@ namespace EunSung.TeamForge
             if (_closedPin != null)
             {
                 if (message.requestId != _snapshotRequest || message.sceneId != _sceneId) return;
-                // Edits, asset replacement or a change of active Scene can
+                // Edits or asset replacement can
                 // happen after the request. Never overwrite that newer work.
                 if (!CanRefreshClosedScene())
-                { PauseRequests("The reopened Collider Scene changed before refresh completed."); return; }
+                {
+                    if (!TryRejoinReopenedScene()) PauseRequests("The reopened Collider Scene changed before refresh completed.");
+                    return;
+                }
                 _privatePlay = default; _closedPin = null;
             }
             if (!CurrentContext())
             {
-                if (TryHoldInactiveScene()) return;
                 PauseRequests("Collider response arrived for a changed Scene/Project connection."); return;
             }
             if (message.sceneId != _sceneId) return; // Late traffic for a former Scene cannot cancel the current request.
@@ -1377,14 +1391,12 @@ namespace EunSung.TeamForge
                 PauseRequests("Collider Scene join/snapshot rejected: " + message.error + ".");
                 return; // Retrying recovery after a recovery refusal forms a request loop.
             }
-            if (_sibling != null && (!_sibling.Refused(message) || !string.IsNullOrEmpty(_snapshotRequest))) _sibling = null;
             PreservePendingLocal(); _pending = null; _ready = false;
             if (message.epoch != _epoch || !CanRecoverPropertyRejection(message.error))
             { PauseRequests("Collider edit rejected: " + message.error + "."); return; }
-            if (!SaveColliderCheckpoint(out var written) || !written) _sibling = null;
+            Save();
             SetStatus("Collider edit rejected: " + message.error + ". Requesting one current server snapshot; local intent is preserved.");
             RequestSnapshot();
-            if (_sibling != null) _sibling.Request = _snapshotRequest;
         }
         private static bool CanRecoverPropertyRejection(string error)
         {
@@ -1473,8 +1485,6 @@ namespace EunSung.TeamForge
         }
         private static void ApplyOperation(TeamForgeComponentMessage message, string json)
         {
-            _inspectorGesture = default;
-            if (_sibling?.PeerHash != null || message.replayed) _sibling = null;
             if (!_ready || message.structureVersion != _structureVersion ||
                 (_structureVersion == 1 && message.structureRevision != _structureRevision) ||
                 message.serverRevision < 1 || message.baseRevision >= message.serverRevision ||
@@ -1574,14 +1584,7 @@ namespace EunSung.TeamForge
             EditorApplyStatus = applied ? "Collider property applied in this Editor at revision " + _revision + "." :
                 "Server committed revision " + _revision + "; this Editor could not apply it.";
             Report(applied ? "applied" : "conflict");
-            var checkpoint = SaveColliderCheckpoint(out var persisted) && persisted;
-            if (_sibling != null)
-            {
-                if (checkpoint && applied && !localConflict && ownPending == null && _sibling.Independent(message, row))
-                    _sibling.PeerHash = message.snapshotHash;
-                else _sibling = null;
-            }
-            if (checkpoint && continued && applied && !Pending && CurrentContext())
+            if (SaveColliderCheckpoint(out var persisted) && persisted && continued && applied && !Pending && CurrentContext())
                 _continued = (ownPending, row, local);
             SetStatus("Server accepted Collider operation at revision " + _revision +
                 (!applied ? ". Editor apply failed; local work remains preserved for review." :
@@ -1591,7 +1594,6 @@ namespace EunSung.TeamForge
         }
         private static void RequestSnapshot()
         {
-            if (_sibling != null && (_pending != null || _sibling.Request != null)) _sibling = null;
             if (_manualRetryRequired || !string.IsNullOrEmpty(_snapshotRequest)) return;
             if (string.IsNullOrEmpty(_epoch) || !CurrentContext())
             { PauseRequests("Collider recovery cannot use the current Scene/Session context."); return; }
@@ -1665,7 +1667,7 @@ namespace EunSung.TeamForge
                 sessionId = string.IsNullOrEmpty(_stateSessionId) ? TeamForgeConnectionService.Settings.SessionId : _stateSessionId,
                 projectUuid = _source?.projectUuid, source = _source, epoch = _epoch, durableSessionId = _durableSessionId,
                 properties = properties.ToArray(), recovery = recovery.ToArray(),
-                manualRetryRequired = _manualRetryRequired || _privatePlay.Pin != null,
+                manualRetryRequired = _manualRetryRequired || _privatePlay.Pin != null, pausedForPlay = _pausedForPlay,
                 structureVersion = _structureVersion, structureRevision = _structureRevision,
                 components = CopyCatalog(Catalog).ToArray(), tombstones = CopyCatalog(Tombstones).ToArray(),
                 structureRecovery = StructureRecoveryForSave(),
@@ -1785,7 +1787,7 @@ namespace EunSung.TeamForge
                 var recovery = ReadCheckpointRows(saved.recovery, saved.sceneId);
                 foreach (var pair in rows) Authoritative.Add(pair.Key, pair.Value);
                 foreach (var pair in recovery) Recovery.Add(pair.Key, pair.Value);
-                _manualRetryRequired = saved.manualRetryRequired;
+                _manualRetryRequired = saved.manualRetryRequired; _pausedForPlay = saved.pausedForPlay;
                 _stateProjectId = saved.projectId; _stateSessionId = saved.sessionId;
                 _sceneId = saved.sceneId; _scenePath = saved.scenePath; _source = saved.source; _epoch = saved.epoch;
                 if (!string.IsNullOrEmpty(saved.durableSessionId) && !TeamForgeDurableSessionWire.IsCanonicalUuid(saved.durableSessionId))

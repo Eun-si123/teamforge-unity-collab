@@ -173,6 +173,10 @@ namespace EunSung.TeamForge
             return BindLogicalCore(logicalId, target, true);
         }
 
+        // After a reload that forgot whose it is. The Session has to name it
+        // before it counts for the current connection.
+        internal static bool BindAgain(string logicalId, GameObject target) => BindLogicalCore(logicalId, target, false);
+
         private static bool BindLogicalCore(string logicalId, GameObject target, bool sessionCanonical)
         {
             if (!IsLogicalId(logicalId) || target == null || !target.scene.IsValid() || !target.scene.isLoaded)
@@ -231,17 +235,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
-            target = resolved as GameObject;
-            if (target == null && resolved is Component component)
-            {
-                target = component.gameObject;
-            }
-            if (target == null || !target.scene.IsValid() || !target.scene.isLoaded)
-            {
-                target = null;
-                return false;
-            }
+            if (!TeamForgeObjectIdentity.TryResolveSaved(parsed, globalObjectId, out target)) return false;
             BindLogicalCore(logicalId, target, false);
             return true;
         }
@@ -263,13 +257,26 @@ namespace EunSung.TeamForge
             }
         }
 
-        public static void RefreshAndPersist()
+        // The object keeps nothing of this identity, not even in its saved Scene.
+        internal static void Forget(string logicalId)
+        {
+            ForgetLiveObject(logicalId);
+            if (!GlobalByLogical.TryGetValue(logicalId, out var globalObjectId)) return;
+            GlobalByLogical.Remove(logicalId);
+            if (LogicalByGlobal.TryGetValue(globalObjectId, out var current) && current == logicalId)
+                LogicalByGlobal.Remove(globalObjectId);
+        }
+
+        // Asking Unity which object an ID is means looking through the Scene. With `afterEdit`,
+        // only in Scenes without changes: the IDs in any other one are new once it is saved,
+        // which RefreshSavedSceneAliases follows.
+        public static void RefreshAndPersist(bool afterEdit = false)
         {
             var sessionIdentityChanged = false;
             foreach (var pair in new List<KeyValuePair<string, EntityId>>(EntityIdByLogical))
             {
                 var target = Resources.EntityIdToObject(pair.Value) as GameObject;
-                if (target != null)
+                if (target != null && !(afterEdit && target.scene.isDirty))
                 {
                     sessionIdentityChanged |= BindGlobalIfAvailable(pair.Key, target);
                 }
@@ -283,7 +290,14 @@ namespace EunSung.TeamForge
 
         internal static void RefreshSavedSceneAliases(Scene scene)
         {
-            if (!scene.IsValid() || !scene.isLoaded || scene.isDirty || string.IsNullOrEmpty(scene.path)) return;
+            if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
+            if (scene.isDirty)
+            {
+                // Something changed right after it was saved, but the IDs are new.
+                RefreshAndPersist();
+                return;
+            }
+            TeamForgeSavedIdentityOwners.SceneRead(scene);
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())
             {
@@ -313,6 +327,9 @@ namespace EunSung.TeamForge
             {
                 return false;
             }
+            if (GlobalByLogical.TryGetValue(logicalId, out var currentGlobal) && currentGlobal == globalObjectId &&
+                LogicalByGlobal.TryGetValue(globalObjectId, out var currentLogical) && currentLogical == logicalId)
+                return false;
             // An object created into a saved Scene can expose a provisional
             // file ID before Unity writes it. Only a currently resolving alias
             // may become the fallback after save/reopen.
@@ -320,9 +337,6 @@ namespace EunSung.TeamForge
             var resolvedOwner = resolved as GameObject ?? (resolved as Component)?.gameObject;
             if (resolvedOwner != target) return false;
 
-            if (GlobalByLogical.TryGetValue(logicalId, out var currentGlobal) && currentGlobal == globalObjectId &&
-                LogicalByGlobal.TryGetValue(globalObjectId, out var currentLogical) && currentLogical == logicalId)
-                return false;
             if (_preserveDurableIdentities && LogicalByGlobal.TryGetValue(globalObjectId, out var retainedLogical) && retainedLogical != logicalId)
                 return false;
 

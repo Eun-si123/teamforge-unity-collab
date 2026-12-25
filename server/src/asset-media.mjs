@@ -1,0 +1,164 @@
+import { createHash } from "node:crypto";
+import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
+import { validateEnvelope, validateText } from "./protocol.mjs";
+
+// Images, sounds, models and fonts someone puts into the Project during this
+// Session, and Terrain and NavMesh data someone paints or bakes, with the import settings Unity keeps beside each in its .meta file
+// (#1143). The Session holds only what a file is: its GUID, path, SHA-256,
+// size and .meta text. The contents are in the MediaStore and travel in chunks
+// that the receiver asks for one by one, so other edits go in between. As with
+// asset files, the first version made from another stays, and a later one
+// that was made from the same is refused.
+
+const MAXIMUM_FILES = 1_024;
+// Small beside the 24 MiB a stored Session can have.
+export const MAXIMUM_ASSET_MEDIA_STATE_BYTES = 2_097_152;
+export const MAXIMUM_CHUNK_BYTES = 524_288;
+const MINIMUM_CHUNK_BYTES = 16_384;
+/** A chunk's message holds this much besides its data. */
+const CHUNK_ENVELOPE_BYTES = 2_048;
+/** As much of a file's start as its type is told from. */
+export const HEAD_BYTES = 4_096;
+export const ASSET_GUID = /^(?!0{32}$)[0-9a-f]{32}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+// The Project Baseline leaves these folders out.
+const PRIVATE_FOLDER = /(?:^|\/)(?:secrets|node_modules)\//i;
+const UNPRINTABLE = /[\u0000-\u0009\u000b-\u001f\u007f]/;
+
+const startsWith = (...starts) => head => starts.some(start => head.subarray(0, start.length).equals(Buffer.from(start, "latin1")));
+const chunkFile = (outer, ...inner) => head => startsWith(...outer)(head) && inner.includes(head.toString("latin1", 8, 12));
+const isPicture = startsWith("\x89PNG\r\n\x1a\n", "\xff\xd8\xff", "II*\0", "MM\0*", "8BPS", "\x76\x2f\x31\x01", "#?", "BM", "GIF8");
+// A TGA has no name for itself, but few values its header can have.
+const isTga = head => head.length > 18 && head[1] <= 1 && [1, 2, 3, 9, 10, 11].includes(head[2]) && [8, 15, 16, 24, 32].includes(head[16]);
+const isMp3 = head => startsWith("ID3")(head) || head.some((byte, index) => byte === 0xff && (head[index + 1] & 0xe0) === 0xe0);
+const isSound = head => chunkFile(["RIFF", "RF64"], "WAVE")(head) || chunkFile(["FORM"], "AIFF", "AIFC")(head) || startsWith("OggS", "fLaC")(head);
+
+// Unity's own file of a Terrain, NavMesh, Mesh, texture or, when it is too large
+// for an asset file, a ScriptableObject: as text, or binary, where the version of
+// Unity follows a header of one of two lengths.
+const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &/;
+const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
+const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
+  (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
+
+// Unity reads a picture or sound by its contents, whatever its name says, so
+// one kind of picture under another's extension is fine.
+const KINDS = [
+  { path: /\.(?:png|jpe?g|tiff?|psd|exr|hdr|bmp|gif)$/i, importer: "TextureImporter", isKind: isPicture },
+  { path: /\.tga$/i, importer: "TextureImporter", isKind: head => isPicture(head) || isTga(head) },
+  { path: /\.(?:wav|ogg|aiff?|flac)$/i, importer: "AudioImporter", isKind: isSound },
+  { path: /\.mp3$/i, importer: "AudioImporter", isKind: head => isSound(head) || isMp3(head) },
+  { path: /\.fbx$/i, importer: "ModelImporter", isKind: startsWith("Kaydara FBX Binary", "; FBX") },
+  // Lines of plain text, with nothing they have to begin with.
+  { path: /\.obj$/i, importer: "ModelImporter", isKind: head => !head.includes(0) },
+  { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
+  { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
+];
+const kindOf = path => KINDS.find(kind => kind.path.test(path));
+
+/** One that is the same on every computer and that the Project Baseline takes too. */
+export const isPortablePath = path => path.normalize("NFC") === path && !PRIVATE_FOLDER.test(path);
+
+export const isMediaPath = path => isAssetPath(path) && isPortablePath(path) && kindOf(path) !== undefined;
+
+/** Whether a file that begins like this is what its extension says. */
+export const isMediaContent = (path, head) => kindOf(path).isKind(head);
+
+/** The largest chunk that fits both messages it can travel in, or 0 when they are too small. */
+export function mediaChunkBytes(inboundBytes, outboundBytes) {
+  const bytes = Math.min(MAXIMUM_CHUNK_BYTES, Math.floor((Math.min(inboundBytes, outboundBytes) - CHUNK_ENVELOPE_BYTES) / 4) * 3);
+  return bytes >= MINIMUM_CHUNK_BYTES ? bytes : 0;
+}
+
+const metaTextOf = meta => textOf(meta)?.replaceAll("\r\n", "\n") ?? null;
+
+// One importer that only holds settings: the one Unity has for this extension.
+function isMeta(text, asset, importer) {
+  if (!text || UNPRINTABLE.test(text)) return false;
+  const [version, guid, ...lines] = text.split("\n");
+  const top = lines.filter(line => line !== "" && !line.startsWith(" "));
+  return version === "fileFormatVersion: 2" && guid === `guid: ${asset}` && top.pop() === `${importer}:` &&
+    top.every(line => /^(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})$/.test(line));
+}
+
+/** Names one version of a file and its settings. */
+export const assetMediaHash = ({ sha256, meta }) =>
+  createHash("sha256").update(`${sha256}\n${metaTextOf(meta)}`).digest("hex").slice(0, 32);
+
+const bytesOf = file => Buffer.byteLength(JSON.stringify(file));
+const copyOf = ({ asset, path, sha256, size, meta, replaces }) =>
+  Object.freeze({ asset, path, sha256, size, meta, ...(replaces === undefined ? {} : { replaces }) });
+
+function mediaError(file) {
+  if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
+  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font or .asset file under Assets.";
+  if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
+  if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
+  if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES)
+    return `The import settings of a file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
+  if (!isMeta(metaTextOf(file.meta), file.asset, kindOf(file.path).importer)) return "meta must be the compressed .meta file of this asset, with Unity's own importer for it.";
+  return file.replaces === undefined || isReplacedList(file.replaces) ? null : "A file names the one it replaces by its hash.";
+}
+
+const isRemoval = message => message.sha256 === "";
+
+/** An empty sha256 takes the file back: whoever joins later does not get it. */
+export function validateAssetMedia(message) {
+  return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ?? validateText(message.userId, "userId", 128) ??
+    (message.replaces === undefined ? null : "replaces is the Coordinator's to say.") ??
+    (isRemoval(message) && typeof message.asset === "string" && ASSET_GUID.test(message.asset) ? null
+      : mediaError({ ...copyOf(message), replaces: message.changedFrom ? [message.changedFrom] : undefined }));
+}
+
+/** The contents this Session needs. */
+export const mediaContents = session => new Set(Array.from(session.assetMedia.values(), file => file.sha256));
+
+/**
+ * "added", "changed", "kept" when nothing changed, "removed", "wanted" while
+ * the contents are not here, or why the Session cannot take it. Changes the
+ * Session only when `commit` is true.
+ */
+export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, maxAssetMediaSessionBytes }, commit = false) {
+  const prior = session.assetMedia.get(message.asset);
+  if (isRemoval(message)) {
+    if (!prior) return "kept";
+    if (commit) put(session, message.asset, prior, null);
+    return "removed";
+  }
+  let file = copyOf({ ...message, replaces: message.changedFrom ? [message.changedFrom] : undefined });
+  if (prior) {
+    const was = assetMediaHash(prior);
+    if (assetMediaHash(message) === was) return session.mediaStore.has(prior.sha256, prior.size) ? "kept" : "wanted";
+    // Made from another version than everyone has: a teammate was faster.
+    if (message.changedFrom !== was) return "asset_media_outdated";
+    file = copyOf({ ...message, replaces: replacedHashes(prior, was) });
+  }
+  if (message.size > maxAssetMediaFileBytes) return "asset_media_too_large";
+  const sizes = new Map([[file.sha256, file.size]]);
+  for (const other of session.assetMedia.values()) if (other !== prior) sizes.set(other.sha256, other.size);
+  let bytes = session.mediaStore.uploadingBytes(file.sha256);
+  for (const size of sizes.values()) bytes += size;
+  if (bytes > maxAssetMediaSessionBytes || (!prior && session.assetMedia.size >= MAXIMUM_FILES) ||
+      session.assetMediaStateBytes + bytesOf(file) - (prior ? bytesOf(prior) : 0) > MAXIMUM_ASSET_MEDIA_STATE_BYTES) return "asset_media_limit";
+  if (!session.mediaStore.has(file.sha256, file.size)) return "wanted";
+  if (commit) put(session, message.asset, prior, file);
+  return prior ? "changed" : "added";
+}
+
+function put(session, asset, prior, file) {
+  if (prior) session.assetMediaStateBytes -= bytesOf(prior);
+  if (file) {
+    session.assetMediaStateBytes += bytesOf(file);
+    session.assetMedia.set(asset, file);
+  } else session.assetMedia.delete(asset);
+}
+
+export function restoreAssetMedia(session, files) {
+  if (files === undefined) return;
+  const isValid = file => file !== null && typeof file === "object" && !mediaError(copyOf(file)) && !session.assetMedia.has(file.asset);
+  if (!Array.isArray(files) || files.length > MAXIMUM_FILES) throw new Error("The stored realtime Session has invalid media files.");
+  for (const file of files) {
+    if (!isValid(file)) throw new Error("The stored realtime Session has invalid media files.");
+    put(session, file.asset, undefined, copyOf(file));
+  }
+}

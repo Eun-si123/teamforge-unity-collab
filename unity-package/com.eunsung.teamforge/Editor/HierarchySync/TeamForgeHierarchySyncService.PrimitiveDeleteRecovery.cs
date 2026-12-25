@@ -252,7 +252,7 @@ namespace EunSung.TeamForge
             shared = null;
             if (!TryPrimitiveContext(out var sceneId, out epoch, out error)) return false;
             if (!TryRenameScope(out var scope) || !PrimitiveDeletes.TryGet(key, out var row) || row.scope.Key != scope.Key ||
-                row.sceneId != sceneId || row.scenePath != SceneManager.GetActiveScene().path ||
+                row.sceneId != sceneId || row.scenePath != AssetDatabase.GUIDToAssetPath(sceneId) ||
                 !Authoritative.TryGet(sceneId, row.objectId, out shared) || shared.CreatedRevision != row.createdRevision ||
                 shared.PrimitiveTemplate != row.template || !TryRenameTarget(shared, out target) ||
                 (!string.IsNullOrEmpty(row.savedObjectId) && (!TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != row.savedObjectId)))

@@ -51,3 +51,17 @@ test("missing historical metadata is explicitly unknown; cancellation and recons
   await assert.rejects(inspectRecoveryAssetIdentities({ base: f }, { async read() { return Buffer.from("wrong"); } }),
     { code: "file_verification_failed" });
 });
+
+test("model source hints require one canonical top-level ModelImporter in verified metadata", async () => {
+  const hdr = "fileFormatVersion: 2\nguid: "+guid+"\n";
+  const f = fixture({
+    "Assets/A.obj.meta":[hdr+"ModelImp", "orter:\r\n  serializedVersion: 23\r\n"],
+    "Assets/B.obj.meta":[hdr+"DefaultImporter:\n  ModelImporter:\n"],
+    "Assets/C.obj.meta":[hdr+"ModelImporter:\nDefaultImporter:\n"],
+    "Assets/D.obj.meta":[hdr+"ModelImporter: no\n"],
+    "Assets/E.obj.meta":[hdr+"ModelImporter:\nModelImporter:\n"],
+  });
+  const {snapshots} = await inspectRecoveryAssetIdentities({host:f}, f.store);
+  assert.equal(snapshots.host.identities.size,5);
+  assert.deepEqual([...snapshots.host.modelSources],["Assets/A.obj.meta"]);
+});

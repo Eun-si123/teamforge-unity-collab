@@ -134,6 +134,170 @@ Not every change touches every invariant. A change plan should name the relevant
 - The M5 checkpoint preview re-verifies the published Baseline pin, launch
   settings digest and Project descriptor before and after its scan. A preview
   describes changes and never writes a candidate.
+- Owner-local M5 storage checks live in `private-storage-policy.mjs`: Linux
+  owner/mode, single-link regular record, no-follow read and directory-sync
+  rules. A signed candidate record with another hardlink is refused both
+  before opening and during handle/path verification; neither name is repaired
+  or deleted. Private Host chunks also retain the ordinary bounded content
+  hash verification while rejecting linked/non-owner-private files or buckets,
+  including an alias introduced between pathname and handle checks. Windows remains fail-closed until equivalent owner/DACL, reparse,
+  link and handle checks are implemented and independently tested.
+  The separate development-only Windows storage candidate (#1558) exercises
+  the proposed same-handle contract without enabling this Node M5 path. It holds
+  canonical local NTFS ancestor handles, refuses reparse points and aliased
+  regular records, checks the current user SID and restrictive DACL via
+  GetSecurityInfo, and reads bounded bytes through that checked handle.
+  This development-only integration uses the manifest-pinned native helper to
+  recheck the exact candidate and signed readiness before and after an owned
+  offline observation; live A is resumed after the observation. This path does
+  not authorize persistence or controlled close on Windows: the equivalent
+  durable cut records and successor-store checks remain unverified there.
+  Native Windows integration tests must verify this observation before it is
+  exposed to the Host Bridge, CLI or Editor.
+- Linux development-only `review-private` uses the same baseline pins and both
+  candidate hashes as `read-private`. It reviews the exact persisted, signed
+  successor rather than a fresh source scan advertised as that successor.
+  It rejects changed source, mismatched pins or damaged candidate bytes and
+  does not publish, reserve, or authorize a Session handover.
+  An explicit canonical UUID `--candidate-slot` allows preparing another
+  candidate without overwriting a previous one; all private read/review/recover
+  operations must use the same slot. Omit it to retain the original default
+  slot. Each prepare has its own chunk budget, not a cumulative storage quota.
+  No old candidate is automatically removed or made Active.
+- Linux development-only `export-private` takes both exact candidate hashes
+  and an explicit new `--bundle-root` under an existing owner-private folder.
+  It verifies all chunks and file hashes, repeats the saved-source and approved
+  Baseline check after copying, and installs the signed descriptor last.
+  A stale or interrupted export does not replace an existing bundle. The
+  bundle contains only signed descriptor, manifest and content-addressed chunks.
+- The internal Guest preparation path validates that bundle against an
+  established Guest Project, exact prior Active revision and saved Owner/
+  Publisher trust, then materializes a separate verified copy without granting
+  activation. For hand-carried transport from the separate Windows Host
+  exporter, the internal Linux Guest can explicitly select `envelope-v1`:
+  `candidate.json` contains only the same canonical signed descriptor and
+  manifest, and all referenced chunks must match. The split-file format
+  remains the default; no format fallback, extra Host-private fields or
+  mismatched supplied Project identity is accepted. The existence of a
+  sealed bundle does not prove current Host consent, readiness or freshness.
+  Its exact staging ID can be re-inspected against the signed
+  files, restored empty Asset folders, staging record and current Guest trust.
+  The transport bundle need not remain connected for that read-only check.
+  This is local saved-byte evidence only, not a participant receipt.
+  It never changes the Active pointer, trust or ordinary Seed
+  eligibility. Export and staging are development operations, not a network
+  transport, quiescent cut, authorization to open Unity, or live migration.
+  A later activation must independently verify freshness and the complete
+  transition decision; an old staged copy is not a reservation.
+- Development-only readiness rounds bind the exact candidate and a complete,
+  explicitly Owner-enrolled set of participant keys and staging IDs. Each
+  receipt is signed only after re-auditing the actual local inactive copy and
+  established Owner/Publisher trust; the Host rechecks its saved source and
+  approved baseline before verifying the whole exact round. Missing, duplicate,
+  altered, expired or wrong-round receipts are refused. The roster is locally
+  provisioned, not derived from unauthenticated realtime user IDs. Matching
+  receipts remain point-in-time saved-byte evidence, not proof that the live
+  roster is complete, Editors are stopped or a durable cut is committed.
+  Neither activation nor Editor resume is permitted by this result.
+- Development-only Coordinator offline pause is an explicit in-process opt-in.
+  It installs a synchronous per-Project admission fence before reading the
+  retained SQLite checkpoint and refuses when any Editor, transfer peer,
+  Seed, Session member, lock or ordered durable request remains. A disconnected
+  socket's pending requests are still counted. The exact live epoch, lineage,
+  revision, realtime/component checkpoint and stored checksum must agree.
+  Cancellation requires the matching local token; expiration opens admission
+  again without changing the published baseline, epoch or acknowledged edits.
+  The development-only Host one-shot observation is separately opted in on
+  an exact scoped owned Coordinator. Only its existing authenticated parent
+  IPC may prepare/cancel or explicitly close a reviewed A. The close
+  operation requires a separate confirmation and an unexpired exact
+  pause token, recaptures the exact durable checkpoints, and installs the
+  global shutdown gate synchronously before yielding. Only a matching
+  graceful IPC response and exit code zero prove a confirmed close.
+  Lost response, expired cut or abnormal exit cannot authorize B; the
+  Host refuses automatic Seed restart once a close was attempted.
+  After confirmed exit, a read-only immutable check verifies the old
+  database schema, generation binding, exact scope and canonical checkpoint
+  checksums without touching receipts or rotating the epoch. An owner-signed
+  private closed-A observation records the checked cut; no receipt is made
+  for lost or expired closure. The receipt is historical evidence, not
+  authorization to publish, nor proof A has not since been restarted. The parent retains its random attempt token before
+  preparing, so a lost response can be cancelled without touching another cut.
+  The Host validates the complete candidate receipt
+  set before stopping its own Seed and rechecks it while A is fenced. It
+  refuses an active Editor rather than disconnecting one, requires explicit
+  saved-and-left confirmation, and attempts exact A Seed recovery even if the
+  observation fails. Ready is restored only after actual registration and
+  transfer health are checked. A failed recovery requires explicit Stop.
+  No public socket/CLI endpoint, online pause, Guest activation or migration commit
+  is permitted. Zero connected participants is not proof of saved local work.
+  An explicitly opted-in owner-local preparation can persist the exact A/B
+  identities, signed readiness round and observed checkpoint scopes under
+  the private candidate directory. File and directory sync plus the existing
+  process-bound lock preserve the signed intent across process interruption;
+  a differing review or cut cannot overwrite it. It is historical only and
+  a fresh offline cut is required before any later activation. The real empty
+  successor Session database is prepared and verified with its signed B
+  generation binding inside the owner-private slot. A closed, checked store
+  is installed through an atomic directory rename; occupied destinations
+  are refused under the process-bound lock. The closed-store check is
+  immutable read-only and refuses SQLite sidecars; this is not a defense
+  against an unrelated local process running under the same account. After
+  A is confirmed resumed, the exact reviewed B chunks and signed metadata
+  can be staged in the existing managed cache without regenerating its
+  signature. The publication and activation locks protect the A pointer
+  during this local staging; conflicting content is preserved and rejected,
+  and an interrupted stage can retry identical signed content without overwriting it.
+  A process kill can leave an unreferenced temporary file; retry does not
+  delete such leftovers or claim storage reclamation.
+  The closed B SQLite database is copied into an unselected managed
+  generation with exact byte and immutable schema/binding checks; an
+  occupied or already routed generation cannot be overwritten. Explicit
+  draft lookup is not approval. No managed generation route,
+  published pointer, active Coordinator or shared Seed is created for B here.
+  A separate internal successor-start confirmation may validate the signed
+  closed-A receipt, reread the exact staged B and start its owned Coordinator
+  with **every WebSocket upgrade refused**. Its child holds an exclusive
+  SQLite transaction on A and rechecks the old cut inside that transaction;
+  another ordinary Host cannot open A even on a different port. B must be
+  existing-only and empty under its own store lock. Health distinguishes the
+  blocked child from an adoptable Coordinator; no Seed, route, pointer or
+  Editor readiness is created. A normal stop releases the lease and permits
+  an exact blocked restart. A process kill releases the lease but can leave
+  SQLite sidecars; ordinary subsequent start refuses. Separate explicit
+  recovery is limited to zero-byte WAL remnants: the previous exact cut and
+  exact retained private B image are checked before the existing managed
+  database is opened, with the cut or empty B checked again under SQLite's
+  writer lock. SQLite cleans up its own sidecars on close; no manual removal
+  is authorized. Nonempty WAL, orphan SHM, live writers, unknown entries or changed
+  bytes are refused, and readback must again be closed and exact. The
+  recovered child remains blocked, with no approval or publication. The
+  lease covers the exact local database, not unrelated same-account paths
+  or remote installations.
+  A separate explicit commit is handled by authenticated IPC in the *same*
+  blocked B child holding A's lease. It revalidates the complete historical
+  signed cut, source, exact managed B chunks and predecessor under the ordinary
+  publication lock, and selects B using the existing published pointer and
+  source descriptor CAS, never rebuilding or signing a different Baseline.
+  The successor publication/reconciliation module is separate from candidate
+  preparation and reuses the existing published pointer owner.
+  The pointer is the forward-only decision boundary; parent directory syncs
+  precede the B route sync. A and B remain inaccessible during this stage.
+  The child awaits an admitted commit before ordinary shutdown releases its
+  A lease. A lost acknowledgement does not establish that commit aborted.
+  After a pointer/source/route interruption, explicit forward reconciliation
+  accepts only the already-selected exact B and source A or B, holds the exact
+  A cut and empty B database when repair remains, and repairs source/route
+  without reselecting A. An already-routed exact B is read-only no-op.
+  Unrelated source bytes, unknown WALs or wrong generation are refused.
+  Only then can an explicit Stop and the existing ordinary Host workflow
+  rearm the exact B Seed and accept signed Guest transfer and fresh B Session
+  editing. A prior announced peer remains subject to the existing Baseline
+  write admission; unannounced clients and actual Unity/Windows transition are
+  separate verification boundaries. These are isolated process-crash tests,
+  not power-loss, physical two-PC or packaged release certification.
+
+
 
 The `host-source-capture` entry in [scripts/feature-contracts.json](../scripts/feature-contracts.json)
 maps these rules to their current regressions, including
@@ -333,6 +497,16 @@ Classify adjacent findings instead of expanding scope automatically:
 - **reject/defer deliberately** when the expected value does not justify complexity or churn.
 
 A successful primary test should end the main investigation, not situational awareness.
+
+### Practical acceptance for ordinary workflows
+
+For a material design, compatibility or performance decision, investigate the actual current code and relevant authoritative external documentation or upstream implementation before proposing a fix; use real workflow examples and comparable measurements where practical. Cite the source and explain why the chosen approach is better than the simpler alternatives. Do not invent a new limit or abstraction from intuition alone, and do not treat an agent's unverified recommendation as evidence. Routine small fixes only need the research appropriate to their risk.
+
+For a material user-facing change, use the existing change plan and test evidence to answer one ordinary task from the user's point of view. A correct refusal, local-only edit, accepted protocol message or one green subsystem does not establish the normal successful workflow. Test the native sender and actual receiver, including save/reopen or recovery when relevant, and label what was unsupported or unrun.
+
+When introducing or touching a count, byte, time or resource budget, trace **one whole ordinary operation** across Editor admission, batching, server limits, acknowledgments, lock/lease timing, transport and recovery (only the layers it actually crosses). Check the normal workload and the practical boundary on both sides, including repeated operations and interrupted/retried completion. For example, granting a large selection is not success if its subsequent move/release exceeds another layer's budget and disconnects the Editor. A temporary restriction is a product gap, not a requirement: record the affected workflow, why it remains, and the existing issue/next acceptance test. Preserve necessary integrity, authority and resource bounds; prefer bounded progress and safe backpressure over raising unrelated limits. Do not add another subsystem if a simpler existing path can satisfy the same evidence.
+
+Use the [representative product journeys](TEST_LAB.md#representative-product-journeys) for integrated readiness. Reuse existing tasks, tests, PR notes and field observations; routine local fixes do not need a separate checklist or exhaustive product run.
 
 ## Optional multi-perspective surroundings scan (user opt-in)
 

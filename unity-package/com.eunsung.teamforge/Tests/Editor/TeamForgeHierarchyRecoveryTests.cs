@@ -53,7 +53,7 @@ namespace EunSung.TeamForge.Tests
             {
                 scenario.EditTarget(kind);
                 scenario.MakeUnrelatedEdit();
-                Invoke("RevertUnsafeLocalChange", "Fixture foreign-lock refusal", scenario.SceneId, scenario.TargetId);
+                Invoke("RevertUnsafeLocalChange", "Fixture foreign-lock refusal", scenario.SceneId, scenario.TargetId, kind == "reorder_sibling");
                 Assert.That(scenario.Target.name, Is.EqualTo(scenario.Original.Name));
                 Assert.That(scenario.Target.transform.parent, Is.Null);
                 Assert.That(scenario.Target.transform.GetSiblingIndex(), Is.EqualTo(scenario.Original.SiblingIndex));
@@ -65,6 +65,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("reorder_sibling", "parent")]
         [TestCase("reparent_object", "target")]
         [TestCase("reorder_sibling", "unlocked")]
+        [TestCase("reorder_sibling", "target")]
         [TestCase("reparent_object", "missing-authority")]
         public void ParentEditRefusalPreservesReasonAndUnrelatedWork(string kind, string mode)
         {
@@ -116,6 +117,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeAuthorityView.ReplaceLocks(locks, out var lockError), Is.True, lockError);
                 if (mode == "missing-authority") scenario.Registry.Remove(scenario.SceneId, scenario.TargetId, false);
                 scenario.MakeUnrelatedEdit();
+                // Something else that is not shared yet does not keep it there.
+                if (kind == "reorder_sibling" && mode == "target") scenario.Target.name = "Not shared yet";
                 var reason = kind == "reparent_object" ? "Reparent was blocked by another editor's parent lock."
                     : "Sibling reorder was blocked by another editor's parent lock.";
                 var method = typeof(TeamForgeHierarchySyncService).GetMethod("RejectUnsafeParentEdit", BindingFlags.NonPublic | BindingFlags.Static);
@@ -400,6 +403,12 @@ namespace EunSung.TeamForge.Tests
                     var local = new GameObject("Unpublished Prefab addition");
                     local.transform.SetParent(instance.transform, false);
                     var accepted = ApplyDeletion(scenario, live, rows, out var error);
+                    if (live)
+                    {
+                        Assert.That(accepted, Is.True, error);
+                        Assert.That(instance == null && local != null && local.transform.parent == null, Is.True);
+                        return;
+                    }
                     Assert.That(accepted, Is.False);
                     Assert.That(error, Does.Contain("outside the committed subtree"));
                     Assert.That(instance != null && inner != null && local != null, Is.True);
@@ -436,7 +445,14 @@ namespace EunSung.TeamForge.Tests
                     scenario.Decoy.transform.SetParent(scenario.Target.transform, false);
                     var rows = new[] { Tombstone(scenario, scenario.Target), Tombstone(scenario, scenario.Decoy) };
                     if (!live) Array.Reverse(rows);
-                    Assert.That(ApplyDeletion(scenario, live, rows, out var error), Is.False);
+                    var accepted = ApplyDeletion(scenario, live, rows, out var error);
+                    if (live)
+                    {
+                        Assert.That(accepted, Is.True, error);
+                        Assert.That(scenario.Target == null && scenario.Decoy == null && inner != null && instance.transform.parent == null, Is.True);
+                        return;
+                    }
+                    Assert.That(accepted, Is.False);
                     Assert.That(error, Does.Contain("outside the committed subtree"));
                     Assert.That(scenario.Decoy != null && scenario.Target != null && instance != null && inner != null, Is.True);
                     Assert.That(instance.transform.parent, Is.SameAs(scenario.Target.transform));
@@ -462,7 +478,14 @@ namespace EunSung.TeamForge.Tests
                 scenario.Decoy.transform.SetParent(scenario.Target.transform, false);
                 var rows = new[] { Tombstone(scenario, scenario.Target), Tombstone(scenario, scenario.Decoy) };
                 if (!live) Array.Reverse(rows);
-                Assert.That(ApplyDeletion(scenario, live, rows, out var error), Is.False);
+                var accepted = ApplyDeletion(scenario, live, rows, out var error);
+                if (live)
+                {
+                    Assert.That(accepted, Is.True, error);
+                    Assert.That(scenario.Target == null && scenario.Decoy == null && localChild != null && localChild.transform.parent == null, Is.True);
+                    return;
+                }
+                Assert.That(accepted, Is.False);
                 Assert.That(error, Does.Contain("outside the committed subtree"));
                 Assert.That(scenario.Target != null && scenario.Decoy != null && localChild != null, Is.True);
 
@@ -636,7 +659,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ReconnectSnapshotRefusesDirtyLocalRenameWithoutOverwritingScene()
+        public void ReconnectSnapshotKeepsAnUnsharedLocalRename()
         {
             using (var scenario = new RecoveryScene())
             {
@@ -690,12 +713,9 @@ namespace EunSung.TeamForge.Tests
                     tombstones = Array.Empty<TeamForgeHierarchyTombstoneRecord>(),
                 });
 
-                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False,
-                    "A dirty divergent Scene must not silently accept the reconnect snapshot.");
-                Assert.That(TeamForgeHierarchySyncService.Status,
-                    Does.Contain("unsaved Hierarchy/Transform changes on live object"),
-                    "The test must reject specifically for dirty Hierarchy divergence, not an unrelated envelope error.");
-                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Rejected local name"));
+                // The Session still has what this Editor last saw, so the name is
+                // this Editor's own change and is shared next (#1143).
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
                 Assert.That(scenario.Target.name, Is.EqualTo("Rejected local name"));
                 Assert.That(scenario.Box.center, Is.EqualTo(new Vector3(3, 7, 11)));
                 Assert.That(Selection.activeGameObject, Is.SameAs(scenario.Decoy));

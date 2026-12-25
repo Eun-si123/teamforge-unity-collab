@@ -145,6 +145,7 @@ const CODE_TO_KIND = new Map([
   ["ECONNREFUSED", ORCHESTRATOR_FAILURE_KINDS.serverUnavailable],
   ["server_authentication_unavailable", ORCHESTRATOR_FAILURE_KINDS.serverUnavailable],
   ["coordinator_start_timeout", ORCHESTRATOR_FAILURE_KINDS.serverUnavailable],
+  ["durable_store_busy", ORCHESTRATOR_FAILURE_KINDS.serverUnavailable],
   ["coordinator_closed", ORCHESTRATOR_FAILURE_KINDS.serverUnavailable],
   ["coordinator_timeout", ORCHESTRATOR_FAILURE_KINDS.serverUnavailable],
   ["project_not_initialized", ORCHESTRATOR_FAILURE_KINDS.projectNotInitialized],

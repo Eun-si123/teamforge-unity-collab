@@ -6,6 +6,8 @@ public sealed record ProjectUpdateDisplayChange(string Label, string Path);
 
 public sealed record GuestSavedWorkReview(long LocalOnly, long SameAsHost, long DifferentOnBoth);
 
+public sealed record GuestAssetMoveReview(long Count, long LocalDifferences, int Shown);
+
 public sealed record ProjectUpdateReviewPresentation(
     string ChallengeId,
     long CurrentRevision,
@@ -22,6 +24,8 @@ public sealed record ProjectUpdateReviewPresentation(
 
     // Null means unavailable or an older runtime, never zero changes.
     public GuestSavedWorkReview? SavedWork { get; init; }
+
+    public GuestAssetMoveReview? AssetMoves { get; init; }
 
     public long TotalChanges => AddedCount + ModifiedCount + RemovedCount;
 
@@ -80,8 +84,51 @@ public sealed record ProjectUpdateReviewPresentation(
                 throw new InvalidDataException(InvalidMessage);
         }
 
+        GuestAssetMoveReview? moves = null;
+        if (message.TryGetProperty("assetMoves", out var hints))
+        {
+            if (savedWork is null) throw new InvalidDataException(InvalidMessage);
+            moves = ReadAssetMoves(hints, added, removed, savedWork, changes, displayed);
+        }
         return new ProjectUpdateReviewPresentation(challenge, currentRevision, proposedRevision,
-            added, modified, removed, displayed.AsReadOnly()) { SavedWork = savedWork };
+            added, modified, removed, displayed.AsReadOnly()) { SavedWork = savedWork, AssetMoves = moves };
+    }
+
+    // Each possible move accounts for an asset and its .meta on both sides.
+    // Reuse only the already sanitized preview rows, never a second path source.
+    private static GuestAssetMoveReview ReadAssetMoves(JsonElement hints, long added, long removed,
+        GuestSavedWorkReview saved, JsonElement changes, List<ProjectUpdateDisplayChange> rows)
+    {
+        if (hints.ValueKind != JsonValueKind.Object || hints.EnumerateObject().Count() != 3 ||
+            !hints.TryGetProperty("pairs", out var pairs) || pairs.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException(InvalidMessage);
+        var count = ReadInteger(hints, "count");
+        var differences = ReadInteger(hints, "localDifferences");
+        if (count == 0 || count > Math.Min(added, removed) / 2 ||
+            differences > Math.Min(count, saved.DifferentOnBoth) || pairs.GetArrayLength() > Math.Min(count, 3))
+            throw new InvalidDataException(InvalidMessage);
+
+        var paired = new HashSet<int>();
+        var grouped = new List<ProjectUpdateDisplayChange>(rows.Count);
+        var number = 0;
+        foreach (var pair in pairs.EnumerateArray())
+        {
+            if (pair.ValueKind != JsonValueKind.Object || pair.EnumerateObject().Count() != 2)
+                throw new InvalidDataException(InvalidMessage);
+            var from = ReadInteger(pair, "from");
+            var to = ReadInteger(pair, "to");
+            if (from >= rows.Count || to >= rows.Count ||
+                !paired.Add((int)from) || !paired.Add((int)to) ||
+                ReadString(changes[(int)from], "kind") != "removed" || ReadString(changes[(int)to], "kind") != "added")
+                throw new InvalidDataException(InvalidMessage);
+            number++;
+            grouped.Add(rows[(int)from] with { Label = $"Move {number} from" });
+            grouped.Add(rows[(int)to] with { Label = $"Move {number} to" });
+        }
+        grouped.AddRange(rows.Where((_, index) => !paired.Contains(index)));
+        rows.Clear();
+        rows.AddRange(grouped);
+        return new GuestAssetMoveReview(count, differences, number);
     }
 
     private static long ReadInteger(JsonElement message, string propertyName)

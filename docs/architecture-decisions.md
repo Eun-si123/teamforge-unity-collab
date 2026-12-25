@@ -107,6 +107,8 @@
 
 **갱신(#1143):** 보관 Transform 기본값은 이후 8,192개가 됐다. Connection Lock 8개는 여러 오브젝트 선택을 8개로 묶어 두는 제품 제한이 되어 기본 64개로 올렸다. Lock 하나는 늦게 들어온 Client의 Transform Snapshot에 약 330바이트(이름 길이에 따라 다름)를 더하고, 그 크기는 계속 Snapshot 예산으로 검사한다. Session Lock 256개 상한은 그대로라 64개 선택 4명까지 동시에 잡을 수 있다. 큰 선택의 한 틱 메시지는 협상된 `realtime_batch` 한 프레임으로 보내 연결 빈도 제한을 지킨다. Durable Session에서 편집마다 체크포인트 전체를 다시 쓰면 64개 선택의 한 틱이 커밋 64번(합성 벤치마크에서 2,000개 Scene 약 1초, 8,000개 Scene 약 2.3초 이벤트 루프 점유)이 되므로, 한 배치의 편집은 체크포인트 한 번에 저장하고 응답은 그 뒤에 보낸다. 그래서 Client는 배치 협상 시 공유 틱마다 모든 추적 오브젝트를 보내고 틱 간격을 `ceil(N/8)/rate`로 줄인다.
 
+**갱신 2(#1143):** 항목 8개당 빈도 단위 1개에서는 Lock 상한을 64개보다 올릴 수 없었다. 선택을 놓을 때 오브젝트마다 마지막 위치와 Lock 해제를 함께 보내므로 241개 이상을 놓는 배치 하나가 1초 예산 60단위를 넘어 연결이 닫혔다(재현: `server/test/selection-lock-budget.test.mjs`). 그래서 배치는 항목 16개당 1단위로 계산하고, Connection Lock 기본값을 128개, Session Lock을 512개로 올렸다. 128개의 잡기·이동·놓기 한 주기는 33단위, 놓기만 따로면 480개까지 들어간다. Client는 이전 Server와도 맞도록 계속 8개 기준으로 간격을 잡으므로 실제 사용량은 허용치보다 적다. Lock마다 늦게 들어온 Client의 Snapshot이 커지는 문제는 이전처럼 Lock 승인 때 Snapshot 예산으로 막는다.
+
 ## Phase 3 결정
 
 ### D-301 Project 없는 Client는 Standalone Sidecar로 Bootstrap — **교체됨**

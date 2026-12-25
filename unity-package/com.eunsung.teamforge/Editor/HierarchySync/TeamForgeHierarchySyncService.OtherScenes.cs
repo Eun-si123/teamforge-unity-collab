@@ -1,0 +1,148 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace EunSung.TeamForge
+{
+    // Shared objects that are suddenly in another Scene (#1143). Someone dragged
+    // them there: the Session knows an object by its Scene, so it is shared as a
+    // new one there, and the old one is deleted after that. Or someone saved the
+    // Scene as another file, which teammates do not have.
+    public static partial class TeamForgeHierarchySyncService
+    {
+        private static void FollowObjectsToOtherScenes()
+        {
+            foreach (var key in new List<string>(Held.InOtherScene.Keys))
+            {
+                var target = Held.InOtherScene[key];
+                var parts = SplitKey(key);
+                if (target == null || !Authoritative.TryPeekByKey(key, out _))
+                {
+                    Held.InOtherScene.Remove(key);
+                    continue;
+                }
+                if (!TryGetSceneId(target.scene, out var sceneId) || sceneId != parts.Item1) continue;
+                // Back again, by Undo or by hand.
+                Held.InOtherScene.Remove(key);
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(parts.Item2)) TeamForgeHierarchyIdentityRegistry.BindLogical(parts.Item2, target);
+                else if (!TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var saved) || saved != parts.Item2) continue;
+                else if (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var elsewhere)) TeamForgeHierarchyIdentityRegistry.Forget(elsewhere);
+                LocalObjectByKey[key] = target;
+            }
+
+            List<KeyValuePair<string, GameObject>> moved = null;
+            foreach (var pair in LocalObjectByKey)
+            {
+                if (pair.Value == null || !pair.Value.scene.IsValid() || !pair.Value.scene.isLoaded ||
+                    (TryGetSceneId(pair.Value.scene, out var sceneId) && pair.Key.StartsWith(sceneId + "\n", StringComparison.Ordinal))) continue;
+                (moved ??= new List<KeyValuePair<string, GameObject>>()).Add(pair);
+            }
+            if (moved == null) return;
+            var renewed = new HashSet<GameObject>();
+            string unshared = null;
+            foreach (var pair in moved)
+            {
+                var parts = SplitKey(pair.Key);
+                LocalObjectByKey[pair.Key] = null;
+                if (!TryFindLoadedScene(parts.Item1, out _))
+                {
+                    TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(parts.Item2);
+                    continue;
+                }
+                Held.InOtherScene[pair.Key] = pair.Value;
+                var above = pair.Value.transform.parent;
+                if (unshared == null && (above == null || !moved.Exists(other => other.Value.transform == above)) &&
+                    (!TryGetSceneId(pair.Value.scene, out var sceneId) || !AuthoritativeSceneIds.Contains(sceneId))) unshared = pair.Value.name;
+                if (IsSharedWhereItIs(pair.Value)) continue;
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(parts.Item2)) TeamForgeHierarchyIdentityRegistry.Forget(parts.Item2);
+                TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(pair.Value);
+                renewed.Add(pair.Value);
+            }
+            if (renewed.Count != 0) NoteReferencesTo(renewed);
+            if (unshared == null) return;
+            var message = $"'{unshared}' is now in a Scene that is not shared. Your teammates keep it where it was, and everything else is still shared.";
+            SetStatus(message);
+            TeamForgeDiagnostics.Warning(message);
+        }
+
+        private static bool IsSharedWhereItIs(GameObject target) => TryFindSharedRow(target, out _) ||
+            (TryGetSceneId(target.scene, out var sceneId) && TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var saved) &&
+             Authoritative.Contains(sceneId, saved));
+
+        // File > Save As. What is open now is the new file. For the Session this
+        // Editor closed the other one, which keeps what was shared. Runs before
+        // the saved identities are read again: they belong to the shared file.
+        private static void LeaveSceneSavedAsAnother(Scene scene)
+        {
+            var sceneIds = new HashSet<string>(StringComparer.Ordinal);
+            var keys = new List<string>();
+            foreach (var pair in LocalObjectByKey)
+            {
+                if (pair.Value == null || pair.Value.scene != scene || !(SplitKey(pair.Key)?.Item1 is { } sceneId)) continue;
+                sceneIds.Add(sceneId);
+                keys.Add(pair.Key);
+            }
+            string left = null;
+            foreach (var sceneId in sceneIds)
+            {
+                if (AssetDatabase.GUIDToAssetPath(sceneId) == scene.path) return; // An ordinary save.
+                // Not one that something was just dragged here from.
+                if (!TryFindLoadedScene(sceneId, out _)) left = sceneId;
+            }
+            if (left == null) return;
+            keys.RemoveAll(key => SplitKey(key).Item1 != left);
+            foreach (var key in keys)
+            {
+                LocalObjectByKey[key] = null;
+                TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(SplitKey(key).Item2);
+            }
+            Held.ForgetScene(left);
+            ReopenedSceneIds.Remove(left);
+            if (!_wasConnected || _recoveryBlocked) return;
+            var name = System.IO.Path.GetFileNameWithoutExtension(AssetDatabase.GUIDToAssetPath(left));
+            // Its objects are not the ones teammates have there.
+            if (TryGetSceneId(scene, out var savedId) && AuthoritativeSceneIds.Contains(savedId))
+            {
+                PauseHierarchyRecovery($"'{name}' was saved over '{scene.name}', which is also shared.");
+                return;
+            }
+            if (savedId != null && TeamForgeNewAssets.IsNewScene(savedId, scene.path) && TeamForgeNewAssets.SceneText(savedId, scene.path) != null)
+            {
+                var shared = $"'{scene.name}' is a new Scene, and your teammates get it too. They still have '{name}' as it was last shared.";
+                SetStatus(shared);
+                TeamForgeDiagnostics.Info(shared);
+                return;
+            }
+            var message = $"'{scene.name}' is a new Scene that your teammates do not have. What you change in it stays here. " +
+                $"They still have '{name}' as it was last shared; open that one to go on together.";
+            SetStatus(message);
+            TeamForgeDiagnostics.Warning(message);
+        }
+
+        private static void NoteNewScene(Scene scene)
+        {
+            if (!_wasConnected || _recoveryBlocked || !scene.IsValid() || !TryGetSceneId(scene, out var sceneId) ||
+                AuthoritativeSceneIds.Contains(sceneId) || !TeamForgeNewAssets.IsNewScene(sceneId, scene.path)) return;
+            _newSceneSaved = true;
+            _scanScheduled = true;
+        }
+
+        // Its objects are shared only as teammates can open them.
+        private static bool TryReadNewScene(Scene scene, string sceneId, out string text)
+        {
+            text = TeamForgeNewAssets.SceneText(sceneId, scene.path);
+            if (text == null)
+            {
+                TeamForgeAssetEditService.Notice("scene " + sceneId, $"'{scene.name}' is not shared: only a Scene of moderate size can be during a Session. " +
+                    "Teammates get it with the next Project Baseline.");
+                return false;
+            }
+            if (!(TeamForgeNewAssets.MissingIn(text) is { } missing)) return true;
+            _newSceneWaits = true;
+            TeamForgeAssetEditService.Notice("scene " + sceneId + missing, $"'{scene.name}' is not shared yet: it uses '{missing}', which teammates do not have.");
+            return false;
+        }
+    }
+}

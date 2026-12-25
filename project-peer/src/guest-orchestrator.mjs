@@ -20,17 +20,12 @@ import {
   writeGuestTrustPin,
 } from "./guest-trust.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
-import { reviewGuestSavedWork } from "./guest-saved-work-review.mjs";
+import { guestUpdatePreview, reviewGuestSavedWork } from "./guest-saved-work-review.mjs";
 import { ProjectPeerEngine } from "./project-peer.mjs";
 import { assessWindowsUnityActivePath } from "./cli-policy.mjs";
 
 const MAXIMUM_AUTHENTICATION_TOKEN_LENGTH = 8_192;
 const MAXIMUM_GUEST_HANDOFF_BYTES = 65_536;
-const MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS = 12;
-const MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH = 512;
-// These characters cause the Launcher's DisplayPath to show only "Path hidden".
-// Skip them when choosing examples, not when counting signed changes.
-const HIDDEN_PROJECT_UPDATE_PREVIEW_CHARACTERS = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f]/u;
 const GUEST_HANDOFF_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 
@@ -114,7 +109,7 @@ const FRIENDLY_ERRORS = Object.freeze({
   ],
   metadata_too_large: [
     "Project sharing metadata is too large.",
-    "Ask the Host to check the published revision. If the file list is too large, review which files need to be shared.",
+    "This limit applies to sharing metadata, not the total project size. Share diagnostics with the Host to check this revision and the TeamForge versions in use.",
   ],
   direct_transfer_unavailable: [
     "Required project revision could not be downloaded.",
@@ -291,7 +286,9 @@ export function guestErrorInfo(error, { secrets = [], diagnostics = {} } = {}) {
   return {
     code: rawCode,
     userMessage: friendly[0],
-    recoveryAction: friendly[1],
+    recoveryAction: metadataLimit
+      ? "The responding Seeds reported a sharing metadata limit for this revision. Share diagnostics with the Host; this does not mean your project files are too large."
+      : friendly[1],
     technicalDetail: scrub(`${rawCode}: ${error?.message ?? "Unknown Guest bootstrap failure."}`, secrets),
     diagnostics: diagnosticSnapshot({
       ...diagnostics,
@@ -919,7 +916,8 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
               last.state === progress.state && last.operationId === active.operationId &&
               last.completedBytes === progress.completedBytes && last.remainingBytes === progress.remainingBytes &&
               last.totalBytes === progress.totalBytes && last.completedChunks === progress.completedChunks &&
-              last.totalChunks === progress.totalChunks && last.resumedChunks === progress.resumedChunks) return;
+              last.totalChunks === progress.totalChunks && last.resumedChunks === progress.resumedChunks &&
+              last.resumedBytes === progress.resumedBytes && last.transferredBytes === progress.transferredBytes) return;
           this.#event(active, {
             event: "progress",
             state: progress.state,
@@ -929,11 +927,14 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
             completedChunks: progress.completedChunks,
             totalChunks: progress.totalChunks,
             resumedChunks: progress.resumedChunks,
+            resumedBytes: progress.resumedBytes,
+            transferredBytes: progress.transferredBytes,
           });
         },
-        onActivationProgress: ({ state, completedFiles, totalFiles }) => {
+        onActivationProgress: ({ state, completedFiles, totalFiles, stagingSpace }) => {
           if (transferSignal.aborted) return;
-          this.#event(active, { event: "progress", state, completedFiles, totalFiles });
+          this.#event(active, { event: "progress", state, completedFiles, totalFiles,
+            ...(stagingSpace ? { stagingSpace } : {}) });
         },
         onActivationCommitStart: () => {
           // Shared exactly with ManagedProjectStore's final pre-rename gate.
@@ -1125,35 +1126,6 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
 
   #requestProjectUpdate(active, current, descriptor, diff, savedWork) {
     const challengeId = randomUUID();
-    const groups = [
-      ["added", diff.added], ["modified", diff.changed], ["removed", diff.deleted],
-    ].flatMap(([kind, paths]) => {
-      // A bulk import can fill all rows before the first Scene or Prefab.
-      // Reserve one visible example of each per kind, not their .meta sidecars.
-      const eligible = [];
-      const featured = new Map();
-      for (const filePath of paths) {
-        if (filePath.length > MAXIMUM_PROJECT_UPDATE_PREVIEW_PATH_LENGTH) continue;
-        const type = /\.(unity|prefab)$/i.exec(filePath)?.[1].toLowerCase();
-        const reserve = type && !featured.has(type);
-        if (eligible.length >= MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS && !reserve) continue;
-        if (HIDDEN_PROJECT_UPDATE_PREVIEW_CHARACTERS.test(filePath)) continue;
-        if (reserve) featured.set(type, filePath);
-        if (eligible.length < MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS) eligible.push(filePath);
-        if (eligible.length === MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS && featured.size === 2) break;
-      }
-      if (!eligible.length) return [];
-      const choices = [...new Set([...featured.values(), ...eligible])];
-      return [{ kind, choices, reserved: Math.max(1, featured.size) }];
-    });
-    // Three kinds reserve at most six rows. Keep the signed manifest order
-    // within each kind after choosing the examples.
-    let remaining = MAXIMUM_PROJECT_UPDATE_PREVIEW_PATHS - groups.reduce((sum, group) => sum + group.reserved, 0);
-    const changes = groups.flatMap(({ kind, choices, reserved }) => {
-      const examples = choices.slice(0, reserved + remaining).sort();
-      remaining -= examples.length - reserved;
-      return examples.map((filePath) => ({ kind, path: filePath }));
-    });
     const promise = new Promise((resolve, reject) => {
       active.projectUpdatePending = { challengeId, resolve, reject, settled: false };
     });
@@ -1168,8 +1140,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
       addedCount: diff.addedCount,
       modifiedCount: diff.changedCount,
       removedCount: diff.deletedCount,
-      changes,
-      savedWork,
+      ...guestUpdatePreview(diff, savedWork),
     });
     return promise.finally(() => {
       if (active.projectUpdatePending?.challengeId === challengeId) active.projectUpdatePending = null;

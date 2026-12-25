@@ -73,12 +73,9 @@ jobs:
           root = 'TeamForge-translation-packet-ko/'
           with zipfile.ZipFile(packet) as zf:
               homepage = json.loads(zf.read(root + 'HOMEPAGE_SOURCE.en.json'))
-              demo = json.loads(zf.read(root + 'EDITOR_DEMO_SOURCE.en.json'))
               glossary = json.loads(zf.read(root + 'GLOSSARY_DRAFT.json'))
 
           assert all('target' not in item for item in homepage['anchors'])
-          assert all(key == value for key, value in demo['exact'].items())
-          assert all(key == value for key, value in demo['attributes'].items())
           assert all(item['target'] is None for item in glossary['terms'])
           print('Packet contains canonical English source/inventory only.')
           PY
@@ -103,7 +100,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Build and verify Qwen five-file zh-Hans profile
+      - name: Build and verify Qwen four-file zh-Hans profile
         shell: bash
         run: |
           set -euo pipefail
@@ -122,7 +119,6 @@ jobs:
               'QWEN_TRANSLATION_BRIEF.md',
               'GLOSSARY_DRAFT.json',
               'HOMEPAGE_SOURCE.en.json',
-              'EDITOR_DEMO_SOURCE.en.json',
               'SOURCE_MANIFEST.json',
           }
           actual = {path.name for path in root.iterdir() if path.is_file()}
@@ -149,15 +145,13 @@ jobs:
 
           glossary = json.loads((root / 'GLOSSARY_DRAFT.json').read_text(encoding='utf-8'))
           homepage = json.loads((root / 'HOMEPAGE_SOURCE.en.json').read_text(encoding='utf-8'))
-          demo = json.loads((root / 'EDITOR_DEMO_SOURCE.en.json').read_text(encoding='utf-8'))
           manifest = json.loads((root / 'SOURCE_MANIFEST.json').read_text(encoding='utf-8'))
           assert glossary['targetLocale'] == 'zh-Hans'
           assert homepage['sourceLocale'] == 'en'
-          assert demo['sourceLocale'] == 'en'
           assert manifest['canonicalLocale'] == 'en'
           assert manifest['targetLocale'] == 'zh-Hans'
           assert manifest['translationPolicy']['existingTranslationsSemanticSource'] is False
-          print('Qwen profile contains exactly five supported files and target-only homepage output instructions.')
+          print('Qwen profile contains exactly four supported files and target-only homepage output instructions.')
           PY
 
       - name: Verify LLM output contract, source-drift rejection, and explicit repair
@@ -174,7 +168,6 @@ jobs:
           source_dir = Path('dist-qwen-artifact/TeamForge-Qwen-zh-Hans')
           out = Path('dist-output-test/raw')
           homepage = json.loads((source_dir / 'HOMEPAGE_SOURCE.en.json').read_text(encoding='utf-8'))
-          demo = json.loads((source_dir / 'EDITOR_DEMO_SOURCE.en.json').read_text(encoding='utf-8'))
           glossary = json.loads((source_dir / 'GLOSSARY_DRAFT.json').read_text(encoding='utf-8'))
 
           homepage_targets = {
@@ -191,34 +184,6 @@ jobs:
           }
           (out / 'homepage.zh-Hans.targets.json').write_text(
               json.dumps(homepage_targets, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
-          )
-
-          demo_output = {
-              'schemaVersion': 1,
-              'locale': 'zh-Hans',
-              'target': 'editor-demo',
-              'inventoryReference': demo['inventoryReference'],
-              'inventoryReferencePolicy': demo['inventoryReferencePolicy'],
-              'exact': {key: key for key in demo['exact']},
-              'attributes': {key: key for key in demo['attributes']},
-              'terms': {
-                  group: {key: key for key in values}
-                  for group, values in demo['terms'].items()
-              },
-              'patterns': [],
-              'fingerprint': demo['fingerprint'],
-          }
-          for item in demo['patterns']:
-              placeholders = item['requiredPlaceholders']
-              template = ' · '.join('{' + name + '}' for name in placeholders) or 'translated'
-              demo_output['patterns'].append({
-                  'source': item['source'],
-                  'template': template,
-                  'requiredPlaceholders': placeholders,
-                  'mapGroups': item.get('mapGroups', {}),
-              })
-          (out / 'editor-demo.zh-Hans.json').write_text(
-              json.dumps(demo_output, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
           )
 
           glossary_output = {
@@ -239,7 +204,6 @@ jobs:
           python3 scripts/verify-translation-output.py \
             --source-dir dist-qwen-artifact/TeamForge-Qwen-zh-Hans \
             --homepage dist-output-test/raw/homepage.zh-Hans.targets.json \
-            --demo dist-output-test/raw/editor-demo.zh-Hans.json \
             --glossary dist-output-test/raw/glossary.zh-Hans.review.json \
             --expected-locale zh-Hans \
             --normalized-output-dir dist-output-test/normalized
@@ -259,7 +223,6 @@ jobs:
           if python3 scripts/verify-translation-output.py \
             --source-dir dist-qwen-artifact/TeamForge-Qwen-zh-Hans \
             --homepage dist-output-test/raw/homepage.zh-Hans.legacy-drift.json \
-            --demo dist-output-test/raw/editor-demo.zh-Hans.json \
             --glossary dist-output-test/raw/glossary.zh-Hans.review.json \
             --expected-locale zh-Hans; then
             echo 'Homepage source drift unexpectedly passed strict verification.' >&2
@@ -269,7 +232,6 @@ jobs:
           python3 scripts/verify-translation-output.py \
             --source-dir dist-qwen-artifact/TeamForge-Qwen-zh-Hans \
             --homepage dist-output-test/raw/homepage.zh-Hans.legacy-drift.json \
-            --demo dist-output-test/raw/editor-demo.zh-Hans.json \
             --glossary dist-output-test/raw/glossary.zh-Hans.review.json \
             --expected-locale zh-Hans \
             --repair-homepage-source \
@@ -288,10 +250,10 @@ jobs:
           print('Target-only output verified; legacy source drift rejected strictly and repaired only when explicit.')
           PY
 
-      - name: Upload Qwen five-file zh-Hans profile
+      - name: Upload Qwen four-file zh-Hans profile
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: TeamForge-Qwen-zh-Hans-5-files
+          name: TeamForge-Qwen-zh-Hans-4-files
           path: dist-qwen-artifact/TeamForge-Qwen-zh-Hans
           if-no-files-found: error
           retention-days: 14

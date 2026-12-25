@@ -22,6 +22,6 @@
     "benchmark:transfer": "node scripts/benchmark-transfer.mjs"
   },
   "dependencies": {
-    "ws": "8.23.1"
+    "ws": "8.23.2"
   }
 }
