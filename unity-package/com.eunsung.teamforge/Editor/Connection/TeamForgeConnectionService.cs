@@ -2072,19 +2072,20 @@ namespace EunSung.TeamForge
             }
 
             var processed = 0;
-            while (processed < MaximumMainThreadActionsPerUpdate && MainThreadActions.TryDequeue(out var action))
-            {
-                Interlocked.Decrement(ref _queuedMainThreadActions);
-                processed += 1;
-                try
+            using (TeamForgeTransformSyncService.SaveRecoveryTogether())
+                while (processed < MaximumMainThreadActionsPerUpdate && MainThreadActions.TryDequeue(out var action))
                 {
-                    action();
+                    Interlocked.Decrement(ref _queuedMainThreadActions);
+                    processed += 1;
+                    try
+                    {
+                        action();
+                    }
+                    catch (Exception exception)
+                    {
+                        TeamForgeDiagnostics.Error($"Main-thread callback failed: {exception}");
+                    }
                 }
-                catch (Exception exception)
-                {
-                    TeamForgeDiagnostics.Error($"Main-thread callback failed: {exception}");
-                }
-            }
 
             // An unresponsive preview request must not block future diagnostics.
             // Do not turn this into an unsolicited retry or a Scene operation.

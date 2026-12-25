@@ -374,6 +374,7 @@ namespace EunSung.TeamForge
                 FinishSecondaryTargets(false);
                 var selection = Selection.gameObjects;
                 var active = Selection.activeGameObject;
+                MakeRoomForSelection(selection?.Length ?? 0);
                 BeginTrackingTarget(active, requestImmediately, pending);
                 if (selection == null || selection.Length <= 1 ||
                     selection.Length > MaximumTrackedSelection ||
@@ -798,6 +799,7 @@ namespace EunSung.TeamForge
             public bool LockLimitRefused;
             // Moved while the connection was gone, and no lock held since.
             public bool KeptPose;
+            public double KeptUntil;
             public double NextTransformSendAt;
             public double NextLockRenewalAt;
             public double LockExpiresAt;

@@ -474,6 +474,7 @@ namespace EunSung.TeamForge
         private static void OnDisconnecting()
         {
             using var batch = TeamForgeConnectionService.BatchRealtime();
+            using var checkpoint = SaveRecoveryTogether(); // Ends first.
             PreserveRecoveryBeforeEndingScope();
             FinishTrackingSelection(!TeamForgeConnectionService.DurableSessionRecoveryAvailable);
         }
@@ -492,6 +493,7 @@ namespace EunSung.TeamForge
             // One selection change locks or releases every selected object; with a
             // server that negotiated it, those messages share frames (#1143).
             using var batch = TeamForgeConnectionService.BatchRealtime();
+            using var checkpoint = SaveRecoveryTogether(); // Ends first.
             var suppressAutomaticLock = _selectionLockSuppressionDepth > 0;
 
             if (_selectedObject != null && Selection.activeGameObject == _selectedObject &&
@@ -1179,6 +1181,7 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             using var batch = TeamForgeConnectionService.BatchRealtime();
+            using var checkpoint = SaveRecoveryTogether(); // Ends first.
             TeamForgeAnimationPreview.Follow();
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
@@ -1190,6 +1193,7 @@ namespace EunSung.TeamForge
             var now = EditorApplication.timeSinceStartup;
             _sharedTransformTickOpen = TeamForgeConnectionService.RealtimeBatchAvailable && now >= _nextSharedTransformTickAt;
             _sentOnSharedTransformTick = false;
+            _isTicking = true;
             try
             {
                 ForEachTrackedTarget(UpdateTrackedTarget);
@@ -1197,6 +1201,8 @@ namespace EunSung.TeamForge
             }
             finally
             {
+                _isTicking = false;
+                _scopeOfTick = null;
                 if (_sentOnSharedTransformTick) _nextSharedTransformTickAt = now + SharedTransformSendInterval();
                 _sharedTransformTickOpen = false;
             }

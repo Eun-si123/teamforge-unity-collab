@@ -601,6 +601,37 @@ namespace EunSung.TeamForge.Tests
             Assert.That(reloaded[0].desired.LocalPosition, Is.EqualTo(desired));
         }
 
+        // The Session of the packaged Host keeps every pose until it is answered.
+        [Test]
+        public void ADragGoesOnWhenAnAnswerFindsANewerPose()
+        {
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
+                Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
+            using (var scenario = new ReadinessScenario())
+            {
+                scenario.PrepareScopedRecovery();
+                var messages = scenario.Transport.Messages;
+                Assert.That(scenario.SendLock(), Is.True);
+                scenario.GrantSelectedLock(TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]).requestId);
+                messages.Clear();
+                TransformUpdateMessage sent = null;
+                for (var step = 1; step <= 4; step++)
+                {
+                    scenario.Box.transform.localPosition = new Vector3(step, 0, 0);
+                    // The answer to the pose before.
+                    if (sent != null) scenario.ReceiveLock(AcceptedTransform(sent));
+                    Assert.That(scenario.SendTransform(), Is.True, TeamForgeTransformSyncService.SelectedLockStatus);
+                    sent = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]);
+                    Assert.That(sent.localPosition.x, Is.EqualTo((float)step));
+                    Assert.That(scenario.ReadPoseCheckpoint(), Has.Count.EqualTo(1));
+                    messages.Clear();
+                }
+                scenario.ReceiveLock(AcceptedTransform(sent));
+                Assert.That(TeamForgeTransformSyncService.RecoveryRows(), Is.Empty);
+                Assert.That(scenario.ReadPoseCheckpoint(), Is.Empty);
+            }
+        }
+
         [TestCase("unchanged")]
         [TestCase("matching")]
         [TestCase("move")]
