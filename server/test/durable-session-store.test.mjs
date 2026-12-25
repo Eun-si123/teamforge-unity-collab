@@ -10,6 +10,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { MAXIMUM_ASSET_EDIT_BYTES } from "../src/asset-edits.mjs";
 import { MAXIMUM_ASSET_FILE_BYTES } from "../src/asset-files.mjs";
+import { MAXIMUM_ASSET_MEDIA_STATE_BYTES } from "../src/asset-media.mjs";
+import { MAXIMUM_ASSET_MOVE_BYTES } from "../src/asset-moves.mjs";
 import { DEFAULT_MAX_CHECKPOINT_BYTES, DurableSessionStoreError, openDurableSessionStore, initializeReservedEmptyDurableSessionGeneration, verifyEmptyDurableSessionGeneration, holdClosedEmptyDurableSessionGeneration, recoverPrivateZeroWalGeneration, inspectPrivateZeroWalGeneration } from "../src/durable-session-store.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS, UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES } from "../src/policy-profile.mjs";
 
@@ -265,7 +267,8 @@ test("the default checkpoint limit holds a Session at every snapshot budget (#11
   // message. Saved owner IDs (at most 10,000 of about 80 bytes) and primitive
   // owners (at most 4,096 of about 100 bytes) come on top of them.
   const worst = LEGACY_SERVER_CONNECTION_DEFAULTS.maxHierarchyAssembledBytes +
-    2 * UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES + 10_000 * 80 + 4_096 * 100 + MAXIMUM_ASSET_EDIT_BYTES + MAXIMUM_ASSET_FILE_BYTES;
+    2 * UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES + 10_000 * 80 + 4_096 * 100 + MAXIMUM_ASSET_EDIT_BYTES + MAXIMUM_ASSET_FILE_BYTES +
+    MAXIMUM_ASSET_MEDIA_STATE_BYTES + MAXIMUM_ASSET_MOVE_BYTES;
   assert.ok(DEFAULT_MAX_CHECKPOINT_BYTES >= worst, `${DEFAULT_MAX_CHECKPOINT_BYTES} < ${worst}`);
   const f = await fixture(t);
   const store = f.open();
@@ -274,7 +277,7 @@ test("the default checkpoint limit holds a Session at every snapshot budget (#11
     name: `${prefix} ${index} `.padEnd(128, "x"), detail: "y".repeat(300),
   }));
   const large = { formatVersion: 1, hierarchy: rows(8_000, "Object"), transforms: rows(2_000, "Moved"),
-    colliders: rows(2_000, "Collider"), owners: rows(2_500, "Owner"), assets: rows(18_000, "Asset") };
+    colliders: rows(2_000, "Collider"), owners: rows(2_500, "Owner"), assets: rows(22_500, "Asset") };
   const bytes = Buffer.byteLength(JSON.stringify(large));
   assert.ok(bytes > worst, `${bytes} bytes`);
   store.commit(intent(1, { checkpoint: large }));

@@ -18,7 +18,8 @@ namespace EunSung.TeamForge
 
             var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(target);
             var candidate = globalObjectId.ToString();
-            if (globalObjectId.identifierType == 0 || candidate == NullGlobalObjectId)
+            if (globalObjectId.identifierType == 0 || candidate == NullGlobalObjectId ||
+                !TeamForgeSavedIdentityOwners.Owns(target, globalObjectId, candidate))
             {
                 return false;
             }
@@ -68,6 +69,13 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            return TryResolveSaved(globalObjectId, objectId, out gameObject);
+        }
+
+        internal static bool TryResolveSaved(GlobalObjectId globalObjectId, string objectId, out GameObject gameObject)
+        {
+            if (TeamForgeSavedIdentityOwners.TryFindOwner(globalObjectId, objectId, out gameObject) && gameObject.scene.isLoaded &&
+                TryGetGlobalObjectId(gameObject, out var current) && current == objectId) return true;
             var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(globalObjectId);
             gameObject = resolved as GameObject;
             if (gameObject == null && resolved is Component component)
@@ -75,7 +83,10 @@ namespace EunSung.TeamForge
                 gameObject = component.gameObject;
             }
 
-            return gameObject != null && gameObject.scene.IsValid() && gameObject.scene.isLoaded;
+            if (gameObject != null && gameObject.scene.IsValid() && gameObject.scene.isLoaded &&
+                TeamForgeSavedIdentityOwners.Owns(gameObject, globalObjectId, objectId)) return true;
+            gameObject = null;
+            return false;
         }
     }
 }

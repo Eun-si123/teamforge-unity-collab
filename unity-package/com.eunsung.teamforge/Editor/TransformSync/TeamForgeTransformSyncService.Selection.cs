@@ -96,7 +96,7 @@ namespace EunSung.TeamForge
                 Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out _) ||
                 HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) ||
                 _lastConfirmedState == null || !_lastConfirmedState.ApproximatelyEquals(_lastObservedState) ||
-                !_lastConfirmedState.ApproximatelyEquals(TeamForgeTransformState.Capture(selected.transform))) return;
+                !_lastConfirmedState.ApproximatelyEquals(OwnPose())) return;
             string key = null;
             if (TeamForgeConnectionService.DurableSessionRecoveryAvailable)
             {
@@ -127,7 +127,7 @@ namespace EunSung.TeamForge
                 !TeamForgeColliderSyncService.IsSceneEditReady(prior.SceneId) ||
                 TeamForgeHierarchySyncService.IsReconciliationPendingFor(prior.SceneId, prior.ObjectId, prior.Object))
                 return false;
-            var current = TeamForgeTransformState.Capture(prior.Object.transform);
+            var current = OwnPose(prior.Object, prior.LastObserved);
             if (!TeamForgeTransformRecoveryRow.ValidPose(current) || prior.LastConfirmed.ApproximatelyEquals(current)) return false;
             if (start.Scope == null) return !TeamForgeConnectionService.DurableSessionRecoveryAvailable;
             if (!TryRecoveryScope(out var scope) || scope.Key != start.Scope ||
@@ -196,7 +196,7 @@ namespace EunSung.TeamForge
                     prior.SceneId, prior.ObjectId, prior.Object);
                 if (held != null)
                 {
-                    var clean = prior.LastConfirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(prior.Object.transform));
+                    var clean = prior.LastConfirmed.ApproximatelyEquals(OwnPose(prior.Object, prior.LastObserved));
                     // Keep the old narrow rename handoff for outstanding drags.
                     // Never carry a normal dirty pose through a selection change.
                     if (PlayModeActive || (reconciling && clean)) continue;
@@ -275,7 +275,7 @@ namespace EunSung.TeamForge
             if (prior.Object == null || !Authority.IsConnected ||
                 prior.SelectionLease.ownerConnectionId != Authority.ConnectionId ||
                 !Baseline.Contains(prior.SceneId, prior.ObjectId) ||
-                prior.LastConfirmed.ApproximatelyEquals(TeamForgeTransformState.Capture(prior.Object.transform))) return;
+                prior.LastConfirmed.ApproximatelyEquals(OwnPose(prior.Object, prior.LastObserved))) return;
 
             if (ProtectedConflictKeys.Add(ObjectKey(prior.SceneId, prior.ObjectId)))
                 RecoverableTransformConflicts.MarkNonRecoverable(prior.SceneId, prior.ObjectId);
@@ -432,32 +432,6 @@ namespace EunSung.TeamForge
             return untracked;
         }
 
-        internal static bool CanTrackFreshNativePose(GameObject owner, string sceneId, string objectId) =>
-            owner != null && _wasConnected && Authority.IsConnected && Authority.TransformSyncAvailable &&
-            !_awaitingInitialTransformSnapshot && !PlayModeActive && !TeamForgeRemoteApplyScope.IsActive &&
-            IsExactSingleSelection(owner) && TargetFor(owner) == null && TargetFor(sceneId, objectId) == null &&
-            !Baseline.Contains(sceneId, objectId) && !HasPendingTransformForObject(sceneId, objectId) &&
-            !ProtectedConflictKeys.Contains(ObjectKey(sceneId, objectId)) && !HasRecoveryReview(sceneId, objectId);
-
-        internal static TeamForgeTransformState CaptureNativePoseBaseline(GameObject owner, string sceneId,
-            string objectId, TeamForgeTransformState signed)
-        {
-            if (owner == null || !IsExactSingleSelection(owner) || TargetFor(sceneId, objectId) is not { } target ||
-                target.Object != owner || target.SyncBlocked || target.LockGranted ||
-                !string.IsNullOrEmpty(target.PendingLockRequestId) ||
-                !signed.ApproximatelyEquals(target.LastConfirmed) ||
-                !signed.ApproximatelyEquals(target.LastObserved) ||
-                !signed.ApproximatelyEquals(target.StateAtLockRequest))
-                return null;
-            return target.LastConfirmed;
-        }
-
-        // A deselection or rebind cannot borrow confirmation from the prior
-        // tracker or replace its signed cursor with the live displaced pose.
-        internal static bool HasNativePoseBaseline(GameObject owner, string sceneId, string objectId,
-            TeamForgeTransformState baseline) =>
-            baseline != null && ReferenceEquals(baseline, CaptureNativePoseBaseline(owner, sceneId, objectId, baseline));
-
         // Tracks the selected objects that Hierarchy authority has just
         // accepted, without restarting objects that are already tracked, so
         // their locks and pending moves are kept.
@@ -491,7 +465,7 @@ namespace EunSung.TeamForge
                     // the last confirmed value so the post-lock delta is sent
                     // instead of being adopted as a new local baseline.
                     var authoritativeTransform = pair.Value.Transform.Clone();
-                    var currentTransform = TeamForgeTransformState.Capture(pair.Key.transform);
+                    var currentTransform = OwnPose(pair.Key, authoritativeTransform);
                     if (currentTransform != null &&
                         !authoritativeTransform.ApproximatelyEquals(currentTransform))
                     {

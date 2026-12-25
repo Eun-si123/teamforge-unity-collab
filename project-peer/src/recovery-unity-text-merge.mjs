@@ -647,7 +647,10 @@ function mergeStructural(base, local, host) {
               br.some(ref => !sideSet.has(ref) && nodes.has(ref)) ||
               side.some(ref => !baseRefs.has(ref) && b.has(ref))) return null;
         }
-        if (lr.some(ref => !baseRefs.has(ref)) && hr.some(ref => !baseRefs.has(ref))) return null;
+        // The added one can also need the one the other side removed.
+        const adds = side => side.some(ref => !baseRefs.has(ref));
+        const changes = side => adds(side) || br.some(ref => !side.includes(ref));
+        if ((adds(lr) && changes(hr)) || (adds(hr) && changes(lr))) return null;
         merged = mergeMembershipOrder(br,lr,hr,new Set([...lr,...hr].filter(ref => retained.has(ref))));
       } else {
         const parent = key === "m_Roots" ? "0" : id;

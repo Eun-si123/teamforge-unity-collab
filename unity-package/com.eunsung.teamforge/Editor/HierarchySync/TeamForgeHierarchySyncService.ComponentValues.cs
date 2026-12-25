@@ -134,6 +134,8 @@ namespace EunSung.TeamForge
         private static bool TrySendComponentValueEdit(List<TeamForgeHierarchyState> current,
             Dictionary<string, GameObject> currentObjects, InspectorStateLookup tryGetInspectorState)
         {
+            // Like the other Components, these wait until an animation preview ends.
+            if (TeamForgeAnimationPreview.IsOn) return false;
             foreach (var currentState in current)
             {
                 foreach (var type in ComponentValueTypes.All)
@@ -175,14 +177,24 @@ namespace EunSung.TeamForge
         // so it takes them.
         private static void ApplySharedComponentValues(TeamForgeHierarchyState state, GameObject target, bool exists)
         {
+            // HoldForPreview has it for later.
+            if (exists && TeamForgeAnimationPreview.IsOn) return;
             var key = Key(state.SceneId, state.ObjectId);
             var prior = exists && !_reconcilingCleanReopenedScene &&
                 (Authoritative.TryPeekByKey(key, out var known) || LastShared.Rows.TryGetValue(key, out known)) ? known : null;
+            ApplySharedValuesOver(prior, state, target, exists, true);
+        }
+
+        // `prior` is the row this object showed before, or null.
+        private static void ApplySharedValuesOver(TeamForgeHierarchyState prior, TeamForgeHierarchyState state, GameObject target,
+            bool exists, bool lookBeforeReload)
+        {
+            var key = Key(state.SceneId, state.ObjectId);
             foreach (var type in ComponentValueTypes.All)
             {
                 if (!type.EditAvailable()) continue;
                 var values = type.OnRow(state);
-                var before = prior ?? (exists ? RowBeforeReload(key, type) : null);
+                var before = prior ?? (exists && lookBeforeReload ? RowBeforeReload(key, type) : null);
                 if (values == null)
                 {
                     if (exists && before == null) RememberUnreportedValues(type, state, target);

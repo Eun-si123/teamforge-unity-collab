@@ -265,6 +265,12 @@ test("simultaneous allocation of identical fileIDs is not collapsed; shared-list
     objectText("20","21","B",{components:["42"]}),collider("42","20")],["11","21"]));
   const sameOwner = sceneGraphText([objectText("10","11","A",{components:["42"]}),collider("42","10"),b],["11","21"]);
   assert.equal(merge(base,local,sameOwner).state,"structural_conflict");
+
+  // One side removed a Component that the one the other side added can need.
+  const both = sceneGraphText([objectText("10","11","A",{components:["32","42"]}),collider("32","10"),collider("42","10"),b],["11","21"]);
+  for (const [left,right] of [[both,base],[base,both]]) assert.equal(merge(local,left,right).state,"structural_conflict");
+  const renamed = local.replace("m_Name: B","m_Name: Renamed");
+  assert.equal(merge(local,base,renamed).bytes.toString(),base.replace("m_Name: B","m_Name: Renamed"));
 });
 
 test("reparent keeps the moved object's local pose with the new parent and combines unrelated edits", () => {

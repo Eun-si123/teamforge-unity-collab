@@ -29,13 +29,15 @@ namespace EunSung.TeamForge
         // Null when it has more values than can be shared.
         internal static Dictionary<string, TeamForgePropertyValue> Read(Object asset) =>
             asset is Material material ? TeamForgeMaterialValues.Read(material)
+            : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Read()
             : asset is RenderSettings ? TeamForgeSceneEnvironment.Read(asset) : TeamForgeComponentProperties.ReadAsset(asset);
 
         // What cannot be written here stays as it is and is returned by path with the reason.
         internal static Dictionary<string, string> Write(Object asset, IReadOnlyList<TeamForgeComponentValueDto> values)
         {
             var refused = asset is Material material
-                ? TeamForgeMaterialValues.Write(material, values) : TeamForgeComponentProperties.Write(asset, values, null);
+                ? TeamForgeMaterialValues.Write(material, values)
+                : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Write(asset, values) : TeamForgeComponentProperties.Write(asset, values, null);
             if (refused.Count == values.Count) return refused;
             if (asset is RenderSettings) TeamForgeSceneEnvironment.AfterWrite();
             else EditorUtility.SetDirty(asset);

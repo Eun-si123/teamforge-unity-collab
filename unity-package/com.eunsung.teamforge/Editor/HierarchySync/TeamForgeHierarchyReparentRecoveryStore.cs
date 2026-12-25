@@ -17,8 +17,11 @@ namespace EunSung.TeamForge
             TeamForgeTransformRecoveryScope.Text(parentObjectId, 512) && parentCreatedRevision >= 0 && parentCreatedRevision <= 9007199254740991L) &&
             siblingIndex >= 0 && TeamForgeTransformRecoveryRow.ValidPose(pose);
 
-        internal bool Matches(TeamForgeReparentPlacement other) => other != null && parentObjectId == other.parentObjectId &&
-            parentCreatedRevision == other.parentCreatedRevision && siblingIndex == other.siblingIndex && pose.ApproximatelyEquals(other.pose);
+        internal bool Matches(TeamForgeReparentPlacement other) => IsSharedAs(other) && siblingIndex == other.siblingIndex;
+
+        // Its place among the others there shifts with what teammates add.
+        internal bool IsSharedAs(TeamForgeReparentPlacement shared) => shared != null && parentObjectId == shared.parentObjectId &&
+            parentCreatedRevision == shared.parentCreatedRevision && pose.ApproximatelyEquals(shared.pose);
     }
 
     [Serializable]

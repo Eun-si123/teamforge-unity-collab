@@ -55,6 +55,7 @@ namespace EunSung.TeamForge
 
         internal static void ObserveRevision(long revision)
         {
+            revision = TeamForgeConnectionService.KnownRevision(revision);
             if (revision < 0 || revision <= State.SessionRevision)
             {
                 return;

@@ -147,6 +147,105 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_TheNameOfANewLayerIsShared()
+        {
+            using (var layers = new EmptyLayers())
+            using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                layers.Name(2, "TeamForge Own");
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-layers");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Assets, Is.Empty, "Nobody named one yet.");
+
+                const string id = TeamForgeLayerNames.Reference;
+                var type = TeamForgeLayerNames.Asset.GetType();
+                layers.Name(0, "TeamForge Enemies");
+                yield return Until(() => teammate.AssetValue(id, layers.Path(0)) == "TeamForge Enemies", "the name to be shared");
+                Assert.That(teammate.Assets[id].Keys, Is.EqualTo(new[] { layers.Path(0) }));
+
+                teammate.EditAsset(id, type, (layers.Path(1), Text, "TeamForge Allys"));
+                yield return Until(() => layers.NameOf(1) == "TeamForge Allys", "the teammate's name");
+                LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("is 'TeamForge Own' in your Project"));
+                teammate.EditAsset(id, type, (layers.Path(2), Text, "TeamForge Theirs"), (layers.Path(1), Text, "TeamForge Allies"));
+                yield return Until(() => layers.NameOf(1) == "TeamForge Allies", "a name from this Session to change again");
+                Assert.That(layers.NameOf(2), Is.EqualTo("TeamForge Own"));
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.AssetValue(id, layers.Path(2)), Is.EqualTo("TeamForge Theirs"), "Mine is not sent over it.");
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_AChangedTerrainSaysOnceThatItIsNotSent()
+        {
+            // By name: a Project can be without Unity's Terrain module.
+            var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
+            if (type == null) Assert.Ignore("This Editor has no Terrain module.");
+            UnityEngine.Object hills = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                hills = NewAsset((UnityEngine.Object)Activator.CreateInstance(type), "Hills.asset");
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-terrain");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var path = AssetDatabase.GetAssetPath(hills);
+                int Notices() => TeamForgeDiagnostics.Snapshot().Split(new[] { $"'{path}' is not sent" }, StringSplitOptions.None).Length - 1;
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                Assert.That(Notices(), Is.Zero, "Nobody changed it.");
+                hills = AssetDatabase.LoadMainAssetAtPath(path);
+                for (var round = 1; round <= 2; round++)
+                {
+                    type.GetProperty("size").SetValue(hills, new Vector3(100f * round, 50f, 100f));
+                    EditorUtility.SetDirty(hills);
+                    AssetDatabase.SaveAssets();
+                    yield return Until(() => Notices() == 1, "the notice");
+                }
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(Notices(), Is.EqualTo(1));
+                Assert.That(live.Teammate.Files, Is.Empty);
+                Assert.That(live.Teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        // Three user Layers without a name, which they have again afterwards.
+        private sealed class EmptyLayers : IDisposable
+        {
+            private readonly List<int> _layers = new List<int>();
+
+            internal EmptyLayers()
+            {
+                for (var layer = 31; layer >= 6 && _layers.Count < 3; layer--)
+                    if (LayerMask.LayerToName(layer).Length == 0) _layers.Add(layer);
+                Assert.That(_layers, Has.Count.EqualTo(3));
+            }
+
+            internal string Path(int index) => TeamForgeLayerNames.PathOf(_layers[index]);
+            internal string NameOf(int index) => LayerMask.LayerToName(_layers[index]);
+
+            internal void Name(int index, string name)
+            {
+                using (var serialized = new SerializedObject(TeamForgeLayerNames.Asset))
+                {
+                    serialized.FindProperty(Path(index)).stringValue = name;
+                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                }
+                Assert.That(NameOf(index), Is.EqualTo(name));
+            }
+
+            public void Dispose()
+            {
+                for (var index = 0; index < _layers.Count; index++) Name(index, string.Empty);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_AnAssetMadeInTheSessionIsMadeForEveryone()
         {
             TeamForgeAssetEditProbe template = null;

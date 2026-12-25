@@ -8,8 +8,9 @@ import { createUnityProject } from "../../project-peer/test/helpers.mjs";
 
 // Both Editors use the same saved native seed and owner. Each version gets
 // its own signed manifest, managed store and approved pointer.
-export async function signGeneration(root, request, sceneBytes, metaBytes, { projectId, projectUuid, baselineRevision, ownerIdentity }) {
-  const sourceRoot = path.join(root, "source"), managedRoot = path.join(root, "managed");
+export async function signGeneration(root, request, sceneBytes, metaBytes, { projectId, projectUuid, baselineRevision, ownerIdentity,
+  managedRoot = path.join(root, "managed") }) {
+  const sourceRoot = path.join(root, "source");
   const assetFiles = { [request.scenePath]: sceneBytes, [request.scenePath + ".meta"]: metaBytes };
   if (baselineRevision === 2) assetFiles["Assets/GenerationB.txt"] = "Signed fixture version B\n";
   await createUnityProject(sourceRoot, { unityVersion: request.unityVersion, assetFiles });

@@ -127,7 +127,7 @@ namespace EunSung.TeamForge
             catch (Exception)
             {
                 readable = false;
-                error = "The previous rename recovery file could not be verified and remains on disk. New rename submissions are paused.";
+                error = "The previous rename recovery file could not be verified and remains on disk.";
                 return false;
             }
         }

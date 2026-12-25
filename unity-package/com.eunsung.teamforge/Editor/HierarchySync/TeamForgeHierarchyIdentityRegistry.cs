@@ -173,6 +173,10 @@ namespace EunSung.TeamForge
             return BindLogicalCore(logicalId, target, true);
         }
 
+        // After a reload that forgot whose it is. The Session has to name it
+        // before it counts for the current connection.
+        internal static bool BindAgain(string logicalId, GameObject target) => BindLogicalCore(logicalId, target, false);
+
         private static bool BindLogicalCore(string logicalId, GameObject target, bool sessionCanonical)
         {
             if (!IsLogicalId(logicalId) || target == null || !target.scene.IsValid() || !target.scene.isLoaded)
@@ -231,17 +235,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
-            target = resolved as GameObject;
-            if (target == null && resolved is Component component)
-            {
-                target = component.gameObject;
-            }
-            if (target == null || !target.scene.IsValid() || !target.scene.isLoaded)
-            {
-                target = null;
-                return false;
-            }
+            if (!TeamForgeObjectIdentity.TryResolveSaved(parsed, globalObjectId, out target)) return false;
             BindLogicalCore(logicalId, target, false);
             return true;
         }
@@ -294,6 +288,7 @@ namespace EunSung.TeamForge
         internal static void RefreshSavedSceneAliases(Scene scene)
         {
             if (!scene.IsValid() || !scene.isLoaded || scene.isDirty || string.IsNullOrEmpty(scene.path)) return;
+            TeamForgeSavedIdentityOwners.SceneRead(scene);
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())
             {

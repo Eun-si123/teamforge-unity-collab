@@ -445,7 +445,33 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HierarchyObjectSettingsApplyOnlyTagsThisProjectDefines()
+        public void EveryNameOfAnObjectHasOneThatARowTakes()
+        {
+            var target = new GameObject("Rock");
+            try
+            {
+                foreach (var (own, shared) in new[]
+                {
+                    ("Rock", "Rock"), (" Rock ", " Rock "), (string.Empty, "(no name)"), ("  ", "(no name)"), ("\n", "(no name)"), ("Big\nRock", "Big Rock"),
+                    (new string('n', 128), new string('n', 128)), (new string('n', 129), new string('n', 128)),
+                    (new string('n', 127) + "\ud83d\udc7e", new string('n', 127)),
+                })
+                {
+                    target.name = own;
+                    Assert.That(TeamForgeHierarchyState.SharedNameOf(target), Is.EqualTo(shared));
+                    Assert.That(TeamForgeHierarchyRenameRecoveryRow.ValidName(shared), Is.True);
+                    target.name = shared;
+                    Assert.That(TeamForgeHierarchyState.SharedNameOf(target), Is.EqualTo(shared));
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(target);
+            }
+        }
+
+        [Test]
+        public void HierarchyObjectSettingsAddATagOnlyWhereTheListCanChange()
         {
             var target = new GameObject("Settings target");
             try
@@ -471,8 +497,11 @@ namespace EunSung.TeamForge.Tests
                 var undefined = "TeamForgeUndefinedTag" + Guid.NewGuid().ToString("N");
                 state.Tag = undefined;
                 Assert.That(state.ObjectSettingsDiffer(target, TeamForgeHierarchyState.DefinedTags()), Is.True);
-                Assert.That(state.CanApplyObjectSettings(out error), Is.False);
+                TeamForgeTagManager.FrozenForTests = true;
+                try { Assert.That(state.CanApplyObjectSettings(out error), Is.False); }
+                finally { TeamForgeTagManager.FrozenForTests = false; }
                 Assert.That(error, Does.Contain(undefined));
+                Assert.That(TeamForgeTagManager.HasTag(undefined), Is.False);
             }
             finally
             {

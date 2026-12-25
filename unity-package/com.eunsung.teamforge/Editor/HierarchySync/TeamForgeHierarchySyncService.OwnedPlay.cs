@@ -36,7 +36,7 @@ namespace EunSung.TeamForge
                     continue;
                 var pose = TeamForgeTransformState.Capture(target.transform);
                 if (pose == null || pose.HasRectLayout || pose.ApproximatelyEquals(shared.Transform)) continue;
-                if (candidate != null || target.name != shared.Name || target.transform.GetSiblingIndex() != shared.SiblingIndex ||
+                if (candidate != null || NameOf(target) != shared.Name || target.transform.GetSiblingIndex() != shared.SiblingIndex ||
                     (TeamForgeConnectionService.HierarchyActiveStateAvailable &&
                      TeamForgeHierarchyState.TryGetActiveSelf(shared.ActiveState, out var active) && target.activeSelf != active) ||
                     (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && shared.ObjectSettingsDiffer(target)))
