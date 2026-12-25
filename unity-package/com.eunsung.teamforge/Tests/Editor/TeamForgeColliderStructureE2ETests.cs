@@ -2460,11 +2460,14 @@ namespace EunSung.TeamForge.Tests
             var committedCount = appliedPlacements.Count;
             mover.transform.SetAsLastSibling();
             CollectionAssert.AreEqual(before.draftOrder, RootIds(scene));
+            // The peer reconnects to check its deletion, which lets go of the
+            // root it has selected. The move would then be shared.
+            yield return Wait(() => RootIds(scene).SequenceEqual(before.beforeOrder), 10, "The selected root goes back to its shared place");
             WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
             { phase = "durable-sibling-concurrent-delete", sceneId = sceneId, objectId = before.deletedObjectId }));
             var resultPath = Path.Combine(fixtureRoot, "durable-sibling-concurrent-result.json");
             yield return Wait(() => File.Exists(resultPath) && RootIds(scene).SequenceEqual(sharedOrder) &&
-                TeamForgeHierarchySyncService.SnapshotReady, 30, "Restore the previous root order before applying Node's deletion");
+                TeamForgeHierarchySyncService.SnapshotReady, 30, "Apply Node's deletion after the restored root order");
             Assert.That(appliedPlacements, Has.Count.EqualTo(committedCount));
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(before.deletedObjectId, out _), Is.False);
             Assert.That(TeamForgeHierarchySyncService.RecoverySiblingRows().Any(row => row.sceneId == sceneId && row.objectId == movedId), Is.False,
