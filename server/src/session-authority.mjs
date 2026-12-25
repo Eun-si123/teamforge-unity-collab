@@ -22,6 +22,7 @@ import {
   snapshotAdmissionByteLength,
   hierarchySnapshotAdmissionByteLength,
   hierarchySnapshotMessage,
+  SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
   durableHierarchySnapshot,
   objectKeyForHierarchy,
   prepareHierarchyOperation,
@@ -1414,6 +1415,18 @@ export class SessionAuthority {
       deletedObjectIds: prepared.deletedObjectIds,
       serverTimestampUnixMs: timestamp,
     };
+    // Moving an object past thousands of siblings renumbers them all. A result
+    // that no Editor can receive in one message would close every connection.
+    const appliedBytes = Buffer.byteLength(JSON.stringify(applied)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+    if (appliedBytes > this.config.maxMessageBytes) {
+      effects.push(send(connection.connectionId, hierarchyConflictMessage(
+        session, message, "hierarchy_snapshot_size_limit",
+        `This edit changes ${prepared.changedObjects.length} objects at once and would need a ${appliedBytes}-byte message, ` +
+          `above the ${this.config.maxMessageBytes}-byte limit. Group the objects under a parent, then retry.`,
+        existingHierarchyRecord, timestamp,
+      )));
+      return { effects };
+    }
     const primitivePlan = this.primitiveLifecycle?.prepare(connection,message,session,prepared,applied,timestamp) ?? null;
     if (primitivePlan?.error) {
       effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,

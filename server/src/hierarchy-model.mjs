@@ -646,7 +646,8 @@ export function hierarchySnapshotAdmissionByteLength(session) {
   return bytes;
 }
 
-// The JSON of a record's Transform fields as projectHierarchySnapshot writes them.
+// The JSON of a record's Transform fields, and those that go with one, as
+// projectHierarchySnapshot writes them.
 // Every other field is the same before and after, so the change in this
 // object's JSON is the change in the record's.
 function recordTransformByteLength(record) {
@@ -655,6 +656,7 @@ function recordTransformByteLength(record) {
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
     ...rectLayoutFieldOf(record),
+    ...prefabFieldsOf(record),
   }));
 }
 
@@ -1462,7 +1464,7 @@ export function prepareHierarchyOperation(
   const deletedKeys = deletedObjectIds.map((deletedObjectId) => objectKey(sceneId, deletedObjectId));
   const shadowBytes = hierarchySnapshotAdmissionByteLength(session) +
     projectedArrayByteDelta(session.hierarchyObjects, nextObjects,
-      new Set([key, ...changedKeys, ...deletedKeys]), cloneRecord) +
+      new Set([key, ...changedKeys, ...deletedKeys]), wireRecord) +
     projectedArrayByteDelta(session.hierarchyTombstones, nextTombstones,
       new Set([...deletedKeys, ...evictedTombstoneKeys]), cloneTombstone);
   if (shadowBytes > hierarchySnapshotBudget(config, session)) {

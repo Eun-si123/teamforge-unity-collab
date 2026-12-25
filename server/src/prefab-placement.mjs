@@ -148,9 +148,13 @@ export function prefabFieldsOf(record) {
     ...(record.prefabSourceOrderHash !== undefined ? { prefabSourceOrderHash: record.prefabSourceOrderHash } : {}),
     ...(record.prefabRemoved !== undefined ? { prefabRemoved: [...record.prefabRemoved] } : {}),
   };
-  return record?.prefabPart === true ? { prefabPart: true,
-    ...(record.prefabChildScale === true ? { prefabChildScale: true } : {}),
-    ...(record.prefabChildActive === true ? { prefabChildActive: true } : {}) } : {};
+  if (record?.prefabPart !== true) return {};
+  // The marks are of an ordinary Transform. A part that someone gave a UI
+  // Component since has a layout instead, and no Editor takes both (#1143).
+  const ordinary = !carriesRectLayout(record);
+  return { prefabPart: true,
+    ...(ordinary && record.prefabChildScale === true ? { prefabChildScale: true } : {}),
+    ...(ordinary && record.prefabChildActive === true ? { prefabChildActive: true } : {}) };
 }
 
 /**

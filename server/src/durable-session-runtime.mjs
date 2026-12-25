@@ -1,6 +1,6 @@
 import path from "node:path";
 import { lstat, realpath } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { readPublishedBaseline } from "../../project-peer/src/stored-publication.mjs";
 import { loadStoredPublication } from "../../project-peer/src/stored-publication.mjs";
@@ -24,6 +24,14 @@ function publicationRecord(baseline) {
       !Number.isSafeInteger(publishedAtUnixMs) || publishedAtUnixMs <= 0 || publishedAtUnixMs > 253402300799999)
     throw new Error("The durable Project publication record is invalid.");
   return { publishedByUserId, publishedByConnectionId, publishedAtUnixMs };
+}
+
+// An edit's fingerprint holds everything it carries, such as every part of a
+// placed Prefab. The store takes a short printable one, and a refused receipt
+// stops editing for everyone, so any other is stored as its hash (#1143).
+function storedFingerprint(fingerprint) {
+  return /^[^\u0000-\u001f\u007f]{1,4096}$/u.test(fingerprint) ? fingerprint
+    : `sha256:${createHash("sha256").update(fingerprint).digest("hex")}`;
 }
 
 export class DurableSessionRuntime {
@@ -191,7 +199,7 @@ export class DurableSessionRuntime {
     try {
       return this.store.findOperation({
         scope: retained.scope, epoch: session.durableEpoch, operationId,
-        userId: connection.userId, fingerprint, skipCheckpointOnMiss: true,
+        userId: connection.userId, fingerprint: storedFingerprint(fingerprint), skipCheckpointOnMiss: true,
       }) ? {
         error: "operation_already_recorded",
         reason: "This edit was already recorded. Refresh shared state before reviewing or retrying local work.",
@@ -202,8 +210,8 @@ export class DurableSessionRuntime {
     }
   }
 
-  // operation: null, one operation, or a list of consecutive operations.
-  commit(connection, session, operation = null) {
+  // operations: null, or a list of consecutive operations.
+  commit(connection, session, operations = null) {
     const descriptor = this.approvedProjects.get(connection.projectId);
     const liveDescriptor = this.coordinator.projects.get(connection.projectId)?.baseline;
     if (!this.ready || !descriptor || descriptor.descriptorHash !== liveDescriptor?.descriptorHash)
@@ -216,7 +224,8 @@ export class DurableSessionRuntime {
       publication:publicationRecord(liveDescriptor),
       realtime:captureRealtimeCheckpoint(session), components:this.components?.captureCheckpoint(session) ?? null};
     const saved = this.store.commit({scope, epoch:session.durableEpoch, baseRevision:prior?.revision ?? 0,
-      revision:session.revision, checkpoint, ...(Array.isArray(operation) ? {operations:operation} : {operation})});
+      revision:session.revision, checkpoint,
+      ...(operations ? {operations:operations.map(entry => ({...entry, fingerprint:storedFingerprint(entry.fingerprint)}))} : {})});
     this.checkpoints.set(key, {scope, revision:saved.revision});
     session.durableRetained = true;
     return saved;
