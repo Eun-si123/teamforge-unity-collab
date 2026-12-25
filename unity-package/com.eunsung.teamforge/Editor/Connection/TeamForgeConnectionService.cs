@@ -1010,6 +1010,12 @@ namespace EunSung.TeamForge
                     "A stale edit targeted an object that was already deleted. " +
                     "The authoritative deletion was kept and the stale edit was discarded.");
             }
+            else if (protocolError != null && protocolError.code == "asset_file_outdated")
+            {
+                // Two people changed one file at once. The user hears of it
+                // with the teammate's file, which is on its way or here already.
+                TeamForgeDiagnostics.Info(protocolError.message);
+            }
             else
             {
                 LastError = message;
