@@ -873,3 +873,18 @@ function runDirectionalAuthorityScenario(reverseActors) {
     transformCount: session.transforms.size,
   };
 }
+
+test("a durable Session refuses a Transform that could repeat one its store has forgotten", () => {
+  const authority = createSessionAuthority(config);
+  const editor = connection({ supportsHierarchySync: false });
+  register(authority, editor);
+  const target = { userId: editor.userId, sceneId: "receipt-scene", objectId: "receipt-object" };
+  authority.dispatch({ type: "lock_request", connection: editor, message: { ...target, requestId: "receipt-lock" }, nowUnixMs: 2_000 });
+  const session = authority.sessions.get(editor.sessionKey);
+  Object.assign(session, { durableEpoch: "22222222-2222-4222-8222-222222222222", durableForgottenRevision: 9_000, revision: 20_000 });
+  const apply = (baseRevision) => authority.dispatch({ type: "transform_update", connection: editor, nowUnixMs: 3_000,
+    message: { ...target, ...transformState(), requestId: `move-${baseRevision}`, operationId: `move-${baseRevision}`, baseRevision },
+  }).effects[0].message;
+  assert.equal(apply(8_999).code, "transform_refresh_required");
+  assert.equal(apply(9_000).serverRevision, 20_001);
+});

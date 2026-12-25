@@ -946,3 +946,35 @@ test("read-only interrupted A verifies exact historical cut with zero-byte WAL, 
   assert.deepEqual(await readFile(f.filePath),exact);assert.deepEqual(await readFile(shm),Buffer.alloc(32768,0xa5));
   assert.equal((await stat(wal)).size,0);
 });
+
+test("only a Session's latest operations are kept, and what a store kept before is forgotten at its next start", async t => {
+  const f = await fixture(t);
+  const count = file => {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try { return db.prepare("SELECT count(*) AS n FROM operation_results").get().n; } finally { db.close(); }
+  };
+  const store = f.open({ maxOperations: 16 });
+  let saved;
+  for (let n = 1; n <= 40; n++) saved = store.commit(intent(n));
+  // Looked at after every second one, for a limit of 16.
+  assert.equal(saved.forgottenRevision, 24);
+  assert.equal(store.findOperation(lookup(24)), null);
+  assert.equal(store.findOperation(lookup(25)).revision, 25);
+  assert.equal(store.commit(intent(40)).replayed, true);
+  store.close();
+  assert.equal(count(f.filePath), 16);
+
+  // As a long Session of an earlier version left it.
+  const longer = f.open();
+  for (let n = 41; n <= 80; n++) assert.equal(longer.commit(intent(n)).forgottenRevision, 0);
+  longer.close();
+  assert.equal(count(f.filePath), 56);
+  const db = new DatabaseSync(f.filePath);
+  db.prepare("UPDATE operation_results SET result_json='{}' WHERE revision = 30").run();
+  db.close();
+  const next = f.open({ maxOperations: 16 });
+  const [row] = next.loadAll();
+  next.rotateRestoredEpochs([{ scope, previousEpoch: epoch, previousChecksum: row.checksum, revision: 80, epoch: nextEpoch }]);
+  next.close();
+  assert.equal(count(f.filePath), 16);
+});
