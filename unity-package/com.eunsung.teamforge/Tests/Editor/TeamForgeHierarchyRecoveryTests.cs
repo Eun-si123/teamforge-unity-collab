@@ -53,7 +53,7 @@ namespace EunSung.TeamForge.Tests
             {
                 scenario.EditTarget(kind);
                 scenario.MakeUnrelatedEdit();
-                Invoke("RevertUnsafeLocalChange", "Fixture foreign-lock refusal", scenario.SceneId, scenario.TargetId);
+                Invoke("RevertUnsafeLocalChange", "Fixture foreign-lock refusal", scenario.SceneId, scenario.TargetId, kind == "reorder_sibling");
                 Assert.That(scenario.Target.name, Is.EqualTo(scenario.Original.Name));
                 Assert.That(scenario.Target.transform.parent, Is.Null);
                 Assert.That(scenario.Target.transform.GetSiblingIndex(), Is.EqualTo(scenario.Original.SiblingIndex));

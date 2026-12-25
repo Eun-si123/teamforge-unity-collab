@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -25,7 +26,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("First Scene Child, C, D, A, B"));
                 Assert.That(Kinds(scenario), Is.EqualTo("reorder_sibling reorder_sibling"));
                 AssertSharedOrder(scenario, scenario.FirstRootId, scenario.FirstRoot.transform);
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -47,7 +48,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.SentOperations, Has.Count.EqualTo(selected ? 0 : 1), Kinds(scenario));
                 if (!selected) Assert.That(scenario.SentOperations[0].objectId, Is.EqualTo(crateId));
                 AssertSharedOrder(scenario, scenario.FirstRootId, scenario.FirstRoot.transform);
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -68,7 +69,7 @@ namespace EunSung.TeamForge.Tests
 
                 Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("First Scene Child, D, B, C, A"));
                 AssertSharedOrder(scenario, scenario.FirstRootId, scenario.FirstRoot.transform);
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -95,7 +96,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("Only here, First Scene Child, D, A, B, C"));
                 ScanLocalChanges(scenario);
                 Assert.That(scenario.SentOperations, Is.Empty, "The teammate's order stays.");
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -128,7 +129,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ChildNames(parent), Is.EqualTo("Only here, First Scene Child, A, Renamed, C, D, F"));
                 ScanLocalChanges(scenario);
                 Assert.That(scenario.SentOperations, Is.Empty, "Nobody moved anything here.");
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -155,7 +156,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ChildNames(parent), Is.EqualTo("Only here, First Scene Child, A, B, " + (selected ? "C, D" : "D, C")));
                 Assert.That(Kinds(scenario), Is.EqualTo(selected ? "" : "reorder_sibling"));
                 if (!selected) Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, crateId, out var shared) ? shared.SiblingIndex : -1, Is.EqualTo(3));
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -198,7 +199,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Kinds(scenario), Does.EndWith("rename_object reparent_object"));
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, bookId, out var shared), Is.True);
                 Assert.That(shared.ParentObjectId, Is.EqualTo(shelfId));
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -225,7 +226,7 @@ namespace EunSung.TeamForge.Tests
                 AcceptAll(scenario);
                 Assert.That(Kinds(scenario), Is.EqualTo("create_object reparent_object reparent_object rename_object"));
                 AssertSharedOrder(scenario, scenario.FirstRootId, scenario.FirstRoot.transform);
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
         }
 
@@ -279,7 +280,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Kinds(scenario), Is.EqualTo("create_object create_object create_object " + (beforeTheAnswer ? "rename_object " : "") + "create_object"));
                 AssertSharedOrder(scenario, scenario.FirstRootId, parent);
                 if (beforeTheAnswer) Assert.That(cube.transform.localPosition, Is.EqualTo(Vector3.up));
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
             finally
             {
@@ -316,7 +317,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(cube.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(mesh));
                 Assert.That(cube.GetComponent<MeshRenderer>().enabled, Is.False);
                 Assert.That(cube.GetComponent<Rigidbody>(), Is.Not.Null);
-                AssertNothingToReview();
+                AssertNothingToReview(scenario);
             }
             finally
             {
@@ -435,12 +436,14 @@ namespace EunSung.TeamForge.Tests
             local.transform.SetAsFirstSibling();
         }
 
-        private static void AssertNothingToReview()
+        private static void AssertNothingToReview(SceneLifecycleScenario scenario)
         {
             Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
-            Assert.That(TeamForgeHierarchySyncService.RecoveryRenameRows(), Is.Empty);
-            Assert.That(TeamForgeHierarchySyncService.RecoveryReparentRows(), Is.Empty);
-            Assert.That(TeamForgeHierarchySyncService.RecoverySiblingRows(), Is.Empty);
+            // Earlier tests can leave theirs in this Project.
+            bool IsMine(string sceneId) => sceneId == scenario.FirstSceneId || sceneId == scenario.SecondSceneId;
+            Assert.That(TeamForgeHierarchySyncService.RecoveryRenameRows().Any(row => IsMine(row.sceneId)), Is.False);
+            Assert.That(TeamForgeHierarchySyncService.RecoveryReparentRows().Any(row => IsMine(row.sceneId)), Is.False);
+            Assert.That(TeamForgeHierarchySyncService.RecoverySiblingRows().Any(row => IsMine(row.sceneId)), Is.False);
         }
 
         private sealed class PackagedHostSession : IDisposable

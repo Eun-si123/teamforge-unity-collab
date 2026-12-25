@@ -5838,7 +5838,7 @@ namespace EunSung.TeamForge.Tests
                 var revert = typeof(TeamForgeHierarchySyncService).GetMethod(
                     "RevertUnsafeLocalChange", BindingFlags.Static | BindingFlags.NonPublic);
                 Assert.That(revert, Is.Not.Null);
-                revert.Invoke(null, new object[] { "Refused by test.", scenario.SecondSceneId, scenario.SecondRootId });
+                revert.Invoke(null, new object[] { "Refused by test.", scenario.SecondSceneId, scenario.SecondRootId, false });
 
                 Assert.That(scenario.SecondRoot.tag, Is.EqualTo(TeamForgeHierarchyState.DefaultTag));
                 Assert.That(scenario.SecondRoot.layer, Is.Zero);
