@@ -456,6 +456,21 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // The asset has the order of its parts, so a part never moves among
+        // them. What comes before it in the shared order goes behind it instead.
+        private static void MoveBehindPart(List<TeamForgeHierarchyState> previous, Dictionary<string, GameObject> currentObjects,
+            ref TeamForgeHierarchyState current, ref TeamForgeHierarchyState shared)
+        {
+            if (!currentObjects.TryGetValue(Key(current.SceneId, current.ObjectId), out var part) || !HasPrefabDefinedPlacement(part)) return;
+            var (parentId, slot) = (current.ParentObjectId, current.SiblingIndex);
+            var first = previous.Find(row => row.ParentObjectId == parentId && row.SiblingIndex == slot);
+            if (first == null || shared.SiblingIndex <= slot ||
+                !currentObjects.TryGetValue(Key(first.SceneId, first.ObjectId), out var target) || HasPrefabDefinedPlacement(target)) return;
+            current = first.Clone();
+            current.SiblingIndex = shared.SiblingIndex;
+            shared = first;
+        }
+
         private static bool IsInPrefabInstance(string objectId) => !string.IsNullOrEmpty(objectId) &&
             TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) && PrefabUtility.IsPartOfPrefabInstance(target);
 
