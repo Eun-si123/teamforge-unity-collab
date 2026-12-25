@@ -54,7 +54,13 @@ namespace EunSung.TeamForge.Tests
                     theirs.Add(teammate.Create("Theirs " + round, round % 3 == 2 ? shelfId : string.Empty));
                     if (round % 4 == 2) Undo.DestroyObjectImmediate(mine[round - 1]);
                     if (round % 4 == 3) Undo.SetTransformParent(mine[round - 1].transform, shelf.transform, "Move");
-                    if (round % 4 == 0 && round != 0) teammate.Delete(theirs[round - 2]);
+                    if (round % 4 == 0 && round != 0)
+                    {
+                        // Creating it can take a second try, and nobody deletes what is not there yet.
+                        var gone = theirs[round - 2];
+                        yield return Until(() => teammate.Rows.ContainsKey(gone), "the teammate's object to be shared");
+                        teammate.Delete(gone);
+                    }
                     if (round % 5 == 0) teammate.Rename(shelfId, "Shelf " + round);
                     teammate.SetText(lampId, typeof(TeamForgeComponentEditProbe), "title", "round " + round);
                     Edit(lamp.GetComponent<TeamForgeComponentEditProbe>(), "speed", property => property.floatValue = 100f + round);
