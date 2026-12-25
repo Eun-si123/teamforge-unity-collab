@@ -85,6 +85,15 @@ namespace EunSung.TeamForge
             }
         }
 
+        // An object made here and moved before the Coordinator had it. One that
+        // is selected is sent by its own tracking.
+        internal static void ShareMovedSince(TeamForgeHierarchyState shared, GameObject target)
+        {
+            if (target == null || shared.Transform == null || !Authority.TransformSyncAvailable || TargetFor(target) != null ||
+                shared.Transform.ApproximatelyEquals(OwnPose(target, shared.Transform))) return;
+            ShareKeptPose(shared, target);
+        }
+
         // Without the lock an edit is put back, as a teammate's lock allows no
         // other. This one was made when nobody could know: it stays, and asks
         // for the lock again once that is free.

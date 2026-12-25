@@ -510,6 +510,14 @@ namespace EunSung.TeamForge
             }
         }
 
+        internal int ChildCount(string sceneId, string parentObjectId)
+        {
+            var count = 0;
+            foreach (var state in _objects.Values)
+                if (state.SceneId == sceneId && state.ParentObjectId == parentObjectId) count++;
+            return count;
+        }
+
         public List<TeamForgeHierarchyState> Snapshot()
         {
             var result = new List<TeamForgeHierarchyState>();

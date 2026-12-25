@@ -203,8 +203,7 @@ namespace EunSung.TeamForge
             foreach (var order in SiblingOrders(shared.Values))
             {
                 // Nobody else changed this list, so it stays as it is here.
-                if (!TeamForgeConnectionService.HierarchySiblingRecoveryAvailable &&
-                    ordersBefore.TryGetValue(order.Key, out var ids) && string.Join("\n", ids) == string.Join("\n", order.Value)) continue;
+                if (ordersBefore.TryGetValue(order.Key, out var ids) && string.Join("\n", ids) == string.Join("\n", order.Value)) continue;
                 plan.Orders.Add((sceneId, order.Key, order.Value));
             }
             plan.Rows.AddRange(rows.Values);
@@ -226,8 +225,6 @@ namespace EunSung.TeamForge
             return orders;
         }
 
-        // Names, parents and orders have a review of their own where the
-        // Session keeps drafts; there the shared value is applied over them.
         private static TeamForgeHierarchyState RejoinRow(TeamForgeHierarchyState before, TeamForgeHierarchyState state,
             GameObject target, Dictionary<GameObject, string> idOf)
         {
@@ -238,7 +235,7 @@ namespace EunSung.TeamForge
 
             var overruled = false;
             if (state.Name != before.Name) overruled |= NameOf(target) != before.Name && NameOf(target) != state.Name;
-            else if (!IsSavedRename(state, target)) row.Name = NameOf(target);
+            else row.Name = NameOf(target);
 
             if (TeamForgeConnectionService.HierarchyActiveStateAvailable && state.ActiveState == before.ActiveState &&
                 !string.IsNullOrEmpty(state.ActiveState)) row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
@@ -254,8 +251,7 @@ namespace EunSung.TeamForge
             if (parent != null && !idOf.TryGetValue(parent.gameObject, out parentId))
                 parentId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(parent.gameObject); // Shared after this.
             var pose = OwnPose(target, before);
-            if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId &&
-                !TeamForgeConnectionService.HierarchyReparentRecoveryAvailable)
+            if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
                 // Its new place is shared together with where it is there.
                 row.ParentObjectId = parentId;
