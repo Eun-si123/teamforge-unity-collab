@@ -485,6 +485,19 @@ namespace EunSung.TeamForge
             return root != null && PrefabUtility.GetRemovedGameObjects(root).Exists(gone => gone.parentOfRemovedGameObjectInInstance == parent);
         }
 
+        // Someone changed the Prefab asset here, which changed its shared
+        // instances too. Teammates still have the asset as it was, so what
+        // came or went with it stays local, and everything else goes on.
+        private static bool IsNewInAsset(GameObject target) => TeamForgeConnectionService.PrefabOverridesAvailable &&
+            target != null && !IsPrefabModeObject(target) && HasPrefabDefinedPlacement(target);
+
+        private static bool IsGoneFromAsset(TeamForgeHierarchyState state) => TeamForgeConnectionService.PrefabOverridesAvailable &&
+            TeamForgeObjectIdentity.TryResolveGameObject(state.ParentObjectId, out var parent) && parent != null &&
+            PrefabUtility.GetPrefabInstanceStatus(parent) == PrefabInstanceStatus.Connected;
+
+        private static void NoticeChangedPrefab() => SetStatus("A Prefab asset has other parts here than for your teammates. " +
+            "Those parts stay local in every instance until you publish a saved Project baseline; everything else is shared.");
+
         // Unity takes an object out of an instance as an override of its own.
         private static bool CanDeleteAlone(GameObject target) => !HasPrefabDefinedPlacement(target) ||
             (TeamForgeConnectionService.PrefabOverridesAvailable && !IsPrefabModeObject(target));
