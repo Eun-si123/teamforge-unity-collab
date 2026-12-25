@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { indexPlainPrefabSource, mergeUnityText } from "../src/recovery-unity-text-merge.mjs";
-import { prefabGuid, prefabSource, overrideRow as row, instanceScene as scene, objectText } from "./recovery-unity-text-fixture.mjs";
+import { prefabGuid, prefabSource, colliderPrefab, overrideRow as row, instanceScene as scene, objectText } from "./recovery-unity-text-fixture.mjs";
 
 const schema = indexPlainPrefabSource(Buffer.from(prefabSource()));
 const sources = new Map([[prefabGuid,schema]]);
@@ -17,6 +17,56 @@ test("real-format instance overrides combine independent axis edits and preserve
   assert.equal(result.kind,"prefab_overrides");
   assert.equal(result.bytes.toString(),scene([x("3"),y("4")]));
   assert.equal(merge(b,l,h,{}).state,"prefab_override_conflict");
+});
+
+test("placed Transform axes cannot compose through an ambiguous whole-vector or nonfinite override",()=>{
+  const axis=(target,key,dim,value)=>row(target,key+"."+dim,value);
+  for (const key of ["m_LocalPosition","m_LocalScale"]) {
+    const v=(dim,value)=>axis("11",key,dim,value);
+    const composed=(raw,a=v("x","4"),b=v("y","7"))=>{
+      const base=scene(raw), local=scene([...raw,a]), host=scene([...raw,b]);
+      for (const [l,h] of [[local,host],[host,local]]) {
+        const result=merge(base,l,h);
+        assert.equal(result.state,"prefab_override_conflict");
+        assert.equal(result.bytes,undefined);
+      }
+    };
+    composed([row("11",key,"")]); // unchanged whole-vector override on this Transform
+    composed([v("z","3.403e38")]); // untouched coordinate, finite double but not a Unity float
+    composed([],v("x","-3.403e38"));
+    const other=axis("21",key,"z","3.403e38");
+    const x=v("x","-3.4028235e38"), y=v("y","1.40129846e-45");
+    assert.equal(merge(scene([other]),scene([other,x]),scene([other,y])).bytes.toString(),scene([other,y,x]));
+    const unrelated=row("11",key==="m_LocalScale"?"m_LocalPosition":"m_LocalScale","");
+    assert.equal(merge(scene([unrelated]),scene([unrelated,x]),scene([unrelated,y])).bytes.toString(),
+      scene([unrelated,y,x]));
+  }
+});
+
+test("placed rotation and Euler hints form one finite float group before composing a position edit",()=>{
+  const rotation=(key,v="0",target="11")=>row(target,key,v);
+  const rot=rotation("m_LocalRotation.y","1"), hint=rotation("m_LocalEulerAnglesHint.y","180"), pos=x("3");
+  for (const opaque of [
+    rotation("m_LocalRotation",""),rotation("m_LocalEulerAnglesHint",""),
+    rotation("m_LocalRotation.w","3.403e38"),rotation("m_LocalEulerAnglesHint.z","1e999"),
+    rotation("m_LocalRotation.Array.data[0]","0"),rotation("m_LocalEulerAnglesHint.w","3")
+  ]) {
+    for (const edit of [rot,hint]) {
+      const base=scene([opaque]), turn=scene([opaque,edit]), move=scene([opaque,pos]);
+      for (const [l,h] of [[turn,move],[move,turn]]) {
+        assert.equal(merge(base,l,h).state,"prefab_override_conflict",opaque);
+        assert.equal(merge(base,l,h).bytes,undefined);
+      }
+    }
+  }
+  for (const edit of [rotation("m_LocalRotation.x","-3.403e38"),rotation("m_LocalEulerAnglesHint.x","1e999")])
+    assert.equal(merge(scene([]),scene([edit]),scene([pos])).state,"prefab_override_conflict");
+  // A valid rotation bundle and its Revert compose with a position change; invalid
+  // rotation on another Transform does not poison this instance's exact target.
+  const other=rotation("m_LocalEulerAnglesHint","", "21");
+  assert.equal(merge(scene([other]),scene([other,rot,hint]),scene([other,pos])).bytes?.toString(),scene([other,pos,rot,hint]));
+  assert.equal(merge(scene([other,rot,hint]),scene([other]),scene([other,rot,hint,pos])).bytes?.toString(),scene([other,pos]));
+  assert.equal(merge(scene([]),scene([rot]),scene([hint])).state,"prefab_override_conflict");
 });
 
 test("independent new overrides and override reverts preserve Host ordering and common removals",()=>{
@@ -159,4 +209,90 @@ test("many direct instances can share source IDs without sharing instance bindin
   const secondEdited=b.replace("      propertyPath: m_LocalPosition.y\n      value: 0","      propertyPath: m_LocalPosition.y\n      value: 4");
   assert.equal(merge(invalid(b),invalid(firstEdited),invalid(secondEdited)).state,"prefab_override_conflict");
   assert.equal(merge(b,l.replace("m_PrefabInstance: {fileID: 698}","m_PrefabInstance: {fileID: 696}"),h).state,"prefab_override_conflict");
+});
+
+test("changed and reverted Prefab tag/layer rows need a matching project-settings donor across targets",()=>{
+  const name=row("20","m_Name","Renamed child");
+  for(const [key,oldValue,newValue] of [["m_Layer","7","8"],["m_TagString","Player","Enemy"]]) {
+    const old=row("10",key,oldValue),next=row("10",key,newValue);
+    const options=(local,host)=>({prefabSources:sources,tagLayerDonors:{local,host}});
+    for(const desired of [[next],[]]) {
+      const b=scene([old]), changed=scene(desired), other=scene([old,name]);
+      assert.equal(merge(b,changed,other,options(false,true)).state,"prefab_override_conflict");
+      assert.equal(merge(b,other,changed,options(true,false)).state,"prefab_override_conflict");
+      for(const [l,h,scope] of [[changed,other,options(true,false)],[other,changed,options(false,true)]])
+        assert.equal(merge(b,l,h,scope).bytes.toString(),scene([...desired,name]));
+    }
+  }
+});
+
+test("instance Collider center and shape are separate atomic Inspector groups, not arbitrary float fields",()=>{
+  for(const type of ["Box","Sphere"]){
+    const source=colliderPrefab(type);
+    const options=src=>({prefabSources:new Map([[prefabGuid,indexPlainPrefabSource(Buffer.from(src))]])});
+    const center=row("12","m_Center.x","-1.25"), size=row("12",type==="Box"?"m_Size.y":"m_Radius","2.5");
+    const attempt=(l,h,src=source,b=[])=>merge(scene(b),scene(l),scene(h),options(src));
+    assert.equal(attempt([center],[size]).bytes?.toString(),scene([size,center]));
+    assert.equal(attempt([size],[center]).bytes?.toString(),scene([center,size]));
+    assert.equal(attempt([],[center,size],source,[center]).bytes?.toString(),scene([size]));
+    for(const bad of [row("12","m_Center.y","1"),row("12","m_Center.x","4"),row("12","m_Enabled","2"),
+      row("12",type==="Box"?"m_Size.y":"m_Radius","-1"),row("12","m_Size.y","1e400"),
+      row("12","m_Size.y","","{fileID: 101}")]){
+      assert.equal(attempt([center],[bad]).state,"prefab_override_conflict");
+    }
+    const opaque=row("12","m_Center","");
+    assert.equal(attempt([opaque,center],[opaque,size],source,[opaque]).state,"prefab_override_conflict");
+    for(const malformed of [source.replace("serializedVersion: 3","serializedVersion: 9"),
+      source.replace(type+"Collider:", "MonoBehaviour:"), source.replace("m_Center: {x: 0","m_Center: {x: 1e999")])
+      assert.equal(attempt([center],[size],malformed).state,"prefab_override_conflict");
+  }
+});
+
+test("placed CapsuleCollider v2: center is independent; radius, height and axis are one shape",()=>{
+  // Layout checked against Unity's 6000.3.22f1 CharacterControllerSamples BasicCharacter.prefab.
+  const source=colliderPrefab("Sphere").replace("!u!135","!u!136").replace("SphereCollider:","CapsuleCollider:")
+    .replace("serializedVersion: 3","serializedVersion: 2").replace("  m_Radius: 1","  m_Radius: 0.5\n  m_Height: 2\n  m_Direction: 1");
+  const center=row("12","m_Center.x","-1.25");
+  const shape=[row("12","m_Radius","0.75"),row("12","m_Height","4"),row("12","m_Direction","2")];
+  const attempt=(l,h,src=source)=>merge(scene([]),scene(l),scene(h),{
+    prefabSources:new Map([[prefabGuid,indexPlainPrefabSource(Buffer.from(src))]])});
+  for(const [a,b] of [[[center],shape],[shape,[center]]])
+    assert.equal(attempt(a,b).bytes?.toString(),scene([...b,...a]));
+  for(const a of shape) for(const b of shape) if(a!==b)
+    assert.equal(attempt([a],[b]).state,"prefab_override_conflict");
+  for(const bad of [row("12","m_Direction","3"),row("12","m_Direction","1.0"),row("12","m_Height","-1"),
+    row("12","m_Radius","1e39"),row("12","m_Size.y","2"),row("12","m_Height","","{fileID: 101}")])
+    assert.equal(attempt([center],[bad]).state,"prefab_override_conflict");
+  for(const bad of [source.replace("!u!136","!u!135"),source.replace("serializedVersion: 2\n  m_Center","serializedVersion: 3\n  m_Center"),
+    source.replace("m_Direction: 1","m_Direction: 3"),source.replace("m_Height: 2","m_Height: -2"),
+    source.replace("m_Radius: 0.5","m_Radius: 1e39"),source.replace("  m_Height: 2\n","")])
+    assert.equal(attempt([center],shape,bad).state,"prefab_override_conflict");
+});
+
+test("placed Collider checkbox overrides apply and revert beside the other donor's intact geometry",()=>{
+  for(const type of ["Box","Sphere","Capsule"]) {
+    const source=type==="Capsule"?colliderPrefab("Sphere").replace("!u!135","!u!136").replace("SphereCollider:","CapsuleCollider:")
+      .replace("serializedVersion: 3","serializedVersion: 2").replace("  m_Radius: 1","  m_Radius: 1\n  m_Height: 3\n  m_Direction: 1"):colliderPrefab(type);
+    const checked=row("12","m_Enabled","1"), unchecked=row("12","m_Enabled","0");
+    const center=row("12","m_Center.x","-0.5"), size=row("12",type==="Box"?"m_Size.y":"m_Radius","2");
+    const geometry=[center,size,...(type==="Capsule"?[row("12","m_Height","4"),row("12","m_Direction","2")]:[])];
+    const attempt=(base,l,h,src=source)=>merge(scene(base),scene(l),scene(h),{
+      prefabSources:new Map([[prefabGuid,indexPlainPrefabSource(Buffer.from(src))]])});
+    for(const [src,flag] of [[source,unchecked],[source.replace("m_Enabled: 1","m_Enabled: 0"),checked]]) {
+      for (const [l,h] of [[[flag],geometry],[geometry,[flag]]])
+        assert.equal(attempt([],l,h,src).bytes?.toString(),scene([...h,...l]),type);
+      for (const [l,h] of [[[],[flag,...geometry]],[[flag,...geometry],[]]])
+        assert.equal(attempt([flag],l,h,src).bytes?.toString(),scene(geometry),type+" revert");
+    }
+    for(const invalid of [row("12","m_Enabled","true"),row("12","m_Enabled","01"),row("12","m_Enabled","","{fileID: 101}"),
+      row("12","m_IsTrigger","1")])
+      assert.equal(attempt([],[invalid],geometry).state,"prefab_override_conflict");
+    for(const src of [source.replace("m_Enabled: 1","m_Enabled: 9"),source.replace("  m_Enabled: 1\n","")])
+      assert.equal(attempt([],[unchecked],geometry,src).state,"prefab_override_conflict");
+    // Preserve a competing group and reject splitting a donor's compound checkbox+geometry edit.
+    assert.equal(attempt([],[unchecked,center],[size]).state,"prefab_override_conflict");
+    assert.equal(attempt([],geometry,[row("12","m_Center.y","1"),unchecked]).state,"prefab_override_conflict");
+    const opaque=row("12","m_Center","");
+    assert.equal(attempt([opaque],[opaque,unchecked],[opaque,...geometry]).state,"prefab_override_conflict");
+  }
 });
