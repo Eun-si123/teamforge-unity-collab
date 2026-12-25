@@ -88,7 +88,7 @@ namespace EunSung.TeamForge
                 if (!TryFindPlacementParent(sceneId, parentId, out parentGeneration, out var resolved) || parent != resolved) return false;
             }
             placement = new TeamForgeReparentPlacement { parentObjectId = parentId, parentCreatedRevision = parentGeneration,
-                siblingIndex = target.transform.GetSiblingIndex(), pose = OwnPose(target, TryFindSharedRow(target, out var shared) ? shared : null) };
+                siblingIndex = SiblingIndexOf(target.transform), pose = OwnPose(target, TryFindSharedRow(target, out var shared) ? shared : null) };
             return placement.IsValid;
         }
 
@@ -307,7 +307,7 @@ namespace EunSung.TeamForge
         {
             if (!TryFindPlacementParent(sceneId, placement, target, out var parent))
             { error = "The exact saved parent is unavailable. The current local placement was preserved."; return false; }
-            var maximumIndex = (parent != null ? parent.childCount : target.scene.rootCount) - (target.transform.parent == parent ? 1 : 0);
+            var maximumIndex = ChildCountOf(parent, target.scene) - (target.transform.parent == parent ? 1 : 0);
             if (placement.siblingIndex > maximumIndex)
             { error = "The native destination no longer has the reviewed sibling position. Preserve local Hierarchy changes before retrying."; return false; }
             using (TeamForgeRemoteApplyScope.Enter())
@@ -315,7 +315,7 @@ namespace EunSung.TeamForge
                 Undo.ClearUndo(target.transform);
                 target.transform.SetParent(parent, false);
                 placement.pose.WritePose(target.transform);
-                target.transform.SetSiblingIndex(placement.siblingIndex);
+                SetSiblingIndexOf(target.transform, placement.siblingIndex);
                 EditorSceneManager.MarkSceneDirty(target.scene);
             }
             TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, objectId, placement.pose);

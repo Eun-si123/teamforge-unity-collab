@@ -127,6 +127,11 @@ namespace EunSung.TeamForge
             PrefabUtility.prefabInstanceUpdated += ForgetPrefabInstance;
             EditorApplication.projectChanged += RetryWaitingComponentEdits;
             InitializeKeptEdits();
+            // A stroke of a brush is one edit for Undo. Only what is known can be told from what teammates have.
+            TeamForgeTilemapValues.Listen(map =>
+            {
+                if (TracksComponentEdits && !TeamForgeRemoteApplyScope.IsActive && ComponentEdits.Tracker.IsKnown(map)) ComponentEdits.Tracker.NoteChanged(map);
+            });
         }
 
         private static void NoteComponentChanges(ref ObjectChangeEventStream stream)
@@ -192,7 +197,11 @@ namespace EunSung.TeamForge
         {
             if (!TracksComponentEdits || instance == null) return;
             foreach (var component in instance.GetComponentsInChildren<Component>(true))
-                if (component != null) ComponentEdits.Tracker.Forget(component);
+                if (component != null)
+                {
+                    ComponentEdits.Tracker.Forget(component);
+                    if (TeamForgeTilemapValues.Is(component)) ComponentEdits.ToObserve.Enqueue(component.gameObject);
+                }
             // Every Editor's copy of the asset has what this one gained or lost.
             if (PrefabUtility.GetRemovedComponents(instance).Count == 0)
                 foreach (var transform in instance.GetComponentsInChildren<Transform>(true))
@@ -264,7 +273,10 @@ namespace EunSung.TeamForge
             while (ComponentEdits.ToRecord.Count != 0 && (minimum-- > 0 || EditorApplication.timeSinceStartup < end))
             {
                 var key = ComponentEdits.ToRecord.Dequeue();
-                if (LocalObjectByKey.TryGetValue(key, out var target) && target != null &&
+                // The one that is painted is not always the one that is selected.
+                if (LocalObjectByKey.TryGetValue(key, out var target) && target != null && TeamForgeTilemapValues.On(target) is { } map)
+                    ComponentEdits.Tracker.Observe(map);
+                if (target != null &&
                     !ComponentEdits.StructureChanged.Contains(target) && !ComponentEdits.Structure.IsRecorded(key, target))
                     ComponentEdits.Structure.Record(key, target);
             }
@@ -429,7 +441,8 @@ namespace EunSung.TeamForge
                 return true;
             }
             ComponentEdits.InFlight[message.requestId] = sent;
-            ComponentEdits.NotBefore[key] = now + SameObjectIntervalSeconds;
+            // Someone paints on: a large Tilemap takes a while to read, and that must not be all this Editor does.
+            ComponentEdits.NotBefore[key] = now + Math.Max(SameObjectIntervalSeconds, 5 * (EditorApplication.timeSinceStartup - now));
             ComponentEdits.NextSend = now + EditIntervalSeconds;
             return true;
         }

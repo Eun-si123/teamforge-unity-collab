@@ -23,8 +23,10 @@ namespace EunSung.TeamForge.Tests
         // This Project as one of the Session's, with the saved Scene in its Baseline.
         private sealed class PackagedProject : IDisposable
         {
-            private readonly string _descriptorPath = Path.GetFullPath(Path.Combine("ProjectSettings", "TeamForgeProject.json"));
-            private readonly byte[] _previousDescriptor;
+            private static readonly string DescriptorPath = Path.GetFullPath(Path.Combine("ProjectSettings", "TeamForgeProject.json"));
+
+            // The descriptor this Project had before, or empty.
+            internal string Previous { get; }
 
             internal string Id { get; } = "ci-packaged-" + Guid.NewGuid().ToString("N").Substring(0, 12);
 
@@ -42,14 +44,14 @@ namespace EunSung.TeamForge.Tests
                 using (var client = new WebClient { Encoding = new UTF8Encoding(false) })
                     descriptor = JsonUtility.FromJson<TeamForgeProjectDescriptor>(client.UploadString($"http://127.0.0.1:{TeammatePort}/scene", request));
                 Assert.That(TeamForgeProjectValidation.TryValidateDescriptor(descriptor, out error), Is.True, error);
-                _previousDescriptor = File.Exists(_descriptorPath) ? File.ReadAllBytes(_descriptorPath) : null;
-                File.WriteAllText(_descriptorPath, JsonUtility.ToJson(descriptor), new UTF8Encoding(false));
+                Previous = File.Exists(DescriptorPath) ? Convert.ToBase64String(File.ReadAllBytes(DescriptorPath)) : string.Empty;
+                File.WriteAllText(DescriptorPath, JsonUtility.ToJson(descriptor), new UTF8Encoding(false));
                 TeamForgeProjectService.ReloadDescriptor();
             }
 
             // On its own, as for everyone who opens the Scene and connects. One
             // with something else than TeamForge's Colliders goes on without.
-            internal IEnumerator JoinColliders()
+            internal static IEnumerator JoinColliders()
             {
                 bool IsDecided() => TeamForgeColliderSyncService.Ready || TeamForgeColliderSyncService.Status.StartsWith("Collider collaboration ");
                 var deadline = EditorApplication.timeSinceStartup + 20.0;
@@ -60,11 +62,13 @@ namespace EunSung.TeamForge.Tests
                 Debug.Log("Packaged Host E2E: " + TeamForgeColliderSyncService.Status);
             }
 
-            public void Dispose()
+            public void Dispose() => Restore(Previous);
+
+            internal static void Restore(string previous)
             {
                 TeamForgeColliderSyncService.LeaveScene(true, out _);
-                if (_previousDescriptor != null) File.WriteAllBytes(_descriptorPath, _previousDescriptor);
-                else File.Delete(_descriptorPath);
+                if (previous.Length != 0) File.WriteAllBytes(DescriptorPath, Convert.FromBase64String(previous));
+                else File.Delete(DescriptorPath);
                 TeamForgeProjectService.ReloadDescriptor();
             }
 

@@ -335,7 +335,9 @@ namespace EunSung.TeamForge.Tests
 
             private string ProjectId => _packaged?.Id ?? "ci-e2e-project";
 
-            internal IEnumerator JoinTeammate() => Teammate.Join(ProjectId, _sessionId);
+            internal IEnumerator JoinTeammate() => Join(Teammate);
+
+            internal IEnumerator Join(ProtocolTeammate teammate) => teammate.Join(ProjectId, _sessionId);
 
             internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 
@@ -354,7 +356,7 @@ namespace EunSung.TeamForge.Tests
                 _settings.SaveSettings();
                 TeamForgeConnectionService.Connect();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
-                if (_packaged != null) yield return _packaged.JoinColliders();
+                if (_packaged != null) yield return PackagedProject.JoinColliders();
             }
 
             // As a Wi-Fi that drops.
@@ -458,7 +460,8 @@ namespace EunSung.TeamForge.Tests
             var deadline = EditorApplication.timeSinceStartup + 20.0;
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
-                $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus}");
+                $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
+                (SavedSceneSession.Open is { } open ? "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
         }
 
         private static HierarchyOperationMessage TeammateEdit(GameObject target, Component component, string path, string kind, string value)

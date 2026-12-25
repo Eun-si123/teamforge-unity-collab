@@ -156,27 +156,22 @@ namespace EunSung.TeamForge
             var local = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             var idOf = new Dictionary<GameObject, string>();
             bool IsKnown(string id) => shared.ContainsKey(id) || LastShared.Rows.ContainsKey(Key(sceneId, id));
-            foreach (var root in scene.GetRootGameObjects())
+            foreach (var target in ObjectsIn(scene))
             {
-                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                if (!(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var id) && IsKnown(id)) &&
+                    !(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out id) && IsKnown(id))) continue; // Not shared yet.
+                if (!shared.ContainsKey(id))
                 {
-                    var target = transform.gameObject;
-                    if (PrefabStageUtility.GetPrefabStage(target) != null) continue;
-                    if (!(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var id) && IsKnown(id)) &&
-                        !(TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out id) && IsKnown(id))) continue; // Not shared yet.
-                    if (!shared.ContainsKey(id))
-                    {
-                        error = $"Shared object '{target.name}' in Scene '{scene.name}' is missing from the Session. " +
-                            "Preserve your work, then open the matching Project baseline or start a new Hierarchy session.";
-                        return false;
-                    }
-                    if (!local.TryAdd(id, target))
-                    {
-                        error = $"Scene '{scene.name}' contains duplicate local identity {ShortId(id)}.";
-                        return false;
-                    }
-                    idOf.Add(target, id);
+                    error = $"Shared object '{target.name}' in Scene '{scene.name}' is missing from the Session. " +
+                        "Preserve your work, then open the matching Project baseline or start a new Hierarchy session.";
+                    return false;
                 }
+                if (!local.TryAdd(id, target))
+                {
+                    error = $"Scene '{scene.name}' contains duplicate local identity {ShortId(id)}.";
+                    return false;
+                }
+                idOf.Add(target, id);
             }
 
             var rows = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
@@ -324,7 +319,7 @@ namespace EunSung.TeamForge
         {
             var parent = ResolveParent(row);
             row.SiblingIndex = TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) && target.transform.parent == parent
-                ? target.transform.GetSiblingIndex()
+                ? SiblingIndexOf(target.transform)
                 : LocalObjectByKey.Count + LastShared.Plan.Rows.Count;
         }
 
@@ -352,26 +347,24 @@ namespace EunSung.TeamForge
                         members.Add(member);
                 var inOrder = true;
                 for (var index = 1; index < members.Count && inOrder; index++)
-                    inOrder = members[index - 1].transform.GetSiblingIndex() < members[index].transform.GetSiblingIndex();
+                    inOrder = SiblingIndexOf(members[index - 1].transform) < SiblingIndexOf(members[index].transform);
                 if (inOrder) continue;
 
                 // What is not shared yet goes after what is.
                 var known = new HashSet<GameObject>(members);
-                if (under != null)
-                    foreach (Transform child in under) { if (!known.Contains(child.gameObject)) members.Add(child.gameObject); }
-                else
-                    foreach (var root in members[0].scene.GetRootGameObjects()) { if (!known.Contains(root)) members.Add(root); }
+                foreach (var child in SharedChildrenOf(under, members[0].scene))
+                    if (!known.Contains(child.gameObject)) members.Add(child.gameObject);
                 // What a Prefab defines stays; each of the others goes right
                 // after the one before it.
                 for (var index = 0; index < members.Count; index++)
                 {
                     if (HasPrefabDefinedPlacement(members[index])) continue;
-                    var place = index == 0 ? 0 : members[index - 1].transform.GetSiblingIndex() + 1;
-                    members[index].transform.SetSiblingIndex(members[index].transform.GetSiblingIndex() < place ? place - 1 : place);
+                    var place = index == 0 ? 0 : SiblingIndexOf(members[index - 1].transform) + 1;
+                    SetSiblingIndexOf(members[index].transform, SiblingIndexOf(members[index].transform) < place ? place - 1 : place);
                     RecordPrefabOverride(members[index].transform, members[index]);
                 }
                 for (var index = 1; index < members.Count; index++)
-                    if (members[index - 1].transform.GetSiblingIndex() > members[index].transform.GetSiblingIndex())
+                    if (SiblingIndexOf(members[index - 1].transform) > SiblingIndexOf(members[index].transform))
                     {
                         error = "The Session's order would restructure a Prefab instance.";
                         return false;

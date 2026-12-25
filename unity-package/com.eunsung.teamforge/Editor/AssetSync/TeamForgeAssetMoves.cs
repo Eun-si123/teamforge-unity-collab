@@ -107,9 +107,10 @@ namespace EunSung.TeamForge
 
         internal static void PlaceLater(string guid) => ToPlace.Add(guid);
 
-        // Below Assets, at a place every computer has, and no code.
+        // Below Assets, at a place every computer has, and no code. The Project Baseline names
+        // its Scene by path, so Scenes stay where they are.
         internal static bool IsMovedPath(string path) => TeamForgeNewAssets.IsAssetPath(path) && TeamForgeMediaFiles.IsPortablePath(path) &&
-            (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
+            !TeamForgeNewAssets.IsScene(path) && (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
 
         private static bool IsSameKind(string path, string other) =>
             string.Equals(Path.GetExtension(path), Path.GetExtension(other), StringComparison.OrdinalIgnoreCase);

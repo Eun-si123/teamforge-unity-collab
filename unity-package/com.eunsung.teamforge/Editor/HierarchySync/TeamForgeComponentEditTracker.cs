@@ -96,8 +96,14 @@ namespace EunSung.TeamForge
                 if (component == null) _refused.Remove(component);
         }
 
-        private Dictionary<string, TeamForgePropertyValue> Read(Component component, bool onlyOverrides = false) =>
-            TeamForgeComponentProperties.Read(component, _sharedIdOf, onlyOverrides, !_sharesMaterialsApart(component));
+        private Dictionary<string, TeamForgePropertyValue> Read(Component component, bool onlyOverrides = false, TeamForgeComponentEditDto shared = null)
+        {
+            var values = TeamForgeComponentProperties.Read(component, _sharedIdOf, onlyOverrides, !_sharesMaterialsApart(component));
+            if (values == null || !TeamForgeTilemapValues.Is(component)) return values;
+            if (_baselines.TryGetValue(component, out var baseline)) TeamForgeTilemapValues.AddEmptied(values, baseline.Keys);
+            if (shared != null) TeamForgeTilemapValues.AddEmptied(values, Array.ConvertAll(shared.values, value => value.path));
+            return values;
+        }
 
         // Another object is shared now, and a value may refer to it.
         internal void RetryLocalValues()
@@ -117,7 +123,7 @@ namespace EunSung.TeamForge
             local = null;
             tooLarge = false;
             ForgetChange(component);
-            var current = Read(component);
+            var current = Read(component, shared: shared);
             if (current == null)
             {
                 tooLarge = true;
@@ -239,8 +245,21 @@ namespace EunSung.TeamForge
             _refused.TryGetValue(component, out var refusedHere);
             var write = new List<TeamForgeComponentValueDto>();
             Dictionary<string, TeamForgePropertyValue> current = null;
-            foreach (var value in TeamForgeComponentDefaults.Complete(component.GetType(), shared))
+            var values = TeamForgeComponentDefaults.Complete(component.GetType(), shared);
+            if (shared.whole && TeamForgeTilemapValues.Is(component))
             {
+                // Such a one says everything that is painted on it.
+                current = Read(component, shared: shared);
+                var all = new List<TeamForgeComponentValueDto>(values);
+                if (current != null)
+                    foreach (var path in current.Keys)
+                        if (TeamForgeTilemapValues.IsCells(path) && !Array.Exists(shared.values, value => value.path == path))
+                            all.Add(new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = string.Empty });
+                values = all;
+            }
+            foreach (var value in values)
+            {
+                if (TeamForgeComponentProperties.IsDerived(component, value.path)) continue;
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
                 if (refusedHere != null && refusedHere.TryGetValue(value.path, out var others))
                 {
@@ -248,7 +267,7 @@ namespace EunSung.TeamForge
                     refusedHere.Remove(value.path);
                 }
                 if (baseline != null && baseline.TryGetValue(value.path, out var known) && known.Equals(wanted)) continue;
-                current ??= Read(component);
+                current ??= Read(component, shared: shared);
                 if (current == null) return new Dictionary<string, string> { [value.path] = "is in a Component too large to share" };
                 var exists = current.TryGetValue(value.path, out var now);
                 if (exists && now.Equals(wanted))
@@ -260,6 +279,10 @@ namespace EunSung.TeamForge
                 if (exists && baseline != null && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))
                 {
                     if (value.path.EndsWith(ArraySize, StringComparison.Ordinal)) ForgetElements(baseline, value);
+                    // Two people painted in one square of a Tilemap.
+                    if (TeamForgeTilemapValues.IsCells(value.path) && !now.IsLocal && !known.IsLocal &&
+                        TeamForgeTilemapValues.Merge(known.Text ?? string.Empty, now.Text, value.value) is var both && both != now.Text)
+                        write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
                     baseline[value.path] = wanted;
                     NoteChanged(component);
                     continue;
@@ -280,7 +303,7 @@ namespace EunSung.TeamForge
             beforeWrite(component);
             var refused = TeamForgeComponentProperties.Write(component, write, _objectOf);
             // A script's OnValidate can change more than was written.
-            var after = Read(component);
+            var after = Read(component, shared: shared);
             if (after == null) return refused.Count == 0 ? null : refused;
             if (baseline != null)
                 foreach (var pair in baseline)

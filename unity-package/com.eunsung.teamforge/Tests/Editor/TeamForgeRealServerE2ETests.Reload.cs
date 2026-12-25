@@ -50,11 +50,18 @@ namespace EunSung.TeamForge.Tests
                 foreach (var name in new[] { "Shelf", "Crate", "Old", "Box" }) new GameObject(name);
                 Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
 
-                settings.ServerAddress = "http://127.0.0.1:5080";
+                settings.ServerAddress = "http://127.0.0.1:" + EditorPort;
                 settings.RealtimePath = "ws";
                 settings.UserName = settings.UserId = "ci-reload";
                 settings.ProjectId = "ci-e2e-project";
                 settings.SessionId = "ci-reload-" + Guid.NewGuid().ToString("N").Substring(0, 12);
+                if (IsPackagedHost)
+                {
+                    var packaged = new PackagedProject(path, settings.SessionId);
+                    Keep("descriptor", "was " + packaged.Previous);
+                    settings.ProjectId = packaged.Id;
+                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                }
                 settings.AuthenticationToken = string.Empty;
                 settings.ConnectionTimeoutSeconds = 10;
                 // The test connects again itself, once the teammate is done.
@@ -62,7 +69,8 @@ namespace EunSung.TeamForge.Tests
                 settings.ResumeAfterAssemblyReload = false;
                 settings.SaveSettings();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "the last test's connection to end");
-                TeamForgeConnectionService.Connect();
+                yield return ConnectAsPrepared();
+                scene = EditorSceneManager.GetActiveScene();
                 var crate = GameObject.Find("Crate");
                 yield return Until(() => SharedRow(crate) != null, "the saved Scene to be shared");
                 // Made in the Session: no file knows them.
@@ -87,7 +95,7 @@ namespace EunSung.TeamForge.Tests
                     userColor = "#64B5F6", projectId = settings.ProjectId, sessionId = settings.SessionId, supportsPresence = true, supportsTransformSync = true,
                     supportsHierarchySync = true, supportsMessageParts = false, supportsRealtimeBatch = false,
                 });
-                File.WriteAllText(Path.Combine(folder, "teammate.json"), "{\"hello\":" + hello + ",\"edits\":[" + string.Join(",",
+                File.WriteAllText(Path.Combine(folder, "teammate.json"), "{\"url\":\"ws://127.0.0.1:" + TeammatePort + "/ws\",\"hello\":" + hello + ",\"edits\":[" + string.Join(",",
                     EditOf("rename_object", shelfId, "Tall shelf", string.Empty),
                     EditOf("create_object", "tf:" + Guid.NewGuid().ToString("N"), "Theirs", shelfId),
                     EditOf("delete_object", SharedRow(GameObject.Find("Old")).ObjectId, string.Empty, string.Empty)) + "]}");
@@ -130,7 +138,7 @@ namespace EunSung.TeamForge.Tests
             // Locals are gone, and so is the connection.
             Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
             yield return UntilTeammate("done");
-            TeamForgeConnectionService.Connect();
+            yield return ConnectAsPrepared();
             yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
             yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && UnsharedHere() == null &&
                 SharedRow(GameObject.Find("Mine earlier"))?.Transform.LocalPosition == new Vector3(3f, 0f, 0f), "both to have everything");
@@ -141,6 +149,14 @@ namespace EunSung.TeamForge.Tests
             Assert.That(GameObject.Find("Old") == null && GameObject.Find("Box") == null, Is.True);
             Assert.That(SharedRow(GameObject.Find("Mine earlier")).ObjectId, Is.EqualTo(Kept("earlier")),
                 "It is still the same object, not a new one in its place.");
+        }
+
+        private static IEnumerator ConnectAsPrepared()
+        {
+            TeamForgeConnectionService.Connect();
+            if (!IsPackagedHost) yield break;
+            yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, "the connection");
+            yield return PackagedProject.JoinColliders();
         }
 
         // An object that the Session does not know as it is here, or null.
@@ -181,18 +197,19 @@ namespace EunSung.TeamForge.Tests
             TeamForgeConnectionService.Settings.SaveSettings();
             EditorSettings.enterPlayModeOptionsEnabled = SessionState.GetBool(ReloadKey + "playOptions", false);
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            if (Kept("descriptor").Length != 0) PackagedProject.Restore(Kept("descriptor").Substring(4));
             AssetDatabase.DeleteAsset(Kept("scene"));
             RemoveTemporaryFolderIfEmpty();
             SessionState.EraseBool(ReloadKey + "playOptions");
-            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading" }) SessionState.EraseString(ReloadKey + name);
+            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading", "descriptor" }) SessionState.EraseString(ReloadKey + name);
         }
 
         // Joins, waits until the other one has left, makes its edits one after
         // the other and stays, so that the Coordinator keeps the Session.
         private const string ReloadTeammateScript = @"
 import fs from 'node:fs';
-const { hello, edits } = JSON.parse(fs.readFileSync('teammate.json', 'utf8'));
-const socket = new WebSocket('ws://127.0.0.1:5080/ws');
+const { url, hello, edits } = JSON.parse(fs.readFileSync('teammate.json', 'utf8'));
+const socket = new WebSocket(url);
 const mark = (stage, text = '') => { fs.writeFileSync(stage + '.tmp', text); fs.renameSync(stage + '.tmp', stage); };
 const fail = (reason) => { mark('failed', String(reason)); process.exit(1); };
 let revision = 0, sent = 0;

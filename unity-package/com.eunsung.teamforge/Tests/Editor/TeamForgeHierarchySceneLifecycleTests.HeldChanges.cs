@@ -362,6 +362,81 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As TextMesh Pro does for a second font.
+        [Test]
+        public void ObjectsThatUnityNeverSavesAreNobodysBusiness()
+        {
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var root = scenario.FirstRoot.transform;
+                var part = new GameObject("Part") { hideFlags = HideFlags.DontSave };
+                part.transform.SetParent(root, false);
+                part.transform.SetAsFirstSibling();
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Is.Empty);
+                var mine = new GameObject("Mine");
+                mine.transform.SetParent(root, false);
+                ScanLocalChanges(scenario);
+                AcceptAll(scenario);
+                Assert.That(Kinds(scenario), Is.EqualTo("create_object"));
+                Assert.That(scenario.SentOperations[0].siblingIndex, Is.EqualTo(1));
+                TeammateCreates(scenario, "Theirs", scenario.FirstRootId, 0);
+                Assert.That(ChildNames(root), Is.EqualTo("Part, Theirs, First Scene Child, Mine"));
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1), "Nothing moved.");
+                mine.transform.SetSiblingIndex(1);
+                ScanLocalChanges(scenario);
+                AcceptAll(scenario);
+                Assert.That(scenario.SentOperations[1].kind, Is.EqualTo("reorder_sibling"));
+                Assert.That(scenario.SentOperations[1].siblingIndex, Is.Zero);
+                scenario.ReceiveTeammateChange("delete_object", scenario.FirstChildId, null, scenario.FirstChildId);
+                Assert.That(ChildNames(root), Is.EqualTo("Part, Mine, Theirs"));
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+            }
+        }
+
+        [Test]
+        public void ALaterSnapshotDoesNotUndoWhatWasJustDone()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var rows = scenario.Registry.SceneSnapshot(scenario.FirstSceneId);
+                scenario.FirstRoot.name = "Mine";
+                scenario.FirstRoot.transform.localPosition = new Vector3(1f, 2f, 3f);
+                var child = rows.Find(row => row.ObjectId == scenario.FirstChildId);
+                child.Name = "Theirs";
+                child.HierarchyRevision = 5;
+                ReceiveSnapshot(scenario, 5, rows);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.FirstRoot.name, Is.EqualTo("Mine"));
+                Assert.That(scenario.FirstRoot.transform.localPosition, Is.EqualTo(new Vector3(1f, 2f, 3f)));
+                Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("Theirs"));
+                AcceptAll(scenario);
+                Assert.That(Kinds(scenario), Is.EqualTo("rename_object"));
+                Assert.That(scenario.SentOperations[0].name, Is.EqualTo("Mine"));
+            }
+        }
+
+        [Test]
+        public void ALaterSnapshotStillBringsASceneThatWasOpenedAgainUpToDate()
+        {
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var rows = scenario.Registry.SceneSnapshot(scenario.FirstSceneId);
+                var shared = scenario.FirstRoot.name;
+                scenario.FirstRoot.name = "As its file has it";
+                var reopened = (HashSet<string>)Field(typeof(TeamForgeHierarchySyncService), "ReopenedSceneIds").GetValue(null);
+                reopened.Add(scenario.FirstSceneId);
+                ReceiveSnapshot(scenario, 5, rows);
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.FirstRoot.name, Is.EqualTo(shared));
+                Assert.That(reopened, Is.Empty);
+                AcceptAll(scenario);
+                Assert.That(scenario.SentOperations, Is.Empty);
+            }
+        }
+
         [Test]
         public void WhatWaitsIsStillSharedAfterAShortDrop()
         {

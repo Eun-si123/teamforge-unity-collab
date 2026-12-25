@@ -206,7 +206,7 @@ namespace EunSung.TeamForge
                 message.deletedObjectIds.Length == 1 && message.deletedObjectIds[0] == message.objectId &&
                 !TeamForgeHierarchyIdentityRegistry.IsLogicalId(message.objectId) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(message.objectId, out var target) && target != null &&
-                target.scene == scene && target.transform.childCount == 0 && !IsUnsafePrefabContext(target) &&
+                target.scene == scene && ChildCountOf(target.transform) == 0 && !IsUnsafePrefabContext(target) &&
                 TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var id) && id == message.objectId;
         }
 
@@ -242,7 +242,7 @@ namespace EunSung.TeamForge
             // for an affected edit, not for unrelated dirty objects.
             ClosedInspectorFlags.TryGetValue(message.sceneId, out var receipt);
             var saved = receipt?.ForDeletionPreflight();
-            var removedIndex = target.transform.GetSiblingIndex();
+            var removedIndex = SiblingIndexOf(target.transform);
             var index = 0;
             var different = false;
             foreach (var row in Authoritative.SceneSnapshot(message.sceneId))
@@ -253,7 +253,7 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
                     !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var sibling) ||
                     sibling == null || sibling.scene != scene || sibling.transform.parent != parent ||
-                    sibling.transform.GetSiblingIndex() != index || IsUnsafePrefabContext(sibling) ||
+                    SiblingIndexOf(sibling.transform) != index || IsUnsafePrefabContext(sibling) ||
                     !TeamForgeObjectIdentity.TryGetCanonicalObjectId(sibling, null, out var id) || id != row.ObjectId) return false;
                 var shifted = index - removedIndex - 1;
                 if (shifted >= 0 && (shifted >= changed.Count || changed[shifted].ObjectId != id ||
@@ -264,7 +264,7 @@ namespace EunSung.TeamForge
                          !row.Transform.ApproximatelyEquals(TeamForgeTransformState.Capture(sibling.transform)));
                 index++;
             }
-            return different && index == (parent == null ? scene.rootCount : parent.childCount);
+            return different && index == ChildCountOf(parent, scene);
         }
 
         private static void NoteReopenedScene(string sceneId)
@@ -346,19 +346,16 @@ namespace EunSung.TeamForge
             var wasDirty = scene.isDirty;
             var loaded = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             var deleted = new List<KeyValuePair<string, string>>();
-            foreach (var root in scene.GetRootGameObjects())
+            foreach (var target in ObjectsIn(scene))
             {
-                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                if (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var objectId)) continue;
+                if (!loaded.TryAdd(objectId, target))
                 {
-                    if (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(transform.gameObject, null, out var objectId)) continue;
-                    if (!loaded.TryAdd(objectId, transform.gameObject))
-                    {
-                        error = "Duplicate identities in the reopened Scene.";
-                        return false;
-                    }
-                    if (Authoritative.IsTombstoned(sceneId, objectId))
-                        deleted.Add(new KeyValuePair<string, string>(sceneId, objectId));
+                    error = "Duplicate identities in the reopened Scene.";
+                    return false;
                 }
+                if (Authoritative.IsTombstoned(sceneId, objectId))
+                    deleted.Add(new KeyValuePair<string, string>(sceneId, objectId));
             }
 
             var states = Authoritative.SceneSnapshot(sceneId);
@@ -464,7 +461,7 @@ namespace EunSung.TeamForge
                     sparseGroups.Add(destination);
                 }
                 if (exists && parentExists && target.transform.parent == destination &&
-                    target.transform.GetSiblingIndex() == state.SiblingIndex) continue;
+                    SiblingIndexOf(target.transform) == state.SiblingIndex) continue;
                 if (wasDirty)
                 {
                     error = "A shared placement could reorder unsaved work in the reopened Scene.";
@@ -484,13 +481,10 @@ namespace EunSung.TeamForge
             {
                 if (parent != null && (!known.Contains(parent.gameObject) || IsPrefabModeObject(parent.gameObject)))
                     return false;
-                var roots = parent == null ? scene.GetRootGameObjects() : null;
-                var count = parent == null ? roots.Length : parent.childCount;
-                for (var i = 0; i < count; i++)
+                foreach (var child in SharedChildrenOf(parent, scene))
                 {
-                    var child = parent == null ? roots[i] : parent.GetChild(i).gameObject;
-                    if (!known.Contains(child) &&
-                        (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(child, null, out var id) ||
+                    if (!known.Contains(child.gameObject) &&
+                        (!TeamForgeObjectIdentity.TryGetCanonicalObjectId(child.gameObject, null, out var id) ||
                          !Authoritative.IsTombstoned(sceneId, id))) return false;
                 }
             }
@@ -515,7 +509,7 @@ namespace EunSung.TeamForge
                     (!LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ParentObjectId), out parent) || parent == null))
                     return false;
                 if (target.transform.parent != (parent != null ? parent.transform : null)) return false;
-                if (target.transform.GetSiblingIndex() == state.SiblingIndex) continue;
+                if (SiblingIndexOf(target.transform) == state.SiblingIndex) continue;
                 if (initial)
                 {
                     // Correct only placement, never replay Inspector fields or clear
@@ -524,12 +518,12 @@ namespace EunSung.TeamForge
                         !TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId ||
                         !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var exact) || exact != target)
                         return false;
-                    target.transform.SetSiblingIndex(state.SiblingIndex);
+                    SetSiblingIndexOf(target.transform, state.SiblingIndex);
                     RecordPrefabOverride(target.transform, target);
                     EditorSceneManager.MarkSceneDirty(target.scene);
                 }
                 else if (!EnsureAndApplyObject(state, out _, out error, false)) return false;
-                if (target.transform.GetSiblingIndex() != state.SiblingIndex)
+                if (SiblingIndexOf(target.transform) != state.SiblingIndex)
                 {
                     error = initial ? "Unity did not apply the initial sibling order." :
                         "Unity did not apply the reopened sibling order.";

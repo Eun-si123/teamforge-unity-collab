@@ -108,10 +108,41 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery($"'{name}' was saved over '{scene.name}', which is also shared.");
                 return;
             }
+            if (savedId != null && TeamForgeNewAssets.IsNewScene(savedId, scene.path) && TeamForgeNewAssets.SceneText(savedId, scene.path) != null)
+            {
+                var shared = $"'{scene.name}' is a new Scene, and your teammates get it too. They still have '{name}' as it was last shared.";
+                SetStatus(shared);
+                TeamForgeDiagnostics.Info(shared);
+                return;
+            }
             var message = $"'{scene.name}' is a new Scene that your teammates do not have. What you change in it stays here. " +
                 $"They still have '{name}' as it was last shared; open that one to go on together.";
             SetStatus(message);
             TeamForgeDiagnostics.Warning(message);
+        }
+
+        private static void NoteNewScene(Scene scene)
+        {
+            if (!_wasConnected || _recoveryBlocked || !scene.IsValid() || !TryGetSceneId(scene, out var sceneId) ||
+                AuthoritativeSceneIds.Contains(sceneId) || !TeamForgeNewAssets.IsNewScene(sceneId, scene.path)) return;
+            _newSceneSaved = true;
+            _scanScheduled = true;
+        }
+
+        // Its objects are shared only as teammates can open them.
+        private static bool TryReadNewScene(Scene scene, string sceneId, out string text)
+        {
+            text = TeamForgeNewAssets.SceneText(sceneId, scene.path);
+            if (text == null)
+            {
+                TeamForgeAssetEditService.Notice("scene " + sceneId, $"'{scene.name}' is not shared: only a Scene of moderate size can be during a Session. " +
+                    "Teammates get it with the next Project Baseline.");
+                return false;
+            }
+            if (!(TeamForgeNewAssets.MissingIn(text) is { } missing)) return true;
+            _newSceneWaits = true;
+            TeamForgeAssetEditService.Notice("scene " + sceneId + missing, $"'{scene.name}' is not shared yet: it uses '{missing}', which teammates do not have.");
+            return false;
         }
     }
 }

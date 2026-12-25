@@ -95,6 +95,8 @@ namespace EunSung.TeamForge
             if (!TeamForgePrimitiveTemplateRuntime.IsTemplate(template))
             { error = "Choose a supported Cube, Sphere, Capsule, Cylinder, Plane or Quad template."; return false; }
             if (!TryPrimitiveContext(out var sceneId, out var epoch, out error)) return false;
+            if (!TryGetSceneId(SceneManager.GetActiveScene(), out var activeId) || activeId != sceneId)
+            { error = "Make the Scene with the shared Colliders the active Scene first."; return false; }
             if (!TryResolveSharedPrimitiveParent(sceneId, parent, out var parentObjectId, out error)) return false;
             var siblingCount = 0;
             foreach (var state in Authoritative.SceneSnapshot(sceneId))
@@ -142,7 +144,7 @@ namespace EunSung.TeamForge
             state.ObjectId = objectId;
             state.Name = NameOf(target);
             state.ParentObjectId = parentObjectId;
-            state.SiblingIndex = target.transform.GetSiblingIndex();
+            state.SiblingIndex = SiblingIndexOf(target.transform);
             state.Transform = TeamForgeTransformState.Capture(target.transform);
             state.HierarchyRevision = Authority.SessionRevision;
             if (!TryShareNativePrimitive(state, target, out error, retryRefusedShare: true))
@@ -426,7 +428,7 @@ namespace EunSung.TeamForge
             if (!TryPrimitiveContext(out var sceneId, out var epoch, out error)) return false;
             var target = Selection.activeGameObject;
             if (target == null || Selection.gameObjects.Length != 1 || IsUnsafePrefabContext(target) ||
-                target.scene != SceneManager.GetActiveScene() ||
+                !TryGetSceneId(target.scene, out var targetSceneId) || targetSceneId != sceneId ||
                 !TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var objectId) ||
                 !Authoritative.TryGet(sceneId, objectId, out var primitive) ||
                 !TeamForgePrimitiveTemplateRuntime.IsTemplate(primitive.PrimitiveTemplate))
@@ -466,9 +468,8 @@ namespace EunSung.TeamForge
             if (!TeamForgePrimitiveTemplateRuntime.IsSupportedEditor(out error)) return false;
             if (_pendingOperation != null || PendingSeeds.Count > 0 || TeamForgeColliderSyncService.Pending)
             { error = "Wait for the pending shared Scene edit before changing its primitives."; return false; }
-            var scene = SceneManager.GetActiveScene();
-            if (PrefabStageUtility.GetCurrentPrefabStage() != null || !TryGetSceneId(scene, out sceneId) ||
-                !AuthoritativeSceneIds.Contains(sceneId) ||
+            sceneId = TeamForgeColliderSyncService.SceneId ?? string.Empty;
+            if (PrefabStageUtility.GetCurrentPrefabStage() != null || !AuthoritativeSceneIds.Contains(sceneId) ||
                 string.IsNullOrEmpty(epoch = TeamForgeColliderSyncService.CurrentStructureEpoch))
             { error = "Join Collider collaboration in the active saved Scene outside Prefab Mode."; return false; }
             return true;
@@ -609,6 +610,7 @@ namespace EunSung.TeamForge
             foreach (var transform in owner.GetComponentsInChildren<Transform>(true))
             {
                 var target = transform.gameObject;
+                if (Generated.Includes(transform)) continue;
                 if (!IsPrefabModeObject(target) &&
                     (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) && ids.Contains(id) ||
                      IsPreservedNativeDeletion(target, ids) ||
