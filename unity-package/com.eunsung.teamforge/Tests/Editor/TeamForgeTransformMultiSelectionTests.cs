@@ -19,6 +19,54 @@ namespace EunSung.TeamForge.Tests
         private const string SecondaryId = "multi-selection-secondary";
         private static readonly Type ServiceType = typeof(TeamForgeTransformSyncService);
 
+        [TestCase("Auto", SystemLanguage.Korean, true)]
+        [TestCase("Auto", SystemLanguage.English, false)]
+        [TestCase("English", SystemLanguage.Korean, false)]
+        [TestCase("Korean", SystemLanguage.English, true)]
+        [TestCase("unknown", SystemLanguage.Korean, true)]
+        public void SharedEditorLanguageUsesTheExistingPreference(string preference, SystemLanguage language, bool expected)
+        {
+            Assert.That(TeamForgeEditorLanguage.ResolveKorean(preference, language), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void SceneLockNoticesFollowLiveLanguagePreferenceAndNameOnlyTheLockedObject()
+        {
+            var key = TeamForgeEditorLanguage.PreferenceKey;
+            var hadPreference = EditorPrefs.HasKey(key);
+            var originalPreference = EditorPrefs.GetString(key);
+            var originalSelection = Selection.objects;
+            var locked = new GameObject("Locked");
+            var unlocked = new GameObject("Unrelated");
+            try
+            {
+                foreach (var preference in new[] { "English", "Korean" })
+                {
+                    EditorPrefs.SetString(key, preference);
+                    var korean = preference == "Korean";
+                    Selection.objects = new UnityEngine.Object[] { locked };
+                    var single = TeamForgeTransformSyncService.SceneViewForeignLockBanner(locked, "Peer B");
+                    Assert.That(single, Does.Contain(korean ? "잠금: Peer B" : "Locked by Peer B"));
+                    Assert.That(single, Does.Contain(korean ? "되돌려집니다" : "will be reverted"));
+                    Assert.That(TeamForgeTransformSyncService.SceneViewForeignLockBadge("Peer B"),
+                        Is.EqualTo(korean ? "보기 전용 · Peer B" : "VIEW ONLY · Peer B"));
+                    Selection.objects = new UnityEngine.Object[] { unlocked, locked };
+                    var mixed = TeamForgeTransformSyncService.SceneViewForeignLockBanner(locked, "Peer B");
+                    Assert.That(mixed, Does.Contain(korean ? "Locked (잠금: Peer B)" : "Locked is locked by Peer B"));
+                    Assert.That(mixed, Does.Not.Contain(unlocked.name));
+                    Assert.That(mixed, Does.Contain(korean ? "되돌려집니다" : "will be reverted"));
+                }
+            }
+            finally
+            {
+                Selection.objects = originalSelection;
+                if (hadPreference) EditorPrefs.SetString(key, originalPreference);
+                else EditorPrefs.DeleteKey(key);
+                UnityEngine.Object.DestroyImmediate(locked);
+                UnityEngine.Object.DestroyImmediate(unlocked);
+            }
+        }
+
         [Test]
         public void WithoutABatchingServerTheSelectionLimitIsTheOlderLockLimit()
         {

@@ -24,6 +24,8 @@ Default mutation loop: **read → decide → write → verify → report**. For 
 
 **Optional perspective scan:** Offer useful bounded wider review at a milestone or after delivery. Ask before extra time/tokens unless opted in; never block delivery or infer edit permission. See `docs/ENGINEERING_GUIDE.md` and `docs/AGENT_GOVERNANCE.md`.
 
+**Select work across P0, other live issues, and roadmap Phases/Milestones.** Check [P0 #1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143), the queue, roadmap and status. P0 is a product priority, not a reason to ignore other blockers. Advance independent work without overlap. Verify first on Unity 6.3 LTS; keep required checks. Fix duplicated rules or tangled ownership with focused regression tests as you develop; avoid unrelated rewrites. Report issue and roadmap progress separately.
+
 ## Route the task before editing
 
 | Task or question | Canonical owner |

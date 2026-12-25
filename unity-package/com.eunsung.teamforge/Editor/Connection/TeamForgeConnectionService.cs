@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -147,6 +148,7 @@ namespace EunSung.TeamForge
         internal static event Action<string, string> HierarchyMessageReceived;
         internal static event Action<string, string> ProjectMessageReceived;
         internal static event Action<string, string> ComponentMessageReceived;
+        internal static event Action<string, string> AssetMessageReceived;
         internal static event Action<ProtocolErrorMessage> ProtocolErrorReceived;
 
         public static TeamForgeConnectionSettings Settings => TeamForgeConnectionSettings.instance;
@@ -177,14 +179,41 @@ namespace EunSung.TeamForge
         public static bool RectTransformLayoutAvailable { get; private set; }
         // A new UI object with only a RectTransform is shared on creation (#1143).
         public static bool RectTransformCreateAvailable { get; private set; }
+        // A new Light from Unity's Light menu is shared with its values (#1143).
+        public static bool LightCreateAvailable { get; private set; }
+        // Changes to such a Light's values are shared too (#1143).
+        public static bool LightEditAvailable { get; private set; }
+        // A new Camera from Unity's Camera menu, and changes to a shared
+        // Camera's values, are shared (#1143).
+        public static bool CameraAvailable { get; private set; }
+        // Which Material assets a shared object's Renderer uses is shared (#1143).
+        public static bool RendererMaterialsAvailable { get; private set; }
+        // A Rigidbody or Audio Source someone adds to a shared object is shared (#1143).
+        public static bool RigidbodyAvailable { get; private set; }
+        public static bool AudioSourceAvailable { get; private set; }
+        // Changed Inspector values of any other Component are shared (#1143).
+        public static bool ComponentEditsAvailable { get; private set; }
         // A Prefab instance placed from the shared Project is shared (#1143).
         public static bool PrefabInstanceCreateAvailable { get; private set; }
+        internal static bool PrefabSourceOrderAvailable { get; private set; }
+        internal static bool PrefabChildScaleAvailable { get; private set; }
+        internal static bool PrefabChildActiveAvailable { get; private set; }
+        internal static bool PrefabOverridesAvailable { get; private set; }
+        internal static bool AssetEditsAvailable { get; private set; }
+        internal static bool AssetFilesAvailable { get; private set; }
+        internal static bool AssetMediaAvailable { get; private set; }
+        internal static bool AssetMovesAvailable { get; private set; }
+        internal static long MaxAssetMediaFileBytes { get; private set; }
+        internal static int MaxAssetMediaChunkBytes { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
         public static bool MessagePartsAvailable { get; private set; }
         // Many objects' lock and Transform messages share frames (#1143).
         public static bool RealtimeBatchAvailable { get; private set; }
         // The server's lock limit for this connection; 0 when not advertised.
         internal static int MaxLocksPerConnection { get; private set; }
+        // 0 from an older server: pace by the Editor's own conservative budget.
+        internal static int RealtimeBatchItemsPerRateUnit { get; private set; }
+        internal static int ServerRateLimitPerSecond { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
@@ -584,6 +613,7 @@ namespace EunSung.TeamForge
                                 "Server sent Collider data before capability negotiation.", false);
                             return;
                         }
+                        if (HoldForAssets(envelope.type, text)) break;
                         ComponentMessageReceived?.Invoke(envelope.type, text);
                         break;
                     case "presence_snapshot":
@@ -616,6 +646,7 @@ namespace EunSung.TeamForge
                                 false);
                             return;
                         }
+                        if (HoldForAssets(envelope.type, text)) break;
                         TransformMessageReceived?.Invoke(envelope.type, text);
                         break;
                     case "hierarchy_snapshot":
@@ -631,7 +662,25 @@ namespace EunSung.TeamForge
                                 false);
                             return;
                         }
+                        if (HoldForAssets(envelope.type, text)) break;
                         HierarchyMessageReceived?.Invoke(envelope.type, text);
+                        break;
+                    case "asset_files_snapshot":
+                    case "asset_file_applied":
+                    case "asset_moves_snapshot":
+                    case "asset_moves_applied":
+                    case "asset_media_snapshot":
+                    case "asset_media_applied":
+                    case "asset_media_wanted":
+                    case "asset_media_chunk":
+                    case "asset_edits_snapshot":
+                    case "asset_edit_applied":
+                        if (State != TeamForgeConnectionState.Connected || !AssetEditsAvailable)
+                        {
+                            HandleConnectionLoss(epoch, transport, "Server sent asset values before the capability was negotiated.", false);
+                            return;
+                        }
+                        AssetMessageReceived?.Invoke(envelope.type, text);
                         break;
                     case "project_registry_snapshot":
                     case "project_peer_joined":
@@ -721,8 +770,18 @@ namespace EunSung.TeamForge
                 (acknowledgement.hierarchyActiveStateEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.hierarchyObjectSettingsEnabled && !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.rectTransformLayoutEnabled && !acknowledgement.transformSyncEnabled) ||
+                (acknowledgement.prefabSourceOrderEnabled && !acknowledgement.prefabInstanceCreateEnabled) ||
+                (acknowledgement.prefabChildScaleEnabled && !acknowledgement.prefabSourceOrderEnabled) ||
+                (acknowledgement.prefabChildActiveEnabled && (!acknowledgement.prefabChildScaleEnabled || !acknowledgement.hierarchyActiveStateEnabled)) ||
+                (acknowledgement.prefabOverridesEnabled && !acknowledgement.prefabChildActiveEnabled) ||
                 (acknowledgement.rectTransformCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
+                (acknowledgement.lightCreateEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                (acknowledgement.lightEditEnabled && !acknowledgement.lightCreateEnabled) ||
+                (acknowledgement.cameraEnabled && !acknowledgement.hierarchySyncEnabled) ||
+                ((acknowledgement.rendererMaterialsEnabled || acknowledgement.rigidbodyEnabled ||
+                  acknowledgement.audioSourceEnabled || acknowledgement.anyComponentEnabled) &&
+                 !acknowledgement.hierarchySyncEnabled) ||
                 (acknowledgement.prefabInstanceCreateEnabled &&
                  (!acknowledgement.rectTransformLayoutEnabled || !acknowledgement.hierarchySyncEnabled)) ||
                 (acknowledgement.transformSyncEnabled && !acknowledgement.presenceEnabled) ||
@@ -754,7 +813,10 @@ namespace EunSung.TeamForge
                 (!acknowledgement.messagePartsEnabled && acknowledgement.maxAssembledMessageBytes != 0) ||
                 (acknowledgement.realtimeBatchEnabled && !acknowledgement.transformSyncEnabled) ||
                 !TeamForgeRealtimeBatch.IsValidAdvertisement(acknowledgement.realtimeBatchEnabled,
-                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection))
+                    acknowledgement.maxRealtimeBatchItems, acknowledgement.maxLocksPerConnection) ||
+                !TeamForgeRealtimeBatch.IsValidPacing(acknowledgement.realtimeBatchEnabled,
+                    acknowledgement.realtimeBatchItemsPerRateUnit, acknowledgement.rateLimitPerSecond,
+                    acknowledgement.maxRealtimeBatchItems))
             {
                 HandleConnectionLoss(epoch, transport, "Invalid or uncorrelated Hello acknowledgement.", false);
                 return;
@@ -784,10 +846,29 @@ namespace EunSung.TeamForge
             RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
             RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.rectTransformCreateEnabled;
+            LightCreateAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.lightCreateEnabled;
+            LightEditAvailable = LightCreateAvailable && acknowledgement.lightEditEnabled;
+            CameraAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.cameraEnabled;
+            RendererMaterialsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rendererMaterialsEnabled;
+            RigidbodyAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.rigidbodyEnabled;
+            AudioSourceAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.audioSourceEnabled;
+            ComponentEditsAvailable = acknowledgement.hierarchySyncEnabled && acknowledgement.anyComponentEnabled;
             PrefabInstanceCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.prefabInstanceCreateEnabled;
+            PrefabSourceOrderAvailable = PrefabInstanceCreateAvailable && acknowledgement.prefabSourceOrderEnabled;
+            PrefabChildScaleAvailable = PrefabSourceOrderAvailable && acknowledgement.prefabChildScaleEnabled;
+            PrefabChildActiveAvailable = PrefabChildScaleAvailable && HierarchyActiveStateAvailable && acknowledgement.prefabChildActiveEnabled;
+            PrefabOverridesAvailable = PrefabChildActiveAvailable && acknowledgement.prefabOverridesEnabled;
+            AssetEditsAvailable = acknowledgement.assetEditsEnabled;
+            AssetFilesAvailable = AssetEditsAvailable && acknowledgement.assetFilesEnabled;
+            AssetMediaAvailable = AssetFilesAvailable && acknowledgement.assetMediaEnabled && acknowledgement.maxAssetMediaChunkBytes > 0;
+            AssetMovesAvailable = AssetFilesAvailable && acknowledgement.assetMovesEnabled;
+            MaxAssetMediaFileBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaFileBytes : 0;
+            MaxAssetMediaChunkBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaChunkBytes : 0;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
             MaxLocksPerConnection = RealtimeBatchAvailable ? acknowledgement.maxLocksPerConnection : 0;
+            RealtimeBatchItemsPerRateUnit = RealtimeBatchAvailable ? acknowledgement.realtimeBatchItemsPerRateUnit : 0;
+            ServerRateLimitPerSecond = RealtimeBatchAvailable ? acknowledgement.rateLimitPerSecond : 0;
             ComponentPropertySyncAvailable = _componentPropertyOffered && acknowledgement.componentPropertySyncEnabled;
             ComponentStructureSyncAvailable = _componentStructureOffered && acknowledgement.componentStructureSyncEnabled;
             PrimitiveTemplateSyncAvailable = _primitiveTemplateOffered && acknowledgement.primitiveTemplateSyncEnabled;
@@ -947,6 +1028,14 @@ namespace EunSung.TeamForge
                     "A stale edit targeted an object that was already deleted. " +
                     "The authoritative deletion was kept and the stale edit was discarded.");
             }
+            else if (protocolError != null && (protocolError.code == "asset_file_outdated" ||
+                (protocolError.code != null && (protocolError.code.Contains("asset_media") || protocolError.code.Contains("asset_moves")))))
+            {
+                // For a media file, TeamForgeMediaAssets says what it means, and TeamForgeAssetMoves for a move.
+                // Two people changed one file at once. The user hears of it
+                // with the teammate's file, which is on its way or here already.
+                TeamForgeDiagnostics.Info(protocolError.message);
+            }
             else
             {
                 LastError = message;
@@ -997,11 +1086,19 @@ namespace EunSung.TeamForge
             HandleConnectionLoss(epoch, transport, reason, true);
         }
 
+        // As after a short drop, whatever the setting for those is.
+        internal static void Reconnect(string reason)
+        {
+            if (State == TeamForgeConnectionState.Connected && _transport != null)
+                HandleConnectionLoss(_connectionEpoch, _transport, reason, true, isIntended: true);
+        }
+
         private static void HandleConnectionLoss(
             int epoch,
             IRealtimeTransport transport,
             string reason,
-            bool allowReconnect)
+            bool allowReconnect,
+            bool isIntended = false)
         {
             if (!IsCurrent(epoch, transport))
             {
@@ -1021,10 +1118,11 @@ namespace EunSung.TeamForge
             ResetComponentRecoveryPreviewState();
             ProjectTransferAvailable = false;
             LastError = string.IsNullOrWhiteSpace(reason) ? "Connection ended." : reason;
-            TeamForgeDiagnostics.Warning(LastError);
+            if (isIntended) TeamForgeDiagnostics.Info(LastError);
+            else TeamForgeDiagnostics.Warning(LastError);
 
             var connectionPolicy = ResolvedProfile.Connection;
-            if (_connectionDesired && allowReconnect && connectionPolicy.AutoReconnect && !_editorIsShuttingDown)
+            if (_connectionDesired && allowReconnect && (isIntended || connectionPolicy.AutoReconnect) && !_editorIsShuttingDown)
             {
                 _reconnectAttempt += 1;
                 var exponent = Math.Min(10, Math.Max(0, _reconnectAttempt - 1));
@@ -1057,6 +1155,82 @@ namespace EunSung.TeamForge
             RaiseChanged(); return true;
         }
 
+        internal static bool SendAssetEdit(AssetEditMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetEditsAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Asset values");
+
+        internal static bool SendAssetFile(AssetFileMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetFilesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "New asset file");
+
+        internal static bool SendAssetMedia(ProtocolEnvelope message) => State == TeamForgeConnectionState.Connected &&
+            AssetMediaAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Media file");
+
+        internal static bool SendAssetMoves(AssetMovesMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetMovesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Moved assets");
+
+        // A shared object can be an instance of a model, or of a Prefab with one
+        // in it, that is still on its way here. What the Hierarchy does from
+        // then on waits for it, in order. Moves of other objects go on.
+        private static class HeldForAssets
+        {
+            internal static readonly List<(string Type, string Json, long Revision)> Messages = new List<(string, string, long)>();
+            internal static readonly Regex SceneId = new Regex("\"sceneId\":\"([^\"\\\\]+)\"", RegexOptions.CultureInvariant);
+            internal static readonly Regex ObjectId = new Regex("\"objectId\":\"([^\"\\\\]+)\"", RegexOptions.CultureInvariant);
+            internal static readonly Regex ServerRevision = new Regex("\"serverRevision\":([0-9]{1,16})", RegexOptions.CultureInvariant);
+            internal static bool Releasing;
+            // The newest revision of what went on meanwhile.
+            internal static long Passed;
+        }
+
+        // An edit made while messages are held must not say that it knows them, or
+        // the Coordinator would let it undo a teammate's. So the revision of what
+        // went past them counts only once they are handled.
+        internal static long KnownRevision(long revision)
+        {
+            foreach (var held in HeldForAssets.Messages)
+            {
+                if (held.Revision == 0 || held.Revision > revision) continue;
+                HeldForAssets.Passed = Math.Max(HeldForAssets.Passed, revision);
+                return held.Revision - 1;
+            }
+            return revision;
+        }
+
+        private static bool HoldForAssets(string type, string json)
+        {
+            if (HeldForAssets.Releasing) return false;
+            var isHierarchy = type.StartsWith("hierarchy_", StringComparison.Ordinal);
+            var held = HeldForAssets.Messages;
+            if (held.Count == 0)
+            {
+                if (!isHierarchy || !TeamForgeNewAssets.IsWaitingFor(json)) return false;
+            }
+            else if (!isHierarchy && !type.StartsWith("component_", StringComparison.Ordinal) && !held.Exists(message => message.Type == "hierarchy_snapshot"))
+            {
+                var objectId = HeldForAssets.ObjectId.Match(json).Groups[1].Value;
+                if (objectId.Length == 0 || !held.Exists(message => message.Json.Contains(objectId))) return false;
+                // What this Editor has locked nobody else changes, and the lock would run out here.
+                if (type.StartsWith("lock_", StringComparison.Ordinal) &&
+                    TeamForgeAuthorityView.Current.Locks.TryGet(HeldForAssets.SceneId.Match(json).Groups[1].Value, objectId, out var own) &&
+                    own.ownerConnectionId == ConnectionId) return false;
+            }
+            held.Add((type, json, long.TryParse(HeldForAssets.ServerRevision.Match(json).Groups[1].Value, out var revision) ? revision : 0));
+            return true;
+        }
+
+        internal static void ReleaseHeldForAssets()
+        {
+            var held = HeldForAssets.Messages;
+            while (held.Count != 0 && !(held[0].Type.StartsWith("hierarchy_", StringComparison.Ordinal) && TeamForgeNewAssets.IsWaitingFor(held[0].Json)))
+            {
+                var json = held[0].Json;
+                held.RemoveAt(0);
+                HeldForAssets.Releasing = true;
+                try { DispatchReceivedText(_connectionEpoch, _transport, json); }
+                finally { HeldForAssets.Releasing = false; }
+                TeamForgeAuthorityView.ObserveRevision(HeldForAssets.Passed);
+            }
+        }
+
         internal static bool TryPrepareAuthorityCommand(string json, out string prepared)
         {
             if (TeamForgeDurableSessionWire.TryPrepare(json, DurableSessionRecoveryAvailable, AuthorityEpoch,
@@ -1079,8 +1253,29 @@ namespace EunSung.TeamForge
             RealtimeBatchAvailable = false;
             RectTransformLayoutAvailable = false;
             RectTransformCreateAvailable = false;
+            LightCreateAvailable = false;
+            LightEditAvailable = false;
+            CameraAvailable = false;
+            RendererMaterialsAvailable = false;
+            RigidbodyAvailable = false;
+            AudioSourceAvailable = false;
+            ComponentEditsAvailable = false;
             PrefabInstanceCreateAvailable = false;
+            PrefabSourceOrderAvailable = false;
+            PrefabChildScaleAvailable = false;
+            PrefabChildActiveAvailable = false;
+            PrefabOverridesAvailable = false;
+            AssetEditsAvailable = false;
+            AssetFilesAvailable = false;
+            AssetMediaAvailable = false;
+            AssetMovesAvailable = false;
+            MaxAssetMediaFileBytes = 0;
+            MaxAssetMediaChunkBytes = 0;
+            HeldForAssets.Messages.Clear();
+            HeldForAssets.Passed = 0;
             MaxLocksPerConnection = 0;
+            RealtimeBatchItemsPerRateUnit = 0;
+            ServerRateLimitPerSecond = 0;
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;
@@ -1558,10 +1753,26 @@ namespace EunSung.TeamForge
             if (message is HierarchyOperationMessage hierarchy)
                 json = TeamForgePrimitiveHierarchyWire.SerializeOperation(hierarchy);
             else if (message is HierarchySeedMessage seed)
-            { if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false; }
+            {
+                if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
+                // A Scene that only these values push over the limit is shared
+                // without them, as the Coordinator does too (#1143).
+                if (json.Length > HierarchyMessageLimit("hierarchy_seed"))
+                {
+                    foreach (var row in seed.objects) row.hasMaterials = row.hasRigidbody = row.hasAudioSource = false;
+                    if (!TeamForgePrimitiveHierarchyWire.TrySerializeSeed(seed, out json)) return false;
+                }
+            }
             else json = TeamForgeProtocol.Serialize(message);
             return SendHierarchyJson(json, operation);
         }
+
+        // Only a seed may be larger than one message, and only to a server
+        // that takes it in parts; everything else keeps the one-frame limit.
+        private static bool SendsInParts(string type) => type == "hierarchy_seed" && MessagePartsAvailable &&
+            _maxInboundMessageBytes >= TeamForgeMessageParts.MinimumPartFrameBytes;
+
+        private static long HierarchyMessageLimit(string type) => SendsInParts(type) ? _maxAssembledMessageBytes : 1024 * 1024;
 
         internal static bool SendHierarchyJson(string json, string operation)
         {
@@ -1570,13 +1781,10 @@ namespace EunSung.TeamForge
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
                 (envelope.type != "hierarchy_operation" && envelope.type != "hierarchy_seed")) return false;
-            // Only a seed may be larger than one message, and only to a server
-            // that takes it in parts; everything else keeps the one-frame limit.
-            var inParts = envelope.type == "hierarchy_seed" && MessagePartsAvailable &&
-                _maxInboundMessageBytes >= TeamForgeMessageParts.MinimumPartFrameBytes;
-            if (json.Length > (inParts ? _maxAssembledMessageBytes : 1024 * 1024))
+            var inParts = SendsInParts(envelope.type);
+            if (json.Length > HierarchyMessageLimit(envelope.type))
             {
-                WarnHierarchyTooLarge(operation, json.Length, inParts ? _maxAssembledMessageBytes : 1024 * 1024);
+                WarnHierarchyTooLarge(operation, json.Length, HierarchyMessageLimit(envelope.type));
                 return false;
             }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;

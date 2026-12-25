@@ -106,6 +106,9 @@ test("build Scene GUID review follows moved assets and does not treat arbitrary 
   },[["Assets/Renamed.unity.meta",guid("a")]],old));
   assert.equal(r.counts.buildSceneGuidPresent,1);
   assert.equal(r.potentialIssues,0);
+  assert.deepEqual(r.buildScenePathReview.samples.map(row=>[row.source,row.declaredPath,row.target]),
+    [[settings,"Assets/Moved.unity","Assets/Renamed.unity"]]);
+  assert.equal(r.buildScenePathReview.mismatchCount,1);
   assert.equal(r.unverified,1);
   assert.equal(r.unverifiedSamples[0].guid,guid("c"));
   for(const notSettings of [text.replace("1045","114"),text.replace("EditorBuildSettings:","Other:"),text.replace("m_Scenes:","other:")]){
@@ -139,4 +142,123 @@ test("reference review scopes importer remaps to canonical FBX material rows and
   assert.deepEqual(r.issueSamples.map(x=>[x.source,x.kind,x.status,x.priorPaths]),[
     ["Assets/Model.FBX.meta","modelMaterialRemap","knownGuidNotIndexed",["Assets/Gone.mat"]]]);
   assert.equal(r.requiresUnityReview,true);
+});
+
+test("scanned asmref is not an imported anchor index, and lookalike JSON does not infer a dependency",async()=>{
+  const text=JSON.stringify({reference:"GUID:"+guid("b")});
+  const r=await reviewRecoveryReferences(fixture({
+    "Assets/Caller.unity":source([["scriptLink",pptr("123",guid("a"),"2")]]),
+    "Assets/Scripts/Test.asmref":text,
+    "Assets/Decoy.json":text,
+    "Assets/Retained.asmdef":'{"name":"Retained"}',
+  },[["Assets/Scripts/Test.asmref.meta",guid("a")],["Assets/Retained.asmdef.meta",guid("b")]]));
+  assert.equal(r.counts.assemblyGuidPresent,1);
+  assert.equal(r.counts.targetFileIdUnverified,1);
+  assert.equal(r.counts.externalAnchorAbsent,0);
+  assert.equal(r.potentialIssues,0);
+});
+
+test("asmdef review ignores nested decoys and duplicate fields; assembly names stay partial",async()=>{
+  const gone=guid("b"), decoy=guid("c");
+  const files={
+    "Assets/A.asmdef":JSON.stringify({name:"A",versionDefines:[{references:["GUID:"+decoy]}],
+      references:["By.Name","GUID:"+gone]},null,2),
+    "Assets/B.asmdef":'{"name":"B","references":["GUID:'+decoy+'"],"refe\\u0072ences":[]}',
+    "Assets/C.asmdef":JSON.stringify({name:"C",references:[{nested:"GUID:"+decoy}]}),
+    "Assets/D.asmdef":'{"name":"D","references":[]',
+  };
+  const r=await reviewRecoveryReferences(fixture(files,[],[["Assets/Gone.asmdef.meta",gone],["Assets/Decoy.asmdef.meta",decoy]]));
+  assert.equal(r.potentialIssues,1);
+  assert.equal(r.counts.knownGuidNotIndexed,1);
+  assert.deepEqual(r.issueSamples.map(x=>[x.source,x.guid,x.priorPaths]),[["Assets/A.asmdef",gone,["Assets/Gone.asmdef"]]]);
+  assert.equal(r.coverage.partial,1); assert.equal(r.coverage.unsupported_text,3);
+});
+
+test("wrapped Unity references require a complete indented continuation, not sibling fields or quoted text",async()=>{
+  const id=guid("b"), g="guid: "+id+", type: 2}", h="guid: "+id+",";
+  const rows=["  refs:","  - {fileID: 17,","    "+g,"  - component: {fileID: 18, "+h,"      type: 2}",
+    "  sibling: {fileID: 19,","  "+g,"  other: {fileID: 20,","    unrelated: 1","    "+g,
+    "  quoted: \"{fileID: 21, "+g+"\"","  junk: {fileID: 22,","    "+g+"suffix",
+    "  oneLine: {fileID: 23, "+g,"  malformed: {fileID: 24,","    guid: "+id+", type: 2"];
+  const text=["%YAML 1.1","%TAG !u! tag:unity3d.com,2011:","--- !u!114 &11400000","MonoBehaviour:",...rows,""].join("\n");
+  const r=await reviewRecoveryReferences(fixture({"Assets/Guest.asset":text},[],[["Assets/Gone.asset.meta",id]]));
+  assert.deepEqual(r.issueSamples.map(x=>[x.fileId,x.line,x.priorPaths]),[
+    ["17",6,["Assets/Gone.asset"]],["18",8,["Assets/Gone.asset"]],["23",18,["Assets/Gone.asset"]]]);
+  assert.equal(r.coverage.partial,1);
+});
+
+test("package config references stay scoped to the exact build settings object and direct dictionary",async()=>{
+  const settings="ProjectSettings/EditorBuildSettings.asset",gone=guid("b"),other=guid("c");
+  const token="Unity.XR.Settings", value=id=>pptr("11400000",id);
+  const rows=["%YAML 1.1","%TAG !u! tag:unity3d.com,2011:","--- !u!1045 &1","EditorBuildSettings:",
+    "  m_configObjects:", "    "+token+": "+value(gone),
+    "    package."+"x".repeat(260)+": "+value(other), "    unrelated:", "      nested.config: "+value(other),"  other:", "    wrong.field: "+value(other),
+    "--- !u!114 &2","MonoBehaviour:", "  m_configObjects:", "    wrong.class: "+value(other),""];
+  const data=fixture({[settings]:rows.join("\n"),"Assets/Decoy.asset":rows.join("\n")},[],
+    [["Assets/Removed.asset.meta",gone],["Assets/Other.asset.meta",other]]);
+  const result=await reviewRecoveryReferences(data);
+  assert.deepEqual(result.issueSamples.map(r=>[r.source,r.line,r.configKey,r.guid]),[[settings,6,token,gone]]);
+  assert.equal(result.potentialIssues,1);
+});
+
+test("Build Scene path occupancy advisory requires a unique different metadata GUID and actual payload",async()=>{
+  const settings="ProjectSettings/EditorBuildSettings.asset",old="Assets/Old.unity",newPath="Assets/New.unity";
+  const text="%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1045 &1\nEditorBuildSettings:\n  m_Scenes:\n  - enabled: 1\n    path: "+old+"\n    guid: "+guid("a")+"\n  m_configObjects: {}\n";
+  const base={[settings]:text,[newPath]:unityText()};
+  for(const [name,entries,extraIds,expected] of [
+    ["absent",{},[],undefined],
+    ["payload only",{[old]:unityText()},[],undefined],
+    ["metadata only",{[old+".meta"]:"meta"},[[old+".meta",guid("b")]],undefined],
+    ["identified",{[old]:unityText(),[old+".meta"]:"meta"},[[old+".meta",guid("b")]],true],
+    ["duplicate occupant",{[old]:unityText(),[old+".meta"]:"meta","Assets/Duplicate.unity.meta":"meta"},[[old+".meta",guid("b")],["Assets/Duplicate.unity.meta",guid("b")]],undefined],
+  ]){
+    const r=await reviewRecoveryReferences(fixture({...base,...entries},[[newPath+".meta",guid("a")],...extraIds]));
+    assert.equal(r.counts.buildSceneGuidPresent,1,name);
+    assert.equal(r.buildScenePathReview.mismatchCount,1,name);
+    assert.equal(r.buildScenePathReview.samples[0].declaredPathOccupiedByDifferentGuid,expected,name);
+  }
+});
+
+test("candidate assembly name review counts exact active-looking Assets declarations, not filenames or ambiguous JSON",async()=>{
+  const all={};
+  for(let i=0;i<7;i++) all["Assets/F"+i+"/Unrelated.asmdef"]=JSON.stringify({name:"Mixed.Runtime",references:["By.Name"]});
+  for(const [path,data] of [
+    ["Assets/Mixed.Runtime.asmdef",{name:"Mixed.runtime"}],
+    ["Assets/NoName.asmdef",{nested:{name:"Mixed.Runtime"}}],
+    ["Assets/File.json",{name:"Mixed.Runtime"}],["Assets/Other.asmref",{reference:"Mixed.Runtime"}],
+    ["Assets/Examples~/Sample.asmdef",{name:"Mixed.Runtime"}],["Assets/.hidden/Hidden.asmdef",{name:"Mixed.Runtime"}],
+    ["Assets/StreamingAssets/Raw.asmdef",{name:"Mixed.Runtime"}],["Assets/CVS/Ignored.asmdef",{name:"Mixed.Runtime"}],
+    ["Packages/unused/Mod.asmdef",{name:"Mixed.Runtime"}],
+  ]) all[path]=JSON.stringify(data);
+  all["Assets/Double.asmdef"]='{"name":"First","na\\u006de":"Mixed.Runtime"}';
+  const r=await reviewRecoveryReferences(fixture(all));
+  const review=r.assemblyNameReview;
+  assert.equal(review.duplicateNames,1); assert.equal(review.omittedSamples,0);
+  assert.equal(review.samples[0].name,"Mixed.Runtime");
+  assert.equal(review.samples[0].definitionCount,7);
+  assert.deepEqual(review.samples[0].paths,[0,1,2,3,4].map(i=>"Assets/F"+i+"/Unrelated.asmdef"));
+  assert.equal(r.potentialIssues,0);
+});
+
+test("assembly cycles require verified unambiguous local asmdefs, not asmrefs, raw assets, names, or edges leading into a cycle",async()=>{
+  const entries={}, metas=[];
+  function add(path,g,refs){
+    entries[path]=JSON.stringify({name:path.split("/").at(-1),references:refs.map(x=>"GUID:"+guid(x))});
+    metas.push([path+".meta",guid(g)]);
+  }
+  add("Assets/A.asmdef","1",["2","2","3","4","6","7","9"]);
+  add("Assets/B/B.asmdef","2",["1"]);
+  add("Assets/In/In.asmdef","3",["2"]);
+  add("Assets/StreamingAssets/Test.asmdef","4",["1"]);
+  add("Assets/Out/Out.asmdef","5",["1"]);
+  add("Assets/D1/D1.asmdef","6",["1"]); add("Assets/D2/D2.asmdef","6",["1"]);
+  add("Assets/Hidden~/T.asmdef","7",["1"]);
+  add("Assets/Self/S.asmdef","8",["8"]);
+  entries["Assets/Link/L.asmref"]=JSON.stringify({reference:"GUID:"+guid("1")});
+  metas.push(["Assets/Link/L.asmref.meta",guid("9")]);
+  entries["Assets/Out/Out.asmdef"]=JSON.stringify({name:"Out",references:["GUID:"+guid("1"),"By.Name"]});
+  const r=await reviewRecoveryReferences(fixture(entries,metas));
+  assert.equal(r.assemblyCycleReview.groupCount,2);
+  assert.deepEqual(r.assemblyCycleReview.samples.map(x=>x.paths).sort((a,b)=>a[0].localeCompare(b[0])),
+    [["Assets/A.asmdef","Assets/B/B.asmdef","Assets/In/In.asmdef"],["Assets/Self/S.asmdef"]]);
 });

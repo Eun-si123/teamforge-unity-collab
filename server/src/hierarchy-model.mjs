@@ -1,10 +1,25 @@
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
+import { CAMERA } from "./camera-settings.mjs";
+import {
+  ANY_ROW_VALUES,
+  COMPONENT_VALUES,
+  COMPONENT_VALUE_KINDS,
+  componentValueFieldsOf,
+  componentValueMarksOf,
+  componentValueOfKind,
+  dropReplacedValues,
+  hasInvalidStoredComponentValues,
+  validateComponentValues,
+  withoutComponentValueFields,
+} from "./component-values.mjs";
+import { LIGHT } from "./light-settings.mjs";
 import {
   carriesPrefabPlacement,
   hasInvalidStoredPrefabFields,
   prefabFieldsOf,
   prefabParts,
   prefabPlacementFingerprintOf,
+  prefabRemovedAfter,
   validatePrefabPlacement,
 } from "./prefab-placement.mjs";
 import {
@@ -24,6 +39,7 @@ export const HIERARCHY_OPERATION_KINDS = Object.freeze([
   "reorder_sibling",
   "set_active_state",
   "set_object_settings",
+  ...COMPONENT_VALUE_KINDS,
 ]);
 
 // A GameObject's own active checkbox (activeSelf). Records carry it only when
@@ -39,7 +55,8 @@ export function validateOptionalActiveState(value, name) {
 }
 export function carriesHierarchyActiveState(message) {
   return isHierarchyActiveState(message?.activeState) ||
-    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState)));
+    (Array.isArray(message?.objects) && message.objects.some(record => isHierarchyActiveState(record?.activeState))) ||
+    (Array.isArray(message?.prefabParts) && message.prefabParts.some(record => isHierarchyActiveState(record?.activeState)));
 }
 
 // A GameObject's Tag, Layer and Static flags (StaticEditorFlags). A record
@@ -78,12 +95,18 @@ export function hasNonDefaultObjectSettings(source) {
 export function hasSessionObjectSettingsChange(source) {
   return source?.objectSettingsChanged === true && isHierarchyObjectSettings(source);
 }
+// Pre-fix Prefab part checkpoints can retain non-default values without
+// the marker used by ordinary creates. A legacy late join cannot apply them.
+export function requiresHierarchyObjectSettings(source) {
+  return hasSessionObjectSettingsChange(source) || (source?.prefabPart === true && hasNonDefaultObjectSettings(source));
+}
 function objectSettingsChangeOf(source) {
   return hasSessionObjectSettingsChange(source) ? {objectSettingsChanged: true} : {};
 }
 export function carriesHierarchyObjectSettings(message) {
   return tracksObjectSettings(message) ||
-    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings));
+    (Array.isArray(message?.objects) && message.objects.some(tracksObjectSettings)) ||
+    (Array.isArray(message?.prefabParts) && message.prefabParts.some(tracksObjectSettings));
 }
 
 const LOGICAL_OBJECT_ID = /^tf:[0-9a-f]{32}$/;
@@ -142,6 +165,8 @@ function cloneRecord(record) {
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
     ...rectLayoutFieldOf(record),
+    ...componentValueFieldsOf(record),
+    ...componentValueMarksOf(record),
     ...prefabFieldsOf(record),
     createdRevision: record.createdRevision,
     hierarchyRevision: record.hierarchyRevision,
@@ -266,6 +291,24 @@ export function isSessionCreatedUiRow(record) {
   return isLogicalHierarchyObjectId(record?.objectId) && carriesRectLayout(record);
 }
 
+// A Light created in this Session: an older Editor would build it as an
+// empty GameObject (#1143).
+export function isSessionCreatedLightRow(record) {
+  return isLogicalHierarchyObjectId(record?.objectId) && LIGHT.carries(record);
+}
+
+// A saved Scene Light whose values changed in this Session: an Editor that
+// cannot apply them would keep the saved ones (#1143).
+export function isChangedSavedLightRow(record) {
+  return !isLogicalHierarchyObjectId(record?.objectId) && record?.lightChanged === true && LIGHT.carries(record);
+}
+
+// A row whose Camera an older Editor would miss: a Camera created in this
+// Session, or a saved one whose values changed here (#1143).
+export function isSharedCameraRow(record) {
+  return CAMERA.carries(record) && (isLogicalHierarchyObjectId(record?.objectId) || record?.cameraChanged === true);
+}
+
 export function isLogicalHierarchyObjectId(value) {
   return typeof value === "string" && LOGICAL_OBJECT_ID.test(value);
 }
@@ -303,6 +346,7 @@ export function validateHierarchySeed(message, config) {
       validateTextOrEmpty(record.parentObjectId, `${prefix}.parentObjectId`, 512) ??
       validateOptionalActiveState(record.activeState, `${prefix}.activeState`) ??
       validateOptionalObjectSettings(record, `${prefix}.`) ??
+      validateComponentValues(record) ??
       validateTransformFields(record, prefix);
     if (recordError) {
       return recordError;
@@ -374,6 +418,17 @@ export function validateHierarchyOperation(message, config) {
   if (layoutError) return layoutError;
   if (carriesRectLayout(message) && !["create_object", "reparent_object"].includes(message.kind))
     return "rectLayout is allowed on a create_object or reparent_object only.";
+  const valuesError = validateComponentValues(message);
+  if (valuesError) return valuesError;
+  // A plain new Light or Camera travels with its values. Any other value
+  // follows the created object in its own operation.
+  const plainCreate = message.kind === "create_object" && !carriesRectLayout(message) && !carriesPrefabPlacement(message) &&
+    (message.primitiveTemplate === undefined || message.primitiveTemplate === null || message.primitiveTemplate === "");
+  for (const value of COMPONENT_VALUES) {
+    if (!value.carries(message) || message.kind === value.kind || (plainCreate && !value.anyRow)) continue;
+    return value.anyRow ? `${value.field} is allowed on ${value.kind} only.`
+      : `${value.field} is allowed on a plain create_object or ${value.kind} only.`;
+  }
   const prefabError = validatePrefabPlacement(message, config);
   if (prefabError) return prefabError;
   if (tracksObjectSettings(message) && !["create_object", "set_object_settings"].includes(message.kind))
@@ -425,8 +480,11 @@ export function validateHierarchyOperation(message, config) {
       return isHierarchyActiveState(message.activeState) ? null : "set_active_state requires activeState active or inactive.";
     case "set_object_settings":
       return isHierarchyObjectSettings(message) ? null : "set_object_settings requires tag, layer and staticFlags.";
-    default:
-      return "Unsupported Hierarchy operation.";
+    default: {
+      const value = componentValueOfKind(message.kind);
+      if (!value) return "Unsupported Hierarchy operation.";
+      return value.carries(message) ? null : `${value.kind} requires ${value.field}.`;
+    }
   }
 }
 
@@ -450,6 +508,7 @@ export function hierarchyOperationFingerprint(message) {
     localRotation: message.localRotation ? copyQuaternion(message.localRotation) : null,
     localScale: message.localScale ? copyVector3(message.localScale) : null,
     ...rectLayoutFieldOf(message),
+    ...componentValueFieldsOf(message),
     ...prefabPlacementFingerprintOf(message),
     ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
     ...(typeof message.componentEpoch === "string" && message.componentEpoch ? {componentEpoch:message.componentEpoch} : {}),
@@ -458,8 +517,14 @@ export function hierarchyOperationFingerprint(message) {
   });
 }
 
+// What Editors are sent of a row: which Component values changed in this
+// Session is the server's own bookkeeping (#1143).
+function wireRecord(record) {
+  return withoutComponentValueFields(cloneRecord(record));
+}
+
 function projectHierarchySnapshot(session, requestId, timestamp, ordered,
-    projectRecord = cloneRecord, projectTombstone = cloneTombstone) {
+    projectRecord = wireRecord, projectTombstone = cloneTombstone) {
   const sceneIds = Array.from(session.hierarchySceneIds ?? []);
   const objects = Array.from(session.hierarchyObjects.values(), record => projectRecord(record));
   const tombstones = Array.from(session.hierarchyTombstones.values(), record => projectTombstone(record));
@@ -488,8 +553,8 @@ export function hierarchySnapshotMessage(session, requestId = "", timestamp = Da
   return projectHierarchySnapshot(session, requestId, timestamp, true);
 }
 
-// The same snapshot as hierarchySnapshotMessage(session, "", 0), for a durable
-// checkpoint: each object and tombstone is a deeply frozen copy, and the copy
+// The same snapshot as hierarchySnapshotMessage(session, "", 0), plus the
+// server's own row bookkeeping, for a durable checkpoint: each object and tombstone is a deeply frozen copy, and the copy
 // of a row that did not change is the one handed out last time (#1143).
 const durableRows = new WeakMap();
 
@@ -581,7 +646,8 @@ export function hierarchySnapshotAdmissionByteLength(session) {
   return bytes;
 }
 
-// The JSON of a record's Transform fields as projectHierarchySnapshot writes them.
+// The JSON of a record's Transform fields, and those that go with one, as
+// projectHierarchySnapshot writes them.
 // Every other field is the same before and after, so the change in this
 // object's JSON is the change in the record's.
 function recordTransformByteLength(record) {
@@ -590,6 +656,7 @@ function recordTransformByteLength(record) {
     localRotation: copyQuaternion(record.localRotation),
     localScale: copyVector3(record.localScale),
     ...rectLayoutFieldOf(record),
+    ...prefabFieldsOf(record),
   }));
 }
 
@@ -664,6 +731,7 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
         (row.primitiveTemplate !== undefined && (!isPrimitiveTemplate(row.primitiveTemplate) || !isLogicalHierarchyObjectId(row.objectId))) ||
         (row.activeState !== undefined && !isHierarchyActiveState(row.activeState)) ||
         validateOptionalRectLayout(row) !== null || hasInvalidStoredPrefabFields(row) ||
+        hasInvalidStoredComponentValues(row) ||
         ((row.tag !== undefined || row.layer !== undefined || row.staticFlags !== undefined) && !isHierarchyObjectSettings(row)) ||
         (row.objectSettingsChanged !== undefined && !hasSessionObjectSettingsChange(row)))
       throw new Error("Stored Hierarchy has an invalid object record.");
@@ -681,6 +749,15 @@ export function restoreHierarchyCheckpoint(snapshot, revision, config) {
   for (const [sceneId, sceneObjects] of objectsByScene) {
     const graphError = validateNoCyclesAndDepth(sceneObjects, sceneId, config.maxHierarchyDepth);
     if (graphError) throw new Error("Stored Hierarchy parent graph is invalid: " + graphError);
+    for (const row of sceneObjects.values()) {
+      if (row.prefabChildScale !== true && row.prefabChildActive !== true) continue;
+      let root = sceneObjects.get(objectKey(sceneId, row.parentObjectId));
+      while (root?.prefabPart === true) root = sceneObjects.get(objectKey(sceneId, root.parentObjectId));
+      if (!root?.prefabAssetGuid || !root.prefabSourceOrderHash || row.createdRevision <= 0 ||
+          root.createdRevision !== row.createdRevision)
+        throw new Error(row.prefabChildScale === true ? "Stored Prefab child scale lacks its witnessed instance root." :
+          "Stored Prefab child activation lacks its witnessed instance root.");
+    }
   }
   for (const row of snapshot.tombstones) {
     if (!row || !hierarchySceneIds.has(row.sceneId) || !validId(row.objectId, "objectId", 512) ||
@@ -719,6 +796,7 @@ function normalizedSeedObjects(message) {
       hierarchyRevision: message.baseRevision,
       ...(isHierarchyActiveState(source.activeState) ? {activeState:source.activeState} : {}),
       ...objectSettingsOf(source),
+      ...componentValueFieldsOf(source),
     };
     objects.set(objectKey(record.sceneId, record.objectId), record);
   }
@@ -727,13 +805,14 @@ function normalizedSeedObjects(message) {
 }
 
 // A seed carries no UI layout, and the same Scene seeded again is the same
-// Hierarchy whatever layout its UI objects were given since.
+// Hierarchy whatever layout its UI objects were given since. Component values are
+// the same: an older Editor's seed of the same Scene carries none.
 function sceneFingerprint(records, sceneId) {
   return JSON.stringify(
     sceneRecords(records, sceneId)
       .map(record => {
         const { hasRectLayout, rectLayout, ...rest } = cloneRecord(record);
-        return rest;
+        return withoutComponentValueFields(rest, { values: true });
       })
       .sort((left, right) => left.objectId.localeCompare(right.objectId)),
   );
@@ -745,7 +824,8 @@ function sceneFingerprint(records, sceneId) {
 // and each gets the same verdict as a full walk, so the first error found is
 // the same one.
 const ON_CURRENT_WALK = -1;
-const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", "reorder_sibling", "delete_object"]);
+const KEEPS_PARENT_GRAPH = new Set(["rename_object", "set_active_state", "set_object_settings", ...COMPONENT_VALUE_KINDS,
+  "reorder_sibling", "delete_object"]);
 
 const DEPTH_LIMIT_ERROR = "Hierarchy exceeds the configured maximum parent depth.";
 
@@ -839,14 +919,17 @@ function validateNoCyclesAndDepth(objects, sceneId, maximumDepth) {
 }
 
 export function prepareHierarchySeed(session, message, config, timestamp = Date.now()) {
-  if (message.baseRevision !== session.revision) {
+  const sceneId = message.sceneId.trim();
+  // A Scene this Session does not know yet has nothing newer to miss; moves
+  // confirmed before it are put into its rows below.
+  if (message.baseRevision > session.revision ||
+      (message.baseRevision < session.revision && session.hierarchySceneIds?.has(sceneId))) {
     return {
       error: "hierarchy_seed_revision_conflict",
       reason: `Hierarchy seed baseRevision ${message.baseRevision} does not match server revision ${session.revision}.`,
     };
   }
 
-  const sceneId = message.sceneId.trim();
   const incoming = normalizedSeedObjects(message);
   const graphError = validateNoCyclesAndDepth(incoming, sceneId, config.maxHierarchyDepth);
   if (graphError) {
@@ -918,7 +1001,19 @@ export function prepareHierarchySeed(session, message, config, timestamp = Date.
     hierarchySceneIds: new Set([...(session.hierarchySceneIds ?? []), sceneId]),
   };
   // Entry order does not change the length, so measure without sorting.
-  const shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
+  let shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
+  // A Scene that only such values push over the budget is shared without them,
+  // as it was before rows could carry any. Each is shared once changed.
+  if (shadowBytes > hierarchySnapshotBudget(config, session) &&
+      Array.from(incoming.values()).some(record => ANY_ROW_VALUES.some(value => value.carries(record)))) {
+    for (const record of incoming.values()) {
+      for (const value of ANY_ROW_VALUES) {
+        delete record[value.has];
+        delete record[value.field];
+      }
+    }
+    shadowBytes = snapshotAdmissionByteLength(projectHierarchySnapshot(shadow, "", 0, false));
+  }
   if (shadowBytes > hierarchySnapshotBudget(config, session)) {
     return {
       error: "hierarchy_snapshot_size_limit",
@@ -934,9 +1029,9 @@ function authoritativeObject(objects, sceneId, objectId) {
 }
 
 // Unity builds the inside of a Prefab instance from its asset. Its parts
-// cannot move or be deleted alone, and an object added inside it would shift
-// the order every Editor binds the parts by, so both stay local for now.
-function isPrefabStructureRow(record) {
+// cannot move. Others can have an object of their own inside it only when
+// every Editor tells it from the parts.
+export function isPrefabStructureRow(record) {
   return Boolean(record) && (record.prefabPart === true || typeof record.prefabAssetGuid === "string");
 }
 
@@ -992,11 +1087,33 @@ function changedRecords(objects, changedKeys) {
   return Array.from(changedKeys)
     .map((key) => objects.get(key))
     .filter(Boolean)
-    .map(cloneRecord)
+    .map(wireRecord)
     .sort((left, right) =>
       left.parentObjectId.localeCompare(right.parentObjectId) ||
       left.siblingIndex - right.siblingIndex ||
       left.objectId.localeCompare(right.objectId));
+}
+
+/** The edits that change which objects exist or how they are parented and ordered. */
+export const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delete_object", "reparent_object", "reorder_sibling"]));
+
+// The Session revision also advances for every confirmed Transform, so while
+// someone drags an object an Editor is always a few revisions behind. An edit
+// is stale only when something it depends on changed since: the object itself,
+// or for a structural edit any parent or order, and for a move under another
+// parent, whose message carries a pose, the object's own Transform. A shared
+// primitive's Collider is checked where that transaction is prepared.
+function hasSeenWhatItEdits(session, message, key) {
+  const seen = message.baseRevision;
+  if (seen === session.revision) return true;
+  // Each value it carries stands for itself, and the last writer has it.
+  if (componentValueOfKind(message.kind)?.combine) return seen < session.revision;
+  const target = session.hierarchyObjects.get(key);
+  if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
+  if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
+  // Unknown after a restore or for a Session built elsewhere: assume just now.
+  if ((session.hierarchyStructureRevision ?? session.revision) > seen) return false;
+  return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
 }
 
 export function prepareHierarchyOperation(
@@ -1045,7 +1162,7 @@ export function prepareHierarchyOperation(
   let transformState = null;
   let reparentedFromDepth = 0;
 
-  if (message.baseRevision !== session.revision) {
+  if (!hasSeenWhatItEdits(session, message, key)) {
     return {
       conflict: "stale_revision",
       reason: `baseRevision ${message.baseRevision} does not match server revision ${session.revision}.`,
@@ -1083,6 +1200,8 @@ export function prepareHierarchyOperation(
         };
       }
       const parts = carriesPrefabPlacement(message) ? prefabParts(message) : [];
+      const scaledParts = new Set(message.prefabChildScaleIds ?? []);
+      const activeParts = new Set(message.prefabChildActiveIds ?? []);
       if (nextObjects.size + parts.length >= config.maxHierarchyObjects) {
         return { conflict: "hierarchy_object_limit", reason: "The Hierarchy object safety limit was reached." };
       }
@@ -1091,7 +1210,7 @@ export function prepareHierarchyOperation(
       if (parentObjectId && !parentRecord) {
         return { conflict: "missing_parent", reason: "The requested parent does not exist." };
       }
-      if (isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
+      if (state.supportsPrefabOverrides !== true && isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
       for (const part of parts) {
         const partKey = objectKey(sceneId, part.objectId);
         if (nextObjects.has(partKey) || nextTombstones.has(partKey)) {
@@ -1112,13 +1231,14 @@ export function prepareHierarchyOperation(
         localRotation: normalizedQuaternion(message.localRotation),
         localScale: copyVector3(message.localScale),
         ...rectLayoutFieldOf(message),
+        ...componentValueFieldsOf(message),
         createdRevision: operationRevision,
         hierarchyRevision: operationRevision,
         ...(isPrimitiveTemplate(message.primitiveTemplate) ? {primitiveTemplate:message.primitiveTemplate} : {}),
         ...(isHierarchyActiveState(message.activeState) ? {activeState:message.activeState} : {}),
         ...objectSettingsOf(message),
         ...(hasNonDefaultObjectSettings(message) ? {objectSettingsChanged: true} : {}),
-        ...(carriesPrefabPlacement(message) ? {prefabAssetGuid: message.prefabAssetGuid} : {}),
+        ...(carriesPrefabPlacement(message) ? prefabFieldsOf(message) : {}),
       };
       nextObjects.set(key, record);
       copiedKeys.add(key);
@@ -1140,10 +1260,13 @@ export function prepareHierarchyOperation(
           localScale: copyVector3(part.localScale),
           ...rectLayoutFieldOf(part),
           prefabPart: true,
+          ...(scaledParts.has(part.objectId) ? { prefabChildScale: true } : {}),
+          ...(activeParts.has(part.objectId) ? { prefabChildActive: true } : {}),
           createdRevision: operationRevision,
           hierarchyRevision: operationRevision,
           ...(isHierarchyActiveState(part.activeState) ? {activeState:part.activeState} : {}),
           ...objectSettingsOf(part),
+          ...(hasNonDefaultObjectSettings(part) ? {objectSettingsChanged: true} : {}),
         };
         const partKey = objectKey(sceneId, part.objectId);
         nextObjects.set(partKey, partRecord);
@@ -1155,7 +1278,16 @@ export function prepareHierarchyOperation(
       break;
     }
     case "delete_object": {
-      if (existing.prefabPart === true) return prefabStructureConflict(existing);
+      if (existing.prefabPart === true) {
+        const after = state.supportsPrefabOverrides === true &&
+          prefabRemovedAfter(existing, id => authoritativeObject(nextObjects, sceneId, id), id => childrenOf(nextObjects, sceneId, id));
+        if (!after) return prefabStructureConflict(existing);
+        const rootKey = objectKey(sceneId, after.root.objectId);
+        const root = writable(rootKey);
+        root.prefabRemoved = after.removed;
+        root.hierarchyRevision = operationRevision;
+        changedKeys.add(rootKey);
+      }
       const oldParent = existing.parentObjectId;
       affectedParentIds.add(oldParent);
       deletedObjectIds = descendantsIncluding(nextObjects, sceneId, objectId);
@@ -1198,7 +1330,7 @@ export function prepareHierarchyOperation(
         return { conflict: "missing_parent", reason: "The requested parent does not exist." };
       }
       if (existing.prefabPart === true) return prefabStructureConflict(existing);
-      if (isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
+      if (state.supportsPrefabOverrides !== true && isPrefabStructureRow(parentRecord)) return prefabStructureConflict(parentRecord);
       if (wouldCreateCycle(nextObjects, sceneId, objectId, parentObjectId)) {
         return { conflict: "parent_cycle", reason: "The requested parent would create a Hierarchy cycle." };
       }
@@ -1262,8 +1394,32 @@ export function prepareHierarchyOperation(
       changedKeys.add(key);
       break;
     }
-    default:
-      return { conflict: "unsupported_operation", reason: "Unsupported Hierarchy operation." };
+    default: {
+      const value = componentValueOfKind(message.kind);
+      if (!value) return { conflict: "unsupported_operation", reason: "Unsupported Hierarchy operation." };
+      // Only a row that carries a Light or Camera can change it: one this
+      // Session created, or a saved one a capable Editor seeded (#1143). Other
+      // values can be new to a row: a shared primitive gets its first Material
+      // from its template, and any object can gain a Component.
+      if (!value.anyRow && !value.carries(existing)) {
+        return { conflict: `hierarchy_${value.field}_not_shared`,
+          reason: `This object has no shared ${value.label} values.`, authoritativeObject: existing };
+      }
+      const values = value.fieldOf(message);
+      if (value.combine) {
+        const combined = value.combine(existing[value.field], message[value.field]);
+        if (typeof combined === "string") return { conflict: `hierarchy_${combined}`,
+          reason: combined.endsWith("_limit") ? `This object has too many changed ${value.anyRow.words} to share.`
+            : `The ${value.anyRow.words} were sent for an object that has changed since.`,
+          authoritativeObject: session.hierarchyObjects.get(key) };
+        values[value.field] = combined;
+      }
+      Object.assign(existing, values, {[value.changed]: true});
+      if (value.combine) dropReplacedValues(existing, message[value.field]);
+      existing.hierarchyRevision = operationRevision;
+      changedKeys.add(key);
+      break;
+    }
   }
 
   // A refusal from here on comes after the edit changed its copy of the
@@ -1308,7 +1464,7 @@ export function prepareHierarchyOperation(
   const deletedKeys = deletedObjectIds.map((deletedObjectId) => objectKey(sceneId, deletedObjectId));
   const shadowBytes = hierarchySnapshotAdmissionByteLength(session) +
     projectedArrayByteDelta(session.hierarchyObjects, nextObjects,
-      new Set([key, ...changedKeys, ...deletedKeys]), cloneRecord) +
+      new Set([key, ...changedKeys, ...deletedKeys]), wireRecord) +
     projectedArrayByteDelta(session.hierarchyTombstones, nextTombstones,
       new Set([...deletedKeys, ...evictedTombstoneKeys]), cloneTombstone);
   if (shadowBytes > hierarchySnapshotBudget(config, session)) {

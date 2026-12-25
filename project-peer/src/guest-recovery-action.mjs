@@ -2,7 +2,8 @@
 // No invite, network operation, trust change or activation is performed.
 import path from "node:path";
 import { lstat, readdir, realpath } from "node:fs/promises";
-import { SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
+import { SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
+import { validateDescriptor } from "./descriptor.mjs";
 import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 import { GUEST_MANAGED_ROOT_MARKER, inspectGuestDestination } from "./guest-destination.mjs";
 import { GUEST_STATE_MARKER, inspectGuestStateRoot } from "./guest-state.mjs";
@@ -13,6 +14,7 @@ import { recoverDetachedSavedWork, validateRetainedRecoveryRevision } from "./de
 
 import { ChunkStore } from "./content-store.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
+import { readPublicationMetadata } from "./publication-metadata.mjs";
 
 function validatePaths(frame, keys) {
   for (const key of keys) {
@@ -33,6 +35,33 @@ async function inspectRecoveryRoots(frame, forbiddenRoots, signal) {
   return { state, destination };
 }
 
+async function openManagedProject(managedRoot, projectUuid) {
+  const metadata = path.join(managedRoot, projectUuid, "metadata");
+  for (const directory of [metadata, ...["manifests", "descriptors", "chunks"].map(name => path.join(metadata, name))])
+    await assertNoRedirectedDirectorySegments(directory);
+  return new ManagedProjectStore({ managedRoot, projectUuid, chunkStore: new ChunkStore(path.join(metadata, "chunks")) });
+}
+
+// The stored pin keeps the first Publisher; an approved replacement is recorded
+// only by the verified Active revision. Follow it when the pinned Publisher
+// signed an older revision of this Project, so an unrelated pin still refuses.
+async function currentRecoveryTrust(managed, current, pin, signal) {
+  const { projectId, projectUuid, ownerKeyId, publisherKeyId } = current.descriptor;
+  if (pin.ownerKeyId !== ownerKeyId || pin.publisherKeyId === publisherKeyId) return pin;
+  const directory = path.join(managed.metadataRoot, "descriptors");
+  for (const name of await readdir(directory)) {
+    throwIfDownloadCancelled(signal);
+    if (!/^[0-9a-f]{64}\.json$/u.test(name)) continue;
+    try {
+      const { value } = await readPublicationMetadata(path.join(directory, name), SIGNED_PUBLICATION_METADATA_LIMIT_BYTES);
+      if (value?.publisherKeyId !== pin.publisherKeyId || value.baselineRevision >= current.baselineRevision) continue;
+      validateDescriptor(value, { expectedProjectId: projectId, expectedProjectUuid: projectUuid, trustedOwnerKeyId: ownerKeyId });
+      return { ...pin, publisherKeyId };
+    } catch { /* A damaged descriptor proves nothing; another may still match. */ }
+  }
+  return pin;
+}
+
 // Return only verified historical identities. Broken revisions do not conceal
 // healthy siblings. Bound the wire response rather than silently truncate it;
 // the direct folder selection remains available for any omitted entry.
@@ -45,17 +74,13 @@ export async function listGuestSavedWork(frame, forbiddenRoots, signal) {
     throwIfDownloadCancelled(signal);
     let managed, current;
     try {
-      const metadata = path.join(destination.destination, project.projectUuid, "metadata");
-      for (const directory of [metadata, path.join(metadata, "manifests"), path.join(metadata, "descriptors"), path.join(metadata, "chunks")])
-        await assertNoRedirectedDirectorySegments(directory);
-      managed = new ManagedProjectStore({ managedRoot: destination.destination, projectUuid: project.projectUuid,
-        chunkStore: new ChunkStore(path.join(metadata, "chunks")) });
+      managed = await openManagedProject(destination.destination, project.projectUuid);
       current = await managed.validatedCurrent();
       if (!current) continue;
       const trust = await readGuestTrustPin(state.guestRoot, project.projectUuid);
       if (trust.state !== "valid" || trust.pin.ownerKeyId !== current.descriptor.ownerKeyId ||
-          trust.pin.publisherKeyId !== current.descriptor.publisherKeyId ||
-          current.descriptor.projectId !== project.projectId) {
+          current.descriptor.projectId !== project.projectId ||
+          (await currentRecoveryTrust(managed, current, trust.pin, signal)).publisherKeyId !== current.descriptor.publisherKeyId) {
         result.unavailable++;
         continue;
       }
@@ -147,11 +172,13 @@ export async function recoverGuestSavedWork(frame, forbiddenRoots, signal, onCom
     if (path.dirname(directory) === directory) break;
   }
   throwIfDownloadCancelled(signal);
+  const managed = await openManagedProject(destination.destination, projectUuid);
+  const current = await managed.validatedCurrent();
   return recoverDetachedSavedWork({
     managedRoot: destination.destination, projectUuid,
     previousRevision: descriptor.baselineRevision, previousManifestHash: descriptor.manifestHash,
     previousDescriptorHash: descriptor.descriptorHash, outputParent: output, signal, onCommitStart,
-    expectedTrust: trust.pin,
+    expectedTrust: current ? await currentRecoveryTrust(managed, current, trust.pin, signal) : trust.pin,
     ...(frame.type === "recover_listed_work" ? { expectedCurrentDescriptorHash: frame.expectedCurrentDescriptorHash } : {}),
   });
 }

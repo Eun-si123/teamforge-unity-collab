@@ -1,18 +1,22 @@
 // Cross-file dependency conflicts in a detached draft. This is
 // conservative source-byte evidence, not an Editor dependency resolver.
+import { mergeUnityText } from "./recovery-unity-text-merge.mjs";
 import { throwIfDownloadCancelled } from "./errors.mjs";
 
 const unit = name => name.replace(/\.meta$/iu,"").toLowerCase();
-const prefabMeta = name => /\.prefab\.meta$/iu.test(name);
+// Model Prefabs are imported rather than serialized as .prefab files.
+// Detect drift in their captured payload/importer pair, not their generated subassets.
+const prefabSourceMeta = name => /\.(?:prefab|fbx)\.meta$/iu.test(name);
 const instanceFile = name => /^(Assets|Packages)\/.*\.(unity|prefab)$/iu.test(name);
 const byPath = manifest => new Map(manifest.files.map(file=>[file.path,file]));
 const equal = (a,b) => a?.fileHash===b?.fileHash;
 const sampleLimit=200;
 
-function sourceVersions(files, identities) {
+function sourceVersions(files, { identities, modelSources }) {
   const result=new Map();
   for(const [meta,guid] of identities) {
-    if(!prefabMeta(meta)) continue;
+    // The verified top-level ModelImporter identifies other model formats, e.g. OBJ.
+    if(!prefabSourceMeta(meta) && !modelSources?.has(meta)) continue;
     const name=meta.slice(0,-5);
     if(!result.has(guid)) result.set(guid,[]);
     result.get(guid).push({name,meta,hash:files.get(name)?.fileHash??null,metaHash:files.get(meta)?.fileHash??null});
@@ -51,7 +55,21 @@ function directSources(bytes) {
       continue;
     }
     sourceCount++;
-    const source=/^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}$/u.exec(line);
+    // The closing brace ends the mapping; a YAML comment requires separation.
+    const pointer=/^  m_SourcePrefab: \{fileID: 100100000, guid: ([0-9a-fA-F]{32}), type: 3\}(?:[ \t]+(?:#[^\r\n]*)?)?$/u;
+    let source=pointer.exec(line);
+    // As with reference review, accept a single immediate, more-indented
+    // continuation after either comma, then reapply the exact source grammar.
+    if(!source && line.endsWith(",")) {
+      const next=match.index+match[0].length+1;
+      const newline=text.indexOf("\n",next);
+      const end=newline<0?text.length:newline;
+      if(next<text.length && end-next<=256*1024) {
+        const continuation=text.slice(next,end).replace(/\r$/u,"");
+        const indent=continuation.search(/[^ ]/u);
+        if(indent>2) source=pointer.exec(line+" "+continuation.slice(indent));
+      }
+    }
     if(!source||!instanceType) {partial=true;continue;}
     guids.add(source[1].toLowerCase());
   }
@@ -61,7 +79,7 @@ function directSources(bytes) {
 export async function inspectPrefabDependencyConflicts({base,local,host,snapshots,readFile,signal}) {
   const files={base:byPath(base),local:byPath(local),host:byPath(host)};
   const versions=Object.fromEntries(Object.entries(files).map(([name,map])=>
-    [name,sourceVersions(map,snapshots[name].identities)]));
+    [name,sourceVersions(map,snapshots[name])]));
   const drift=new Map(), guidByUnit=new Map();
   for(const guid of new Set(Object.values(versions).flatMap(map=>[...map.keys()]))) {
     const b=versions.base.get(guid),l=versions.local.get(guid),h=versions.host.get(guid);
@@ -192,6 +210,33 @@ export async function inspectPrefabDependencyConflicts({base,local,host,snapshot
           seenUnits.add(next);
           pending.push({key:next,path,depth:depth+1});
         }
+      }
+    }
+    // The Guest did not touch TagManager, so the draft retains the Host's
+    // different mapping. A one-sided source edit cannot be accepted first
+    // and then removed late: modified dependents must see it as withheld.
+    const tagManager="ProjectSettings/TagManager.asset";
+    if (equal(files.base.get(tagManager),files.local.get(tagManager)) &&
+        !equal(files.local.get(tagManager),files.host.get(tagManager))) {
+      for (const [guid,change] of drift) {
+        if (!change.localChanged || change.hostChanged) continue;
+        const before=versions.base.get(guid), after=versions.local.get(guid);
+        if (before?.length!==1 || after?.length!==1) continue;
+        const [{name,metaHash}]=before, [incoming]=after;
+        if (!/\.prefab$/iu.test(name) || name!==incoming.name || metaHash!==incoming.metaHash || before[0].hash===incoming.hash ||
+            !before[0].hash || !incoming.hash || blocked.has(unit(name))) continue;
+        throwIfDownloadCancelled(signal);
+        let compatible=false;
+        try {
+          const baseBytes=await readFile(files.base.get(name)), localBytes=await readFile(files.local.get(name));
+          if(baseBytes && localBytes) {
+            const review=mergeUnityText(baseBytes,localBytes,baseBytes,{tagLayerDonors:{host:true,local:false}});
+            compatible=review.state==="merged" && review.bytes.equals(localBytes);
+          }
+        } catch(error) {
+          if(error.code!=="chunk_unavailable" && error.code!=="invalid_stored_chunk") throw error;
+        }
+        if (!compatible) block(unit(name),reasonFor("guest_prefab_settings_review",guid,name,0));
       }
     }
     // Propagate all withheld source units through unchanged intermediate

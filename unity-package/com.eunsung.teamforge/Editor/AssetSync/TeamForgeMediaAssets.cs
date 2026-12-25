@@ -1,0 +1,853 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using UnityEditor;
+using UnityEngine;
+
+namespace EunSung.TeamForge
+{
+    // An image, sound, model or font someone puts into the Project during a
+    // Session, or replaces, or gives other import settings, comes to the same
+    // place with the same GUID and settings in every teammate's Project (#1143).
+    // Only what a file is travels with the shared state. Its contents go up and
+    // come down in chunks, one at a time, so that moves and other edits go in
+    // between. A Terrain, NavMesh or other data goes the same way each time it is saved.
+    // As with Prefabs, the first version made from another stays, and
+    // a file that was changed here too is kept as a copy.
+    // TeamForgeNewAssets notices the files and calls this.
+    internal static class TeamForgeMediaAssets
+    {
+        // More at once is an imported package.
+        private const int MaximumAtOnce = 200;
+        private const int MaximumStateBytes = 49152;
+        private const long MaximumFileBytes = 1073741824;
+        private const int FilesReadAtOnce = 32;
+        private const long BytesReadAtOnce = 33554432;
+        private const int SmallestChunk = 16384;
+        private const int FirstChunk = 65536;
+        private const double QuickSeconds = 0.1;
+        private const double SlowSeconds = 0.25;
+        private const double RetrySeconds = 1.0;
+        // Another program, such as a virus scanner, can have a file open for a moment.
+        private const int MaximumTries = 10;
+        private const int BytesInMegabyte = 1048576;
+        // Kept when scripts compile or the connection drops, to go on from there.
+        private const string Folder = "Library/TeamForge/Media";
+
+        private sealed class SharedFile
+        {
+            // The version as the Session names it, and as this Project has it:
+            // Unity can write a .meta file a little differently here.
+            internal string Hash;
+            internal string Here;
+        }
+
+        private sealed class Sent
+        {
+            internal string Guid;
+            internal string Path;
+            internal TeamForgeMediaFiles.Version Version;
+            internal string RequestId;
+            // Where the Coordinator wants to go on, or -1 while it is its turn.
+            internal long Offset = -1;
+        }
+
+        private sealed class Wanted
+        {
+            internal TeamForgeAssetMediaDto File;
+            internal string Meta;
+            internal string Hash;
+            // What this Project has in its place, once it was read.
+            internal TeamForgeMediaFiles.Version Own;
+            internal bool HasContents;
+            internal bool WasDamaged;
+            // The one here whose changes are in a copy already, if it had any.
+            internal string SafeStamp;
+            internal int Tries;
+        }
+
+        // How large a chunk may be, one way. Larger on a quick connection, and
+        // never one that holds up a move for long.
+        private sealed class Pace
+        {
+            private int _bytes = FirstChunk;
+            private double _askedAt;
+
+            internal int Bytes => Math.Min(_bytes, TeamForgeConnectionService.MaxAssetMediaChunkBytes);
+
+            internal void Asked() => _askedAt = EditorApplication.timeSinceStartup;
+
+            internal void Answered()
+            {
+                var seconds = EditorApplication.timeSinceStartup - _askedAt;
+                if (seconds < QuickSeconds) _bytes = Math.Max(SmallestChunk, Math.Min(_bytes * 2, TeamForgeConnectionService.MaxAssetMediaChunkBytes));
+                else if (seconds > SlowSeconds) _bytes = Math.Max(SmallestChunk, _bytes / 2);
+            }
+        }
+
+        private static bool _isOn;
+        // By GUID.
+        private static readonly Dictionary<string, SharedFile> Shared = new Dictionary<string, SharedFile>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> Stamps = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> InSession = new HashSet<string>(StringComparer.Ordinal);
+        // Made since this Session began, and not shared yet.
+        private static readonly HashSet<string> Fresh = new HashSet<string>(StringComparer.Ordinal);
+        // Changed before TeamForge had read what they were.
+        private static readonly HashSet<string> Unknown = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> Changed = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly List<string> Noted = new List<string>();
+        private static readonly HashSet<string> Importing = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly List<string> ToRead = new List<string>();
+        private static readonly List<string> ToReadLater = new List<string>();
+        private static readonly List<(string Guid, TeamForgeMediaFiles.Version Version)> ToSend = new List<(string, TeamForgeMediaFiles.Version)>();
+        private static readonly List<string> ToTakeBack = new List<string>();
+        private static readonly Dictionary<string, Wanted> ToGet = new Dictionary<string, Wanted>(StringComparer.Ordinal);
+        private static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
+        private static Task<List<(string Guid, string Path, TeamForgeMediaFiles.Version Version)>> _reading;
+        private static Task<bool> _check;
+        private static Wanted _checked;
+        private static Sent _sent;
+        private static Wanted _getting;
+        private static string _getRequestId;
+        private static long _getOffset;
+        private static bool _isDownloadsTurn;
+        private static readonly Pace Up = new Pace();
+        private static readonly Pace Down = new Pace();
+        private static double _nextMessage;
+        private static double _nextRead;
+        private static double _nextImport;
+        // One arrived or never will, so what waited for it can go on.
+        private static bool _isReleaseDue;
+
+        // Those that change as a whole.
+        private static readonly HashSet<string> DataTypes = new HashSet<string>(StringComparer.Ordinal)
+            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap" };
+
+        // By name: a Project can be without the modules of these.
+        private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path));
+
+        internal static bool IsData(string path) => AssetDatabase.GetMainAssetTypeAtPath(path) is { } type && DataTypes.Contains(type.Name);
+
+        internal static bool IsAnyInSession => InSession.Count != 0;
+        internal static bool IsInSession(string guid) => InSession.Contains(guid);
+        // To teammates, or a newer one of theirs to here.
+        internal static bool IsOnItsWay(string guid) => ToGet.ContainsKey(guid) || Changed.Contains(guid) || Noted.Contains(guid) ||
+            _sent?.Guid == guid || ToSend.Exists(file => file.Guid == guid);
+
+        internal static bool IsAnyModelOnItsWay
+        {
+            get
+            {
+                bool IsModel(string guid) => TeamForgeMediaFiles.IsModel(AssetDatabase.GUIDToAssetPath(guid));
+                foreach (var guid in Changed) if (IsModel(guid)) return true;
+                return (_sent != null && IsModel(_sent.Guid)) || ToSend.Exists(file => IsModel(file.Guid));
+            }
+        }
+
+        // True while `text` names a model that is not here yet. Without a
+        // texture or sound, a Prefab builds the same objects.
+        internal static bool IsModelWaited(string text)
+        {
+            if (ToGet.Count == 0 || text == null) return false;
+            foreach (var wanted in ToGet.Values)
+                if (TeamForgeMediaFiles.IsModel(wanted.File.path) && text.Contains(wanted.File.asset)) return true;
+            return false;
+        }
+
+        internal static bool IsModelWaited(HashSet<string> guids)
+        {
+            foreach (var guid in guids) if (ToGet.TryGetValue(guid, out var wanted) && TeamForgeMediaFiles.IsModel(wanted.File.path)) return true;
+            return false;
+        }
+
+        internal static void Clear()
+        {
+            Forget();
+            try { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        private static void Forget()
+        {
+            Lost();
+            _isOn = false;
+            _reading = null;
+            Shared.Clear();
+            Stamps.Clear();
+            InSession.Clear();
+            Fresh.Clear();
+            Unknown.Clear();
+            Changed.Clear();
+            Noted.Clear();
+            ToRead.Clear();
+            ToReadLater.Clear();
+            ToSend.Clear();
+            ToTakeBack.Clear();
+            Notices.Clear();
+        }
+
+        // What teammates have comes again with the next snapshot.
+        internal static void Lost()
+        {
+            if (_sent != null) ToSend.Insert(0, (_sent.Guid, _sent.Version));
+            _sent = null;
+            _getting = null;
+            _check = null;
+            _checked = null;
+            ToGet.Clear();
+        }
+
+        [Serializable]
+        internal sealed class Kept
+        {
+            public bool isOn;
+            public List<string> shared = new List<string>();
+            public List<string> hashes = new List<string>();
+            public List<string> here = new List<string>();
+            public List<string> stamped = new List<string>();
+            public List<string> stamps = new List<string>();
+            public List<string> inSession = new List<string>();
+            public List<string> fresh = new List<string>();
+            public List<string> unknown = new List<string>();
+            public List<string> changed = new List<string>();
+            public List<string> toRead = new List<string>();
+        }
+
+        internal static Kept Keep()
+        {
+            var kept = new Kept { isOn = _isOn };
+            foreach (var pair in Shared)
+            {
+                kept.shared.Add(pair.Key);
+                kept.hashes.Add(pair.Value.Hash);
+                kept.here.Add(pair.Value.Here);
+            }
+            kept.stamped.AddRange(Stamps.Keys);
+            kept.stamps.AddRange(Stamps.Values);
+            kept.inSession.AddRange(InSession);
+            kept.fresh.AddRange(Fresh);
+            kept.unknown.AddRange(Unknown);
+            kept.changed.AddRange(Changed);
+            if (_sent != null) kept.changed.Add(_sent.Guid);
+            foreach (var file in ToSend) kept.changed.Add(file.Guid);
+            // Also those being read right now.
+            foreach (var guid in Stamps.Keys) if (!Shared.ContainsKey(guid)) kept.toRead.Add(guid);
+            return kept;
+        }
+
+        internal static void Restore(Kept kept)
+        {
+            Forget();
+            if (kept == null || !kept.isOn) return;
+            _isOn = true;
+            for (var index = 0; index < kept.shared.Count; index++)
+                Shared[kept.shared[index]] = new SharedFile { Hash = kept.hashes[index], Here = kept.here[index] };
+            for (var index = 0; index < kept.stamped.Count; index++) Stamps[kept.stamped[index]] = kept.stamps[index];
+            InSession.UnionWith(kept.inSession);
+            Fresh.UnionWith(kept.fresh);
+            Unknown.UnionWith(kept.unknown);
+            Changed.UnionWith(kept.changed);
+            ToRead.AddRange(Changed);
+            ToRead.AddRange(kept.toRead);
+        }
+
+        internal static void Start() => _isOn = TeamForgeConnectionService.AssetMediaAvailable;
+
+        // One this Project had when the Session began. It is read little by
+        // little, so that a change can say what it was made from.
+        internal static void Track(string guid, string path)
+        {
+            if (!_isOn || Shared.ContainsKey(guid) || !IsMedia(path)) return;
+            Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
+            ToRead.Add(guid);
+        }
+
+        // False for a file that is none of these.
+        internal static bool Note(string guid, string path, bool isNew)
+        {
+            if (Importing.Contains(guid)) return true;
+            if (!IsMedia(path)) return false;
+            if (!_isOn) return false;
+            // Unity also imports a file again for another platform, for example.
+            var stamp = TeamForgeMediaFiles.StampOf(path);
+            if (!isNew && Stamps.TryGetValue(guid, out var before) && before == stamp) return true;
+            Stamps[guid] = stamp;
+            if (isNew) Fresh.Add(guid);
+            TeamForgeNewAssets.SetOnlyHere(guid, true);
+            if (Fresh.Contains(guid) || Shared.ContainsKey(guid) || ToGet.ContainsKey(guid)) Noted.Add(guid);
+            else if (Unknown.Add(guid)) NotShared(guid, path, "it was changed before TeamForge had read what it replaces");
+            return true;
+        }
+
+        // A new ScriptableObject too large for a message, such as a font for TextMesh Pro. Only
+        // this first file goes: its values change one by one after that.
+        internal static bool ShareOnce(string guid, string path)
+        {
+            if (!_isOn || !TeamForgeMediaFiles.IsData(path) || Shared.ContainsKey(guid)) return false;
+            Fresh.Add(guid);
+            Changed.Add(guid);
+            ToRead.Add(guid);
+            return true;
+        }
+
+        // As a teammate did.
+        internal static void NoteMoved(string guid, string path, string stampBefore)
+        {
+            if (!Stamps.TryGetValue(guid, out var stamp) || stamp != stampBefore) return;
+            Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
+            // Unity writes the new name into such a file.
+            if (Shared.TryGetValue(guid, out var shared) && TeamForgeMediaFiles.IsData(path) && TeamForgeMediaFiles.Read(path) is { } version) shared.Here = version.Hash;
+        }
+
+        internal static void SendNoted()
+        {
+            if (Noted.Count > MaximumAtOnce)
+            {
+                TeamForgeDiagnostics.Warning($"{Noted.Count} new or changed images, sounds or models were imported together. Teammates get them with the next Project Baseline.");
+                // What a teammate has in place of one is written only once it was read.
+                ToRead.InsertRange(0, Noted.FindAll(ToGet.ContainsKey));
+            }
+            else
+            {
+                Changed.UnionWith(Noted);
+                ToRead.InsertRange(0, Noted);
+            }
+            Noted.Clear();
+        }
+
+        // Teammates keep theirs; who joins later does not get it any more. One
+        // that never came here was not deleted here either.
+        internal static void NoteDeleted()
+        {
+            foreach (var guid in InSession)
+                if (Shared.ContainsKey(guid) && !TeamForgeNewAssets.IsHere(guid) && !ToGet.ContainsKey(guid) && !ToTakeBack.Contains(guid)) ToTakeBack.Add(guid);
+        }
+
+        // Once for each file.
+        private static void NotShared(string guid, string path, string reason)
+        {
+            if (Notices.Add(guid)) TeamForgeNewAssets.NotShared(path, reason);
+        }
+
+        internal static void Update()
+        {
+            if (!TeamForgeConnectionService.AssetMediaAvailable) return;
+            var now = EditorApplication.timeSinceStartup;
+            Read(now);
+            FinishCheck();
+            if (now >= _nextMessage && (_isDownloadsTurn ? Get() || Send() : Send() || Get()))
+            {
+                _isDownloadsTurn = !_isDownloadsTurn;
+                // A tenth of a second by default: a sixth of what the Coordinator takes from one Editor.
+                var limit = TeamForgeConnectionService.ServerRateLimitPerSecond;
+                _nextMessage = now + (limit > 0 ? Math.Max(0.05, 6.0 / limit) : 0.1);
+            }
+            Import(now);
+            if (!_isReleaseDue) return;
+            _isReleaseDue = false;
+            TeamForgeNewAssets.MediaSettled();
+            TeamForgeNewAssets.MakeWaiting();
+            TeamForgeConnectionService.ReleaseHeldForAssets();
+        }
+
+        private static bool NeedsReading(string guid) => TeamForgeNewAssets.IsHere(guid) &&
+            (Changed.Contains(guid) || (ToGet.TryGetValue(guid, out var wanted) ? wanted.Own == null
+                : !Shared.ContainsKey(guid) && !Fresh.Contains(guid) && !Unknown.Contains(guid)));
+
+        private static void Read(double now)
+        {
+            if (_reading != null)
+            {
+                if (!_reading.IsCompleted) return;
+                var done = _reading;
+                _reading = null;
+                if (done.Status == TaskStatus.RanToCompletion) foreach (var file in done.Result) NoteRead(file.Guid, file.Path, file.Version);
+            }
+            if (now >= _nextRead)
+            {
+                _nextRead = now + RetrySeconds;
+                ToRead.InsertRange(0, ToReadLater);
+                ToReadLater.Clear();
+            }
+            var files = new List<(string Guid, string Path)>();
+            for (long bytes = 0; ToRead.Count != 0 && files.Count < FilesReadAtOnce && bytes < BytesReadAtOnce;)
+            {
+                var guid = ToRead[0];
+                ToRead.RemoveAt(0);
+                if (!NeedsReading(guid))
+                {
+                    // Deleted again before it was read.
+                    if (Changed.Remove(guid)) TeamForgeNewAssets.MediaSettled();
+                    continue;
+                }
+                if (files.Exists(file => file.Guid == guid)) continue;
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                var size = new FileInfo(path).Length;
+                // One this large cannot be shared, nor what replaces it told from it.
+                if (!Changed.Contains(guid) && !ToGet.ContainsKey(guid) && size > TeamForgeConnectionService.MaxAssetMediaFileBytes) continue;
+                files.Add((guid, path));
+                bytes += size;
+            }
+            if (files.Count == 0) return;
+            var project = Directory.GetCurrentDirectory();
+            _reading = Task.Run(() => files.ConvertAll(file => (file.Guid, file.Path, TeamForgeMediaFiles.Read(Path.Combine(project, file.Path)))));
+        }
+
+        private static void NoteRead(string guid, string path, TeamForgeMediaFiles.Version version)
+        {
+            if (version == null)
+            {
+                // Still being written.
+                ToReadLater.Add(guid);
+                return;
+            }
+            var isChanged = Changed.Remove(guid);
+            var isWanted = ToGet.TryGetValue(guid, out var wanted);
+            // Written since the Session began, and Unity did not notice yet. Then it is not what everyone has.
+            if (!isWanted && !isChanged && !(Stamps.TryGetValue(guid, out var stamp) && stamp == version.Stamp)) return;
+            Stamps[guid] = version.Stamp;
+            if (isWanted) wanted.Own = version;
+            else if (!isChanged)
+            {
+                if (!Shared.ContainsKey(guid) && !Unknown.Contains(guid)) Shared[guid] = new SharedFile { Hash = version.Hash, Here = version.Hash };
+            }
+            else if (Shared.TryGetValue(guid, out var shared) && shared.Here == version.Hash)
+            {
+                ToSend.RemoveAll(file => file.Guid == guid);
+                if (!IsOnItsWay(guid)) TeamForgeNewAssets.SetOnlyHere(guid, false);
+                TeamForgeNewAssets.MediaSettled();
+            }
+            else if (ReasonNotToShare(guid, path, version) is { } reason)
+            {
+                NotShared(guid, path, reason);
+                TeamForgeNewAssets.MediaSettled();
+            }
+            else
+            {
+                ToSend.RemoveAll(file => file.Guid == guid);
+                ToSend.Add((guid, version));
+            }
+        }
+
+        private static string ReasonNotToShare(string guid, string path, TeamForgeMediaFiles.Version version)
+        {
+            if (!TeamForgeMediaFiles.IsMediaPath(path)) return "not every computer takes its name or folder";
+            if (version.Size > TeamForgeConnectionService.MaxAssetMediaFileBytes) return TooLarge;
+            if (!version.IsKind) return "its contents are not what its name says";
+            if (!TeamForgeMediaFiles.IsValidMeta(version.Meta, guid, path)) return "only a file that Unity's own importer imports can be";
+            if (Encoding.UTF8.GetByteCount(JsonUtility.ToJson(FileOf(guid, path, version))) > MaximumStateBytes) return "it has too many import settings";
+            return Shared.ContainsKey(guid) && TeamForgeMediaFiles.IsModel(path) && TeamForgeHierarchySyncService.IsPlacedInClosedScene(path)
+                ? "a shared Scene that is not open here has an instance with other parts" : null;
+        }
+
+        private static string TooLarge => $"it is larger than {TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB";
+
+        private static TeamForgeAssetMediaDto FileOf(string guid, string path, TeamForgeMediaFiles.Version version) => new TeamForgeAssetMediaDto
+            { asset = guid, path = path, sha256 = version.Sha256, size = version.Size, meta = TeamForgeNewAssets.Pack(version.Meta) };
+
+        private static T Message<T>(string type, T message) where T : ProtocolEnvelope
+        {
+            message.type = type;
+            message.protocolVersion = TeamForgeProtocol.Version;
+            message.requestId ??= Guid.NewGuid().ToString("N");
+            return message;
+        }
+
+        // True when a message went out.
+        private static bool Send()
+        {
+            if (_sent != null) return _sent.Offset >= 0 && SendChunk();
+            var userId = TeamForgeConnectionService.Settings.UserId.Trim();
+            if (ToTakeBack.Count != 0)
+            {
+                var gone = ToTakeBack[0];
+                ToTakeBack.RemoveAt(0);
+                // Or a teammate changed it after that.
+                if (TeamForgeNewAssets.IsHere(gone) || ToGet.ContainsKey(gone) || !InSession.Remove(gone)) return false;
+                // One that comes back is new for the Session.
+                Shared.Remove(gone);
+                Stamps.Remove(gone);
+                Fresh.Add(gone);
+                return TeamForgeConnectionService.SendAssetMedia(Message("asset_media", new AssetMediaMessage
+                    { userId = userId, asset = gone, path = string.Empty, sha256 = string.Empty, meta = string.Empty, changedFrom = string.Empty }));
+            }
+            if (ToSend.Count == 0) return false;
+            var (guid, version) = ToSend[0];
+            ToSend.RemoveAt(0);
+            // Deleted again before it was sent.
+            if (!TeamForgeNewAssets.IsHere(guid))
+            {
+                TeamForgeNewAssets.MediaSettled();
+                return false;
+            }
+            var path = AssetDatabase.GUIDToAssetPath(guid);
+            var file = FileOf(guid, path, version);
+            var message = Message("asset_media", new AssetMediaMessage { userId = userId, asset = guid, path = path, sha256 = file.sha256, size = file.size,
+                meta = file.meta, changedFrom = Shared.TryGetValue(guid, out var shared) ? shared.Hash : string.Empty });
+            _sent = new Sent { Guid = guid, Path = path, Version = version, RequestId = message.requestId };
+            Up.Asked();
+            if (TeamForgeConnectionService.SendAssetMedia(message)) return true;
+            _sent = null;
+            ToSend.Insert(0, (guid, version));
+            return false;
+        }
+
+        private static bool SendChunk()
+        {
+            byte[] bytes = null;
+            try
+            {
+                if (TeamForgeMediaFiles.StampOf(_sent.Path) == _sent.Version.Stamp) bytes = TeamForgeMediaFiles.ReadPart(_sent.Path, _sent.Offset, Up.Bytes);
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+            if (bytes == null || bytes.Length == 0)
+            {
+                // Saved again, or moved, since it was read.
+                Changed.Add(_sent.Guid);
+                ToReadLater.Add(_sent.Guid);
+                _sent = null;
+                return false;
+            }
+            Up.Asked();
+            var offset = _sent.Offset;
+            _sent.Offset = -1;
+            return TeamForgeConnectionService.SendAssetMedia(Message("asset_media_chunk", new AssetMediaChunkMessage
+                { requestId = _sent.RequestId, sha256 = _sent.Version.Sha256, offset = offset, data = Convert.ToBase64String(bytes) }));
+        }
+
+        private static string PartOf(Wanted wanted) => Folder + "/" + wanted.File.sha256;
+
+        private static bool IsCurrent(Wanted wanted) => ToGet.TryGetValue(wanted.File.asset, out var current) && current == wanted;
+
+        // True when a message went out.
+        private static bool Get()
+        {
+            if (_getting != null) return false;
+            Wanted next = null;
+            foreach (var wanted in ToGet.Values)
+            {
+                if (wanted.HasContents || _checked == wanted || (wanted.Own == null && TeamForgeNewAssets.IsHere(wanted.File.asset))) continue;
+                // Only the import settings changed.
+                if (wanted.Own?.Sha256 == wanted.File.sha256) wanted.HasContents = true;
+                // An object can be waiting for a model.
+                else if (next == null || (TeamForgeMediaFiles.IsModel(wanted.File.path) && !TeamForgeMediaFiles.IsModel(next.File.path))) next = wanted;
+            }
+            if (next == null) return false;
+            var part = new FileInfo(PartOf(next));
+            var offset = part.Exists && part.Length <= next.File.size ? part.Length : 0;
+            if (offset == next.File.size)
+            {
+                if (_check != null) return false;
+                var (path, sha256, name) = (part.FullName, next.File.sha256, next.File.path);
+                _checked = next;
+                _check = Task.Run(() => TeamForgeMediaFiles.IsComplete(path, sha256, name));
+                return false;
+            }
+            var message = Message("asset_media_get", new AssetMediaPartMessage { sha256 = next.File.sha256, offset = offset, length = Down.Bytes });
+            if (!TeamForgeConnectionService.SendAssetMedia(message)) return false;
+            _getting = next;
+            _getRequestId = message.requestId;
+            _getOffset = offset;
+            Down.Asked();
+            return true;
+        }
+
+        private static void FinishCheck()
+        {
+            if (_check == null || !_check.IsCompleted) return;
+            var isComplete = _check.Status == TaskStatus.RanToCompletion && _check.Result;
+            var wanted = _checked;
+            _check = null;
+            _checked = null;
+            if (isComplete) wanted.HasContents = true;
+            else if (wanted.WasDamaged) GiveUp(wanted, "it arrived damaged");
+            else
+            {
+                wanted.WasDamaged = true;
+                Remove(wanted);
+            }
+        }
+
+        private static void Remove(Wanted wanted)
+        {
+            foreach (var other in ToGet.Values) if (other != wanted && other.File.sha256 == wanted.File.sha256) return;
+            try { File.Delete(PartOf(wanted)); }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        private static void GiveUp(Wanted wanted, string reason)
+        {
+            if (!IsCurrent(wanted)) return;
+            ToGet.Remove(wanted.File.asset);
+            Remove(wanted);
+            TeamForgeDiagnostics.Warning($"A teammate's '{wanted.File.path}' could not be added: {reason}. You get it with the next Project Baseline.");
+            _isReleaseDue = true;
+        }
+
+        private static void TryAgain(Wanted wanted, string reason)
+        {
+            if (++wanted.Tries >= MaximumTries) GiveUp(wanted, reason);
+        }
+
+        internal static void OnMessage(string type, string json, string connection)
+        {
+            switch (type)
+            {
+                case "asset_media_snapshot":
+                    foreach (var file in TeamForgeProtocol.Deserialize<AssetMediaSnapshotMessage>(json)?.files ?? Array.Empty<TeamForgeAssetMediaDto>()) Receive(file);
+                    break;
+                case "asset_media_applied":
+                    var applied = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
+                    if (applied == null) break;
+                    if (applied.connectionId != connection)
+                        Receive(new TeamForgeAssetMediaDto { asset = applied.asset, path = applied.path, sha256 = applied.sha256, size = applied.size,
+                            meta = applied.meta, replaces = applied.replaces });
+                    else if (_sent != null && applied.requestId == _sent.RequestId) Settle();
+                    break;
+                case "asset_media_wanted":
+                    var asked = TeamForgeProtocol.Deserialize<AssetMediaPartMessage>(json);
+                    if (asked == null || _sent == null || asked.requestId != _sent.RequestId || asked.offset < 0) break;
+                    if (asked.offset > 0) Up.Answered();
+                    _sent.Offset = asked.offset;
+                    break;
+                case "asset_media_chunk":
+                    Take(TeamForgeProtocol.Deserialize<AssetMediaChunkMessage>(json));
+                    break;
+            }
+        }
+
+        // Everyone gets what this Editor sent.
+        private static void Settle()
+        {
+            var guid = _sent.Guid;
+            Shared[guid] = new SharedFile { Hash = _sent.Version.Hash, Here = _sent.Version.Hash };
+            _sent = null;
+            InSession.Add(guid);
+            Fresh.Remove(guid);
+            // Deleted while the last of it was on its way.
+            if (!TeamForgeNewAssets.IsHere(guid)) NoteDeleted();
+            if (!IsOnItsWay(guid)) TeamForgeNewAssets.SetOnlyHere(guid, false);
+            TeamForgeNewAssets.MediaSettled();
+        }
+
+        internal static void OnRefused(ProtocolErrorMessage error)
+        {
+            if (error?.requestId == null) return;
+            if (_getting != null && error.requestId == _getRequestId)
+            {
+                var wanted = _getting;
+                _getting = null;
+                // Otherwise a newer one is on its way.
+                GiveUp(wanted, "the Coordinator does not have it any more");
+            }
+            if (_sent == null || error.requestId != _sent.RequestId) return;
+            var (guid, path) = (_sent.Guid, _sent.Path);
+            _sent = null;
+            // For the other, the teammate's file came first and takes its place.
+            if (error.code != "asset_media_outdated")
+                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge
+                    : error.code == "asset_media_limit" ? "this Session cannot hold more images, sounds and models" : "the Coordinator did not take it");
+            TeamForgeNewAssets.MediaSettled();
+        }
+
+        // Checked again although the Coordinator did: this is written into the user's own Project.
+        internal static bool TryRead(TeamForgeAssetMediaDto file, out string meta, out string hash)
+        {
+            meta = TeamForgeNewAssets.Unpack(file.meta)?.Replace("\r\n", "\n");
+            hash = null;
+            if (!TeamForgeMediaFiles.IsGuid(file.asset) || !TeamForgeMediaFiles.IsSha256(file.sha256) || file.size < 1 || file.size > MaximumFileBytes ||
+                !TeamForgeMediaFiles.IsMediaPath(file.path) || !TeamForgeMediaFiles.IsValidMeta(meta, file.asset, file.path)) return false;
+            hash = TeamForgeMediaFiles.HashOf(file.sha256, meta);
+            return true;
+        }
+
+        private static void Receive(TeamForgeAssetMediaDto file)
+        {
+            if (!TryRead(file, out var meta, out var hash))
+            {
+                TeamForgeDiagnostics.Warning("Rejected an invalid media file.");
+                return;
+            }
+            InSession.Add(file.asset);
+            _isReleaseDue |= ToGet.Remove(file.asset);
+            if (Shared.TryGetValue(file.asset, out var shared) && shared.Hash == hash) return;
+            ToGet[file.asset] = new Wanted { File = file, Meta = meta, Hash = hash };
+            // It may be here already, or have been changed here too.
+            if (TeamForgeNewAssets.IsHere(file.asset)) ToRead.Insert(0, file.asset);
+        }
+
+        private static void Take(AssetMediaChunkMessage chunk)
+        {
+            if (chunk == null || _getting == null || chunk.requestId != _getRequestId) return;
+            var wanted = _getting;
+            _getting = null;
+            Down.Answered();
+            if (!IsCurrent(wanted)) return;
+            try
+            {
+                var bytes = Convert.FromBase64String(chunk.data ?? string.Empty);
+                Directory.CreateDirectory(Folder);
+                using (var part = new FileStream(PartOf(wanted), _getOffset == 0 ? FileMode.Create : FileMode.Open, FileAccess.Write))
+                {
+                    part.Position = _getOffset;
+                    part.Write(bytes, 0, bytes.Length);
+                }
+                wanted.Tries = 0;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is FormatException)
+            {
+                TryAgain(wanted, exception.Message);
+            }
+        }
+
+        // Never while a script compiles, in Play Mode or in the middle of a drag.
+        private static void Import(double now)
+        {
+            if (ToGet.Count == 0 || now < _nextImport || GUIUtility.hotControl != 0 || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+            var ready = new List<Wanted>();
+            foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedChanges(wanted)) ready.Add(wanted);
+            if (ready.Count == 0) return;
+            _nextImport = now + RetrySeconds;
+            var paths = new List<string>();
+            var written = new List<Wanted>();
+            var isModelReplaced = false;
+            foreach (var wanted in ready)
+            {
+                try
+                {
+                    var here = TeamForgeNewAssets.IsHere(wanted.File.asset) ? AssetDatabase.GUIDToAssetPath(wanted.File.asset) : null;
+                    if (!TryWrite(wanted, here, paths)) continue;
+                    written.Add(wanted);
+                    isModelReplaced |= here != null && TeamForgeMediaFiles.IsModel(here);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    TryAgain(wanted, exception.Message);
+                }
+            }
+            _isReleaseDue |= written.Count != 0;
+            foreach (var wanted in written)
+            {
+                var guid = wanted.File.asset;
+                Importing.Add(guid);
+                ToGet.Remove(guid);
+                Changed.Remove(guid);
+                Fresh.Remove(guid);
+                Unknown.Remove(guid);
+                ToSend.RemoveAll(file => file.Guid == guid);
+                Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash };
+                TeamForgeNewAssets.SetOnlyHere(guid, false);
+            }
+            try
+            {
+                if (paths.Count != 0)
+                {
+                    AssetDatabase.StartAssetEditing();
+                    try { foreach (var path in paths) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate); }
+                    finally { AssetDatabase.StopAssetEditing(); }
+                }
+            }
+            finally { Importing.Clear(); }
+            foreach (var wanted in written)
+            {
+                Remove(wanted);
+                // Unity did not take it.
+                if (!TeamForgeNewAssets.IsHere(wanted.File.asset)) continue;
+                var path = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
+                Stamps[wanted.File.asset] = TeamForgeMediaFiles.StampOf(path);
+                Shared[wanted.File.asset].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
+            }
+            if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
+            if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        // Unity would ask what to do with them. An object that waits for a model cannot wait longer.
+        private static bool HasUnsavedChanges(Wanted wanted)
+        {
+            if (TeamForgeMediaFiles.IsModel(wanted.File.path) || !TeamForgeNewAssets.IsHere(wanted.File.asset)) return false;
+            var here = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
+            return (AssetImporter.GetAtPath(here) is { } importer && EditorUtility.IsDirty(importer)) ||
+                (TeamForgeMediaFiles.IsData(here) && Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part)));
+        }
+
+        // False when it has to wait or cannot be. Adds to `paths` what Unity has to import.
+        private static bool TryWrite(Wanted wanted, string here, List<string> paths)
+        {
+            var file = wanted.File;
+            if (here == null)
+            {
+                if (wanted.Own != null)
+                {
+                    // Deleted since it was read.
+                    wanted.Own = null;
+                    wanted.HasContents = false;
+                    return false;
+                }
+            }
+            // One whose values are shared one by one is here already.
+            else if (TeamForgeMediaFiles.IsData(file.path) && TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(here))) return true;
+            else if (!here.StartsWith("Assets/", StringComparison.Ordinal) ||
+                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !IsMedia(here))
+            {
+                GiveUp(wanted, $"'{here}' has the same GUID and is another kind of asset");
+                return false;
+            }
+            else if (wanted.Own == null || TeamForgeMediaFiles.StampOf(here) != wanted.Own.Stamp)
+            {
+                // Saved since it was read.
+                wanted.Own = null;
+                wanted.HasContents = false;
+                ToRead.Insert(0, file.asset);
+                return false;
+            }
+            // A teammate can have moved it since.
+            var place = TeamForgeAssetMoves.PathOf(file.asset, file.path);
+            if (TeamForgeMediaFiles.IsBehindLink(here ?? place))
+            {
+                GiveUp(wanted, "its folder is a link to another place");
+                return false;
+            }
+            if (here == null)
+            {
+                TeamForgeNewAssets.EnsureFolder(place.Substring(0, place.LastIndexOf('/')));
+                var path = File.Exists(place) || File.Exists(place + ".meta") ? AssetDatabase.GenerateUniqueAssetPath(place) : place;
+                // One that Unity did not notice yet, which would lose its settings here.
+                if (File.Exists(path)) throw new IOException($"'{path}' is another file");
+                File.WriteAllText(path + ".meta", wanted.Meta);
+                Put(PartOf(wanted), path);
+                paths.Add(path);
+                return true;
+            }
+            var own = wanted.Own;
+            if (own.Hash == wanted.Hash) return true;
+            var version = Shared.TryGetValue(file.asset, out var shared) && shared.Here == own.Hash ? shared.Hash : own.Hash;
+            if (wanted.SafeStamp != own.Stamp && Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0) TeamForgeNewAssets.KeepCopy(here, copy =>
+            {
+                File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
+                File.Copy(here, copy);
+                AssetDatabase.ImportAsset(copy);
+            });
+            wanted.SafeStamp = own.Stamp;
+            if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
+            if (own.Meta != wanted.Meta) File.WriteAllText(here + ".meta", wanted.Meta);
+            paths.Add(here);
+            return true;
+        }
+
+        // Nobody is left with half of a file when the disk is full. Unity does not look at a .tmp file.
+        private static void Put(string contents, string path)
+        {
+            var temporary = path + ".tmp";
+            try
+            {
+                File.Copy(contents, temporary, true);
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(temporary, path);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+    }
+}

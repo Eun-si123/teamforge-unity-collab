@@ -2,7 +2,8 @@
   "name": "EunSung.TeamForge.Editor.Tests",
   "rootNamespace": "EunSung.TeamForge.Tests",
   "references": [
-    "EunSung.TeamForge.Editor"
+    "EunSung.TeamForge.Editor",
+    "EunSung.TeamForge.Tests.Components"
   ],
   "includePlatforms": [
     "Editor"
@@ -13,7 +14,13 @@
   "precompiledReferences": [],
   "autoReferenced": false,
   "defineConstraints": [],
-  "versionDefines": [],
+  "versionDefines": [
+    {
+      "name": "com.unity.modules.tilemap",
+      "expression": "",
+      "define": "TEAMFORGE_TILEMAP"
+    }
+  ],
   "noEngineReferences": false,
   "optionalUnityReferences": [
     "TestAssemblies"

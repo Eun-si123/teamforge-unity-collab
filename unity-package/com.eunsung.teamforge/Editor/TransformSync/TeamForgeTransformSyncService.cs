@@ -407,6 +407,7 @@ namespace EunSung.TeamForge
                 Authority.IsConnected &&
                 Authority.TransformSyncAvailable;
             var wasConnected = _wasConnected;
+            if (!connected && wasConnected) EndKeptPoses();
             OnRecoveryConnectionChanged(connected, wasConnected);
             _wasConnected = connected;
 
@@ -520,9 +521,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var heldRename = false;
-            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out heldRename);
-            if (heldRename) RebindDuringRename(pending);
+            var retainedLease = false;
+            var pending = suppressAutomaticLock ? null : TakeContinuousLockRequests(out retainedLease);
+            if (retainedLease) RebindWithHeldLeases(pending);
             else
             {
                 FinishTrackingSelection(changingSelection: true);
@@ -583,7 +584,7 @@ namespace EunSung.TeamForge
                 };
                 Handles.Label(
                     pivot + camera.transform.up * HandleUtility.GetHandleSize(pivot) * 0.3f,
-                    $"VIEW ONLY · {owner}",
+                    SceneViewForeignLockBadge(owner),
                     badgeStyle);
             }
 
@@ -600,16 +601,24 @@ namespace EunSung.TeamForge
 
         internal static string SceneViewForeignLockBanner(GameObject target, string owner)
         {
+            var korean = TeamForgeEditorLanguage.UseKorean();
             // The active target can be locked while another selected object
             // is still movable. Name the affected object in either order.
             if (Selection.count > 1)
             {
-                var name = SceneViewLockLabel(target.name, "A selected object");
-                return $"TeamForge · VIEW ONLY · {name} is locked by {owner}\n" +
-                       "Local edits to this Transform will be reverted.";
+                var name = SceneViewLockLabel(target.name, korean ? "선택한 오브젝트" : "A selected object");
+                return korean
+                    ? $"TeamForge · 보기 전용 · {name} (잠금: {owner})\n이 Transform의 로컬 변경은 되돌려집니다."
+                    : $"TeamForge · VIEW ONLY · {name} is locked by {owner}\nLocal edits to this Transform will be reverted.";
             }
-            return $"TeamForge · VIEW ONLY · Locked by {owner}\n" +
-                   "This editor cannot move this Transform. Local edits will be reverted.";
+            return korean
+                ? $"TeamForge · 보기 전용 · 잠금: {owner}\n이 에디터에서 이 Transform을 이동할 수 없습니다. 로컬 변경은 되돌려집니다."
+                : $"TeamForge · VIEW ONLY · Locked by {owner}\nThis editor cannot move this Transform. Local edits will be reverted.";
+        }
+
+        internal static string SceneViewForeignLockBadge(string owner)
+        {
+            return TeamForgeEditorLanguage.UseKorean() ? $"보기 전용 · {owner}" : $"VIEW ONLY · {owner}";
         }
 
         private static string SceneViewLockLabel(string value, string fallback)
@@ -678,7 +687,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            owner = SceneViewLockLabel(lockState.ownerDisplayName, "another editor");
+            owner = SceneViewLockLabel(lockState.ownerDisplayName, TeamForgeEditorLanguage.UseKorean() ? "다른 팀원" : "another editor");
             return true;
         }
 
@@ -738,6 +747,7 @@ namespace EunSung.TeamForge
         private static void BeginTrackingTarget(GameObject selected, bool requestImmediately,
             Dictionary<GameObject, TrackedTransformTarget> pending = null)
         {
+            StopSendingKeptPose(selected);
             ResetSelectionTracking();
             var resolution = ResolveTransformSelectionIdentity(selected);
             if (!resolution.CanTrack)
@@ -756,20 +766,23 @@ namespace EunSung.TeamForge
             _selectedObjectId = resolution.ObjectId;
             _selectedSceneId = resolution.SceneId;
             _selectedParentObjectId = resolution.ParentObjectId;
+            var kept = TakeKeptPose(selected);
+            _focus.KeptPose = kept != null;
             if (pending != null && pending.TryGetValue(selected, out var prior) &&
-                (prior.RenameLease != null ||
+                (prior.SelectionLease != null ||
                     (prior.AwaitingColliderScene ? prior.InitialAdmissionConnection : prior.PendingConnectionId) == Authority.ConnectionId) &&
                 prior.SceneId == _selectedSceneId &&
                 prior.ObjectId == _selectedObjectId && prior.ParentObjectId == _selectedParentObjectId)
             {
                 _focus.InitialAdmissionConnection = prior.InitialAdmissionConnection;
+                _focus.KeptPose |= prior.KeptPose;
                 _awaitingColliderScene = prior.AwaitingColliderScene;
                 _pendingLockConnectionId = prior.PendingConnectionId;
                 _pendingLockRequestId = prior.PendingLockRequestId;
                 _lastObservedState = prior.LastObserved;
                 _lastConfirmedState = prior.LastConfirmed;
                 _stateAtLockRequest = prior.StateAtLockRequest;
-                if (prior.RenameLease != null) ResumeRenameLease(prior);
+                if (prior.SelectionLease != null) ResumeSelectionLease(prior);
                 else SetStatus(prior.Status);
                 return;
             }
@@ -777,7 +790,9 @@ namespace EunSung.TeamForge
                 pending.TryGetValue(selected, out var navigation) && navigation.Object == selected &&
                 navigation.SceneId == _selectedSceneId && navigation.ObjectId == _selectedObjectId &&
                 navigation.ParentObjectId == _selectedParentObjectId && CanCarryNavigationDrag(navigation)
-                ? navigation.LastConfirmed : TeamForgeTransformState.Capture(selected.transform);
+                ? navigation.LastConfirmed : kept ??
+                (TeamForgeAnimationPreview.DrivesPose(selected) ? TeamForgeHierarchySyncService.SharedPoseOf(_selectedSceneId, _selectedObjectId) : null) ??
+                TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
             _dirty = false;
@@ -973,6 +988,11 @@ namespace EunSung.TeamForge
 
         private static void FinishTrackingTarget(bool sendFinalTransform, bool changingSelection = false)
         {
+            if (_focus.KeptPose && !_selectedLockGranted && !ReferenceEquals(_focus, KeptPoses.Sending))
+            {
+                WaitWithKeptPose();
+                return;
+            }
             if (changingSelection) RestoreRefusedFirstDragBeforeReset();
             // If selection beats Update, reject an ordinary view-only preview before
             // checkpointing it over a real draft. A failed revert still gets preserved.
@@ -1067,6 +1087,7 @@ namespace EunSung.TeamForge
         {
             if (_selectedObject == null ||
                 _selectedLockGranted ||
+                _focus.KeptPose ||
                 _lastConfirmedState == null ||
                 !Authority.IsConnected ||
                 !Authority.TransformSyncAvailable ||
@@ -1077,7 +1098,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            var current = OwnPose();
             if (current == null || _lastConfirmedState.ApproximatelyEquals(current))
             {
                 return;
@@ -1093,6 +1114,13 @@ namespace EunSung.TeamForge
             }
         }
 
+        // What an animation preview shows is not the pose of the object. That is
+        // still the one seen before it.
+        private static TeamForgeTransformState OwnPose() => OwnPose(_selectedObject, _lastObservedState);
+
+        private static TeamForgeTransformState OwnPose(GameObject target, TeamForgeTransformState seen) =>
+            seen != null && TeamForgeAnimationPreview.DrivesPose(target) ? seen.Clone() : TeamForgeTransformState.Capture(target.transform);
+
         private static void ResetSelectionTracking()
         {
             NativeHandleVisibility.Restore();
@@ -1104,6 +1132,7 @@ namespace EunSung.TeamForge
             _pendingLockConnectionId = null;
             _focus.InitialAdmissionConnection = null;
             _focus.Navigation = default;
+            _focus.KeptPose = false;
             ClearAdmissionRelease();
             _lastObservedState = null;
             _lastConfirmedState = null;
@@ -1149,10 +1178,11 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             using var batch = TeamForgeConnectionService.BatchRealtime();
+            TeamForgeAnimationPreview.Follow();
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
             RefreshNativeHandleVisibility();
-            if (!_wasConnected || TrackedSelectionCount == 0)
+            if (!_wasConnected || (TrackedSelectionCount == 0 && KeptPoses.Waiting.Count == 0 && KeptPoses.Sending.Object == null))
             {
                 return;
             }
@@ -1162,6 +1192,7 @@ namespace EunSung.TeamForge
             try
             {
                 ForEachTrackedTarget(UpdateTrackedTarget);
+                SendKeptPoses();
             }
             finally
             {
@@ -1214,7 +1245,7 @@ namespace EunSung.TeamForge
                 }
             }
 
-            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            var current = OwnPose();
             if (current == null || _lastObservedState == null)
             {
                 return;
@@ -1231,6 +1262,7 @@ namespace EunSung.TeamForge
                 if (Authority.Locks.TryGet(_selectedSceneId, _selectedObjectId, out var existingLock) &&
                     existingLock.ownerConnectionId != Authority.ConnectionId)
                 {
+                    if (_focus.KeptPose) return;
                     TeamForgeTransformState.ApplyRemote(_selectedObject, _lastObservedState);
                     SetStatus($"Edit reverted: locked by {existingLock.ownerDisplayName}.");
                     return;
@@ -1238,6 +1270,7 @@ namespace EunSung.TeamForge
 
                 if (_lockLimitRefused)
                 {
+                    if (_focus.KeptPose) return;
                     // Without a lock this edit can never be shared; keep the
                     // Scene equal to the confirmed pose instead of diverging.
                     TeamForgeTransformState.ApplyRemote(_selectedObject, _lastObservedState);
@@ -1303,7 +1336,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            var current = OwnPose();
             if (current == null ||
                 (_lastObservedState != null && _lastObservedState.ApproximatelyEquals(current)))
             {

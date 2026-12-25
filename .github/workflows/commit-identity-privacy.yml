@@ -12,6 +12,9 @@ permissions:
 jobs:
   inspect-commit-identities:
     name: Commit identity privacy
+    # An edit to a merged or closed PR (title, body or base) has no commits
+    # left to gate; the audit already ran while it was open.
+    if: github.event.pull_request.state == 'open'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

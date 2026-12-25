@@ -22,7 +22,7 @@ The goal is **useful multilingual access**, not maximizing the number of generat
 5. **No locale is allowed to weaken safety or evidence boundaries.**
    - Warnings, experimental status, unsupported features, release blockers, and source-versus-package distinctions must survive translation.
 6. **Locale behavior is data-driven.**
-   - `site/i18n/locales.json` owns locale lifecycle, routing, document equivalents, language-picker metadata, and runtime translation bundle discovery.
+   - `site/i18n/locales.json` owns locale lifecycle, routing, document equivalents, and language-picker metadata.
    - A new language should add locale data and reviewed translations, not another language-specific branch in the builders.
 
 ## Current translation practice
@@ -43,11 +43,10 @@ A locale may appear in the public language picker with `lifecycle: preview`, `pu
 
 - a reviewed localized landing page on its final static locale URL;
 - localized title, description, navigation, important accessible labels, and language-picker UI needed by that landing page;
-- a reviewed interactive-demo translation bundle when the demo exposes user-facing runtime text;
 - an explicit terminology/glossary decision for recurring TeamForge and Unity terms;
 - preserved product, safety, networking, and evidence boundaries from the English canonical source;
 - clear English fallback behavior for long-form documents that are not translated yet;
-- passing build checks for `lang`, self-canonical URL, local links, runtime bundle integrity, preview `noindex`, and deployed assets.
+- passing build checks for `lang`, self-canonical URL, local links, preview `noindex`, and deployed assets.
 
 A preview locale is useful for browser/device QA and human language review, but it is **not yet a maintained SEO locale**. It must not be added to the indexable `hreflang` graph or locale sitemap entries until the maintained/indexable gate is met.
 
@@ -61,7 +60,7 @@ Before a locale moves to `lifecycle: maintained` and `indexable: true`, it shoul
 - a named maintainer/reviewer or explicit review owner with reasonable capacity to keep the locale current;
 - terminology review appropriate to the target audience, including established Unity/networking terms;
 - browser/mobile/accessibility QA for the language picker and core localized pages;
-- passing reciprocal `hreflang`, canonical, sitemap, localized-route, runtime-bundle, and freshness checks;
+- passing reciprocal `hreflang`, canonical, sitemap, localized-route, and freshness checks;
 - no known product-claim drift or release-readiness ambiguity relative to the English source.
 
 A locale can start small. It is better to expose one useful non-indexable preview for review and later maintain three trustworthy indexed pages than to publish thirty stale or search-only translations.
@@ -110,7 +109,7 @@ The exact blob contract is content-based rather than commit-based. Unrelated rep
 
 Landing pages use a similar reviewed-source contract: locale manifests record exact Git blob IDs for English/product sources that were considered during translation review. Changes to those translatable sources make the build fail until the locale is reviewed again.
 
-Rendering and loading implementation files are not translation freshness boundaries merely because their code changes. Runtime translation content is separated into locale bundles, while actual English product/UI copy remains the review boundary.
+Rendering and loading implementation files are not translation freshness boundaries merely because their code changes. Actual English product/UI copy remains the review boundary.
 
 When updating a localized STATUS, HOW_IT_WORKS, or another declared long-form document:
 
@@ -147,8 +146,6 @@ Technical names that are normally used as identifiers or established Unity/netwo
 
 A locale may explain a term in its own language on first use while preserving the canonical technical term. Search copy should include natural phrases that speakers of that language actually use, but must not keyword-stuff synonyms.
 
-Interactive-demo terminology should be defined in the locale runtime bundle rather than duplicated in JavaScript conditions. Repeated dynamic terms can use locale-owned term maps and pattern templates.
-
 ## 7. SEO and indexing quality gate
 
 Before a localized URL is indexable, verify:
@@ -180,7 +177,7 @@ For every substantial localized update, review at least:
 - links, issue numbers, filenames, hashes, and commands;
 - terminology consistency;
 - headings and search description;
-- interactive-demo runtime text and accessible labels;
+- accessible labels;
 - mobile language-switch behavior;
 - English fallback behavior for untranslated material.
 
@@ -200,23 +197,21 @@ Do not delete a useful historical translation merely because it is behind, but d
 
 ## 10. Current implementation and expansion strategy
 
-All configured languages use one locale registry across the landing-page builder, long-form document renderer, machine-readable localized routes, sitemap discovery, runtime demo translation lookup, searchable language picker, and live post-deploy smoke checks.
+All configured languages use one locale registry across the landing-page builder, long-form document renderer, machine-readable localized routes, sitemap discovery, searchable language picker, and live post-deploy smoke checks.
 
 Localized document metadata is not stored in a Korean-only table. A locale declares only the long-form documents that genuinely exist. The renderer creates those routes, their canonical metadata, language-switch targets, and reciprocal `hreflang` graph generically. The sitemap likewise discovers indexable localized document routes from the locale registry instead of hardcoding Korean paths.
 
 Published localized long-form documents carry exact `reviewedSourceBlob` pins. `scripts/verify_localized_doc_revisions.py` verifies those pins in CI, and the sitemap/Pages build performs the same contract check before publication.
 
-Interactive demo translation is separated from its JavaScript engine. `site/editor-demo-localize.js` loads the active locale from the registry and consumes `site/i18n/editor-demo.<locale>.json` data, so future languages do not require copied observers or `if locale == ...` branches.
-
 Homepage and generated documentation language controls are progressively enhanced by the same `site/locale-picker.js`: static crawlable links remain the fallback, while JavaScript adds locale search, browser-language recommendations, explicit-choice memory, preview badges, route-aware switching, RTL-safe labels, and mobile layout without forcing redirects.
 
 The configured set is `en`, `ko`, `ja`, `zh-Hans`, `es`, `de`, `fr`, `pt-BR`, `zh-Hant`, `it`, `pl`, `tr`, `id`, `vi`, `ru`, `ar`, `nl`, `uk`, `sv`, `cs`, and `et`. Do not add another locale without a separate scope and maintenance decision. English and Korean retain their maintained lifecycle; the other nineteen languages remain public, non-indexable previews. Arabic uses the shared `direction: rtl` rendering path. Translation assistance and semantic comparison do not establish comprehensive native-speaker review.
 
-A future locale should therefore exercise the generic path rather than expand the architecture: register it, add reviewed landing-page data, add a runtime translation bundle, expose it as a non-indexable preview when the preview gate is met, declare only genuinely translated long-form documents with exact reviewed-source pins, and promote it to maintained/indexable only after the stronger gate is satisfied.
+A future locale should therefore exercise the generic path rather than expand the architecture: register it, add reviewed landing-page data, expose it as a non-indexable preview when the preview gate is met, declare only genuinely translated long-form documents with exact reviewed-source pins, and promote it to maintained/indexable only after the stronger gate is satisfied.
 
 ### Current website scope and additional freshness checks
 
-Every configured locale has the same landing-page structure and runtime demo. The earlier sixteen-language
+Every configured locale has the same landing-page structure. The earlier sixteen-language
 set also has localized documentation hub, compatibility, STATUS and HOW_IT_WORKS routes. The newer Dutch,
 Ukrainian, Swedish, Czech and Estonian previews intentionally start with the preview-gate surface only;
 long-form documentation remains English and English destinations are labeled instead of inventing localized
@@ -230,8 +225,8 @@ the invitation to submit corrections. It does not certify translation quality.
 
 Theme labels and documentation chrome are registry-owned. Besides source blobs, homepage
 manifests record `reviewedEnglishUi`, covering English picker/theme/document UI and page
-metadata. `scripts/verify_site_locale_data.py` rejects stale UI review digests, duplicate
-JSON keys, missing bundle keys and inconsistent runtime placeholders. The existing Pages
+metadata. `scripts/verify_site_locale_data.py` rejects stale UI review digests and duplicate
+JSON keys. The existing Pages
 build invokes it. Blob checks use the current file bytes, including uncommitted changes.
 
 Review responsibility remains with project maintenance; this change records AI-assisted

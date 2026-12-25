@@ -1,4 +1,5 @@
 """A green model suite must not substitute for a missing real Unity roundtrip."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -66,6 +67,56 @@ class ComponentEvidenceTests(unittest.TestCase):
             self.write("relay-released.json", {"released": True, "blockedAttempts": blocked})
             with self.assertRaises(ValueError):
                 verify_required()
+
+    def write_prefab_evidence(self):
+        scene = "Assets/fixture.unity"
+        self.write("request.json", {"unityVersion": "6000.3.21f1", "scenePath": scene,
+                                    "prefabPath": "Assets/fixture.prefab"})
+        guid = "a" * 32
+        ids = ["tf:left", "tf:right"]
+        root = "7535226020677613841"
+        sources = ["2082269419764370429", "1299486468235390305"]
+        order = "".join(f"{guid}:{v}:{2 if i == 0 else 0}\n" for i, v in enumerate([root, *sources]))
+        for role in ("sender", "active-sender"):
+            active = role == "active-sender"
+            self.write(f"prefab-{role}-admitted.json", {"ids": ids, "rootSourceId": root,
+                      "sourceIds": sources, "guid": guid, "operationId": role})
+            self.write("prefab-active-create.json" if active else "prefab-create.json", {
+                "kind": "create_object", "operationId": role, "prefabAssetGuid": guid,
+                "prefabSourceOrderHash": hashlib.sha256(order.encode()).hexdigest(),
+                "prefabChildActiveIds" if active else "prefabChildScaleIds": [ids[1 if active else 0]],
+                "activeState": "active" if active else "inactive",
+                "prefabParts": [{"objectId": ids[0], "activeState": "active"},
+                                {"objectId": ids[1], "activeState": "active" if active else "inactive"}]})
+        for role in ("active-matching", "matching", "reordered"):
+            self.write(f"prefab-{role}-sent.json", {"operationId": "place-" + role,
+                      "signedScene": True, "matchesSignedPrefab": role != "reordered", "serverRevision": 1})
+
+    def test_required_prefab_evidence_is_not_optional(self):
+        self.verify()
+        with self.assertRaises(ValueError):
+            self.verify(require_prefab_placement=True)
+        self.write_prefab_evidence()
+        self.verify(require_prefab_placement=True)
+        for name in ("prefab-active-create.json", "prefab-active-matching-sent.json", "prefab-reordered-sent.json"):
+            (self.root / name).unlink()
+            with self.assertRaises(ValueError):
+                self.verify(require_prefab_placement=True)
+            self.write_prefab_evidence()
+
+    def test_prefab_wrong_child_source_order_and_receiver_rejected(self):
+        for field, value in (("prefabChildActiveIds", ["tf:left"]), ("prefabSourceOrderHash", "0" * 64),
+                             ("operationId", "unrelated"), ("prefabParts", [])):
+            self.write_prefab_evidence()
+            path = self.root / "prefab-active-create.json"
+            self.write(path.name, {**json.loads(path.read_text()), field: value})
+            with self.assertRaises(ValueError):
+                self.verify(require_prefab_placement=True)
+        self.write_prefab_evidence()
+        self.write("prefab-reordered-sent.json", {"operationId": "place-reordered", "signedScene": True,
+                   "matchesSignedPrefab": True, "serverRevision": 1})
+        with self.assertRaises(ValueError):
+            self.verify(require_prefab_placement=True)
 
     def test_skipped_missing_duplicate_and_unsafe_nunit_fail(self):
         for xml in ['<test-run total="0" failed="0" inconclusive="0" />',

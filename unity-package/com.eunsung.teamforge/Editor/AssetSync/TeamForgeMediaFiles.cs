@@ -1,0 +1,202 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace EunSung.TeamForge
+{
+    // What TeamForge takes for an image, sound, model, font or data such as a Terrain,
+    // and how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
+    // large files can be read on another thread.
+    internal static class TeamForgeMediaFiles
+    {
+        private const int HeadBytes = 4096;
+        private const int MaximumMetaBytes = 1048576;
+        private const string MetaExtension = ".meta";
+
+        private static class Patterns
+        {
+            private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            internal static readonly Regex Texture = new Regex(@"\.(?:png|jpe?g|tiff?|psd|exr|hdr|bmp|gif|tga)\z", Options);
+            internal static readonly Regex Audio = new Regex(@"\.(?:wav|ogg|aiff?|flac|mp3)\z", Options);
+            internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj)\z", Options);
+            // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
+            internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
+            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &", RegexOptions.CultureInvariant);
+            internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
+            internal static readonly Regex Font = new Regex(@"\.[to]tf\z", Options);
+            // The Project Baseline leaves these folders out.
+            internal static readonly Regex PrivateFolder = new Regex(@"/(?:secrets|node_modules)/", Options);
+            internal static readonly Regex MetaField = new Regex(@"\A(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})\z", RegexOptions.CultureInvariant);
+            internal static readonly Regex Unprintable = new Regex(@"[\u0000-\u0009\u000b-\u001f\u007f]", RegexOptions.CultureInvariant);
+            internal static readonly Regex Sha256 = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
+            internal static readonly Regex Guid = new Regex(@"\A(?!0{32}\z)[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
+        }
+
+        // One file as it was when it was read.
+        internal sealed class Version
+        {
+            internal string Sha256;
+            internal long Size;
+            internal string Meta;
+            // Names these contents with these settings, for every Editor.
+            internal string Hash;
+            internal string Stamp;
+            internal bool IsKind;
+        }
+
+        // Null for any other file.
+        private static string ImporterOf(string path) =>
+            string.IsNullOrEmpty(path) ? null : Patterns.Texture.IsMatch(path) ? "TextureImporter" : Patterns.Audio.IsMatch(path) ? "AudioImporter"
+                : IsModel(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter" : null;
+
+        internal static bool IsMedia(string path) => ImporterOf(path) != null;
+
+        internal static bool IsModel(string path) => Patterns.Model.IsMatch(path);
+
+        internal static bool IsData(string path) => Patterns.Data.IsMatch(path);
+
+        internal static bool IsMediaPath(string path) => IsMedia(path) && TeamForgeNewAssets.IsAssetPath(path) && IsPortablePath(path);
+
+        // The same on every computer, and one that the Project Baseline takes too.
+        internal static bool IsPortablePath(string path) => !Patterns.PrivateFolder.IsMatch(path) && path.IsNormalized(NormalizationForm.FormC);
+
+        internal static bool IsGuid(string guid) => guid != null && Patterns.Guid.IsMatch(guid);
+
+        internal static bool IsSha256(string sha256) => sha256 != null && Patterns.Sha256.IsMatch(sha256);
+
+        internal static string HashOf(string sha256, string meta) => TeamForgeNewAssets.HashOf(sha256 + "\n" + meta);
+
+        // Settings of the one importer Unity has for this extension, and nothing else.
+        internal static bool IsValidMeta(string meta, string guid, string path)
+        {
+            if (string.IsNullOrEmpty(meta) || Patterns.Unprintable.IsMatch(meta)) return false;
+            var lines = meta.Split('\n');
+            if (lines.Length < 3 || lines[0] != "fileFormatVersion: 2" || lines[1] != "guid: " + guid) return false;
+            var importer = ImporterOf(path) + ":";
+            var found = false;
+            for (var index = 2; index < lines.Length; index++)
+            {
+                if (lines[index].Length == 0 || lines[index][0] == ' ') continue;
+                if (found || !(lines[index] == importer || Patterns.MetaField.IsMatch(lines[index]))) return false;
+                found = lines[index] == importer;
+            }
+            return found;
+        }
+
+        // Tells whether a file was written since, without reading it. Empty when it is gone.
+        internal static string StampOf(string path)
+        {
+            var file = new FileInfo(path);
+            var meta = new FileInfo(path + MetaExtension);
+            return file.Exists && meta.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{meta.Length}:{meta.LastWriteTimeUtc.Ticks}" : string.Empty;
+        }
+
+        internal static string ReadMeta(string path)
+        {
+            var file = new FileInfo(path + MetaExtension);
+            return file.Exists && file.Length <= MaximumMetaBytes ? File.ReadAllText(file.FullName).Replace("\r\n", "\n") : string.Empty;
+        }
+
+        // Null when it is gone or was written meanwhile.
+        internal static Version Read(string path)
+        {
+            try
+            {
+                var version = new Version { Stamp = StampOf(path), Meta = ReadMeta(path) };
+                if (version.Stamp.Length == 0) return null;
+                version.IsKind = IsKind(path, ReadPart(path, 0, HeadBytes));
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    version.Size = stream.Length;
+                    version.Sha256 = Sha256Of(stream);
+                }
+                version.Hash = HashOf(version.Sha256, version.Meta);
+                return StampOf(path) == version.Stamp ? version : null;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return null; }
+        }
+
+        internal static string Sha256Of(Stream stream)
+        {
+            using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty).ToLowerInvariant();
+        }
+
+        // Whether what arrived is the file `path` that a teammate has.
+        internal static bool IsComplete(string file, string sha256, string path)
+        {
+            try
+            {
+                using (var stream = File.OpenRead(file)) if (Sha256Of(stream) != sha256) return false;
+                return IsKind(path, ReadPart(file, 0, HeadBytes));
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return false; }
+        }
+
+        internal static byte[] ReadPart(string path, long offset, int length)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                stream.Position = offset;
+                var bytes = new byte[Math.Max(0, Math.Min(length, stream.Length - offset))];
+                for (int at = 0, count; at < bytes.Length && (count = stream.Read(bytes, at, bytes.Length - at)) > 0;) at += count;
+                return bytes;
+            }
+        }
+
+        // True when something on the way from Assets to there leads elsewhere.
+        internal static bool IsBehindLink(string path)
+        {
+            for (var end = path.IndexOf('/'); ; end = path.IndexOf('/', end + 1))
+            {
+                var part = end < 0 ? path : path.Substring(0, end);
+                if ((File.Exists(part) || Directory.Exists(part)) && (File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0) return true;
+                if (end < 0) return false;
+            }
+        }
+
+        // Unity reads a picture or sound by its contents, whatever its name
+        // says, so one kind of picture under another's extension is fine.
+        internal static bool IsKind(string path, byte[] head)
+        {
+            var extension = Path.GetExtension(path).ToLowerInvariant();
+            switch (ImporterOf(path))
+            {
+                case "TextureImporter":
+                    return IsPicture(head) || (extension == ".tga" && head.Length > 18 && head[1] <= 1 &&
+                        Array.IndexOf(new byte[] { 1, 2, 3, 9, 10, 11 }, head[2]) >= 0 && Array.IndexOf(new byte[] { 8, 15, 16, 24, 32 }, head[16]) >= 0);
+                case "AudioImporter":
+                    return IsSound(head) || (extension == ".mp3" && IsMp3(head));
+                case "ModelImporter":
+                    return extension == ".obj" ? Array.IndexOf(head, (byte)0) < 0 : Starts(head, "Kaydara FBX Binary") || Starts(head, "; FBX");
+                case "NativeFormatImporter":
+                    return Patterns.DataText.IsMatch(Encoding.ASCII.GetString(head, 0, Math.Min(head.Length, 128))) ||
+                        (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
+                default:
+                    return Starts(head, "\0\u0001\0\0") || Starts(head, "true") || Starts(head, "OTTO") || Starts(head, "ttcf");
+            }
+        }
+
+        private static bool IsPicture(byte[] head) => Starts(head, "\u0089PNG\r\n\u001a\n") || Starts(head, "\u00ff\u00d8\u00ff") || Starts(head, "II*\0") ||
+            Starts(head, "MM\0*") || Starts(head, "8BPS") || Starts(head, "\u0076\u002f\u0031\u0001") || Starts(head, "#?") || Starts(head, "BM") || Starts(head, "GIF8");
+
+        private static bool IsSound(byte[] head) => ((Starts(head, "RIFF") || Starts(head, "RF64")) && Starts(head, "WAVE", 8)) ||
+            (Starts(head, "FORM") && (Starts(head, "AIFF", 8) || Starts(head, "AIFC", 8))) || Starts(head, "OggS") || Starts(head, "fLaC");
+
+        private static bool IsMp3(byte[] head)
+        {
+            if (Starts(head, "ID3")) return true;
+            for (var index = 0; index + 1 < head.Length; index++) if (head[index] == 0xff && (head[index + 1] & 0xe0) == 0xe0) return true;
+            return false;
+        }
+
+        // One byte for each character of `text`.
+        private static bool Starts(byte[] head, string text, int at = 0)
+        {
+            if (head.Length < at + text.Length) return false;
+            for (var index = 0; index < text.Length; index++) if (head[at + index] != text[index]) return false;
+            return true;
+        }
+    }
+}

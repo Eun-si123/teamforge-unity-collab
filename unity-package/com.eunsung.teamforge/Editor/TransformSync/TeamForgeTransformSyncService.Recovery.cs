@@ -99,7 +99,7 @@ namespace EunSung.TeamForge
         }
         private static void PreserveCurrentRecoveryIntent(bool review)
         {
-            if (_selectedObject == null || TeamForgeRemoteApplyScope.IsActive) return;
+            if (_selectedObject == null || TeamForgeRemoteApplyScope.IsActive || TeamForgeAnimationPreview.DrivesPose(_selectedObject)) return;
             var current = TeamForgeTransformState.Capture(_selectedObject.transform);
             if (current == null) return;
             // This exact edit was already checkpointed at receipt time. A
@@ -285,7 +285,7 @@ namespace EunSung.TeamForge
                 if (pending.Review != null && !ReferenceEquals(_selectedObject, pending.Review.Target)) return;
                 var live = _selectedObject.transform;
                 var current = TeamForgeTransformState.Capture(live);
-                var newerEdit = current != null && pending.LiveAtSend != null && (pending.Review != null
+                var newerEdit = current != null && !TeamForgeAnimationPreview.DrivesPose(_selectedObject) && pending.LiveAtSend != null && (pending.Review != null
                     ? !StillAtReviewedPose(live, pending.LiveAtSend)
                     : !current.ApproximatelyEquals(pending.LiveAtSend));
                 if (newerEdit && !ArchiveTransformIntent(current, null, true, out _, out var captureError))

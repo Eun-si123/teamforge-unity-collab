@@ -1,5 +1,15 @@
 # TeamForge 当前状态
 
+**2026-12-25 UTC 源码检查点（不是新发行版）：** M5 恢复与版本切换实现、Guest 交接 ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)、[#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) 已合入 main，相关 Unity 和 Windows 源码 CI 通过。原生 Prefab 放置、Component 增删及 Prefab 实例内部改动也已有合并实现。任意组件与资源兼容性、两台实体 PC 上的完整 Unity 切换仍未验证。下方旧日期为历史检查点；r11 未改变，发布仍为 **FIELD BLOCKED**。最新证据见 [STATUS.md](STATUS.md)。
+
+2026-12-25 后续更新：#1598 和 #1602 已合入 main。协商支持该功能的连接可共享受支持的 Material/设置资源值、Scene Environment、Unity YAML 资源的创建，以及 Prefab/动画相关文件保存后的变更。编码后的资源文件消息仍限 49,152 字节；较大或不受支持的文件需等待 Project Baseline。三个实时 Editor CI 均通过七项指定测试（21/21）。这不代表任意资源、实际脚本重新编译、新 ZIP 或两台实体 PC 的验证。 [#1598](https://github.com/Eun-si123/teamforge-unity-collab/pull/1598) · [#1602](https://github.com/Eun-si123/teamforge-unity-collab/pull/1602) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51773504411).
+
+[#1607](https://github.com/Eun-si123/teamforge-unity-collab/pull/1607) 已合并到 main。扩展了受支持媒体的共享、符合条件的资源移动和重命名、常规 Hierarchy 编辑以及 Play Mode 或编译后的重新连接。同时重命名或移动可能丢失其中一方的编辑。[main 的 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51793479092) 8/8 通过。限制及待验证事项参见[英文 STATUS](STATUS.md)；并非新发布包或两台物理 PC 验证。
+
+随后 [#1608](https://github.com/Eun-si123/teamforge-unity-collab/pull/1608) 合并，扩展了符合条件的新建 Scene 首次保存共享、Tilemap 绘制、Scene 切换及重新连接。[PR 的 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51807214393) 8/8 通过。大小限制和本地删除 Scene 时尚未合并的修复见[英文 STATUS](STATUS.md)。并非新发布包或两台物理 PC 验证。
+
+2026-12-25 UTC 源码更新：以下 PR 已合并，main 的 Unity CI 八项全部通过。扩展了 Tilemap、Play Mode 后重新连接、删除共享组时保留剩余对象，以及保存时共享受支持的 Unity 数据资源。不代表新安装包或两台实体 PC 的验证。参见 [STATUS](STATUS.md)。 [#1609](https://github.com/Eun-si123/teamforge-unity-collab/pull/1609) · [#1610](https://github.com/Eun-si123/teamforge-unity-collab/pull/1610) · [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51829849791)
+
 **发布前的实地验证：** r11 ZIP 已通过自动验证，只能验证该版本内的 M1–M4。它不包含之后的源码修复或新的 [Test Lab 编辑对比](TEST_LAB.md#compare-selected-edits-between-editors)。如需一次完成包含编辑对比的实地验证，请待包含该功能且通过 ZIP 核验的新 Windows 候选版本发布后，在两台电脑上使用同一版本。核对两端 ZIP 的 SHA-256，并按[实地检查清单](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)实际检查常规编辑、保存后重新打开、重新连接、Coordinator 重启及保留原有 Active 副本。不要合并不同候选版本的观察结果。发布仍处于 **FIELD BLOCKED**。
 
 **2026-12-11 后续源码检查点（不是发布版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍处于开放状态。当前源码与测试证据涵盖以下不同的工作流程：

@@ -75,9 +75,24 @@ namespace EunSung.TeamForge.Tests
             Assert.That((string)arguments[2], Is.EqualTo(new string('가', 47) + "…"));
 
             lockState.ownerDisplayName = null;
-            arguments = new object[] { lockState, "our-connection", string.Empty };
-            Assert.That(method.Invoke(null, arguments), Is.EqualTo(true));
-            Assert.That((string)arguments[2], Is.EqualTo("another editor"));
+            var key = TeamForgeEditorLanguage.PreferenceKey;
+            var hadLanguage = EditorPrefs.HasKey(key);
+            var originalLanguage = EditorPrefs.GetString(key);
+            try
+            {
+                foreach (var preference in new[] { "English", "Korean" })
+                {
+                    EditorPrefs.SetString(key, preference);
+                    arguments = new object[] { lockState, "our-connection", string.Empty };
+                    Assert.That(method.Invoke(null, arguments), Is.EqualTo(true));
+                    Assert.That((string)arguments[2], Is.EqualTo(preference == "Korean" ? "다른 팀원" : "another editor"));
+                }
+            }
+            finally
+            {
+                if (hadLanguage) EditorPrefs.SetString(key, originalLanguage);
+                else EditorPrefs.DeleteKey(key);
+            }
         }
 
         [Test]

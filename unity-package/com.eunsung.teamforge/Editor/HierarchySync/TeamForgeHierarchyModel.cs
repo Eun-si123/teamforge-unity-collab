@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using UnityEditor;
 using UnityEditorInternal;
 using UnityEngine;
@@ -24,7 +25,29 @@ namespace EunSung.TeamForge
         // A Prefab instance placed in this Session: the root names its asset,
         // and every object the asset defines inside it is a part (#1143).
         public string PrefabAssetGuid = string.Empty;
+        public string PrefabSourceOrderHash = string.Empty;
         public bool PrefabPart;
+        public bool PrefabChildScale;
+        public bool PrefabChildActive;
+        // The objects of its asset this instance no longer has, each as child
+        // indices in the asset; empty for the usual instance. Read only.
+        internal string[] PrefabRemoved = Array.Empty<string>();
+        // A Light created in this Session, or a saved Scene Light whose values
+        // are shared, or null (#1143).
+        internal TeamForgeLightSettings Light;
+        // A Camera created in this Session, or a saved Scene Camera whose
+        // values are shared, or null (#1143).
+        internal TeamForgeCameraSettings Camera;
+        // The Material assets a saved object's Renderer had when the Scene was
+        // first shared, or that someone assigned since, or null (#1143).
+        internal TeamForgeRendererMaterials Materials;
+        // The Rigidbody and Audio Source, or that the object has none; null
+        // when nobody has said (#1143).
+        internal TeamForgeRigidbodyValues Rigidbody;
+        internal TeamForgeAudioSourceValues AudioSource;
+        // Values of any other Component that changed in this Session, or null.
+        // Read only: rows share it (#1143).
+        internal TeamForgeComponentEditDto[] ComponentEdits;
         public long CreatedRevision;
         public long HierarchyRevision;
 
@@ -44,7 +67,17 @@ namespace EunSung.TeamForge
                 SiblingIndex = SiblingIndex,
                 Transform = Transform?.Clone(),
                 PrefabAssetGuid = PrefabAssetGuid,
+                PrefabSourceOrderHash = PrefabSourceOrderHash,
                 PrefabPart = PrefabPart,
+                PrefabChildScale = PrefabChildScale,
+                PrefabChildActive = PrefabChildActive,
+                PrefabRemoved = PrefabRemoved,
+                Light = Light?.Clone(),
+                Camera = Camera?.Clone(),
+                Materials = Materials,
+                Rigidbody = Rigidbody,
+                AudioSource = AudioSource,
+                ComponentEdits = ComponentEdits,
                 CreatedRevision = CreatedRevision,
                 HierarchyRevision = HierarchyRevision,
             };
@@ -70,8 +103,24 @@ namespace EunSung.TeamForge
                 localScale = transform.ScaleDto(),
                 hasRectLayout = transform.HasRectLayout,
                 rectLayout = transform.HasRectLayout ? transform.RectLayoutDto() : null,
+                hasLight = Light != null,
+                light = Light?.ToDto(),
+                hasCamera = Camera != null,
+                camera = Camera?.ToDto(),
+                hasMaterials = Materials != null,
+                materials = Materials?.ToSlots(),
+                hasRigidbody = Rigidbody != null,
+                rigidbody = Rigidbody?.ToDto(),
+                hasAudioSource = AudioSource != null,
+                audioSource = AudioSource?.ToDto(),
+                hasComponentEdits = ComponentEdits != null,
+                componentEdits = ComponentEdits,
                 prefabAssetGuid = PrefabAssetGuid,
+                prefabSourceOrderHash = PrefabSourceOrderHash,
                 prefabPart = PrefabPart,
+                prefabChildScale = PrefabChildScale,
+                prefabChildActive = PrefabChildActive,
+                prefabRemoved = PrefabRemoved,
                 createdRevision = CreatedRevision,
                 hierarchyRevision = HierarchyRevision,
             };
@@ -94,10 +143,53 @@ namespace EunSung.TeamForge
                  (!IsPrefabAssetGuid(record.prefabAssetGuid) || record.prefabPart ||
                   !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId))) ||
                 (record.prefabPart && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(record.objectId)) ||
+                (record.prefabChildScale && (!record.prefabPart || record.hasRectLayout)) ||
+                (record.prefabChildActive && (!record.prefabPart || record.hasRectLayout || string.IsNullOrEmpty(record.activeState))) ||
+                (!string.IsNullOrEmpty(record.prefabSourceOrderHash) &&
+                 (string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                  !TeamForgeProjectValidation.TryValidateSha256(record.prefabSourceOrderHash, "Prefab source order", out _))) ||
+                (record.prefabRemoved != null && record.prefabRemoved.Length != 0 && string.IsNullOrEmpty(record.prefabSourceOrderHash)) ||
                 record.createdRevision < 0 ||
                 record.hierarchyRevision < 0)
             {
                 error = "Hierarchy object metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeLightSettings light = null;
+            if (record.hasLight &&
+                (record.hasRectLayout ||
+                 !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                 record.prefabPart || !TeamForgeLightSettings.TryFromDto(record.light, out light)))
+            {
+                error = "Hierarchy Light metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeCameraSettings camera = null;
+            if (record.hasCamera &&
+                (record.hasRectLayout ||
+                 !string.IsNullOrEmpty(record.primitiveTemplate) || !string.IsNullOrEmpty(record.prefabAssetGuid) ||
+                 record.prefabPart || !TeamForgeCameraSettings.TryFromDto(record.camera, out camera)))
+            {
+                error = "Hierarchy Camera metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeRendererMaterials materials = null;
+            if (record.hasMaterials && !TeamForgeRendererMaterials.TryFromSlots(record.materials, out materials))
+            {
+                error = "Hierarchy Material metadata is invalid.";
+                return false;
+            }
+
+            TeamForgeRigidbodyValues rigidbody = null;
+            TeamForgeAudioSourceValues audioSource = null;
+            if ((record.hasRigidbody && !TeamForgeRigidbodyValues.TryFromDto(record.rigidbody, out rigidbody)) ||
+                (record.hasAudioSource && !TeamForgeAudioSourceValues.TryFromDto(record.audioSource, out audioSource)) ||
+                (record.hasComponentEdits && !TeamForgeComponentEdits.AreValid(record.componentEdits)))
+            {
+                error = "Hierarchy Component metadata is invalid.";
                 return false;
             }
 
@@ -128,7 +220,17 @@ namespace EunSung.TeamForge
                 SiblingIndex = record.siblingIndex,
                 Transform = transform,
                 PrefabAssetGuid = record.prefabAssetGuid ?? string.Empty,
+                PrefabSourceOrderHash = record.prefabSourceOrderHash ?? string.Empty,
                 PrefabPart = record.prefabPart,
+                PrefabChildScale = record.prefabChildScale,
+                PrefabChildActive = record.prefabChildActive,
+                PrefabRemoved = record.prefabRemoved ?? Array.Empty<string>(),
+                Light = light,
+                Camera = camera,
+                Materials = materials,
+                Rigidbody = rigidbody,
+                AudioSource = audioSource,
+                ComponentEdits = record.hasComponentEdits ? record.componentEdits : null,
                 CreatedRevision = record.createdRevision,
                 HierarchyRevision = record.hierarchyRevision,
             };
@@ -164,7 +266,7 @@ namespace EunSung.TeamForge
         public bool TracksObjectSettings => !string.IsNullOrEmpty(Tag);
 
         public static bool IsObjectSettings(string tag, int layer, int staticFlags) =>
-            ValidText(tag, 128) && tag == tag.Trim() && layer >= 0 && layer <= 31 && staticFlags >= 0;
+            TeamForgeTagManager.IsName(tag) && layer >= 0 && layer <= 31 && staticFlags >= 0;
 
         public void CaptureObjectSettings(GameObject target)
         {
@@ -187,17 +289,12 @@ namespace EunSung.TeamForge
             return definedTags != null && definedTags.Contains(Tag) ? !target.CompareTag(Tag) : target.tag != Tag;
         }
 
-        // Unity refuses an undefined tag. A Project whose Tag Manager lacks it
-        // must receive the updated Project instead of guessing another tag.
+        // Unity refuses an undefined tag, so one that a teammate added is added
+        // here too. False when it cannot be; another tag is never guessed.
         public bool CanApplyObjectSettings(out string error)
         {
-            if (!TracksObjectSettings || Array.IndexOf(InternalEditorUtility.tags, Tag) >= 0)
-            {
-                error = string.Empty;
-                return true;
-            }
-            error = $"Tag '{Tag}' is not defined in this Project's Tag Manager. Receive the updated Project, then reconnect.";
-            return false;
+            error = string.Empty;
+            return !TracksObjectSettings || TeamForgeTagManager.TryAddTag(Tag, out error);
         }
 
         public void ApplyObjectSettings(GameObject target)
@@ -207,6 +304,26 @@ namespace EunSung.TeamForge
             if (target.layer != Layer) target.layer = Layer;
             if (StaticFlagsOf(target) != StaticFlags)
                 GameObjectUtility.SetStaticEditorFlags(target, (StaticEditorFlags)StaticFlags);
+        }
+
+        // Unity takes any name, a shared row only 1 to 128 printable characters
+        // (#1143). What an object is called in a row then stands for its name
+        // here: every Editor gets the same from the same Scene, and leaves an
+        // object alone whose own name comes down to the shared one.
+        internal static string SharedNameOf(GameObject target)
+        {
+            var name = target.name;
+            if (TeamForgeHierarchyRenameRecoveryRow.ValidName(name)) return name;
+            var text = new StringBuilder();
+            foreach (var character in name)
+            {
+                if (text.Length == 128) break;
+                text.Append(char.IsControl(character) || character == '\u2028' || character == '\u2029' ? ' ' : character);
+            }
+            // Not half of an emoji.
+            if (text.Length == 128 && char.IsHighSurrogate(text[127])) text.Length = 127;
+            var shared = text.ToString();
+            return string.IsNullOrWhiteSpace(shared) ? "(no name)" : shared;
         }
 
         private static bool ValidName(string value, int maximumLength)
@@ -391,6 +508,14 @@ namespace EunSung.TeamForge
                 yield return states.GetRange(start, end - start);
                 start = end;
             }
+        }
+
+        internal int ChildCount(string sceneId, string parentObjectId)
+        {
+            var count = 0;
+            foreach (var state in _objects.Values)
+                if (state.SceneId == sceneId && state.ParentObjectId == parentObjectId) count++;
+            return count;
         }
 
         public List<TeamForgeHierarchyState> Snapshot()
