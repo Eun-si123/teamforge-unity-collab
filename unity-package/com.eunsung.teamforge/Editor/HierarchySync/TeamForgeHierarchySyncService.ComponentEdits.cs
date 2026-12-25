@@ -441,7 +441,8 @@ namespace EunSung.TeamForge
                 return true;
             }
             ComponentEdits.InFlight[message.requestId] = sent;
-            ComponentEdits.NotBefore[key] = now + SameObjectIntervalSeconds;
+            // Someone paints on: a large Tilemap takes a while to read, and that must not be all this Editor does.
+            ComponentEdits.NotBefore[key] = now + Math.Max(SameObjectIntervalSeconds, 5 * (EditorApplication.timeSinceStartup - now));
             ComponentEdits.NextSend = now + EditIntervalSeconds;
             return true;
         }
