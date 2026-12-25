@@ -150,7 +150,8 @@ namespace EunSung.TeamForge
 
             return NameOf(target) != authoritative.Name ||
                    target.transform.parent != authoritativeParent ||
-                   (target.transform.GetSiblingIndex() != authoritative.SiblingIndex && !IsHeldGroup(sceneId, authoritative.ParentObjectId));
+                   (target.transform.GetSiblingIndex() != authoritative.SiblingIndex && !IsHeldGroup(sceneId, authoritative.ParentObjectId) &&
+                    !Held.InOrder.Contains(Key(sceneId, authoritative.ParentObjectId)));
         }
 
         // Keep only the first outstanding Transform request across a selection
@@ -746,6 +747,8 @@ namespace EunSung.TeamForge
 
             if (duplicatePrimitive) return;
 
+            var placed = changed.FindAll(row => !Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var known) ||
+                known.ParentObjectId != row.ParentObjectId || known.SiblingIndex != row.SiblingIndex);
             foreach (var state in changed)
             {
                 Authoritative.Upsert(state);
@@ -763,7 +766,7 @@ namespace EunSung.TeamForge
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
             }
-            if (!ownPending && !deferWrite) ArrangeHeldGroups(changed);
+            if (!ownPending && !deferWrite) ArrangeHeldGroups(placed);
             // A shared value can refer to an object that is here only now.
             if (message.kind == "create_object") RetryWaitingComponentEdits();
             foreach (var deletedObjectId in message.deletedObjectIds)
@@ -1012,6 +1015,7 @@ namespace EunSung.TeamForge
                 var previousById = ToDictionary(previous);
                 var currentById = ToDictionary(current);
                 if (HoldChanges(sceneId, previous, previousById, currentById, currentObjects, ref current)) currentById = ToDictionary(current);
+                NoteSharedOrders(sceneId, previousById, current);
 
                 // Check every missing root in this Scene before sending the first ordinary delete.
                 TeamForgeHierarchyState firstMissingRoot = null;
@@ -1445,60 +1449,29 @@ namespace EunSung.TeamForge
 
                 if (TrySendComponentValueEdit(current, currentObjects, TryGetInspectorState)) return;
 
-                // A retained local copy can become unsupported even between the
-                // first Hierarchy ACK and Collider adoption. Never send an index
-                // shift caused solely by such local slots as a shared reorder.
-                // Both snapshots are sorted by parent and index. Walk each
-                // affected group once; any ambiguity keeps the normal path.
-                var sharedCursor = 0;
-                bool OnlyLocalSlotsShifted(int index, out int end)
+                // An object that is only here counts for nobody else, so each one
+                // is compared by its place among the shared ones, and sent with it.
+                string group = null;
+                var place = 0;
+                foreach (var row in current)
                 {
-                    var parent = current[index].ParentObjectId;
-                    while (index > 0 && current[index - 1].ParentObjectId == parent) index--;
-                    while (sharedCursor < previous.Count &&
-                        string.CompareOrdinal(previous[sharedCursor].ParentObjectId, parent) < 0) sharedCursor++;
-                    var start = sharedCursor;
-                    for (end = index; end < current.Count && current[end].ParentObjectId == parent; end++)
+                    if (!TryGetSameParentState(row, out var previousState)) continue;
+                    if (group != row.ParentObjectId) place = 0;
+                    group = row.ParentObjectId;
+                    var slot = place++;
+                    if (slot == previousState.SiblingIndex || IsHeld(row) || incompleteSiblingGroups?.Contains(group) == true ||
+                        prefabSlots?.ContainsKey(group) == true) continue;
+                    var currentState = row.Clone();
+                    currentState.SiblingIndex = slot;
+                    FindMovedDown(previous, current, previousById, currentObjects, ref currentState, ref previousState);
+                    MoveBehindPart(previous, currentObjects, ref currentState, ref previousState);
+                    if (RejectUnsafeParentEdit(currentObjects, currentState,
+                        "Sibling reorder was blocked by another editor's parent lock. Wait for the lock to be released."))
                     {
-                        var live = current[end];
-                        if (live.SiblingIndex != end - index) return false;
-                        if (!previousById.ContainsKey(live.ObjectId)) continue;
-                        if (sharedCursor >= previous.Count) return false;
-                        var shared = previous[sharedCursor];
-                        if (shared.ParentObjectId != parent || shared.ObjectId != live.ObjectId ||
-                            shared.SiblingIndex != sharedCursor - start) return false;
-                        sharedCursor++;
-                    }
-                    return end - index > sharedCursor - start &&
-                        (sharedCursor == previous.Count || previous[sharedCursor].ParentObjectId != parent);
-                }
-
-                for (var index = 0; index < current.Count; index++)
-                {
-                    var currentState = current[index];
-                    if (!TryGetSameParentState(currentState, out var previousState))
-                    {
-                        continue;
-                    }
-                    if (currentState.SiblingIndex != previousState.SiblingIndex && !IsHeld(currentState) &&
-                        incompleteSiblingGroups?.Contains(previousState.ParentObjectId) != true &&
-                        prefabSlots?.ContainsKey(previousState.ParentObjectId) != true)
-                    {
-                        if (current.Count > previous.Count && OnlyLocalSlotsShifted(index, out var end))
-                        {
-                            index = end - 1;
-                            continue;
-                        }
-                        FindMovedDown(previous, current, previousById, currentObjects, ref currentState, ref previousState);
-                        MoveBehindPart(previous, currentObjects, ref currentState, ref previousState);
-                        if (RejectUnsafeParentEdit(currentObjects, currentState,
-                            "Sibling reorder was blocked by another editor's parent lock. Wait for the lock to be released."))
-                        {
-                            return;
-                        }
-                        SendOperation(CreateOperation("reorder_sibling", currentState, previousState));
                         return;
                     }
+                    SendOperation(CreateOperation("reorder_sibling", currentState, previousState));
+                    return;
                 }
             }
             if (pendingDelete != null && !waitingForDeletionPreflight)
@@ -1900,7 +1873,7 @@ namespace EunSung.TeamForge
                     state.Transform.WritePose(target.transform);
                     TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, objectId, state.Transform);
                 }
-                target.transform.SetSiblingIndex(state.SiblingIndex);
+                target.transform.SetSiblingIndex(HasOtherSiblingsHere(state, parent, target.scene) ? PlaceBehindShared(state) : state.SiblingIndex);
                 RecordPrefabOverride(target.transform, target);
             }
             EditorSceneManager.MarkSceneDirty(target.scene);
@@ -2641,7 +2614,7 @@ namespace EunSung.TeamForge
                 {
                     var siblingShift = LiveSiblingShift(message, changed);
                     var groupMove = IsolatedGroupMove(message, changed) || IsolatedSiblingReorder(message, changed);
-                    if (!groupMove) KeepLocalSiblingsInPlace(message, changed);
+                    if (!groupMove) KeepLocalSiblingsInPlace(changed);
                     var deleted = new List<KeyValuePair<string, string>>();
                     foreach (var deletedObjectId in message.deletedObjectIds)
                         deleted.Add(new KeyValuePair<string, string>(message.sceneId, deletedObjectId));
@@ -2670,7 +2643,10 @@ namespace EunSung.TeamForge
                         var freshInspectorEdit = liveObjectEdit != null && isolatedBefore != null && isolatedBefore.Name == state.Name &&
                             _receivedSnapshot && !EditorApplication.isPlayingOrWillChangePlaymode &&
                             message.baseRevision == message.serverRevision - 1 && Authority.SessionRevision == message.baseRevision;
-                        if (!EnsureAndApplyObjectCore(WithUnsentPlacement(state), out var target, out error, applyTransform, false,
+                        var here = WithUnsentPlacement(state);
+                        if (applyTransform && state.ObjectId == message.objectId && here.ParentObjectId == state.ParentObjectId &&
+                            IsHeldGroup(state.SceneId, state.ParentObjectId)) here.SiblingIndex = PlaceBehindShared(state);
+                        if (!EnsureAndApplyObjectCore(here, out var target, out error, applyTransform, false,
                                 liveObjectEdit, isolatedBefore, freshInspectorEdit, siblingShift, groupMove,
                                 message.kind == "create_object"))
                         {

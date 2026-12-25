@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -25,6 +26,9 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<string> Moves = new HashSet<string>(StringComparer.Ordinal);
             // Parents with other children here than for teammates.
             internal static readonly HashSet<string> Groups = new HashSet<string>(StringComparer.Ordinal);
+            // Parents with something only here among their children, where the
+            // shared ones still stand in the shared order.
+            internal static readonly HashSet<string> InOrder = new HashSet<string>(StringComparer.Ordinal);
             internal static readonly Dictionary<string, GameObject> New = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             // What a teammate has selected.
             internal static readonly HashSet<string> Blockers = new HashSet<string>(StringComparer.Ordinal);
@@ -45,7 +49,7 @@ namespace EunSung.TeamForge
             internal static void ForgetScan(string sceneId)
             {
                 bool InScene(string key) => key.StartsWith(sceneId + "\n", StringComparison.Ordinal);
-                foreach (var keys in new[] { Gone, Moves, Groups, Blockers }) keys.RemoveWhere(InScene);
+                foreach (var keys in new[] { Gone, Moves, Groups, InOrder, Blockers }) keys.RemoveWhere(InScene);
                 foreach (var key in new List<string>(New.Keys))
                     if (InScene(key)) New.Remove(key);
             }
@@ -63,7 +67,7 @@ namespace EunSung.TeamForge
             internal static void StartConnection()
             {
                 BindReturnedObjects();
-                foreach (var keys in new[] { Gone, Moves, Groups, Blockers }) keys.Clear();
+                foreach (var keys in new[] { Gone, Moves, Groups, InOrder, Blockers }) keys.Clear();
                 New.Clear();
                 Refused.Clear();
             }
@@ -77,7 +81,7 @@ namespace EunSung.TeamForge
 
             internal static void Clear()
             {
-                foreach (var keys in new[] { Gone, Moves, Groups, Blockers }) keys.Clear();
+                foreach (var keys in new[] { Gone, Moves, Groups, InOrder, Blockers }) keys.Clear();
                 New.Clear();
                 Refused.Clear();
                 Told.Clear();
@@ -384,23 +388,64 @@ namespace EunSung.TeamForge
         }
 
         // An object that is only in this Scene counts among its siblings here and
-        // not for teammates, so their order is not one index after the other.
-        private static void KeepLocalSiblingsInPlace(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
+        // not for teammates, so what stands behind it has another index here.
+        private static bool HasOtherSiblingsHere(TeamForgeHierarchyState row, Transform parent, Scene scene) =>
+            (parent == null ? scene.rootCount : parent.childCount) != Authoritative.ChildCount(row.SceneId, row.ParentObjectId);
+
+        private static void KeepLocalSiblingsInPlace(List<TeamForgeHierarchyState> changed)
         {
-            if (message.kind != "reorder_sibling" || changed.Count == 0) return;
-            var parentId = changed[0].ParentObjectId;
-            var parent = ResolveParent(changed[0]);
-            if ((parent == null && !string.IsNullOrEmpty(parentId)) || !TryFindLoadedScene(message.sceneId, out var scene)) return;
-            var shared = SiblingGroup(Authoritative.SceneSnapshot(message.sceneId), message.sceneId, parentId).Count;
-            if ((parent == null ? scene.rootCount : parent.childCount) > shared) Held.Groups.Add(Key(message.sceneId, parentId));
+            var parents = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in changed)
+            {
+                if (!parents.Add(row.ParentObjectId)) continue;
+                var parent = ResolveParent(row);
+                if ((parent != null || string.IsNullOrEmpty(row.ParentObjectId)) && TryFindLoadedScene(row.SceneId, out var scene) &&
+                    HasOtherSiblingsHere(row, parent, scene)) Held.Groups.Add(Key(row.SceneId, row.ParentObjectId));
+            }
+        }
+
+        // Right behind the shared object it follows for teammates.
+        private static int PlaceBehindShared(TeamForgeHierarchyState row)
+        {
+            if (row.SiblingIndex == 0) return 0;
+            var parent = ResolveParent(row);
+            Transform before = null;
+            foreach (var member in SiblingGroup(Authoritative.SceneSnapshot(row.SceneId), row.SceneId, row.ParentObjectId))
+                if (member.SiblingIndex < row.SiblingIndex && member.ObjectId != row.ObjectId &&
+                    LocalObjectByKey.TryGetValue(Key(member.SceneId, member.ObjectId), out var target) && target != null &&
+                    target.transform.parent == parent) before = target.transform;
+            if (before == null) return row.SiblingIndex;
+            // Taking it out of the list first moves what stands behind it up.
+            var comesFromAhead = LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var own) && own != null &&
+                own.transform.parent == parent && own.transform.GetSiblingIndex() < before.GetSiblingIndex();
+            return before.GetSiblingIndex() + (comesFromAhead ? 0 : 1);
+        }
+
+        private static void NoteSharedOrders(string sceneId, Dictionary<string, TeamForgeHierarchyState> previousById, List<TeamForgeHierarchyState> current)
+        {
+            HashSet<string> parents = null;
+            foreach (var row in current)
+                if (!previousById.ContainsKey(row.ObjectId)) (parents ??= new HashSet<string>(StringComparer.Ordinal)).Add(row.ParentObjectId);
+            if (parents == null) return;
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var row in current)
+            {
+                if (!parents.Contains(row.ParentObjectId) || !previousById.TryGetValue(row.ObjectId, out var shared)) continue;
+                counts.TryGetValue(row.ParentObjectId, out var place);
+                if (shared.ParentObjectId != row.ParentObjectId || shared.SiblingIndex != place) parents.Remove(row.ParentObjectId);
+                counts[row.ParentObjectId] = place + 1;
+            }
+            foreach (var parentId in parents) Held.InOrder.Add(Key(sceneId, parentId));
         }
 
         // After a teammate's change next to something that waits: the shared
-        // objects get the shared order, and each other one stays where it is.
+        // objects it placed get the shared order, and each other one stays where it is.
         private static void ArrangeHeldGroups(List<TeamForgeHierarchyState> changed)
         {
             if (Held.Groups.Count == 0) return;
             var arranged = new HashSet<string>(StringComparer.Ordinal);
+            var placed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in changed) placed.Add(Key(row.SceneId, row.ObjectId));
             using (TeamForgeRemoteApplyScope.Enter())
                 foreach (var row in changed)
                 {
@@ -414,6 +459,8 @@ namespace EunSung.TeamForge
                             target.transform.parent != parent) continue;
                         if (last != null && target.transform.GetSiblingIndex() < last.GetSiblingIndex() && !HasPrefabDefinedPlacement(target))
                         {
+                            // Moved here just now, which is still to be shared.
+                            if (!placed.Contains(Key(member.SceneId, member.ObjectId))) continue;
                             target.transform.SetSiblingIndex(last.GetSiblingIndex());
                             RecordPrefabOverride(target.transform, target);
                             EditorSceneManager.MarkSceneDirty(target.scene);

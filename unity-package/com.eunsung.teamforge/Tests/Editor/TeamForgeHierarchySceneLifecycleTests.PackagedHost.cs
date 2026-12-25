@@ -79,9 +79,7 @@ namespace EunSung.TeamForge.Tests
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
             {
                 AddCrates(scenario);
-                var local = new GameObject("Only here", typeof(BoxCollider));
-                local.transform.SetParent(scenario.FirstRoot.transform, false);
-                local.transform.SetAsFirstSibling();
+                AddFirstOnlyHere(scenario.FirstRoot.transform);
                 ScanLocalChanges(scenario);
                 Assert.That(scenario.SentOperations, Is.Empty);
 
@@ -97,6 +95,66 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ChildNames(scenario.FirstRoot.transform), Is.EqualTo("Only here, First Scene Child, D, A, B, C"));
                 ScanLocalChanges(scenario);
                 Assert.That(scenario.SentOperations, Is.Empty, "The teammate's order stays.");
+                AssertNothingToReview();
+            }
+        }
+
+        [Test]
+        public void TeammatesEditsLeaveTheOrderAroundAnObjectThatIsOnlyHere()
+        {
+            using (new PackagedHostSession())
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                AddCrates(scenario);
+                var parent = scenario.FirstRoot.transform;
+                AddFirstOnlyHere(parent);
+                ScanLocalChanges(scenario);
+                List<TeamForgeHierarchyState> Shared() =>
+                    scenario.Registry.SceneSnapshot(scenario.FirstSceneId).FindAll(item => item.ParentObjectId == scenario.FirstRootId);
+                foreach (var item in Shared())
+                    Assert.That(TeamForgeHierarchySyncService.IsReconciliationPendingFor(scenario.FirstSceneId, item.ObjectId, Named(scenario, item.Name)), Is.False,
+                        item.Name + " can be moved as always.");
+
+                var renamed = Shared().Find(item => item.Name == "B");
+                renamed.Name = "Renamed";
+                scenario.ReceiveTeammateChange("rename_object", renamed.ObjectId, renamed);
+                Assert.That(ChildNames(parent), Is.EqualTo("Only here, First Scene Child, A, Renamed, C, D"));
+                var firstId = TeammateCreates(scenario, "E", scenario.FirstRootId, 1);
+                TeammateCreates(scenario, "F", scenario.FirstRootId, 6);
+                Assert.That(ChildNames(parent), Is.EqualTo("Only here, First Scene Child, E, A, Renamed, C, D, F"));
+                var behind = Shared().FindAll(item => item.SiblingIndex > 1);
+                foreach (var item in behind) item.SiblingIndex--;
+                scenario.ReceiveTeammateChange("delete_object", firstId, null, behind.ToArray(), firstId);
+                Assert.That(ChildNames(parent), Is.EqualTo("Only here, First Scene Child, A, Renamed, C, D, F"));
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Is.Empty, "Nobody moved anything here.");
+                AssertNothingToReview();
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AMoveBehindAnObjectThatIsOnlyHereIsOneEdit(bool selected)
+        {
+            using (new PackagedHostSession())
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                AddCrates(scenario);
+                var parent = scenario.FirstRoot.transform;
+                AddFirstOnlyHere(parent);
+                var crate = Named(scenario, "D");
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(crate, out var crateId), Is.True);
+                if (selected) TeammateSelects(scenario.FirstSceneId, crateId);
+                crate.transform.SetSiblingIndex(4);
+                ScanLocalChanges(scenario);
+                AcceptAll(scenario);
+                scenario.Update();
+                var refused = TeamForgeHierarchySyncService.ConflictCount;
+                scenario.Update();
+                Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.EqualTo(refused), "It is put back once, not over and over.");
+                Assert.That(ChildNames(parent), Is.EqualTo("Only here, First Scene Child, A, B, " + (selected ? "C, D" : "D, C")));
+                Assert.That(Kinds(scenario), Is.EqualTo(selected ? "" : "reorder_sibling"));
+                if (!selected) Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, crateId, out var shared) ? shared.SiblingIndex : -1, Is.EqualTo(3));
                 AssertNothingToReview();
             }
         }
@@ -329,6 +387,13 @@ namespace EunSung.TeamForge.Tests
         private static void AddCrates(SceneLifecycleScenario scenario)
         {
             for (var index = 1; index < 5; index++) TeammateCreates(scenario, ((char)('A' + index - 1)).ToString(), scenario.FirstRootId, index);
+        }
+
+        private static void AddFirstOnlyHere(Transform parent)
+        {
+            var local = new GameObject("Only here", typeof(BoxCollider));
+            local.transform.SetParent(parent, false);
+            local.transform.SetAsFirstSibling();
         }
 
         private static void AssertNothingToReview()
