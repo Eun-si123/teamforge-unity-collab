@@ -88,6 +88,16 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(tuning.title, Is.EqualTo("meanwhile"));
                 Assert.That(tuning.numbers[0], Is.EqualTo(71), "The teammate's change of the same value was shared first.");
 
+                // Undo does not bring back what a teammate replaced.
+                Undo.ClearAll();
+                Edit(tuning, "title", property => property.stringValue = "mine");
+                yield return Until(() => teammate.AssetValue(tuningId, "title") == "mine", "the new title to be shared");
+                teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("title", Text, "theirs"));
+                yield return Until(() => tuning.title == "theirs", "the teammate's title");
+                Undo.PerformUndo();
+                yield return UntilAssetsAgree(teammate, tuningId, tuning);
+                Assert.That(tuning.title, Is.EqualTo("theirs"));
+
                 // An asset that gets here only after its change did.
                 var late = $"{live.Folder}/Late.mat";
                 var guid = Guid.NewGuid().ToString("N");

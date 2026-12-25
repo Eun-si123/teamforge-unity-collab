@@ -2202,6 +2202,7 @@ namespace EunSung.TeamForge
             {
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
+                    MoveOutOfDeleted(tombstones, states);
                     if (!TryApplyAuthoritativeTombstones(tombstones, out error))
                     {
                         return false;
@@ -2561,6 +2562,7 @@ namespace EunSung.TeamForge
             {
                 using (TeamForgeRemoteApplyScope.Enter())
                 {
+                    MoveOutOfDeleted(tombstones, states);
                     if (!TryApplyAuthoritativeTombstones(tombstones, out error))
                     {
                         return false;
@@ -2642,7 +2644,10 @@ namespace EunSung.TeamForge
                 error = "A teammate moved or deleted the object with an unresolved Edit pose. Keep a local copy before reconnecting.";
                 return false;
             }
-            using (TeamForgeRemoteApplyScope.Enter()) MoveHeldObjectsOutOf(message);
+            if (message.deletedObjectIds.Length != 0)
+                using (TeamForgeRemoteApplyScope.Enter())
+                    MoveOutOfDeleted(Array.ConvertAll(message.deletedObjectIds, id =>
+                        new TeamForgeHierarchyTombstoneRecord { sceneId = message.sceneId, objectId = id }), changed);
             if (message.componentTopologyChanged && message.deletedObjectIds.Length > 0 &&
                 !ValidatePrimitiveDeletionFrame(message, out error)) return false;
             if (message.kind == "create_object" && !TryValidatePrefabRows(changed, out error)) return false;
@@ -3255,6 +3260,8 @@ namespace EunSung.TeamForge
                     EditorSceneManager.MarkSceneDirty(scene);
                 }
             }
+
+            if (parentTransform != null && (!exists || target.transform.parent != parentTransform)) KeepFromUndo(parentTransform);
 
             // The scene-open Transform callback already held this local pose
             // for an explicit choice. A later Hierarchy replay must not bypass it.

@@ -150,9 +150,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Refusals, Is.Empty);
                 Assert.That(sign.name, Is.EqualTo("Their sign"));
                 Assert.That(right.transform.parent, Is.EqualTo(left.transform));
-                Assert.That(GameObject.Find("Basket").transform.Find("Apple"), Is.Not.Null);
+                Assert.That(basket == null && GameObject.Find("Basket") == null, Is.True);
+                Assert.That(GameObject.Find("Apple").transform.parent, Is.Null);
                 Assert.That(stone.transform.localPosition, Is.EqualTo(new Vector3(1f, 0f, 0f)));
-                Assert.That(teammate.Rows.Count, Is.EqualTo(6));
+                Assert.That(teammate.Rows.Count, Is.EqualTo(5));
             }
         }
 

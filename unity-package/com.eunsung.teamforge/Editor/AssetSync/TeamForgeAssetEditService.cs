@@ -465,6 +465,8 @@ namespace EunSung.TeamForge
         private static void Write(TeamForgeAssetEditDto edit, Entry entry, Values before, List<TeamForgeComponentValueDto> values)
         {
             Dictionary<string, string> refused;
+            // Undoing an older edit of it would bring back what it replaced.
+            Undo.ClearUndo(entry.Asset);
             using (TeamForgeRemoteApplyScope.Enter()) refused = TeamForgeAssetEdits.Write(entry.Asset, values);
             var after = TeamForgeAssetEdits.Read(entry.Asset);
             if (entry.Shared != null && after != null)

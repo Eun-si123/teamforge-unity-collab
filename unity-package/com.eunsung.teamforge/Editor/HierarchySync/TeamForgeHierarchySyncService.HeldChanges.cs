@@ -508,22 +508,55 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        // A teammate deletes an object in which something new still waited.
-        private static void MoveHeldObjectsOutOf(HierarchyAppliedMessage message)
+        // A teammate deleted an object that still has something else in it here:
+        // what was put there and not shared yet, or, when a snapshot brings the
+        // deletion, what the teammate took out first.
+        private static void MoveOutOfDeleted(TeamForgeHierarchyTombstoneRecord[] tombstones, List<TeamForgeHierarchyState> states)
         {
-            if (message.deletedObjectIds.Length == 0 || Held.New.Count == 0) return;
-            var deleted = new HashSet<string>(message.deletedObjectIds, StringComparer.Ordinal);
-            foreach (var pair in Held.New)
+            var deleted = new HashSet<GameObject>();
+            foreach (var row in tombstones)
+                if (TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null &&
+                    TryGetSceneId(target.scene, out var sceneId) && sceneId == row.sceneId) deleted.Add(target);
+            if (deleted.Count == 0) return;
+            var shared = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
+            foreach (var state in states) shared[Key(state.SceneId, state.ObjectId)] = state;
+            bool TryGetShared(string sceneId, string id, out TeamForgeHierarchyState row) =>
+                shared.TryGetValue(Key(sceneId, id), out row) || Authoritative.TryPeekByKey(Key(sceneId, id), out row);
+            Transform TopDeletedAbove(Transform target)
             {
-                if (pair.Value == null || SplitKey(pair.Key)?.Item1 != message.sceneId) continue;
                 Transform top = null;
-                for (var above = pair.Value.transform.parent; above != null; above = above.parent)
-                    if (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(above.gameObject, out var id) && deleted.Contains(id)) top = above;
-                if (top == null) continue;
-                TeamForgeDiagnostics.Warning($"A teammate deleted '{top.name}', where your new '{pair.Value.name}' waited to be shared. It was kept, and is now next to where '{top.name}' was.");
-                pair.Value.transform.SetParent(top.parent, true);
-                EditorSceneManager.MarkSceneDirty(pair.Value.scene);
+                for (; target != null; target = target.parent)
+                    if (deleted.Contains(target.gameObject)) top = target;
+                return top;
             }
+            foreach (var parent in deleted)
+                foreach (var child in SharedChildrenOf(parent.transform, parent.scene))
+                {
+                    var target = child.gameObject;
+                    if (deleted.Contains(target) || HasPrefabDefinedPlacement(target)) continue;
+                    TryGetSceneId(target.scene, out var sceneId);
+                    var top = TopDeletedAbove(child);
+                    var place = top.parent;
+                    TeamForgeHierarchyState row = null;
+                    if ((TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out var id) && TryGetShared(sceneId, id, out row)) ||
+                        (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out id) && TryGetShared(sceneId, id, out row)))
+                    {
+                        var theirs = ResolveParent(row);
+                        if (string.IsNullOrEmpty(row.ParentObjectId) || (theirs != null && !theirs.IsChildOf(child) && TopDeletedAbove(theirs) == null)) place = theirs;
+                        ClearLocalUndo(target);
+                    }
+                    else TeamForgeDiagnostics.Warning($"A teammate deleted '{top.name}', where you had put '{target.name}'. It was kept, and is now next to where '{top.name}' was.");
+                    child.SetParent(place, true);
+                    EditorSceneManager.MarkSceneDirty(target.scene);
+                }
+        }
+
+        // Undoing the creation of an object takes everything in it along, and
+        // deletes it for everyone. What a teammate put there has to stay.
+        private static void KeepFromUndo(Transform parent)
+        {
+            for (; parent != null; parent = parent.parent)
+                if (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(parent.gameObject, out _)) Undo.ClearUndo(parent.gameObject);
         }
     }
 }
