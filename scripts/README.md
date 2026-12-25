@@ -107,8 +107,8 @@ and shared styling; `render_doc_pages.py` owns generated reading-page chrome.
 ### Website experience checks
 
 `python3 scripts/verify-site-experience.py .pages-site` checks all generated human
-routes for one page title, local links/fragments/assets, required fallback controls,
+routes for one page title, local links/fragments/assets, required landing targets,
 and user-controlled evidence video. Pages CI runs this beside the existing
-discovery validator. `node --test site/locale-picker.test.mjs site/editor-demo.test.mjs`
-checks locale selection policy and the browser illustration model (not Unity
-product evidence). Full visual/browser QA remains necessary for layout changes.
+discovery validator. `node --test site/locale-picker.test.mjs site/i18n.test.mjs`
+checks locale selection policy and the locale registry (not Unity product
+evidence). Full visual/browser QA remains necessary for layout changes.
