@@ -82,6 +82,21 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // True when only something not shared yet was added to the group, or
+        // taken out of it. That is no sibling move a teammate's edit could undo.
+        private static bool KeepsSharedOrder(List<TeamForgeHierarchyState> group, Scene scene, Transform parent)
+        {
+            var last = -1;
+            foreach (var state in group)
+            {
+                if (!TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null ||
+                    target.scene != scene || target.transform.parent != parent) continue;
+                if (target.transform.GetSiblingIndex() <= last) return false;
+                last = target.transform.GetSiblingIndex();
+            }
+            return true;
+        }
+
         private static bool CaptureSiblingGroup(TeamForgeTransformRecoveryScope scope, Scene scene, string sceneId, string parentId,
             List<TeamForgeHierarchyState> group, bool review, out TeamForgeHierarchySiblingRecoveryRow row, out string error,
             bool requireStableMembers = false)
@@ -94,7 +109,7 @@ namespace EunSung.TeamForge
             {
                 // A different child set can be an ordinary pending create,
                 // delete or reparent. It never identifies a sibling move.
-                if (!requireStableMembers && previous == null) return true;
+                if (previous == null && (!requireStableMembers || KeepsSharedOrder(group, scene, parent))) return true;
                 error = "A sibling recovery group has different or unresolved children. Preserve the Scene before continuing.";
                 return false;
             }
