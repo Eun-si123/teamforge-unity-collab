@@ -110,7 +110,7 @@ namespace EunSung.TeamForge
             }
 
             if (string.IsNullOrWhiteSpace(scene.path) || scene.isDirty ||
-                (includeOtherLoadedScenes && TeamForgeBaselineFingerprint.HasDirtyLoadedScenes()))
+                (includeOtherLoadedScenes && TeamForgeBaselineFingerprint.HasDirtyLoadedProjectScenes()))
             {
                 if (!(confirmSave ?? EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo)())
                 {

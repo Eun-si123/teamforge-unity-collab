@@ -268,7 +268,7 @@ namespace EunSung.TeamForge
 
         internal static bool TryCheckSavedScenesForPublish(out string error)
         {
-            if (TeamForgeBaselineFingerprint.HasDirtyLoadedScenes())
+            if (TeamForgeBaselineFingerprint.HasDirtyLoadedProjectScenes())
             {
                 error = "An open Scene has unsaved changes. Save the modified Scenes and review the Project again. Nothing was published.";
                 return false;
