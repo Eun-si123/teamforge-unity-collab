@@ -8,6 +8,8 @@
 
 이후 [#1607](https://github.com/Eun-si123/teamforge-unity-collab/pull/1607)가 main에 병합됐습니다. 지원되는 이미지·오디오·모델·글꼴과 대상 에셋의 이동·이름 변경을 실시간 공유하며, 일반 Hierarchy 편집과 Play Mode·컴파일 후 재접속 범위가 확대됐습니다. 미디어 기본 상한은 파일당 64 MiB, Session당 512 MiB입니다. 새 스크립트·Scene 및 팀원 파일의 삭제는 이 체크포인트의 지원 대상이 아닙니다. 동시 이름 변경·이동 충돌에서 패한 편집은 유실될 수 있으며, 복구 기록 쓰기 실패와 대형 프로젝트 복구는 추가 검증이 필요합니다. [main Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51793479092) 8개 검사 모두 통과했지만 새 배포판이나 물리 PC 두 대의 검증은 아닙니다.
 
+이후 [#1608](https://github.com/Eun-si123/teamforge-unity-collab/pull/1608)가 병합되어 지원 범위의 새 Scene 첫 저장·Tilemap 페인팅, 일반 활성 Scene 전환 및 재열기 후 재접속이 소스에 반영됐습니다. 새 Scene 파일 메시지는 49,152바이트, Tilemap 행은 64 KiB 상한이 남아 있습니다. [해당 PR Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51807214393) 8/8 통과; main CI 결과는 이 기록에서 아직 확인되지 않았습니다. 로컬 Scene 파일 제거로 늦게 참가한 사용자가 공유 Scene을 받지 못하는 문제가 발견됐으며 서버 재시작 검증을 통과한 수정안은 아직 미병합입니다. 새 패키지나 물리 PC 2대 검증은 아닙니다.
+
 _게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 r11이 게시되었고 정확한 ZIP 자동 검증을 통과했습니다. 과거 r9/r10 두 PC 보고는 그대로 유지되지만 신규 M1–M4 기능을 두 물리 Editor에서 검증한 결과는 아닙니다. 전체 Readiness는 FIELD BLOCKED입니다._
 
 > [!WARNING]
