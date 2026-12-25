@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace EunSung.TeamForge
@@ -863,8 +864,9 @@ namespace EunSung.TeamForge
         public string data;
         // For a changed Prefab: the files it took the place of, by hash.
         public string[] replaces;
-        // What data holds, once it was checked.
+        // What data holds, once it was checked, and the assets it names, by GUID.
         [NonSerialized] public string text;
+        [NonSerialized] public HashSet<string> uses;
     }
 
     // Empty data takes the file back.

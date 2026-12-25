@@ -44,6 +44,7 @@ namespace EunSung.TeamForge
             internal static readonly Regex Reserved = new Regex(@"\A(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             internal static readonly Regex YamlObject = new Regex(@"^--- !u!(\S*)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+            internal static readonly Regex Use = new Regex("guid: ([0-9a-f]{32})", RegexOptions.CultureInvariant);
             // Components of any type, but no code.
             internal static readonly Regex WholeClass = new Regex(@"\A(?!115\z)[0-9]{1,10}\z", RegexOptions.CultureInvariant);
         }
@@ -188,9 +189,21 @@ namespace EunSung.TeamForge
         // True while a Hierarchy message uses a model, or a Prefab with one in
         // it, that is not here yet.
         internal static bool IsWaitingFor(string json) => TeamForgeMediaAssets.IsModelWaited(json) ||
-            ToMake.Exists(file => WaitsForModel(file) && json.Contains(GuidOf(file.asset)));
+            WaitingPrefabs().Exists(json.Contains);
 
-        private static bool WaitsForModel(TeamForgeAssetFileDto file) => IsPrefab(file.path) && TeamForgeMediaAssets.IsModelWaited(file.text);
+        // Those with a model in them that is not here yet, or with another such Prefab. By GUID.
+        private static List<string> WaitingPrefabs()
+        {
+            var waiting = new List<string>();
+            for (var count = -1; count != waiting.Count;)
+            {
+                count = waiting.Count;
+                foreach (var file in ToMake)
+                    if (IsPrefab(file.path) && !waiting.Contains(GuidOf(file.asset)) &&
+                        (TeamForgeMediaAssets.IsModelWaited(file.uses) || waiting.Exists(file.uses.Contains))) waiting.Add(GuidOf(file.asset));
+            }
+            return waiting;
+        }
 
         internal static void SetOnlyHere(string guid, bool isOnlyHere)
         {
@@ -405,7 +418,12 @@ namespace EunSung.TeamForge
         private static void Receive(TeamForgeAssetFileDto file)
         {
             if (!IsValid(file.asset, file.path, file.data, out file.text)) TeamForgeDiagnostics.Warning("Rejected an invalid new asset file.");
-            else ToMake.Add(file);
+            else
+            {
+                file.uses = new HashSet<string>(StringComparer.Ordinal);
+                if (IsPrefab(file.path)) foreach (Match use in Patterns.Use.Matches(file.text)) file.uses.Add(use.Groups[1].Value);
+                ToMake.Add(file);
+            }
         }
 
         private static string GuidOf(string asset) => asset.Substring(0, 32);
@@ -413,7 +431,8 @@ namespace EunSung.TeamForge
         // `now` also takes one that has unsaved changes here.
         private static void Make(bool now = false)
         {
-            var files = now ? new List<TeamForgeAssetFileDto>(ToMake) : ToMake.FindAll(file => !IsBeingEdited(file) && !WaitsForModel(file));
+            var waiting = WaitingPrefabs();
+            var files = now ? new List<TeamForgeAssetFileDto>(ToMake) : ToMake.FindAll(file => !IsBeingEdited(file) && !waiting.Contains(GuidOf(file.asset)));
             if (files.Count == 0) return;
             ToMake.RemoveAll(files.Contains);
             var paths = new List<string>();

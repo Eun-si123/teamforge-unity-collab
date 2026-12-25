@@ -196,6 +196,26 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Someone who could not get a teammate's file must not take it from the others.
+        [Test]
+        public void AFileThatNeverCameHereWasNotDeletedHere()
+        {
+            try
+            {
+                TeamForgeMediaAssets.OnMessage("asset_media_applied", JsonUtility.ToJson(new AssetMediaAppliedMessage { type = "asset_media_applied", asset = MediaGuid,
+                    path = "Assets/a.png", sha256 = new string('a', 64), size = 1, meta = TeamForgeNewAssets.Pack(MediaMeta), connectionId = "teammate" }), "me");
+                Assert.That(TeamForgeMediaAssets.IsInSession(MediaGuid), Is.True);
+                TeamForgeMediaAssets.Lost();
+                TeamForgeMediaAssets.NoteDeleted();
+                var toTakeBack = typeof(TeamForgeMediaAssets).GetField("ToTakeBack", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                Assert.That(toTakeBack?.GetValue(null), Is.Empty);
+            }
+            finally
+            {
+                TeamForgeMediaAssets.Clear();
+            }
+        }
+
         private static string NewFile(string name, byte[] bytes)
         {
             var path = AssetDatabase.GenerateUniqueAssetPath($"{TemporaryFolder}/{name}");
