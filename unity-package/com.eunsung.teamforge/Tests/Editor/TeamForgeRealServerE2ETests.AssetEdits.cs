@@ -66,6 +66,16 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(tuning.speed, Is.EqualTo(2.5f));
                 Assert.That(EditorUtility.IsDirty(paint) && EditorUtility.IsDirty(tuning), Is.True, "Saving the Project writes them.");
 
+                // The object of a [SerializeReference] field, then another one in its place.
+                string RuleName(Type type) => type.FullName + ", " + type.Assembly.GetName().Name;
+                teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("rule.@type", Text, RuleName(typeof(TeamForgeAssetEditProbe.Burn))),
+                    ("rule.power", Integer, "5"), ("rule.seconds", Integer, "8"));
+                yield return Until(() => tuning.rule is TeamForgeAssetEditProbe.Burn { power: 5, seconds: 8 } && teammate.IsAnswered, "the teammate's rule");
+                Edit(tuning, "rule", property => property.managedReferenceValue = new TeamForgeAssetEditProbe.Push { power = 5 });
+                yield return Until(() => teammate.AssetValue(tuningId, "rule.@type") == RuleName(typeof(TeamForgeAssetEditProbe.Push)), "the other rule to be shared");
+                Assert.That(teammate.AssetValue(tuningId, "rule.power"), Is.EqualTo("5"));
+                Assert.That(teammate.AssetValue(tuningId, "rule.direction"), Is.EqualTo("up"));
+
                 // Both change the same value: everyone keeps the last one the Coordinator got.
                 for (var round = 0; round < 8; round++)
                 {

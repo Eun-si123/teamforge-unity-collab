@@ -337,6 +337,7 @@ namespace EunSung.TeamForge
         {
             // Nobody looked at it before it changed, so which value did is not known.
             entry.Shared ??= new Values(StringComparer.Ordinal);
+            TeamForgeManagedReferences.ForgetReplaced(entry.Shared, now);
             var values = new List<TeamForgeComponentValueDto>();
             foreach (var pair in now)
                 if (!pair.Value.IsLocal && !(entry.Shared.TryGetValue(pair.Key, out var shared) && shared.Equals(pair.Value)))
@@ -449,18 +450,22 @@ namespace EunSung.TeamForge
 
             var entry = EntryOf(edit.asset, asset);
             var write = new List<TeamForgeComponentValueDto>();
+            // Mine reaches the Coordinator after this one.
+            bool IsSent(TeamForgeComponentValueDto value) => _inFlight?.Reference == edit.asset && _inFlight.Values.ContainsKey(value.path);
+            // An edit still to be sent is the later one, except where a
+            // teammate changed the same value while this Editor was away.
+            bool IsLater(TeamForgeComponentValueDto value) => entry.Changed && entry.Shared != null &&
+                !(now.TryGetValue(value.path, out var own)
+                    ? entry.Shared.TryGetValue(value.path, out var shared) && shared.Equals(own) : !entry.Shared.ContainsKey(value.path)) &&
+                (!snapshot || Has(entry.Shared, value));
+            var objects = TeamForgeManagedReferences.Plan.Of(values, now, value => IsSent(value) || IsLater(value));
             foreach (var value in values)
             {
-                // Mine reaches the Coordinator after this one.
-                if (_inFlight?.Reference == edit.asset && _inFlight.Values.ContainsKey(value.path)) continue;
-                var isNews = entry.Shared == null || !Has(entry.Shared, value);
-                var changedHere = entry.Changed && entry.Shared != null &&
-                    !(now.TryGetValue(value.path, out var own)
-                        ? entry.Shared.TryGetValue(value.path, out var shared) && shared.Equals(own) : !entry.Shared.ContainsKey(value.path));
+                if (IsSent(value) || objects?.IsKept(value.path) == true) continue;
+                var isLater = IsLater(value);
                 if (entry.Shared != null) Put(entry.Shared, value);
-                // An edit still to be sent is the later one, except where a
-                // teammate changed the same value while this Editor was away.
-                if (!Has(now, value) && !(changedHere && (!snapshot || !isNews))) write.Add(value);
+                // All of a new object's values, whatever the one before it had.
+                if (objects?.IsMade(value.path) == true || (!Has(now, value) && !isLater)) write.Add(value);
             }
             if (write.Count != 0) Write(edit, entry, now, write);
             if (isLayers) TeamForgeLayerNames.NoteShared(values);
@@ -500,6 +505,7 @@ namespace EunSung.TeamForge
         {
             var all = into.TryGetValue(reference, out var held) && held.assetType == type
                 ? ByPath(held.values) : new Dictionary<string, TeamForgeComponentValueDto>(StringComparer.Ordinal);
+            TeamForgeManagedReferences.ForgetReplaced(all, values);
             foreach (var value in values) all[value.path] = value;
             into[reference] = new TeamForgeAssetEditDto { asset = reference, assetType = type, values = ToArray(all) };
         }
@@ -507,7 +513,10 @@ namespace EunSung.TeamForge
         private static void Forget(string reference, Dictionary<string, TeamForgeComponentValueDto> newer)
         {
             if (!Waiting.TryGetValue(reference, out var waiting)) return;
-            waiting.values = Array.FindAll(waiting.values, value => !newer.ContainsKey(value.path));
+            var still = ByPath(waiting.values);
+            TeamForgeManagedReferences.ForgetReplaced(still, newer.Values);
+            foreach (var path in newer.Keys) still.Remove(path);
+            waiting.values = ToArray(still);
             if (waiting.values.Length == 0) Waiting.Remove(reference);
         }
 

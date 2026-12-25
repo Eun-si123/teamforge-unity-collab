@@ -21,6 +21,14 @@ namespace EunSung.TeamForge.Tests
 
         [Serializable] private sealed class Managed { public int value; }
 
+        [Serializable] public abstract class Shape { public string label = string.Empty; }
+        [Serializable] public sealed class Circle : Shape { public float radius = 1f; }
+        [Serializable] public sealed class Square : Shape
+        {
+            public List<int> sides = new List<int>();
+            [SerializeReference] public Shape inside;
+        }
+
         public float speed = 1f;
         public double precise;
         public ulong large;
@@ -42,6 +50,8 @@ namespace EunSung.TeamForge.Tests
         [field: SerializeField] public int Health { get; set; }
         [Range(0, 10)] public int limited;
         [SerializeReference] private object _managed = new Managed();
+        [SerializeReference] public Shape shape;
+        [SerializeReference] public List<Shape> shapes = new List<Shape>();
 
         private void OnValidate()
         {

@@ -110,11 +110,17 @@ namespace EunSung.TeamForge.Tests
                 source.hidden = 5;
                 source.Health = 80;
                 source.enabled = false;
+                source.shape = new TeamForgeComponentEditProbe.Circle { label = "round", radius = 2.5f };
+                source.shapes.Add(new TeamForgeComponentEditProbe.Square { sides = { 4, 5 }, inside = new TeamForgeComponentEditProbe.Circle { label = "small" } });
+                source.shapes.Add(source.shape);
+                source.shapes.Add(null);
                 UnityEventTools.AddPersistentListener(source.onHit, new UnityEngine.Events.UnityAction(source.CancelInvoke));
 
                 var values = TeamForgeComponentProperties.Read(source, IdOf);
                 Assert.That(values, Is.Not.Null);
-                Assert.That(values.Where(pair => pair.Value.IsLocal).Select(pair => pair.Key), Is.EquivalentTo(new[] { "_managed" }));
+                Assert.That(values.Where(pair => pair.Value.IsLocal).Select(pair => pair.Key), Is.Empty);
+                Assert.That(values["shape.@type"].Text, Is.EqualTo(CircleType));
+                Assert.That(values["shapes.Array.data[1].@type"].Text, Is.EqualTo("=shape"));
                 Assert.That(values.Keys, Has.No.Member("m_Script"));
                 Assert.That(values.Keys, Has.No.Member("m_GameObject"));
                 Assert.That(values["target"].Text, Is.EqualTo("object:tf:2"));
@@ -137,6 +143,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(copy.material, Is.EqualTo(source.material));
                 Assert.That(copy.Health, Is.EqualTo(80));
                 Assert.That(copy.anchor, Is.EqualTo(second.transform));
+                Assert.That(((TeamForgeComponentEditProbe.Circle)copy.shape).radius, Is.EqualTo(2.5f));
+                Assert.That(((TeamForgeComponentEditProbe.Square)copy.shapes[0]).sides, Is.EqualTo(new[] { 4, 5 }));
+                Assert.That(((TeamForgeComponentEditProbe.Square)copy.shapes[0]).inside.label, Is.EqualTo("small"));
+                Assert.That(copy.shapes[1], Is.SameAs(copy.shape), "one object of two fields is still one");
+                Assert.That(copy.shapes[2], Is.Null);
                 var after = TeamForgeComponentProperties.Read(copy, IdOf);
                 foreach (var pair in values)
                     if (!pair.Value.IsLocal) Assert.That(after[pair.Key], Is.EqualTo(pair.Value), pair.Key);
@@ -146,6 +157,75 @@ namespace EunSung.TeamForge.Tests
                 Object.DestroyImmediate(first);
                 Object.DestroyImmediate(second);
             }
+        }
+
+        private static readonly string CircleType = typeof(TeamForgeComponentEditProbe.Circle).FullName + ", " + typeof(TeamForgeComponentEditProbe).Assembly.GetName().Name;
+        private static readonly string SquareType = CircleType.Replace("+Circle", "+Square");
+
+        // What a [SerializeReference] field holds.
+        [Test]
+        public void AnotherObjectInAFieldGoesOutWithAllOfItsValues()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                probe.shape = new TeamForgeComponentEditProbe.Circle { label = "same", radius = 3f };
+                EditTracker.Observe(probe);
+                probe.shape = new TeamForgeComponentEditProbe.Square { label = "same", sides = { 7 } };
+                EditTracker.NoteChanged(probe);
+                // A teammate put another one there as well; the later one counts.
+                ReceiveComponentEdits(scenario, Value("shape.@type", "text", string.Empty));
+                Assert.That(probe.shape, Is.InstanceOf<TeamForgeComponentEditProbe.Square>());
+                Assert.That(Sent(scenario.SentOperations.Single()), Is.EqualTo(new[]
+                    { "shape.@type=" + SquareType, "shape.label=same", "shape.sides.Array.size=1", "shape.sides.Array.data[0]=7", "shape.inside.@type=" }));
+            }
+        }
+
+        [Test]
+        public void ATeammatesOtherObjectTakesThePlaceOfTheOneHereWithNothingOfIt()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                probe.shape = new TeamForgeComponentEditProbe.Circle { label = "same", radius = 3f };
+                EditTracker.Observe(probe);
+                // Not sent yet, and of an object that is gone for everyone.
+                ((TeamForgeComponentEditProbe.Circle)probe.shape).label = "mine";
+                EditTracker.NoteChanged(probe);
+                ReceiveComponentEdits(scenario, Value("shape.label", "text", "same"), Value("shape.sides.Array.size", "integer", "1"),
+                    Value("shape.sides.Array.data[0]", "integer", "8"), Value("shape.@type", "text", SquareType), Value("shape.inside.@type", "text", string.Empty));
+                var square = probe.shape as TeamForgeComponentEditProbe.Square;
+                Assert.That(square, Is.Not.Null);
+                Assert.That(square.label, Is.EqualTo("same"));
+                Assert.That(square.sides, Is.EqualTo(new[] { 8 }));
+                Assert.That(scenario.SentOperations, Is.Empty);
+
+                square.label = "later";
+                EditTracker.NoteChanged(probe);
+                Settle(scenario);
+                Assert.That(Sent(scenario.SentOperations.Single()), Is.EqualTo(new[] { "shape.label=later" }));
+            }
+        }
+
+        [Test]
+        public void AnObjectOfATypeThatDoesNotFitIsRefusedWithItsValues()
+        {
+            var target = new GameObject("Target");
+            try
+            {
+                var probe = target.AddComponent<TeamForgeComponentEditProbe>();
+                var circle = new TeamForgeComponentEditProbe.Circle { label = "kept" };
+                foreach (var type in new[] { "Gone.Shape, Gone", ProbeType, "System.Text.StringBuilder, mscorlib", "System.String, mscorlib", CircleType.Replace("+Circle", "+Shape"), "=speed", "=gone" })
+                {
+                    probe.shape = circle;
+                    var refused = TeamForgeComponentProperties.Write(probe, new[] { Value("shape.label", "text", "new"), Value("shape.@type", "text", type) }, _ => null);
+                    Assert.That(refused.Keys, Is.EquivalentTo(new[] { "shape.@type", "shape.label" }), type);
+                    Assert.That(probe.shape.label, Is.EqualTo("kept"), type);
+                }
+            }
+            finally { Object.DestroyImmediate(target); }
         }
 
         [Test]

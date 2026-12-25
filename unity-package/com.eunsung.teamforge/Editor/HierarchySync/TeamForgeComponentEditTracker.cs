@@ -138,6 +138,7 @@ namespace EunSung.TeamForge
             if (!known && !whole && shared != null)
                 foreach (var value in shared.values)
                     if (current.TryGetValue(value.path, out var shown)) baseline[value.path] = shown;
+            if (known) TeamForgeManagedReferences.ForgetReplaced(baseline, current);
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
             var edit = new Edit { Component = component, HadBaseline = known, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
             var values = new List<TeamForgeComponentValueDto>();
@@ -257,9 +258,25 @@ namespace EunSung.TeamForge
                             all.Add(new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = string.Empty });
                 values = all;
             }
+            var objects = Array.Exists(shared.values, value => TeamForgeManagedReferences.IsType(value.path)) &&
+                (current ??= Read(component, shared: shared)) != null
+                    ? TeamForgeManagedReferences.Plan.Of(shared.values, current, value =>
+                        (refusedHere != null && refusedHere.TryGetValue(value.path, out var others) && others is { } theirs &&
+                            theirs.Equals(new TeamForgePropertyValue(value.kind, value.value))) ||
+                        (baseline != null && current.TryGetValue(value.path, out var now) &&
+                            !(baseline.TryGetValue(value.path, out var known) && known.Equals(now)))) : null;
             foreach (var value in values)
             {
                 if (TeamForgeComponentProperties.IsDerived(component, value.path)) continue;
+                // All of a new object's values, whatever the one before it had. Where the one
+                // put there here stays, all of its own go out with it.
+                if (objects?.IsMade(value.path) == true)
+                {
+                    refusedHere?.Remove(value.path);
+                    write.Add(value);
+                    continue;
+                }
+                if (objects?.IsKept(value.path) == true) continue;
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
                 if (refusedHere != null && refusedHere.TryGetValue(value.path, out var others))
                 {
@@ -307,11 +324,11 @@ namespace EunSung.TeamForge
             if (after == null) return refused.Count == 0 ? null : refused;
             if (baseline != null)
                 foreach (var pair in baseline)
-                    if (current.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value)) after[pair.Key] = pair.Value;
+                    if (current.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value) && objects?.IsMade(pair.Key) != true) after[pair.Key] = pair.Value;
             // A list element that is new here and unsent stays unsent.
             if (baseline != null)
                 foreach (var path in current.Keys)
-                    if (!baseline.ContainsKey(path) && !write.Exists(value => value.path == path)) after.Remove(path);
+                    if (!baseline.ContainsKey(path) && !write.Exists(value => value.path == path) && objects?.IsMade(path) != true) after.Remove(path);
             _baselines[component] = after;
             return refused.Count == 0 ? null : refused;
         }
