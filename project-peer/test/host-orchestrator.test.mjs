@@ -1410,6 +1410,36 @@ test("Host planning reports a path collision privately and invalidates the earli
   }
 });
 
+test("Host warns before approval only when this saved revision needs compact-capable Guests", { timeout: 60_000 }, async t => {
+  const root = await temporaryRoot("teamforge-compact-host-");
+  t.after(() => cleanup(root));
+  const f = await hostFixture(root);
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const plan = () => runner.planHost({ launchSettingsPath: f.launchPath });
+    const small = await plan();
+    assert.equal(small.state, "awaiting_publish_confirmation");
+    assert.equal(Object.hasOwn(small.review, "requiresCompactGuest"), false);
+    for (let offset = 0; offset < 5500; offset += 64)
+      await Promise.all(Array.from({ length: Math.min(64, 5500 - offset) }, (_, i) =>
+        writeFile(path.join(f.projectRoot, "Assets", "a".repeat(177) + (offset + i) + ".txt"), "")));
+    const large = await plan();
+    assert.equal(large.state, "awaiting_publish_confirmation", JSON.stringify(large.failure));
+    assert.equal(large.review.requiresCompactGuest, true);
+    assert.notEqual(large.reviewFingerprint, small.reviewFingerprint);
+    assert.equal(runner.seedHandle, null);
+    const refused = await runner.commitHost({ planId: large.planId, reviewFingerprint: large.reviewFingerprint, confirmation: "" });
+    assert.equal(refused.failure.rawCode, "publish_cancelled");
+    const ready = await runner.commitHost({ planId: large.planId, reviewFingerprint: large.reviewFingerprint, confirmation: "PUBLISH" });
+    assert.equal(ready.state, "host_ready", JSON.stringify(ready.failure));
+    await runner.stop();
+    const reuse = await plan();
+    assert.equal(reuse.state, "awaiting_publish_confirmation", JSON.stringify(reuse.failure));
+    assert.equal(reuse.review.reuseExistingBaseline, true);
+    assert.equal(reuse.review.requiresCompactGuest, true);
+  } finally { await runner.stop(); }
+});
+
 test("a Host budget refusal retires an older approval before a corrected publication", async () => {
   const root = await temporaryRoot("teamforge-meta-host-");
   const originalLstat = fs.lstat, originalOpen = fs.open;

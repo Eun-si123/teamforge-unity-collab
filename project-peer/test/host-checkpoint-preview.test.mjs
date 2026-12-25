@@ -193,17 +193,26 @@ test("Host preview explains a Windows path collision without echoing names and r
   assert.deepEqual(retry.review.addedPreview, ["Assets/Other/Two.txt", "Assets/PrivateProject/One.txt"]);
 });
 
-test("Host checkpoint preview refuses a saved file list that cannot be published", { timeout: 30_000 }, async t => {
+test("Host preview accepts compact-fit file lists and refuses when the saved compact file list cannot be published", { timeout: 30_000 }, async t => {
   const d = await fixture(t);
   const managedBefore = await treeSnapshot(d.managedRoot);
   const sourceDescriptorBefore = await readFile(d.sourcePath);
   // Keep the lower-bound estimate below the 2 MiB cap; only the real saved
-  // Manifest shape (including nested indentation) exceeds it.
+  // compact Manifest (including header and separators) exceeds it.
   const fileCount = 5_900;
   const assets = path.join(d.source, "Assets");
   for (let offset = 0; offset < fileCount; offset += 64) {
     await Promise.all(Array.from({ length: Math.min(64, fileCount - offset) }, (_, index) =>
-      writeFile(path.join(assets, "Open_" + String(offset + index).padStart(4, "0") + "x".repeat(137) + ".txt"), "")));
+      writeFile(path.join(assets, "Open_" + String(offset + index).padStart(4, "0") + "x".repeat(176) + ".txt"), "")));
+    if (offset + 64 === 5_632) {
+      // The same family already exceeds the old pretty-printed limit here.
+      const fitting = await runCli(cliOptions(d.input));
+      assert.equal(fitting.state, "preview_ready");
+      assert.equal(fitting.review.added, 5_632);
+      assert.equal(fitting.review.requiresCompactGuest, true);
+      assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
+      assert.deepEqual(await readFile(d.sourcePath), sourceDescriptorBefore);
+    }
   }
   const oldBaseline = await loadLaunchSettings(d.input.launchSettingsPath);
   assert.equal(oldBaseline.digest, d.input.launchSettingsDigest);

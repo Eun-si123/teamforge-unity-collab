@@ -66,6 +66,7 @@ namespace EunSung.TeamForge
         internal sealed class Review
         {
             public bool firstPublish;
+            public bool requiresCompactGuest;
             public bool reuseExistingBaseline;
             public int added;
             public int changed;
@@ -1594,12 +1595,13 @@ namespace EunSung.TeamForge
 
         internal static string PublishReviewText(Review review)
         {
+            var guestNotice = review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty;
             if (review.reuseExistingBaseline)
             {
                 return "Existing Approved Baseline\n\nNo saved source content changes were detected. " +
                        "TeamForge will verify the local approved metadata, start its existing Seed through the " +
                        "owned lifecycle manager, and rebuild an empty Coordinator registry only through the " +
-                       "signed Project Peer announcement path. No new revision will be published.";
+                       "signed Project Peer announcement path. No new revision will be published." + guestNotice;
             }
             var mode = review.firstPublish ? "First Baseline" : "Next Baseline";
             var text = mode;
@@ -1610,12 +1612,15 @@ namespace EunSung.TeamForge
                         "If any of those edits are unsaved, cancel and save the affected Scenes before continuing.";
             text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
                     $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
+            text += guestNotice;
             var preview = Preview("Added", review.addedPreview) + Preview("Changed", review.changedPreview) +
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;
             if (review.previewTruncated) text += "\n…preview truncated; the confirmation remains bound to the full review.";
             return text + "\n\nPublish & Start is an explicit approval of this exact saved-source fingerprint.";
         }
+
+        internal const string CompactGuestNotice = "Older Guests may report that this revision’s file list is too large. Use a Guest version that supports compact file lists; no project files need to be removed.";
 
         private static string Preview(string label, string[] values)
         {
