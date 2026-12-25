@@ -1,0 +1,240 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    // Assets renamed and moved in the Project window during a Session (#1143).
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        [UnityTest]
+        public IEnumerator RealServer_AnAssetThatIsMovedMovesInEveryProject()
+        {
+            Material paint = null;
+            string oldFolder = null, imagePath = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                oldFolder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Old"));
+                paint = new Material(Shader.Find("Standard"));
+                AssetDatabase.CreateAsset(paint, oldFolder + "/Paint.mat");
+                imagePath = oldFolder + "/Image.tga";
+                File.WriteAllBytes(imagePath, Image(8, 20));
+                AssetDatabase.ImportAsset(imagePath);
+                new GameObject("Wall", typeof(MeshRenderer)).GetComponent<MeshRenderer>().sharedMaterial = paint;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moves");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                var paintGuid = AssetDatabase.AssetPathToGUID(oldFolder + "/Paint.mat");
+                var imageGuid = AssetDatabase.AssetPathToGUID(imagePath);
+                var newFolder = AssetDatabase.GenerateUniqueAssetPath(live.Folder + "/New");
+                var theirFolder = AssetDatabase.GenerateUniqueAssetPath(live.Folder + "/Theirs");
+                string PlaceOf(string guid) => AssetDatabase.GUIDToAssetPath(guid);
+                string SharedPlaceOf(string guid) => teammate.Moves.TryGetValue(guid, out var place) ? place : null;
+
+                // A folder that everyone had from the start.
+                Assert.That(AssetDatabase.MoveAsset(oldFolder, newFolder), Is.Empty);
+                yield return Until(() => teammate.Moves.Count == 2, "the assets of the renamed folder");
+                Assert.That(SharedPlaceOf(paintGuid), Is.EqualTo(newFolder + "/Paint.mat"));
+                Assert.That(SharedPlaceOf(imageGuid), Is.EqualTo(newFolder + "/Image.tga"));
+
+                // One made in the Session is renamed, and changed after that.
+                var clip = NewAsset(new AnimationClip { frameRate = 60f }, "Walk.anim");
+                var clipId = TeamForgeAssetReference.Of(clip);
+                var clipGuid = clipId.Substring(0, 32);
+                string TeammatesClip() => teammate.Files.FindLast(file => file.asset == clipId) is { } last ? TeamForgeNewAssets.Unpack(last.data) : string.Empty;
+                yield return Until(() => TeammatesClip().Contains("m_SampleRate: 60"), "the new clip");
+                Assert.That(AssetDatabase.MoveAsset(PlaceOf(clipGuid), newFolder + "/Run.anim"), Is.Empty);
+                SetRate(clipGuid, 30f);
+                yield return Until(() => TeammatesClip().Contains("m_SampleRate: 30") && !TeamForgeNewAssets.HasUnsent, "the changed clip");
+                Assert.That(SharedPlaceOf(clipGuid), Is.EqualTo(newFolder + "/Run.anim"));
+                Assert.That(teammate.Files.TrueForAll(file => file.asset == clipId), Is.True, "It is still the same asset.");
+
+                // A teammate moves both elsewhere, under other names.
+                var (files, heard) = (teammate.Files.Count, teammate.MovesHeard);
+                teammate.MoveAssets((clipGuid, theirFolder + "/Jog.anim"), (paintGuid, theirFolder + "/Wall paint.mat"));
+                yield return Until(() => PlaceOf(clipGuid) == theirFolder + "/Jog.anim" && PlaceOf(paintGuid) == theirFolder + "/Wall paint.mat", "the teammate's moves");
+                Assert.That(File.Exists(newFolder + "/Run.anim") || File.Exists(newFolder + "/Paint.mat"), Is.False);
+                Assert.That(AssetDatabase.GetAssetPath(GameObject.Find("Wall").GetComponent<MeshRenderer>().sharedMaterial), Is.EqualTo(PlaceOf(paintGuid)));
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That((teammate.Files.Count, teammate.MovesHeard), Is.EqualTo((files, heard)), "What a teammate moved is not sent back.");
+                SetRate(clipGuid, 24f);
+                yield return Until(() => TeammatesClip().Contains("m_SampleRate: 24"), "a change after the teammate's move");
+
+                // To where this Project has another file.
+                var takenPath = NewFile("Taken.tga", Image(8, 21));
+                var takenGuid = AssetDatabase.AssetPathToGUID(takenPath);
+                yield return Until(() => teammate.ContentsOf(takenGuid) != null, "the other image");
+                teammate.MoveAssets((imageGuid, takenPath));
+                yield return Until(() => PlaceOf(imageGuid) == takenPath.Insert(takenPath.LastIndexOf('.'), " 1"), "the image beside the other");
+                Assert.That(PlaceOf(takenGuid), Is.EqualTo(takenPath));
+                Assert.That(File.ReadAllBytes(takenPath), Is.EqualTo(Image(8, 21)));
+                Assert.That(AssetDatabase.IsValidFolder(newFolder), Is.False, "Nothing is left in it.");
+
+                // Both go on while the connection is gone.
+                yield return live.Drop();
+                var minePath = live.Folder + "/Mine.anim";
+                var meanwhilePath = live.Folder + "/Meanwhile.mat";
+                Assert.That(AssetDatabase.MoveAsset(PlaceOf(clipGuid), minePath), Is.Empty);
+                teammate.MoveAssets((paintGuid, meanwhilePath));
+                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+                yield return live.Connect("ci-moves");
+                yield return Until(() => SharedPlaceOf(clipGuid) == minePath && PlaceOf(paintGuid) == meanwhilePath, "both moves");
+                yield return Until(() => !TeamForgeNewAssets.HasUnsent, "the clip with its new name");
+
+                // Someone else joins later, with what the Project Baseline has and where it has it.
+                AssetDatabase.SaveAssets();
+                yield return live.LeaveAndReopen();
+                TeamForgeNewAssets.Clear();
+                Assert.That(AssetDatabase.MoveAsset(meanwhilePath, live.Folder + "/Paint.mat"), Is.Empty);
+                AssetDatabase.DeleteAsset(minePath);
+                (files, heard) = (teammate.Files.Count, teammate.MovesHeard);
+                yield return live.Connect("ci-moves-late");
+                yield return Until(() => PlaceOf(paintGuid) == meanwhilePath && PlaceOf(clipGuid) == minePath && File.Exists(minePath), "everything at its place");
+                Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(minePath).frameRate, Is.EqualTo(24f));
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(PlaceOf(imageGuid), Is.EqualTo(takenPath.Insert(takenPath.LastIndexOf('.'), " 1")), "It does not get another number.");
+                Assert.That((teammate.Files.Count, teammate.MovesHeard), Is.EqualTo((files, heard)));
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var guid in new[] { paintGuid, clipGuid, imageGuid, takenGuid }) AssetDatabase.DeleteAsset(PlaceOf(guid));
+                foreach (var folder in new[] { newFolder, theirFolder }) AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        private static void SetRate(string guid, float rate)
+        {
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(AssetDatabase.GUIDToAssetPath(guid));
+            clip.frameRate = rate;
+            EditorUtility.SetDirty(clip);
+            AssetDatabase.SaveAssets();
+        }
+
+        // The Coordinator checks the same.
+        [TestCase("Assets/a.mat", ExpectedResult = true)]
+        [TestCase("Assets/\uC18C\uB9AC/a.PNG", ExpectedResult = true)]
+        [TestCase("Assets/a b/c.txt", ExpectedResult = true)]
+        [TestCase("Assets/a.shadergraph", ExpectedResult = true)]
+        [TestCase("Assets/a.cs", ExpectedResult = false)]
+        [TestCase("Assets/a.asmdef", ExpectedResult = false)]
+        [TestCase("Assets/a.dll", ExpectedResult = false)]
+        [TestCase("Assets/a.shader", ExpectedResult = false)]
+        [TestCase("Assets/a.unity", ExpectedResult = false)]
+        [TestCase("Assets/a.mat.meta", ExpectedResult = false)]
+        [TestCase("Assets/../a.mat", ExpectedResult = false)]
+        [TestCase("Packages/a.mat", ExpectedResult = false)]
+        [TestCase("Assets/a\\..\\b.mat", ExpectedResult = false)]
+        [TestCase("Assets/con/a.mat", ExpectedResult = false)]
+        [TestCase("Assets/a /b.mat", ExpectedResult = false)]
+        [TestCase("Assets/secrets/a.mat", ExpectedResult = false)]
+        [TestCase("Assets/e\u0301.mat", ExpectedResult = false)]
+        public bool AnAssetIsMovedOnlyWhereOneCanBe(string path) => TeamForgeAssetMoves.IsMovedPath(path);
+
+        [Test]
+        public void TwoAssetsThatSwapTheirNamesArriveAndAreNotSentBack()
+        {
+            using (var folder = new MovesFolder())
+            {
+                var (red, blue) = (folder.Material("Red"), folder.Material("Blue"));
+                TeamForgeNewAssets.Start();
+                folder.TeammateMoves((red, "Blue.mat"), (blue, "Red.mat"));
+                folder.Place(3);
+                Assert.That(folder.PlaceOf(red), Is.EqualTo("Blue.mat"));
+                Assert.That(folder.PlaceOf(blue), Is.EqualTo("Red.mat"));
+                // Only the letters' case.
+                folder.TeammateMoves((red, "blue.mat"));
+                folder.Place(3);
+                Assert.That(folder.PlaceOf(red), Is.EqualTo("blue.mat"));
+                Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
+                Assert.That(MovesField<HashSet<string>>("ToPlace"), Is.Empty);
+                // What another Editor says is checked again.
+                folder.TeammateMoves((red, "../../Red.mat"), (blue, "Red.cs"));
+                folder.Place(1);
+                Assert.That(folder.PlaceOf(red), Is.EqualTo("blue.mat"));
+                Assert.That(folder.PlaceOf(blue), Is.EqualTo("Red.mat"));
+            }
+        }
+
+        [Test]
+        public void AFolderWithAScriptInItIsNotMovedByHalf()
+        {
+            using (var folder = new MovesFolder())
+            {
+                var red = folder.Material("Red");
+                var path = AssetDatabase.GUIDToAssetPath(red);
+                var script = folder.Path + "/Run.cs";
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, script }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.cs" });
+                Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
+                Assert.That(MovesField<List<string>>("ToForget"), Is.Empty);
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path }, new[] { "Assets/Before", "Assets/Before/Red.mat" });
+                Assert.That(MovesField<List<string>>("ToSend"), Is.EqualTo(new[] { red }));
+
+                // A teammate has it elsewhere, but this move comes later. It is still to be sent after scripts compiled.
+                folder.TeammateMoves((red, "Theirs.mat"));
+                var kept = JsonUtility.FromJson<TeamForgeAssetMoves.Kept>(JsonUtility.ToJson(TeamForgeAssetMoves.Keep()));
+                TeamForgeAssetMoves.Clear();
+                TeamForgeAssetMoves.Restore(kept);
+                folder.Place(1);
+                Assert.That(folder.PlaceOf(red), Is.EqualTo("Red.mat"));
+                Assert.That(MovesField<List<string>>("ToSend"), Is.EqualTo(new[] { red }));
+
+                // Whoever joins later must not get the shared place back into a folder that is not shared.
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, script }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.cs" });
+                Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
+                Assert.That(MovesField<List<string>>("ToForget"), Is.EqualTo(new[] { red }));
+            }
+        }
+
+        private static T MovesField<T>(string name) =>
+            (T)typeof(TeamForgeAssetMoves).GetField(name, BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+
+        // A few Materials, and a teammate who moves them.
+        private sealed class MovesFolder : IDisposable
+        {
+            internal string Path { get; }
+
+            internal MovesFolder()
+            {
+                TeamForgeNewAssets.Clear();
+                EnsureTemporaryFolder();
+                Path = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Moves"));
+            }
+
+            internal string Material(string name)
+            {
+                var path = $"{Path}/{name}.mat";
+                AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), path);
+                return AssetDatabase.AssetPathToGUID(path);
+            }
+
+            internal string PlaceOf(string guid) => AssetDatabase.GUIDToAssetPath(guid).Substring(Path.Length + 1);
+
+            internal void TeammateMoves(params (string Guid, string Name)[] moves) =>
+                TeamForgeAssetMoves.OnMessage("asset_moves_applied", JsonUtility.ToJson(new AssetMovesAppliedMessage
+                {
+                    type = "asset_moves_applied", protocolVersion = TeamForgeProtocol.Version, connectionId = "teammate",
+                    moves = Array.ConvertAll(moves, move => new TeamForgeAssetMoveDto { asset = move.Guid, path = $"{Path}/{move.Name}" }),
+                }), "me");
+
+            internal void Place(int times)
+            {
+                for (; times > 0; times--)
+                    typeof(TeamForgeAssetMoves).GetMethod("Place", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
+            }
+
+            public void Dispose()
+            {
+                TeamForgeNewAssets.Clear();
+                AssetDatabase.DeleteAsset(Path);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+    }
+}

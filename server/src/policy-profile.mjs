@@ -213,6 +213,10 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   heartbeatTimeoutMilliseconds: 45_000,
   maxProjectRegistries: 1_024,
   maxProjectPeersPerSession: 32,
+  // Images, sounds, models and fonts added during a Session (#1143). 0 for one
+  // file turns them off. Without a durable store the Session's are in memory.
+  maxAssetMediaFileBytes: 67_108_864,
+  maxAssetMediaSessionBytes: 536_870_912,
 });
 
 export function legacyServerProfile(connectionValues = LEGACY_SERVER_CONNECTION_DEFAULTS) {

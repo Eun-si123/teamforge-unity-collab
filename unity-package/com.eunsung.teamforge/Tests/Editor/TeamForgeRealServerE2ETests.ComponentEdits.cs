@@ -307,6 +307,7 @@ namespace EunSung.TeamForge.Tests
             private readonly bool _playOptionsEnabled = EditorSettings.enterPlayModeOptionsEnabled;
             private readonly EnterPlayModeOptions _playOptions = EditorSettings.enterPlayModeOptions;
             private readonly SlowLink _link;
+            private readonly PackagedProject _packaged;
             // One left by a test that failed while it waited.
             internal static SavedSceneSession Open { get; private set; }
 
@@ -326,22 +327,25 @@ namespace EunSung.TeamForge.Tests
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 build();
                 Assert.That(EditorSceneManager.SaveScene(scene, _path), Is.True);
+                if (IsPackagedHost) _packaged = new PackagedProject(_path, _sessionId);
                 EditorSceneManager.OpenScene(_path, OpenSceneMode.Single);
                 if (delayMilliseconds != 0) _link = new SlowLink(delayMilliseconds);
                 Open = this;
             }
 
-            internal IEnumerator JoinTeammate() => Teammate.Join(_sessionId);
+            private string ProjectId => _packaged?.Id ?? "ci-e2e-project";
+
+            internal IEnumerator JoinTeammate() => Teammate.Join(ProjectId, _sessionId);
 
             internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 
             internal IEnumerator Connect(string userId)
             {
-                _settings.ServerAddress = _link?.Address ?? "http://127.0.0.1:5080";
+                _settings.ServerAddress = _link?.Address ?? "http://127.0.0.1:" + EditorPort;
                 _settings.RealtimePath = "ws";
                 _settings.UserName = userId;
                 _settings.UserId = userId;
-                _settings.ProjectId = "ci-e2e-project";
+                _settings.ProjectId = ProjectId;
                 _settings.SessionId = _sessionId;
                 _settings.AuthenticationToken = string.Empty;
                 _settings.ConnectionTimeoutSeconds = 10;
@@ -350,6 +354,7 @@ namespace EunSung.TeamForge.Tests
                 _settings.SaveSettings();
                 TeamForgeConnectionService.Connect();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
+                if (_packaged != null) yield return _packaged.JoinColliders();
             }
 
             // As a Wi-Fi that drops.
@@ -389,7 +394,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(difference, Is.Null, $"{TeamForgeConnectionService.State} {TeamForgeHierarchySyncService.Status}");
                 using (var late = new ProtocolTeammate("ci-late"))
                 {
-                    yield return late.Join(_sessionId);
+                    yield return late.Join(ProjectId, _sessionId);
                     Assert.That(late.Rows.Count, Is.EqualTo(Teammate.Rows.Count));
                     foreach (var row in late.Rows.Values)
                         Assert.That(JsonUtility.ToJson(Teammate.Rows[row.objectId]), Is.EqualTo(JsonUtility.ToJson(row)));
@@ -405,6 +410,7 @@ namespace EunSung.TeamForge.Tests
                 Selection.activeObject = null;
                 TeamForgeConnectionService.Disconnect();
                 _link?.Dispose();
+                _packaged?.Dispose();
                 _previousSettings.Restore(_settings);
                 _settings.SaveSettings();
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);

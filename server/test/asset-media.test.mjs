@@ -1,0 +1,422 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { gzipSync } from "node:zlib";
+import { WebSocket } from "ws";
+import { ChunkStore } from "../../project-peer/src/content-store.mjs";
+import { publicationFixture } from "../../project-peer/test/helpers.mjs";
+import { assetMediaHash, assetMediaOutcome, isMediaContent, isMediaPath, mediaChunkBytes, validateAssetMedia } from "../src/asset-media.mjs";
+import { DEFAULTS, configFromEnv } from "../src/config.mjs";
+import { MediaStore, mediaFolderOf } from "../src/media-store.mjs";
+import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
+import { createTeamForgeServer } from "../src/teamforge-server.mjs";
+
+const guid = index => index.toString(16).padStart(32, "0");
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const metaText = (index, settings = "", importer = "TextureImporter") =>
+  `fileFormatVersion: 2\nguid: ${guid(index)}\n${importer}:\n  internalIDToNameTable: []\n  maxTextureSize: 2048\n${settings}  userData: \n`;
+const packed = text => gzipSync(text).toString("base64");
+const png = (size, first = 0) => Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from([first]), randomBytes(size - 9)]);
+const media = (index, bytes, changes = {}) => ({ type: "asset_media", protocolVersion: 1, requestId: `r${index}`, userId: "a",
+  asset: guid(index), path: `Assets/Art/Rock ${index}.png`, sha256: sha(bytes), size: bytes.length, meta: packed(metaText(index)), ...changes });
+
+test("a media file is an image, sound, model or font with Unity's own import settings (#1143)", () => {
+  const bytes = png(64);
+  assert.equal(validateAssetMedia(media(1, bytes)), null);
+  assert.equal(validateAssetMedia(media(1, bytes, { path: "", sha256: "", size: 0, meta: "" })), null, "taking it back needs no more");
+  assert.equal(validateAssetMedia(media(1, bytes, { path: "Assets/a.fbx", meta: packed(metaText(1, "", "ModelImporter")) })), null);
+  assert.equal(validateAssetMedia(media(1, bytes, { meta: packed(metaText(1).replaceAll("\n", "\r\n").replace("Texture", "licenseType: Free\r\nTexture")) })), null);
+  for (const path of ["Assets/A.PNG", "Assets/소리/발걸음 1.wav", "Assets/a.jpeg", "Assets/a.tif", "Assets/a.exr", "Assets/a.aiff", "Assets/a.otf", "Assets/a.obj"])
+    assert.equal(isMediaPath(path), true, path);
+  for (const path of ["Assets/a.blend", "Assets/a.png.meta", "Assets/a.cs", "Assets/a.dll", "Packages/a.png", "Assets/../a.png", "Assets/.git/a.png",
+    "Assets/secrets/a.png", "Assets/a/Node_Modules/b.png", "Assets/e\u0301.png", "Assets/con/a.png", "Assets/a.mat"])
+    assert.equal(isMediaPath(path), false, path);
+  for (const [changes, expected] of [[{ asset: guid(0) }, /GUID/], [{ sha256: "A".repeat(64) }, /sha256/], [{ size: 0 }, /size/], [{ size: 1.5 }, /size/],
+    [{ meta: "" }, /meta/], [{ meta: packed(metaText(2)) }, /meta/], [{ meta: packed(metaText(1, "", "ScriptedImporter")) }, /meta/],
+    [{ meta: packed(metaText(1, "", "ModelImporter")) }, /meta/], [{ meta: packed(`${metaText(1)}MonoImporter:\n`) }, /meta/],
+    [{ meta: packed(metaText(1).replace("Texture", "MonoImporter:\nTexture")) }, /meta/], [{ meta: packed(`${metaText(1)}--- !u!115 &1\n`) }, /meta/],
+    [{ meta: "A".repeat(50_000) }, /49152/], [{ changedFrom: "x" }, /hash/], [{ replaces: [guid(1)] }, /replaces/]])
+    assert.match(validateAssetMedia(media(1, bytes, changes)), expected);
+});
+
+test("what a file begins with has to fit its extension", () => {
+  const head = (text, size = 64) => Buffer.concat([Buffer.from(text, "latin1"), Buffer.alloc(size)]);
+  const tga = Buffer.alloc(64);
+  tga[2] = 2;
+  tga[16] = 32;
+  for (const [name, start] of [["a.png", png(64)], ["a.png", head("\xff\xd8\xff")], ["a.tga", tga], ["a.psd", head("8BPS")], ["a.hdr", head("#?RADIANCE")],
+    ["a.wav", head("RIFF\0\0\0\0WAVE")], ["a.aif", head("FORM\0\0\0\0AIFC")], ["a.ogg", head("OggS")], ["a.mp3", head("ID3")], ["a.mp3", head("\0\0\xff\xfb")],
+    ["a.fbx", head("Kaydara FBX Binary  ")], ["a.fbx", head("; FBX 7.4.0 project file")], ["a.obj", Buffer.from("# Blender\nv 0 0 0\n")],
+    ["a.ttf", head("\0\x01\0\0")], ["a.otf", head("OTTO")]])
+    assert.equal(isMediaContent(name, start), true, name);
+  for (const [name, start] of [["a.png", head("MZ")], ["a.wav", head("RIFF\0\0\0\0AVI ")], ["a.fbx", head("BLENDER")], ["a.obj", head("MZ")], ["a.ttf", head("PK")], ["a.tga", head("MZ")], ["a.mp3", head("PK")]])
+    assert.equal(isMediaContent(name, start), false, name);
+  assert.deepEqual([mediaChunkBytes(1_048_576, 1_048_576), mediaChunkBytes(131_072, 1_048_576), mediaChunkBytes(16_384, 1_048_576)], [524_288, 96_768, 0]);
+});
+
+// A Session whose store has everything, so that only the rules count.
+const holding = store => Object.assign(createSessionState(), { mediaStore: store ?? { has: () => true, uploadingBytes: () => 0 } });
+const commit = (session, message, limits = DEFAULTS) => assetMediaOutcome(session, message, limits, true);
+
+test("the first version made from another stays, and a restart keeps all but the contents (#1143)", () => {
+  const session = holding();
+  const [one, two, three] = [png(20), png(30), png(40)];
+  const from = (bytes, changes) => assetMediaHash(media(1, bytes, changes));
+  assert.equal(commit(session, media(1, one, { changedFrom: guid(9) })), "added", "the Project Baseline has the one before");
+  assert.equal(commit(session, media(1, one)), "kept");
+  assert.equal(commit(session, media(1, two)), "asset_media_outdated");
+  assert.equal(commit(session, media(1, two, { changedFrom: guid(9) })), "asset_media_outdated");
+  assert.equal(commit(session, media(1, two, { changedFrom: from(one) })), "changed");
+  // Import settings alone are a change too.
+  const settings = { meta: packed(metaText(1).replace("2048", "512")) };
+  assert.notEqual(from(two, settings), from(two));
+  assert.equal(from(two, { meta: packed(metaText(1).replaceAll("\n", "\r\n")) }), from(two));
+  assert.equal(commit(session, media(1, two, { ...settings, changedFrom: from(two) })), "changed");
+  assert.deepEqual(session.assetMedia.get(guid(1)).replaces, [guid(9), from(one), from(two)]);
+  assert.equal(commit(session, media(2, three)), "added");
+  const checkpoint = JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session)));
+  assert.ok(!JSON.stringify(checkpoint).includes(two.toString("base64").slice(0, 20)));
+  const restored = restoreRealtimeCheckpoint(checkpoint, DEFAULTS);
+  assert.deepEqual([[...restored.assetMedia], restored.assetMediaStateBytes], [[...session.assetMedia], session.assetMediaStateBytes]);
+  for (const changes of [{ path: "Assets/a.cs" }, { asset: guid(2) }, { meta: "" }])
+    assert.throws(() => restoreRealtimeCheckpoint({ ...checkpoint, assetMedia: [{ ...checkpoint.assetMedia[0], ...changes }, checkpoint.assetMedia[1]] }, DEFAULTS), /media files/);
+  assert.equal(commit(session, media(2, three, { path: "", sha256: "", size: 0, meta: "" })), "removed");
+  assert.equal(commit(session, media(1, one, { path: "", sha256: "", size: 0, meta: "" })), "removed");
+  assert.deepEqual([session.assetMedia.size, session.assetMediaStateBytes], [0, 0]);
+});
+
+test("one file, all of a Session's files and their settings have limits", () => {
+  const limits = { maxAssetMediaFileBytes: 100, maxAssetMediaSessionBytes: 250 };
+  const session = holding();
+  const big = png(100);
+  assert.equal(commit(session, media(1, png(101)), limits), "asset_media_too_large");
+  assert.equal(commit(session, media(1, big), limits), "added");
+  assert.equal(commit(session, media(2, big), limits), "added", "the same contents count once");
+  assert.equal(commit(session, media(3, png(100)), limits), "added");
+  assert.equal(commit(session, media(4, png(100)), limits), "asset_media_limit");
+  const next = png(90);
+  assert.equal(commit(session, media(3, next, { changedFrom: assetMediaHash(session.assetMedia.get(guid(3))) }), limits), "changed");
+  session.mediaStore = { has: () => true, uploadingBytes: () => 60 };
+  assert.equal(commit(session, media(4, png(20)), limits), "asset_media_limit", "what a teammate is sending counts");
+  const large = index => ({ meta: packed(metaText(index, `  extraUserProperties: ${randomBytes(16_000).toString("hex")}\n`)) });
+  const many = holding();
+  let count = 1;
+  while (commit(many, media(count, big, large(count))) === "added") count++;
+  assert.ok(count > 60 && count < 110, String(count));
+  assert.deepEqual([configFromEnv({}).maxAssetMediaFileBytes, configFromEnv({ TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES: "0",
+    TEAMFORGE_MAX_ASSET_MEDIA_SESSION_BYTES: "1000" }).maxAssetMediaSessionBytes], [67_108_864, 1_000]);
+  assert.throws(() => configFromEnv({ TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES: "-1" }), /TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES/);
+});
+
+for (const kind of ["memory", "disk"])
+  test(`contents in ${kind} are complete or not there`, async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-media-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const directory = kind === "disk" ? path.join(root, "db.media", "s") : null;
+    const store = new MediaStore(directory);
+    const bytes = png(10_000);
+    const add = (name, offset, part, now = 0) => store.append(name, offset, part, now, head => isMediaContent("a.png", head));
+    assert.equal(store.begin(sha(bytes), bytes.length, 0), 0);
+    assert.equal(await add(sha(bytes), 0, bytes.subarray(0, 6_000)), 6_000);
+    assert.equal(store.has(sha(bytes), bytes.length), false);
+    assert.equal(store.uploadingBytes(""), 10_000);
+    assert.equal(await store.read(sha(bytes), 0, 10), null);
+    // Another connection goes on where this one stopped, and hears it when it does not.
+    assert.equal(store.begin(sha(bytes), bytes.length, 0), 6_000);
+    const both = [add(sha(bytes), 6_000, bytes.subarray(6_000)), add(sha(bytes), 6_000, bytes.subarray(6_000))];
+    assert.deepEqual(await Promise.all(both), [10_000, 10_000]);
+    assert.deepEqual([store.has(sha(bytes), bytes.length), store.has(sha(bytes), 5), store.uploadingBytes("")], [true, false, 0]);
+    assert.deepEqual(await store.read(sha(bytes), 9_000, 5_000), bytes.subarray(9_000));
+    assert.equal(await store.read(sha(bytes), 10_000, 1), null);
+    // Not what it says it is, by name, type or size.
+    const other = png(50);
+    for (const [name, size, part] of [[sha(png(50)), 50, other], [sha(Buffer.alloc(50)), 50, Buffer.alloc(50)], [sha(other), 40, other]]) {
+      store.begin(name, size, 0);
+      assert.equal(await add(name, 0, part), -1);
+      assert.equal(store.has(name, size), false);
+    }
+    store.begin(sha(other), 50, 0);
+    await add(sha(other), 0, other.subarray(0, 20), 1_000);
+    store.expire(100_000);
+    assert.equal(store.uploadingBytes(""), 50);
+    store.expire(200_000);
+    assert.equal(store.uploadingBytes(""), 0);
+    for (let index = 0; index < 40; index++) store.begin(sha(Buffer.from([index])), 1, index);
+    assert.equal(store.uploadingBytes(""), 32);
+    // Dropped while a chunk is written, and begun again at once with what the file really is.
+    const sent = png(9_000);
+    store.begin(sha(sent), 9_000, 0);
+    const wrong = add(sha(sent), 0, Buffer.concat([sent.subarray(0, 100), Buffer.alloc(5_000)]));
+    await new Promise(setImmediate);
+    store.drop(sha(sent));
+    store.begin(sha(sent), 9_000, 0);
+    assert.deepEqual(await Promise.all([wrong, add(sha(sent), 0, sent.subarray(0, 4_000)), add(sha(sent), 4_000, sent.subarray(4_000))]), [directory ? 0 : 5_100, 4_000, 9_000]);
+    assert.deepEqual(await store.read(sha(sent), 0, 9_000), sent);
+    store.begin(sha(other), 50, 0);
+    const late = add(sha(other), 0, other.subarray(0, 20));
+    await new Promise(setImmediate);
+    store.drop(sha(other));
+    assert.equal(await late, directory ? 0 : 20);
+    store.keepOnly(new Set([sha(bytes)]));
+    if (directory) {
+      assert.deepEqual(await readdir(directory), [sha(bytes)]);
+      const again = new MediaStore(directory, new Set([sha(bytes)]));
+      assert.deepEqual(await again.read(sha(bytes), 0, 100), bytes.subarray(0, 100));
+      await writeFile(path.join(directory, sha(other)), other);
+      await writeFile(path.join(directory, `${sha(other)}.part`), other);
+      await writeFile(path.join(directory, sha(bytes)), Buffer.alloc(10_000));
+      const damaged = new MediaStore(directory, new Set([sha(bytes)]));
+      assert.deepEqual(await readdir(directory), [sha(bytes)], "what is left over is removed");
+      assert.equal(await damaged.read(sha(bytes), 0, 100), null);
+      assert.equal(damaged.has(sha(bytes), 10_000), false, "it can be sent again");
+      if (process.platform !== "win32") {
+        await symlink(directory, path.join(root, "db.media", "link"));
+        const linked = new MediaStore(path.join(root, "db.media", "link"), new Set([sha(bytes)]));
+        assert.equal(linked.has(sha(bytes), 10_000), false);
+        linked.begin(sha(other), 50, 0);
+        await assert.rejects(linked.append(sha(other), 0, other, 0, () => true), /real directory/);
+      }
+    }
+    store.keepOnly(new Set());
+    assert.equal(store.has(sha(bytes), bytes.length), false);
+    if (directory) assert.deepEqual(await readdir(directory), []);
+  });
+
+test("the contents are beside the database, but never in a Host's generation", () => {
+  const generation = path.join("root", ".teamforge-coordinator", "generations", "ab".repeat(32));
+  assert.equal(mediaFolderOf(path.join(generation, "durable-sessions.sqlite")), path.join("root", ".teamforge-coordinator", "media", "ab".repeat(32)));
+  assert.equal(mediaFolderOf(path.join("data", "sessions.sqlite")), path.join("data", "sessions.sqlite.media"));
+});
+
+function connector(t, url, { projectId = "p", durable = false } = {}) {
+  return async (userId, hello = {}) => {
+    const socket = new WebSocket(url());
+    const received = [];
+    const waiting = new Set();
+    socket.on("message", data => {
+      received.push(JSON.parse(data));
+      for (const check of waiting) check();
+    });
+    t.after(() => socket.terminate());
+    await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+    // Takes out the first message that matches, once it is there.
+    const next = (matches, what = "a message") => new Promise((resolve, reject) => {
+      const check = () => {
+        const index = received.findIndex(matches);
+        if (index < 0) return;
+        clearTimeout(timer);
+        waiting.delete(check);
+        resolve(received.splice(index, 1)[0]);
+      };
+      const timer = setTimeout(() => { waiting.delete(check); reject(new Error(`${userId} waited for ${what}: ${JSON.stringify(received).slice(-800)}`)); }, 5_000);
+      waiting.add(check);
+      check();
+    });
+    const client = { socket, received, next, epoch: undefined };
+    client.send = message => socket.send(JSON.stringify({ protocolVersion: 1, ...message, userId, ...(client.epoch && ["asset_media", "asset_moves"].includes(message.type) ? { authorityEpoch: client.epoch } : {}) }));
+    client.close = () => new Promise(resolve => { socket.once("close", resolve); socket.terminate(); });
+    client.send({ type: "hello", requestId: "hello", userName: userId, userColor: "#12ABEF", projectId, sessionId: "s", supportsPresence: true,
+      supportsAssetEdits: true, supportsAssetFiles: true, supportsAssetMedia: true,
+      ...(durable ? { supportsTransformSync: true, supportsHierarchySync: true, supportsProjectTransfer: true, supportsDurableSessionRecovery: true,
+        supportsAssetMoves: true } : {}), ...hello });
+    client.ack = await next(message => message.type === "hello_ack", "the hello");
+    client.epoch = client.ack.authorityEpoch;
+    await next(message => message.type === "asset_edits_snapshot", "the snapshot");
+    const mine = message => reply => reply.requestId === message.requestId && (reply.type.startsWith("asset_media") || reply.type === "error");
+    // Sends all that is asked for, up to `stopAt`.
+    client.share = async (message, bytes, { stopAt = Infinity, chunk = 100_000 } = {}) => {
+      client.send(message);
+      for (;;) {
+        const reply = await next(mine(message), "an answer");
+        if (reply.type !== "asset_media_wanted" || reply.offset >= stopAt) return reply;
+        client.send({ type: "asset_media_chunk", requestId: message.requestId, sha256: message.sha256, offset: reply.offset,
+          data: bytes.subarray(reply.offset, reply.offset + chunk).toString("base64") });
+      }
+    };
+    client.fetch = async ({ sha256, size }, length = 100_000) => {
+      const parts = [];
+      for (let offset = 0; offset < size; offset += parts.at(-1).length) {
+        const request = { type: "asset_media_get", requestId: `get-${offset}`, sha256, offset, length };
+        client.send(request);
+        const reply = await next(mine(request), "a chunk");
+        if (reply.type === "error") return reply;
+        parts.push(Buffer.from(reply.data, "base64"));
+      }
+      return Buffer.concat(parts);
+    };
+    client.heard = asset => next(message => message.type === "asset_media_applied" && message.asset === asset, "a teammate's file");
+    return client;
+  };
+}
+
+async function memoryServer(t, options = {}) {
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} }, ...options });
+  const endpoint = await server.start();
+  t.after(() => server.stop());
+  return connector(t, () => `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+}
+
+test("everyone gets a new media file, also who joins later, and other edits go in between (#1143)", async t => {
+  const connect = await memoryServer(t);
+  const a = await connect("a");
+  const b = await connect("b");
+  const older = await connect("older", { supportsAssetMedia: false });
+  assert.deepEqual([a.ack.assetMediaEnabled, a.ack.maxAssetMediaFileBytes, a.ack.maxAssetMediaChunkBytes], [true, 67_108_864, 524_288]);
+  assert.equal(older.ack.assetMediaEnabled, undefined);
+  const bytes = png(1_500_000);
+  // Halfway through, an asset value still arrives at once.
+  assert.equal((await a.share(media(1, bytes), bytes, { stopAt: 700_000 })).offset, 700_000);
+  a.send({ type: "asset_edit", requestId: "edit", asset: `${guid(7)}:2100000`, assetType: "UnityEngine.Material, UnityEngine.CoreModule", values: [{ path: "keywords", kind: "text", value: "A" }] });
+  await b.next(message => message.type === "asset_edit_applied");
+  assert.ok(!b.received.some(message => message.type === "asset_media_applied"));
+  assert.equal((await a.share(media(1, bytes), bytes)).outcome, "added");
+  const told = await b.heard(guid(1));
+  assert.deepEqual([told.path, told.sha256, told.size, told.meta, told.connectionId], ["Assets/Art/Rock 1.png", sha(bytes), bytes.length, media(1, bytes).meta, a.ack.connectionId]);
+  assert.deepEqual(await b.fetch(told, 400_000), bytes);
+  assert.ok(b.received.every(message => !message.type.startsWith("asset_media")));
+  assert.ok(older.received.every(message => !message.type.startsWith("asset_media")));
+  older.send(media(2, bytes));
+  assert.equal((await older.next(message => message.type === "error")).code, "asset_media_not_negotiated");
+  // The same picture under another GUID does not travel again.
+  const copy = media(3, bytes);
+  a.send(copy);
+  assert.equal((await a.next(message => message.requestId === copy.requestId)).outcome, "added");
+  await a.share(media(3, bytes, { path: "", sha256: "", size: 0, meta: "" }));
+  const late = await connect("late");
+  const snapshot = await late.next(message => message.type === "asset_media_snapshot");
+  const { asset, path, sha256, size, meta } = media(1, bytes);
+  assert.deepEqual(snapshot.files, [{ asset, path, sha256, size, meta }]);
+  assert.deepEqual(await late.fetch(snapshot.files[0]), bytes);
+});
+
+test("a transfer goes on after a disconnect, and nobody gets half of it", async t => {
+  const connect = await memoryServer(t);
+  const b = await connect("b");
+  const bytes = png(300_000);
+  const a = await connect("a");
+  assert.equal((await a.share(media(1, bytes), bytes, { stopAt: 200_000 })).offset, 200_000);
+  b.send({ type: "asset_media_get", requestId: "early", sha256: sha(bytes), offset: 0, length: 10 });
+  assert.equal((await b.next(message => message.requestId === "early")).code, "asset_media_unavailable");
+  await a.close();
+  const again = await connect("a");
+  again.send(media(1, bytes));
+  assert.equal((await again.next(message => message.type === "asset_media_wanted")).offset, 200_000);
+  // Announcing it once more is harmless.
+  assert.equal((await again.share(media(1, bytes), bytes)).outcome, "added");
+  const told = await b.heard(guid(1));
+  const half = await connect("c");
+  half.send({ type: "asset_media_get", requestId: "1", sha256: told.sha256, offset: 0, length: 100_000 });
+  await half.next(message => message.type === "asset_media_chunk");
+  await half.close();
+  assert.deepEqual(await (await connect("c")).fetch(told), bytes);
+  again.send({ type: "asset_media_chunk", requestId: "r1", sha256: sha(bytes), offset: 0, data: "AAAA" });
+  assert.equal((await again.next(message => message.type === "error")).code, "asset_media_not_wanted");
+  // Only the chunk that was asked for is taken, however many come.
+  const other = png(300_000);
+  const flood = await connect("d");
+  flood.send(media(4, other));
+  await flood.next(message => message.type === "asset_media_wanted");
+  const part = { type: "asset_media_chunk", requestId: "r4", sha256: sha(other), offset: 0, data: other.subarray(0, 100_000).toString("base64") };
+  for (let count = 0; count < 5; count++) flood.send(part);
+  assert.equal((await flood.next(message => message.type === "asset_media_wanted")).offset, 100_000);
+  await flood.close();
+  assert.equal((await again.share(media(4, other), other)).outcome, "added");
+  const fake = Buffer.concat([Buffer.from("MZ"), randomBytes(200)]);
+  assert.equal((await again.share(media(2, fake), fake)).code, "invalid_asset_media");
+  assert.equal((await again.share(media(2, bytes, { sha256: sha(fake) }), bytes)).code, "invalid_asset_media");
+});
+
+test("of two people who change the same file, the one whose file arrives first is heard", async t => {
+  const connect = await memoryServer(t, { maxAssetMediaFileBytes: 400_000, maxAssetMediaSessionBytes: 1_000_000 });
+  const [a, b] = [await connect("a"), await connect("b")];
+  const [slow, fast, next] = [png(300_000), png(1_000), png(2_000)];
+  const mine = media(1, slow, { requestId: "slow", changedFrom: guid(9) });
+  assert.equal((await a.share(mine, slow, { stopAt: 100_000 })).offset, 100_000);
+  assert.equal((await b.share(media(1, fast, { changedFrom: guid(9) }), fast)).outcome, "added");
+  assert.deepEqual((await a.heard(guid(1))).replaces, [guid(9)]);
+  a.send({ type: "asset_media_chunk", requestId: "slow", sha256: mine.sha256, offset: 100_000, data: slow.subarray(100_000, 200_000).toString("base64") });
+  assert.equal((await a.next(message => message.requestId === "slow")).code, "asset_media_outdated");
+  const changed = await a.share(media(1, next, { requestId: "next", changedFrom: assetMediaHash(media(1, fast)) }), next);
+  assert.deepEqual([changed.outcome, changed.replaces], ["changed", [guid(9), assetMediaHash(media(1, fast))]]);
+  // Nobody can want the one before any more.
+  b.send({ type: "asset_media_get", requestId: "old", sha256: sha(fast), offset: 0, length: 10 });
+  assert.equal((await b.next(message => message.requestId === "old")).code, "asset_media_unavailable");
+  assert.equal((await a.share(media(2, png(400_001)))).code, "asset_media_too_large");
+  for (const index of [3, 4]) {
+    const bytes = png(400_000);
+    assert.equal((await a.share(media(index, bytes), bytes)).outcome, "added");
+  }
+  assert.equal((await a.share(media(5, png(400_000)))).code, "asset_media_limit");
+  assert.equal((await a.share({ ...media(6, fast), path: "Assets/a.cs" })).code, "invalid_asset_media");
+  const off = await (await memoryServer(t, { maxAssetMediaFileBytes: 0 }))("a");
+  assert.equal(off.ack.assetMediaEnabled, undefined);
+});
+
+test("a durable Session has its media files and moved assets after a restart, and says so when one is gone", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-media-durable-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectId = "media-project";
+  const projectUuid = "11111111-1111-4111-8111-111111111111";
+  const publication = await publicationFixture(root, { projectId, projectUuid });
+  const metadataRoot = path.join(root, "managed", projectUuid, "metadata");
+  const write = async (name, value) => {
+    await mkdir(path.dirname(path.join(metadataRoot, name)), { recursive: true });
+    await writeFile(path.join(metadataRoot, name), JSON.stringify(value));
+  };
+  await write("project.json", { schemaVersion: 1, productVersion: "0.5.1", projectId, projectUuid, createdAtUnixMs: Date.now() });
+  const chunks = new ChunkStore(path.join(metadataRoot, "chunks"));
+  for (const file of publication.manifest.files)
+    for (const chunk of file.chunks) await chunks.put(await publication.store.read(chunk.hash, chunk.size), chunk.hash);
+  const { manifestHash } = publication.manifest;
+  const { descriptorHash, ownerKeyId } = publication.descriptor;
+  await write(`manifests/${manifestHash}.json`, publication.manifest);
+  await write(`descriptors/${descriptorHash}.json`, publication.descriptor);
+  await write("published.json", { schemaVersion: 1, projectUuid, baselineRevision: 1, manifestHash, descriptorHash, ownerKeyId, approvedAtUnixMs: Date.now() });
+  let server;
+  let endpoint;
+  const start = async () => {
+    server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} },
+      componentProjectManagedRoot: path.join(root, "managed"), durableSessionDatabasePath: path.join(root, "sessions.sqlite") });
+    endpoint = await server.start();
+  };
+  await start();
+  t.after(() => server.stop());
+  const connect = connector(t, () => `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`, { projectId, durable: true });
+  const a = await connect("a");
+  const { descriptorSchemaVersion: _schema, projectId: _project, ...descriptor } = publication.descriptor;
+  a.send({ type: "project_baseline_publish", requestId: "publish", ...descriptor });
+  await a.next(message => message.type === "project_baseline_changed");
+  const [first, second, partial] = [png(300_000), png(200_000), png(200_000)];
+  assert.equal((await a.share(media(1, first), first)).outcome, "added");
+  assert.equal((await a.share(media(2, first), first)).outcome, "added");
+  assert.equal((await a.share(media(2, second, { changedFrom: assetMediaHash(media(2, first)) }), second)).outcome, "changed");
+  assert.equal((await a.share(media(3, partial), partial, { stopAt: 100_000 })).offset, 100_000);
+  a.send({ type: "asset_moves", requestId: "move", moves: [{ asset: guid(1), path: "Assets/Moved.png" }] });
+  assert.equal((await a.next(message => message.requestId === "move")).outcome, "moved");
+  const [folder] = await readdir(path.join(root, "sessions.sqlite.media"));
+  const directory = path.join(root, "sessions.sqlite.media", folder);
+  assert.deepEqual((await readdir(directory)).sort(), [sha(first), sha(second), `${sha(partial)}.part`].sort());
+  await a.close();
+  await server.stop();
+  await start();
+  const b = await connect("b");
+  const { files } = await b.next(message => message.type === "asset_media_snapshot");
+  assert.deepEqual(files.map(file => file.sha256), [sha(first), sha(second)]);
+  assert.deepEqual((await b.next(message => message.type === "asset_moves_snapshot")).moves, [{ asset: guid(1), path: "Assets/Moved.png" }]);
+  assert.deepEqual(await b.fetch(files[1]), second);
+  assert.deepEqual((await readdir(directory)).sort(), [sha(first), sha(second)].sort());
+  b.send(media(3, partial));
+  assert.equal((await b.next(message => message.type === "asset_media_wanted")).offset, 0, "it starts again");
+  await b.close();
+  await server.stop();
+  await rm(path.join(directory, sha(first)));
+  await start();
+  const c = await connect("c");
+  assert.equal((await c.fetch(files[0])).code, "asset_media_unavailable");
+  // Whoever still has it can give it back.
+  assert.equal((await c.share(media(1, first), first)).outcome, "kept");
+  assert.deepEqual(await c.fetch(files[0]), first);
+});

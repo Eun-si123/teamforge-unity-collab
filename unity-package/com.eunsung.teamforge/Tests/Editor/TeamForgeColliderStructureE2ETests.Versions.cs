@@ -359,6 +359,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(followUp.desiredName, Is.EqualTo(FollowUpA));
             WriteAtomic(Path.Combine(root, "return-a-draft.json"), JsonUtility.ToJson(followUp));
             yield return peer.Until(() => File.Exists(Path.Combine(root, "return-a-uncommitted-armed.json")), "Arm control");
+            // Opened again from disk, as after an Editor restart. Without that
+            // the name would be shared like any other after a short drop.
+            scene = EditorSceneManager.OpenScene(scene.path, OpenSceneMode.Single);
+            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out owner), Is.True);
+            Assert.That(owner.name, Is.EqualTo(FollowUpA));
             Connection.Connect();
             yield return peer.JoinA(seed.sceneId, ready.durableSessionId, ready.authorityEpoch);
             foreach (bool commit in new[] { false, true })

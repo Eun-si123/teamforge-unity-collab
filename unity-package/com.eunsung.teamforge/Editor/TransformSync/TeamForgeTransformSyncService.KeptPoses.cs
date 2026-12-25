@@ -46,6 +46,17 @@ namespace EunSung.TeamForge
             }
         }
 
+        // Compiling forgets these, and nobody should lose the choice by that.
+        internal static List<string> UndecidedPoses
+        {
+            get => new List<string>(_recoverySnapshotReady ? ProtectedConflictKeys : KeptPoses.Undecided);
+            set
+            {
+                KeptPoses.Undecided.Clear();
+                KeptPoses.Undecided.UnionWith(value);
+            }
+        }
+
         // Whether the pose the Session has now is still the one this Editor
         // last saw there, or came from here.
         internal static bool OnlyMovedHere(string sceneId, string objectId, TeamForgeTransformState before, TeamForgeTransformState now)
@@ -72,6 +83,15 @@ namespace EunSung.TeamForge
                 _lastConfirmedState = shared.Transform.Clone();
                 _stateAtLockRequest = shared.Transform.Clone();
             }
+        }
+
+        // An object made here and moved before the Coordinator had it. One that
+        // is selected is sent by its own tracking.
+        internal static void ShareMovedSince(TeamForgeHierarchyState shared, GameObject target)
+        {
+            if (target == null || shared.Transform == null || !Authority.TransformSyncAvailable || TargetFor(target) != null ||
+                shared.Transform.ApproximatelyEquals(OwnPose(target, shared.Transform))) return;
+            ShareKeptPose(shared, target);
         }
 
         // Without the lock an edit is put back, as a teammate's lock allows no
@@ -141,7 +161,7 @@ namespace EunSung.TeamForge
                 foreach (var pair in KeptPoses.Waiting)
                 {
                     // It goes out when that teammate is done.
-                    if (IsLockedByOther(pair.Key)) continue;
+                    if (IsLockedByOther(pair.Key) || TeamForgeAnimationPreview.DrivesPose(pair.Value.Target)) continue;
                     next = pair;
                     break;
                 }
@@ -174,7 +194,7 @@ namespace EunSung.TeamForge
                     KeptPoses.NotBefore = EditorApplication.timeSinceStartup + 5;
                     return;
                 }
-                var settled = !_dirty && string.IsNullOrEmpty(_pendingLockRequestId) && !_awaitingColliderScene &&
+                var settled = !_dirty && !TeamForgeAnimationPreview.DrivesPose(_selectedObject) && string.IsNullOrEmpty(_pendingLockRequestId) && !_awaitingColliderScene &&
                     !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) && _lastObservedState != null &&
                     _lastObservedState.ApproximatelyEquals(TeamForgeTransformState.Capture(_selectedObject.transform));
                 if (settled || _syncBlocked) FinishTrackingTarget(false);

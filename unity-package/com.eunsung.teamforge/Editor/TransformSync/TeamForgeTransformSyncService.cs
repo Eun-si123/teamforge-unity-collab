@@ -790,7 +790,9 @@ namespace EunSung.TeamForge
                 pending.TryGetValue(selected, out var navigation) && navigation.Object == selected &&
                 navigation.SceneId == _selectedSceneId && navigation.ObjectId == _selectedObjectId &&
                 navigation.ParentObjectId == _selectedParentObjectId && CanCarryNavigationDrag(navigation)
-                ? navigation.LastConfirmed : kept ?? TeamForgeTransformState.Capture(selected.transform);
+                ? navigation.LastConfirmed : kept ??
+                (TeamForgeAnimationPreview.DrivesPose(selected) ? TeamForgeHierarchySyncService.SharedPoseOf(_selectedSceneId, _selectedObjectId) : null) ??
+                TeamForgeTransformState.Capture(selected.transform);
             _lastConfirmedState = _lastObservedState?.Clone();
             _stateAtLockRequest = _lastObservedState?.Clone();
             _dirty = false;
@@ -1096,7 +1098,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            var current = OwnPose();
             if (current == null || _lastConfirmedState.ApproximatelyEquals(current))
             {
                 return;
@@ -1111,6 +1113,13 @@ namespace EunSung.TeamForge
                     $"Local Transform edit was restored before selection changed because {knownLock.ownerDisplayName} owns the lock.");
             }
         }
+
+        // What an animation preview shows is not the pose of the object. That is
+        // still the one seen before it.
+        private static TeamForgeTransformState OwnPose() => OwnPose(_selectedObject, _lastObservedState);
+
+        private static TeamForgeTransformState OwnPose(GameObject target, TeamForgeTransformState seen) =>
+            seen != null && TeamForgeAnimationPreview.DrivesPose(target) ? seen.Clone() : TeamForgeTransformState.Capture(target.transform);
 
         private static void ResetSelectionTracking()
         {
@@ -1169,6 +1178,7 @@ namespace EunSung.TeamForge
         private static void Update()
         {
             using var batch = TeamForgeConnectionService.BatchRealtime();
+            TeamForgeAnimationPreview.Follow();
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
             RefreshNativeHandleVisibility();
@@ -1235,7 +1245,7 @@ namespace EunSung.TeamForge
                 }
             }
 
-            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            var current = OwnPose();
             if (current == null || _lastObservedState == null)
             {
                 return;
@@ -1326,7 +1336,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            var current = TeamForgeTransformState.Capture(_selectedObject.transform);
+            var current = OwnPose();
             if (current == null ||
                 (_lastObservedState != null && _lastObservedState.ApproximatelyEquals(current)))
             {

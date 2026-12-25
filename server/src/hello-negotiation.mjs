@@ -34,6 +34,8 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsPrefabOverrides",
   "supportsAssetEdits",
   "supportsAssetFiles",
+  "supportsAssetMedia",
+  "supportsAssetMoves",
   "supportsMessageParts",
   "supportsRealtimeBatch",
 ]);

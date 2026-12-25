@@ -101,6 +101,9 @@ namespace EunSung.TeamForge
         private static string _reportedEpoch = string.Empty;
         private static bool _rejoinRequested;
         private static bool _manualRetryRequired;
+        // Only Play Mode paused a joined Scene. Afterwards it is joined again as
+        // after a reconnect, whether it had unsaved changes or not.
+        private static bool _pausedForPlay;
         private static string _rejectedCheckpointPath;
         private const string RestoreFailedStatus = "Local Collider session could not be restored. Existing Scene values and the checkpoint file were preserved.";
         // Ordinary users never open the Collider window: a connected Editor
@@ -188,6 +191,7 @@ namespace EunSung.TeamForge
             public string[] properties;
             public string[] recovery;
             public bool manualRetryRequired;
+            public bool pausedForPlay;
             public int structureVersion;
             public long structureRevision;
             public TeamForgeColliderComponentCatalogRow[] components;
@@ -563,7 +567,11 @@ namespace EunSung.TeamForge
                     !string.IsNullOrEmpty(epoch) && string.IsNullOrEmpty(_snapshotRequest) &&
                     CanRefreshUnchangedScene(pin) && SameSavedScene();
             }
-            finally { PauseRequests("Collider collaboration paused before entering Play Mode."); }
+            finally
+            {
+                if (!_manualRetryRequired && pin != null && pin.ConnectionId == _joinedConnection) _pausedForPlay = true;
+                PauseRequests("Collider collaboration paused before entering Play Mode.");
+            }
             if (resume) _privatePlay = (pin, epoch, admission);
         }
 
@@ -612,7 +620,7 @@ namespace EunSung.TeamForge
             _joinedConnection = string.Empty; _pin = null; _awaitingJoinSnapshot = false;
             Undoable.Clear(); Redoable.Clear(); ReceivedOperations.Clear();
             TeamForgeColliderComponentBindings.ClearContext();
-            if (differentLineage) { _manualRetryRequired = true; _rejoinRequested = false; }
+            if (differentLineage) { _manualRetryRequired = true; _rejoinRequested = false; _pausedForPlay = false; }
             else if (sameLocalScope) _durableSessionId = durableSessionId ?? string.Empty;
             if (!Save()) { SetStatus(RestoreFailedStatus); return; }
             SetStatus(differentLineage
@@ -724,6 +732,11 @@ namespace EunSung.TeamForge
                     return;
                 }
                 RefreshClosedScene();
+                if (_pausedForPlay && _privatePlay.Pin == null && string.IsNullOrEmpty(_snapshotRequest) &&
+                    !TeamForgeHierarchySyncService.IsAwaitingReopenTransform(_sceneId))
+                {
+                    _pausedForPlay = false; _manualRetryRequired = false; _rejoinRequested = true;
+                }
                 TryAutomaticAdmission(now);
                 if (!_manualRetryRequired && _rejoinRequested && string.IsNullOrEmpty(_snapshotRequest) && now >= _nextJoinAttempt &&
                     TeamForgeConnectionService.ComponentPropertySyncAvailable &&
@@ -739,6 +752,7 @@ namespace EunSung.TeamForge
                 }
                 return;
             }
+            _pausedForPlay = false;
             if (!CurrentContext())
             {
                 if (TryHoldInactiveScene()) return;
@@ -1233,7 +1247,7 @@ namespace EunSung.TeamForge
             ClearStructureState(); TeamForgeColliderComponentBindings.ClearContext();
             _pending = null; _ready = false; _sceneId = string.Empty; _scenePath = string.Empty;
             _epoch = string.Empty; _durableSessionId = string.Empty; _source = null; _pin = null; _joinedConnection = string.Empty; _snapshotRequest = string.Empty;
-            _awaitingJoinSnapshot = false; _manualRetryRequired = false; _rejoinRequested = false; _requestDeadline = 0;
+            _awaitingJoinSnapshot = false; _manualRetryRequired = false; _rejoinRequested = false; _pausedForPlay = false; _requestDeadline = 0;
             Save(); SetStatus("Left shared Collider Scene. Current local Scene values are preserved."); return true;
         }
 
@@ -1635,7 +1649,7 @@ namespace EunSung.TeamForge
                 sessionId = string.IsNullOrEmpty(_stateSessionId) ? TeamForgeConnectionService.Settings.SessionId : _stateSessionId,
                 projectUuid = _source?.projectUuid, source = _source, epoch = _epoch, durableSessionId = _durableSessionId,
                 properties = properties.ToArray(), recovery = recovery.ToArray(),
-                manualRetryRequired = _manualRetryRequired || _privatePlay.Pin != null,
+                manualRetryRequired = _manualRetryRequired || _privatePlay.Pin != null, pausedForPlay = _pausedForPlay,
                 structureVersion = _structureVersion, structureRevision = _structureRevision,
                 components = CopyCatalog(Catalog).ToArray(), tombstones = CopyCatalog(Tombstones).ToArray(),
                 structureRecovery = StructureRecoveryForSave(),
@@ -1755,7 +1769,7 @@ namespace EunSung.TeamForge
                 var recovery = ReadCheckpointRows(saved.recovery, saved.sceneId);
                 foreach (var pair in rows) Authoritative.Add(pair.Key, pair.Value);
                 foreach (var pair in recovery) Recovery.Add(pair.Key, pair.Value);
-                _manualRetryRequired = saved.manualRetryRequired;
+                _manualRetryRequired = saved.manualRetryRequired; _pausedForPlay = saved.pausedForPlay;
                 _stateProjectId = saved.projectId; _stateSessionId = saved.sessionId;
                 _sceneId = saved.sceneId; _scenePath = saved.scenePath; _source = saved.source; _epoch = saved.epoch;
                 if (!string.IsNullOrEmpty(saved.durableSessionId) && !TeamForgeDurableSessionWire.IsCanonicalUuid(saved.durableSessionId))
