@@ -584,7 +584,7 @@ namespace EunSung.TeamForge
                 };
                 Handles.Label(
                     pivot + camera.transform.up * HandleUtility.GetHandleSize(pivot) * 0.3f,
-                    $"VIEW ONLY · {owner}",
+                    SceneViewForeignLockBadge(owner),
                     badgeStyle);
             }
 
@@ -601,16 +601,24 @@ namespace EunSung.TeamForge
 
         internal static string SceneViewForeignLockBanner(GameObject target, string owner)
         {
+            var korean = TeamForgeEditorLanguage.UseKorean();
             // The active target can be locked while another selected object
             // is still movable. Name the affected object in either order.
             if (Selection.count > 1)
             {
-                var name = SceneViewLockLabel(target.name, "A selected object");
-                return $"TeamForge · VIEW ONLY · {name} is locked by {owner}\n" +
-                       "Local edits to this Transform will be reverted.";
+                var name = SceneViewLockLabel(target.name, korean ? "선택한 오브젝트" : "A selected object");
+                return korean
+                    ? $"TeamForge · 보기 전용 · {name} (잠금: {owner})\n이 Transform의 로컬 변경은 되돌려집니다."
+                    : $"TeamForge · VIEW ONLY · {name} is locked by {owner}\nLocal edits to this Transform will be reverted.";
             }
-            return $"TeamForge · VIEW ONLY · Locked by {owner}\n" +
-                   "This editor cannot move this Transform. Local edits will be reverted.";
+            return korean
+                ? $"TeamForge · 보기 전용 · 잠금: {owner}\n이 에디터에서 이 Transform을 이동할 수 없습니다. 로컬 변경은 되돌려집니다."
+                : $"TeamForge · VIEW ONLY · Locked by {owner}\nThis editor cannot move this Transform. Local edits will be reverted.";
+        }
+
+        internal static string SceneViewForeignLockBadge(string owner)
+        {
+            return TeamForgeEditorLanguage.UseKorean() ? $"보기 전용 · {owner}" : $"VIEW ONLY · {owner}";
         }
 
         private static string SceneViewLockLabel(string value, string fallback)
@@ -679,7 +687,7 @@ namespace EunSung.TeamForge
                 return false;
             }
 
-            owner = SceneViewLockLabel(lockState.ownerDisplayName, "another editor");
+            owner = SceneViewLockLabel(lockState.ownerDisplayName, TeamForgeEditorLanguage.UseKorean() ? "다른 팀원" : "another editor");
             return true;
         }
 
