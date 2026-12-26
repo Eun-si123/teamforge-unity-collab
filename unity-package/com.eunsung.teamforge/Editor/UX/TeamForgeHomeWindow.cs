@@ -84,6 +84,7 @@ namespace EunSung.TeamForge
             TeamForgeProjectService.Changed += Refresh;
             TeamForgePresenceService.Registry.Changed += Refresh;
             TeamForgeHostFlow.Changed += Refresh;
+            TeamForgeSharedPackages.Changed += RefreshSharedPackages;
             TeamForgeSharedScripts.Changed += RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed += RefreshSharedDeletes;
         }
@@ -97,6 +98,7 @@ namespace EunSung.TeamForge
             TeamForgeProjectService.Changed -= Refresh;
             TeamForgePresenceService.Registry.Changed -= Refresh;
             TeamForgeHostFlow.Changed -= Refresh;
+            TeamForgeSharedPackages.Changed -= RefreshSharedPackages;
             TeamForgeSharedScripts.Changed -= RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed -= RefreshSharedDeletes;
         }
@@ -161,6 +163,7 @@ namespace EunSung.TeamForge
             _hierarchyDelayNotice.style.whiteSpace = WhiteSpace.Normal;
             _hierarchyDelayNotice.style.marginTop = 4;
             statusCard.Add(_hierarchyDelayNotice);
+            AddSharedPackages(scroll);
             AddSharedScripts(scroll);
             AddSharedDeletes(scroll);
 

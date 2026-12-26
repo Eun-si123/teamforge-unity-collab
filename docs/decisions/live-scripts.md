@@ -21,12 +21,14 @@ Writing them without asking was rejected. So was leaving them to the Baseline, b
 | Code reads as something else than it does | The view marks characters that do not show or that turn the text around them, breaks long lines instead of hiding their end, and never reads tags as formatting. | Letters of different alphabets that look alike. |
 | A path leads outside the Project | The rules of every shared file: below `Assets`, no links, no other kind of file under the same GUID. | None known. |
 
-`.dll` files and packages are not shared live: nobody can read what they do, and a package belongs to `manifest.json`.
+`.dll` files are not shared live: nobody can read what they do.
+
+A Unity package that someone installs, updates or removes is named to the others with its version and who did it. Nothing is installed before the user presses **Do the same here**, and Unity then gets it from the registries that their own Project trusts. No address, file or folder is ever passed on, so a teammate cannot choose where code comes from. What is left is a harmful package with a trustworthy name in such a registry, as with every use of the Package Manager.
 
 ## Limits
 
 - **View code** shows files up to 1 MB. For a script the user has already, it marks lines that their file does not have, and not those that were taken out.
 - A new script whose place another file has here waits until that file has another name, because the same class twice does not compile.
 - A script that a teammate moved is listed too, and moves only when the user takes it: another place can be another assembly. A deleted one is listed for teammates, who decide about their own.
-- A script is sent once the sender's Project compiles. It can still need a package or `.dll` that a teammate lacks.
+- A script is sent once the sender's Project compiles. It can still need a `.dll`, or a package that a teammate did not install yet.
 - Unity and two-PC evidence: see the changelog entry.

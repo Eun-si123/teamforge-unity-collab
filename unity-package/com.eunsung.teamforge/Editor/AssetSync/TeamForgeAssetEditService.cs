@@ -312,6 +312,7 @@ namespace EunSung.TeamForge
             if (_connection.Length != 0) TeamForgeMediaAssets.Update();
             TeamForgeSharedScripts.Update();
             TeamForgeSharedDeletes.Refresh();
+            TeamForgeSharedPackages.Refresh();
             if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
@@ -403,6 +404,11 @@ namespace EunSung.TeamForge
             if (type.StartsWith("asset_deletes", StringComparison.Ordinal))
             {
                 TeamForgeSharedDeletes.OnMessage(type, json, _connection);
+                return;
+            }
+            if (type.StartsWith("asset_packages", StringComparison.Ordinal))
+            {
+                TeamForgeSharedPackages.OnMessage(type, json, _connection);
                 return;
             }
             if (type.StartsWith("asset_file", StringComparison.Ordinal))

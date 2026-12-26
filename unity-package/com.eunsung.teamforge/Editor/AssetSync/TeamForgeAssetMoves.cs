@@ -225,7 +225,8 @@ namespace EunSung.TeamForge
             var moves = new List<TeamForgeAssetMoveDto>();
             for (; moves.Count < MaximumInMessage && ToForget.Count != 0; ToForget.RemoveAt(0))
                 moves.Add(new TeamForgeAssetMoveDto { asset = ToForget[0], path = string.Empty });
-            bool? isCode = null;
+            // What is taken back is for everyone, also for an Editor that gets no scripts.
+            var isCode = moves.Count != 0 ? false : (bool?)null;
             foreach (var guid in ToSend.ToArray())
             {
                 if (moves.Count == MaximumInMessage) break;

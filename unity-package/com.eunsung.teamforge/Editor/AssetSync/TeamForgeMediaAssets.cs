@@ -20,8 +20,6 @@ namespace EunSung.TeamForge
     // TeamForgeNewAssets notices the files and calls this.
     internal static class TeamForgeMediaAssets
     {
-        // More at once is an imported package.
-        private const int MaximumAtOnce = 200;
         private const int MaximumStateBytes = 49152;
         private const long MaximumFileBytes = 1073741824;
         private const int FilesReadAtOnce = 32;
@@ -339,9 +337,9 @@ namespace EunSung.TeamForge
 
         internal static void SendNoted()
         {
-            if (Noted.Count > MaximumAtOnce)
+            if (Noted.Count > TeamForgeNewAssets.MaximumAtOnce)
             {
-                TeamForgeDiagnostics.Warning($"{Noted.Count} new or changed files were imported together. Teammates get them with the next Project Baseline.");
+                TeamForgeNewAssets.NoteTooMany(Noted.Count);
                 // What a teammate has in place of one is written only once it was read.
                 ToRead.InsertRange(0, Noted.FindAll(ToGet.ContainsKey));
             }
