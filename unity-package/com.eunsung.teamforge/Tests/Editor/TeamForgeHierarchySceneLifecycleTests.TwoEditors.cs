@@ -361,11 +361,5 @@ namespace EunSung.TeamForge.Tests
         }
 
         private static void RefuseAsStale(HierarchyOperationMessage sent) => Refuse(sent, "stale_revision");
-
-        private static void Refuse(HierarchyOperationMessage sent, string reason) => InvokeHierarchy("HandleHierarchyConflict", new HierarchyConflictMessage
-        {
-            type = "hierarchy_conflict", requestId = sent.requestId, operationId = sent.operationId, sceneId = sent.sceneId, objectId = sent.objectId,
-            serverRevision = TeamForgeAuthorityView.Current.SessionRevision, reason = reason,
-        });
     }
 }
