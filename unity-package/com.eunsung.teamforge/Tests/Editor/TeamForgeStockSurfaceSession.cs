@@ -91,10 +91,9 @@ namespace EunSung.TeamForge.Tests
             yield return Settled(3, "Reconstruct both surfaces");
             for (var i = 0; i < ids.Length; i++)
             {
+                if (!_legacy)
+                    yield return Wait(() => TeamForgeSurfaceDuplicateTests.SurfaceMaterialized(ids[i]), "Reconstructed ordinary Components");
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ids[i], out var target), Is.True);
-                if (!_legacy) yield return Wait(() => target.GetComponent<MeshFilter>()?.sharedMesh != null &&
-                    target.GetComponent<MeshCollider>()?.sharedMesh != null && target.GetComponent<MeshRenderer>()?.sharedMaterial != null,
-                    "Reconstructed ordinary Components");
                 Assert.That(Id(target), Is.EqualTo(ids[i]));
                 if (i == 0) Assert.That(target.transform.parent, Is.Null);
                 else Assert.That(Id(target.transform.parent.gameObject), Is.EqualTo(groupId));

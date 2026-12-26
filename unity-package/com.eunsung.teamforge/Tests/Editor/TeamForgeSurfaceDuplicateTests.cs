@@ -123,9 +123,11 @@ namespace EunSung.TeamForge.Tests
                 yield return Settled(6, saved ? "Rejoin saved scene" : "Reconstruct from snapshot");
                 Assert.That(Id(group), Is.EqualTo(groupId));
                 order = Children(group);
-                if (!_legacy) yield return Wait(() => order.Where(child => surfaces.ContainsKey(Id(child))).All(child =>
-                    child.GetComponent<MeshFilter>()?.sharedMesh != null && child.GetComponent<MeshCollider>()?.sharedMesh != null &&
-                    child.GetComponent<MeshRenderer>()?.sharedMaterial != null), "Reconstructed ordinary Components");
+                if (!_legacy)
+                {
+                    yield return Wait(() => surfaces.Keys.All(SurfaceMaterialized), "Reconstructed ordinary Components");
+                    order = Children(group);
+                }
                 Assert.That(order.Select(Id), Is.EqualTo(savedOrder));
                 yield return ComparePeer("check", groupId, order, surfaces, copies);
             }
@@ -199,6 +201,51 @@ namespace EunSung.TeamForge.Tests
             Connection.State == TeamForgeConnectionState.Connected && Connection.StockSurfacesAvailable &&
             Hierarchy.SnapshotReady && Hierarchy.TrackedObjectCount == count && !Hierarchy.HasPendingOperation &&
             (_legacy ? Colliders.StructureReady : Colliders.SharesWithOtherComponents) && !Colliders.Pending, step);
+
+        // Unity GetComponent can return a detached managed wrapper in the
+        // Editor. The CLR null-conditional operator does not use Unity's null
+        // equality. Poll the actual components and assets, not the wrapper.
+        internal static bool SurfaceMaterialized(string objectId)
+        {
+            if (!TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) || target == null) return false;
+            return SurfaceComponentsReady(target);
+        }
+
+        internal static bool SurfaceComponentsReady(GameObject target)
+        {
+            if (target == null || !target.TryGetComponent<MeshFilter>(out var filter) || filter == null ||
+                !target.TryGetComponent<MeshCollider>(out var collider) || collider == null ||
+                !target.TryGetComponent<MeshRenderer>(out var renderer) || renderer == null) return false;
+            return filter.sharedMesh != null && collider.sharedMesh != null &&
+                filter.sharedMesh == collider.sharedMesh && renderer.sharedMaterial != null;
+        }
+
+        [Test]
+        public void SurfaceReadinessWaitsForMissingUnityComponentsAndMesh()
+        {
+            var bare = new GameObject("Pending surface");
+            var surface = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            try
+            {
+                Assert.That(SurfaceComponentsReady(bare), Is.False);
+                var filter = bare.AddComponent<MeshFilter>();
+                var collider = bare.AddComponent<MeshCollider>();
+                var renderer = bare.AddComponent<MeshRenderer>();
+                Assert.That(SurfaceComponentsReady(bare), Is.False);
+                filter.sharedMesh = surface.GetComponent<MeshFilter>().sharedMesh;
+                renderer.sharedMaterial = surface.GetComponent<MeshRenderer>().sharedMaterial;
+                Assert.That(SurfaceComponentsReady(bare), Is.False);
+                collider.sharedMesh = filter.sharedMesh;
+                Assert.That(SurfaceComponentsReady(bare), Is.True);
+                UnityEngine.Object.DestroyImmediate(bare);
+                Assert.That(SurfaceComponentsReady(bare), Is.False);
+            }
+            finally
+            {
+                if (bare != null) UnityEngine.Object.DestroyImmediate(bare);
+                if (surface != null) UnityEngine.Object.DestroyImmediate(surface);
+            }
+        }
 
         internal static bool SurfaceShared(GameObject target) =>
             Hierarchy.TryFindSharedRow(target, out var row) && HasSurfaceComponents(row.ComponentEdits);
