@@ -13,7 +13,8 @@ namespace EunSung.TeamForge
     // into this Project, not even as a download, before the user takes it. They
     // can look at it first, which leaves it in memory only. Taking is for the
     // versions they saw: a later one is offered again.
-    // TeamForgeMediaAssets fetches and writes what was taken.
+    // TeamForgeMediaAssets fetches and writes what was taken, and
+    // TeamForgeAssetMoves moves the scripts that a teammate moved.
     internal static class TeamForgeSharedScripts
     {
         internal sealed class Offer
@@ -23,6 +24,8 @@ namespace EunSung.TeamForge
             internal string Asset;
             internal bool CanLook;
             internal string Path;
+            // Where it is here, when a teammate only moved it.
+            internal string MovedFrom;
             // Whoever sent it.
             internal string By;
             internal bool IsNew;
@@ -49,7 +52,10 @@ namespace EunSung.TeamForge
         // Exactly what was shown to the user.
         internal static void Take(IEnumerable<Offer> offers)
         {
-            foreach (var offer in offers) if (!offer.IsBlocked) Taken.Add(offer.Version);
+            foreach (var offer in offers)
+                if (offer.IsBlocked) continue;
+                else if (offer.MovedFrom != null) TeamForgeAssetMoves.Take(offer.Asset, offer.Path);
+                else Taken.Add(offer.Version);
             _nextCheck = 0;
             Update();
         }
@@ -59,6 +65,8 @@ namespace EunSung.TeamForge
             if (EditorApplication.timeSinceStartup < _nextCheck) return;
             _nextCheck = EditorApplication.timeSinceStartup + CheckSeconds;
             var offers = TeamForgeMediaAssets.Offers();
+            TeamForgeAssetMoves.AddOffers(offers);
+            offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
             if (IsSame(offers)) return;
             Offers = offers;
             Changed?.Invoke();
@@ -77,6 +85,10 @@ namespace EunSung.TeamForge
             foreach (var offer in offers) if (offer.By.Length != 0 && !names.Contains(offer.By)) names.Add(offer.By);
             var who = names.Count == 0 ? (isKorean ? "팀원" : "A teammate") : string.Join(", ", names);
             var count = offers.Count;
+            var isOnlyMoved = true;
+            foreach (var offer in offers) isOnlyMoved &= offer.MovedFrom != null;
+            if (isOnlyMoved) return isKorean ? $"{who}: 스크립트 {count}개를 옮겼어요. Window > TeamForge > Collaboration에서 똑같이 옮길 수 있어요."
+                : $"{who} moved {count} script{(count == 1 ? string.Empty : "s")}. Move {(count == 1 ? "it" : "them")} here too in Window > TeamForge > Collaboration.";
             return isKorean ? $"{who}: 스크립트 {count}개를 보냈어요. Window > TeamForge > Collaboration에서 받을 수 있어요."
                 : $"{who} sent {count} script{(count == 1 ? string.Empty : "s")}. Get {(count == 1 ? "it" : "them")} in Window > TeamForge > Collaboration.";
         }
@@ -85,6 +97,7 @@ namespace EunSung.TeamForge
         internal static string Describe(Offer offer, bool isKorean)
         {
             var what = offer.IsBlocked ? (isKorean ? "같은 이름의 파일이 이미 있어요. 그 파일의 이름을 바꾸면 받을 수 있어요" : "another file has this name here; rename that one to get it")
+                : offer.MovedFrom != null ? (isKorean ? $"옮김, 지금은 {offer.MovedFrom}" : $"moved, now at {offer.MovedFrom}")
                 : offer.IsNew ? (isKorean ? "새 파일" : "new")
                 : offer.IsChangedHere ? (isKorean ? "내가 바꾼 것은 (mine) 사본으로 남아요" : "yours is kept as a (mine) copy") : (isKorean ? "바뀜" : "changed");
             return offer.By.Length == 0 ? $"{offer.Path} · {what}" : $"{offer.Path} · {offer.By} · {what}";

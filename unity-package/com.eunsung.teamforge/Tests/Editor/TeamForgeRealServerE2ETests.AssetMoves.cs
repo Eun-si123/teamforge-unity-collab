@@ -122,8 +122,8 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/\uC18C\uB9AC/a.PNG", ExpectedResult = true)]
         [TestCase("Assets/a b/c.txt", ExpectedResult = true)]
         [TestCase("Assets/a.shadergraph", ExpectedResult = true)]
-        [TestCase("Assets/a.cs", ExpectedResult = false)]
-        [TestCase("Assets/a.asmdef", ExpectedResult = false)]
+        [TestCase("Assets/a.cs", ExpectedResult = true)]
+        [TestCase("Assets/a.asmdef", ExpectedResult = true)]
         [TestCase("Assets/a.dll", ExpectedResult = false)]
         [TestCase("Assets/a.shader", ExpectedResult = true)]
         [TestCase("Assets/a.unity", ExpectedResult = false)]
@@ -163,14 +163,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AFolderWithAScriptInItIsNotMovedByHalf()
+        public void AFolderWithASceneInItIsNotMovedByHalf()
         {
             using (var folder = new MovesFolder())
             {
                 var red = folder.Material("Red");
                 var path = AssetDatabase.GUIDToAssetPath(red);
-                var script = folder.Path + "/Run.cs";
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, script }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.cs" });
+                var scene = folder.Path + "/Run.unity";
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.Empty);
                 TeamForgeAssetMoves.Note(new[] { folder.Path, path }, new[] { "Assets/Before", "Assets/Before/Red.mat" });
@@ -186,7 +186,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(MovesField<List<string>>("ToSend"), Is.EqualTo(new[] { red }));
 
                 // Whoever joins later must not get the shared place back into a folder that is not shared.
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, script }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.cs" });
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.EqualTo(new[] { red }));
             }

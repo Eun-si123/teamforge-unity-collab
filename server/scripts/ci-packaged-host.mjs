@@ -29,7 +29,7 @@ const localDescriptorFields = [
   "teamForgePackageVersion", "realtimeProtocolVersion", "transferProtocolVersion", "manifestSchemaVersion",
 ];
 
-const epochCommands = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves",
+const epochCommands = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves", "asset_deletes",
   "lock_request", "lock_release", "component_scene_join"]);
 
 /** The Coordinator listens on `port`; Scenes and teammates come in on `teammatePort`. */

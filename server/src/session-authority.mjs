@@ -1,6 +1,7 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
 import { assetMediaOutcome, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
-import { commitAssetMoves, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
+import { commitAssetDeletes, forgetAssetDelete, restoreAssetDeletes, validateAssetDeletes } from "./asset-deletes.mjs";
+import { commitAssetMoves, hasMovedCode, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
 import { commitAssetFile, restoreAssetFiles, validateAssetFile } from "./asset-files.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
@@ -92,6 +93,9 @@ export function createSessionState() {
     // By GUID: where one is that was moved.
     assetMoves: new Map(),
     assetMoveBytes: 0,
+    // By GUID: what someone deleted and others may still have.
+    assetDeletes: new Map(),
+    assetDeleteBytes: 0,
     revision: 0,
   };
 }
@@ -119,6 +123,7 @@ export function captureRealtimeCheckpoint(session) {
     ...(session.assetFiles.size ? { assetFiles: [...session.assetFiles.values()] } : {}),
     ...(session.assetMedia.size ? { assetMedia: [...session.assetMedia.values()] } : {}),
     ...(session.assetMoves.size ? { assetMoves: [...session.assetMoves.values()] } : {}),
+    ...(session.assetDeletes.size ? { assetDeletes: [...session.assetDeletes.values()] } : {}),
   };
 }
 
@@ -145,6 +150,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
   restoreAssetFiles(session, checkpoint.assetFiles);
   restoreAssetMedia(session, checkpoint.assetMedia);
   restoreAssetMoves(session, checkpoint.assetMoves);
+  restoreAssetDeletes(session, checkpoint.assetDeletes);
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -334,6 +340,12 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
       continue;
     }
     if (channel === "asset moves" && !member.supportsAssetMoves) {
+      continue;
+    }
+    if (channel === "script moves" && !(member.supportsAssetMoves && member.supportsAssetScripts)) {
+      continue;
+    }
+    if (channel === "asset deletes" && !member.supportsAssetDeletes) {
       continue;
     }
     connectionIds.push(member.connectionId);
@@ -698,6 +710,8 @@ export class SessionAuthority {
         return this.#handleAssetMedia(command.connection, command.message);
       case "asset_moves":
         return this.#handleAssetMoves(command.connection, command.message);
+      case "asset_deletes":
+        return this.#handleAssetDeletes(command.connection, command.message);
       case "lock_request":
         return this.#handleLockRequest(command.connection, command.message, command.nowUnixMs);
       case "lock_release":
@@ -823,6 +837,7 @@ export class SessionAuthority {
       supportsAssetMedia: connection.supportsAssetMedia === true,
       supportsAssetScripts: connection.supportsAssetScripts === true,
       supportsAssetMoves: connection.supportsAssetMoves === true,
+      supportsAssetDeletes: connection.supportsAssetDeletes === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -859,8 +874,11 @@ export class SessionAuthority {
 
     // Before any file, so that one made during the Session is made where it is now.
     if (connection.supportsAssetMoves)
-      for (const moves of listsOf(session.assetMoves.values()))
+      for (const moves of listsOf(Array.from(session.assetMoves.values()).filter(move => connection.supportsAssetScripts || !isCodePath(move.path))))
         effects.push(send(connection.connectionId, { type: "asset_moves_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, moves }));
+    if (connection.supportsAssetDeletes)
+      for (const deletes of listsOf(session.assetDeletes.values()))
+        effects.push(send(connection.connectionId, { type: "asset_deletes_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, deletes }));
     // First, so that nobody uses a new Prefab before the new model in it is there.
     if (connection.supportsAssetMedia)
       for (const files of listsOf(Array.from(session.assetMedia.values()).filter(file => connection.supportsAssetScripts || !isCodePath(file.path))))
@@ -1030,6 +1048,7 @@ export class SessionAuthority {
     if (outcome === "asset_files_limit") return refuse(outcome, "This Session cannot hold more new asset files.");
     if (outcome === "asset_file_outdated") return refuse(outcome, "A teammate changed this file first.");
     const { asset, path, data } = message;
+    if (outcome !== "kept" && data !== "") forgetAssetDelete(active.session, asset.slice(0, 32));
     const file = data === "" ? { asset, path: "", data } : outcome === "kept" ? { asset, path, data } : active.session.assetFiles.get(asset.slice(0, 32));
     const answer = { type: "asset_file_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, ...file, outcome };
@@ -1052,6 +1071,7 @@ export class SessionAuthority {
     if (outcome === "asset_media_outdated") return refuse(outcome, "A teammate changed this file first.");
     if (outcome === "asset_media_too_large") return refuse(outcome, `A media file can be at most ${this.config.maxAssetMediaFileBytes} bytes.`);
     if (outcome === "asset_media_limit") return refuse(outcome, "This Session cannot hold more media files.");
+    if (outcome !== "kept" && message.path !== "") forgetAssetDelete(active.session, message.asset);
     const file = active.session.assetMedia.get(message.asset) ?? { asset: message.asset, path: "", sha256: "", size: 0, meta: "" };
     const answer = { type: "asset_media_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, ...file, outcome };
@@ -1068,11 +1088,29 @@ export class SessionAuthority {
     if (message.userId !== connection.userId) return refuse("asset_moves_identity_mismatch", "Assets can only be moved with this connection's identity.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const hasCode = hasMovedCode(message.moves);
+    if (hasCode && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const outcome = commitAssetMoves(active.session, message.moves);
     if (outcome === "asset_moves_limit") return refuse(outcome, "This Session cannot hold more moved assets.");
     const answer = { type: "asset_moves_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, moves: message.moves.map(({ asset, path }) => ({ asset, path })), outcome };
-    return { effects: [outcome === "moved" ? broadcast(active.session, "asset moves", answer) : send(connection.connectionId, answer)] };
+    return { effects: [outcome === "moved" ? broadcast(active.session, hasCode ? "script moves" : "asset moves", answer) : send(connection.connectionId, answer)] };
+  }
+
+  // Only tells: what a teammate still has is theirs to delete.
+  #handleAssetDeletes(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetDeletes) return refuse("asset_deletes_not_negotiated", "Deleted assets must be enabled in the Hello message.");
+    const invalid = validateAssetDeletes(message);
+    if (invalid) return refuse("invalid_asset_deletes", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_deletes_identity_mismatch", "Assets can only be deleted with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const deletes = commitAssetDeletes(active.session, message.deletes, active.session.members.get(connection.userId).presence.displayName);
+    if (deletes === null) return refuse("asset_deletes_limit", "This Session cannot hold more deleted assets.");
+    const answer = { type: "asset_deletes_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
+      connectionId: connection.connectionId, deletes, outcome: deletes.length === 0 ? "kept" : "deleted" };
+    return { effects: [deletes.length === 0 ? send(connection.connectionId, answer) : broadcast(active.session, "asset deletes", answer)] };
   }
 
   #handleHierarchySeed(connection, message, timestamp) {
