@@ -1,5 +1,9 @@
 # Status TeamForge saat ini
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Prarilis uji Windows; pengujian pada dua PC Windows fisik belum selesai. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> Catatan sebelumnya (r11 dan lebih lama) ↓
+
 **2026-12-25 UTC:** Pembaruan kode sumber (bukan rilis baru): #1615 mempertahankan file Scene bersama untuk peserta yang bergabung kemudian bila hanya salinan lokal dihapus dan Scene tetap ada dalam Hierarchy bersama. #1569 mempertahankan perubahan yang diterima selama Play Mode pribadi pada objek yang dibuat dan disimpan setelah bergabung. Bukan paket baru atau verifikasi dua PC fisik. Batasan dan bukti: [STATUS](STATUS.md). FIELD BLOCKED.
 
 **Status kode 2026-12-25 UTC (bukan rilis baru):** pemulihan, transisi M5, dan serah terima Guest ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563), [#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) telah masuk main; CI Unity dan Windows terkait lulus. Beberapa operasi Prefab bawaan, penambahan/penghapusan Component, serta perubahan dalam instans juga telah digabung. Kompatibilitas komponen/aset sebarang dan transisi Unity lengkap pada dua PC fisik belum diverifikasi. Bagian bertanggal lebih lama bersifat historis; r11 tidak berubah, **FIELD BLOCKED**. [Bukti](STATUS.md).
@@ -54,10 +58,10 @@ _Terjemahan pratinjau ini telah dibandingkan dengan dokumen kanonis bahasa Inggr
 
 - Lini produk: `0.5.1`
 - Source lineage: `0.5.1-wp5.1-path-resilience`
-- Kandidat terbaru yang dipublikasikan: `v0.5.1-prealpha-wp5.1-r11`
-- Source commit r11: `5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- ZIP Windows: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256: `28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- Kandidat terbaru yang dipublikasikan: `v0.5.1-prealpha-wp5.1-r12`
+- Source commit r12: `a35100dda4658c1cda5e661834a64db4d7413629`
+- ZIP Windows: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256: `29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - Target: Windows x64
 - Kesiapan release: **FIELD BLOCKED**
 - Lini Unity: `6000.3` (Editor pengujian tercatat: `6000.3.21f1`)
@@ -98,6 +102,10 @@ Presence, Selection, sinkronisasi Transform, lock/ownership dasar, operasi Same-
 Sinkronisasi Component/Inspector umum, Prefab/Asset umum, dan Internet NAT traversal/relay otomatis belum didukung. Persistensi Session M4 opsional sudah ada di kode sumber, tetapi belum diuji pada dua Editor fisik maupun paket rilis baru.
 
 ## Validasi fisik yang tersisa
+
+1. Periksa SHA-256 di kedua PC, lalu ikuti daftar uji lapangan dengan ZIP r12 yang sama. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### Catatan sebelumnya (r11 dan lebih lama)
 
 Jika menggunakan r11, daftar ini hanya untuk pemeriksaan khusus r11.
 

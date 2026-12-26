@@ -1,5 +1,9 @@
 # État actuel de TeamForge
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Préversion Windows de test ; les essais sur deux PC Windows physiques restent à faire. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> Historique (r11 et versions antérieures) ↓
+
 **2026-12-25 UTC:** Mise à jour du code (pas de nouvelle version) : #1615 conserve le fichier d’une Scene partagée pour les participants ultérieurs si seule la copie locale est supprimée et que la Scene reste dans la Hierarchy partagée. #1569 préserve les modifications reçues en Play Mode privé pour les objets créés et enregistrés après avoir rejoint la session. Ni nouveau paquet ni validation sur deux PC physiques. Limites et preuves : [STATUS](STATUS.md). FIELD BLOCKED.
 
 **État du code 2026-12-25 UTC (pas une nouvelle version) :** la récupération, la transition M5 et le passage au Guest ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563), [#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) ont été intégrés à main, avec réussite des CI Unity et Windows associées. Des opérations Prefab natives, ajouts/suppressions de Component et modifications dans les instances ont aussi été intégrés. La compatibilité arbitraire des composants/ressources et la transition Unity complète sur deux PC physiques restent non vérifiées. Les sections datées ci-dessous sont historiques ; r11 reste inchangé, **FIELD BLOCKED**. [Preuves](STATUS.md).
@@ -54,10 +58,10 @@ _Cette traduction d’aperçu a été comparée au document canonique anglais `S
 
 - Ligne produit : `0.5.1`
 - Source lineage : `0.5.1-wp5.1-path-resilience`
-- Dernier candidat publié : `v0.5.1-prealpha-wp5.1-r11`
-- Source commit r11 : `5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- ZIP Windows : `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256 : `28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- Dernier candidat publié : `v0.5.1-prealpha-wp5.1-r12`
+- Source commit r12 : `a35100dda4658c1cda5e661834a64db4d7413629`
+- ZIP Windows : `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256 : `29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - Cible : Windows x64
 - État de préparation : **FIELD BLOCKED**
 - Ligne Unity : `6000.3` (Editor de test enregistré : `6000.3.21f1`)
@@ -98,6 +102,10 @@ Presence, Selection, synchronisation Transform, lock/ownership de base, opérati
 La synchronisation Component/Inspector générale, Prefab/Asset générique et le NAT traversal/relay Internet automatique restent non pris en charge. La persistance facultative M4 est implémentée dans le code, sans validation physique sur deux Editors ni nouveau package.
 
 ## Validation terrain restante
+
+1. Vérifier le SHA-256 sur chaque PC et suivre la liste de tests avec le même ZIP r12. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### Historique (r11 et versions antérieures)
 
 1. Pour les vérifications propres à r11, extraire **r11 exact** sur deux PC Windows propres et tester Firewall onboarding/UAC, les règles limitées à Private + `LocalSubnet` et leur lifecycle.
 2. Forcer l’indisponibilité/le conflit du Seed port préféré ; vérifier que l’endpoint réellement annoncé après fallback est joignable, puis Host Stop/Start et Fresh Guest transfer.

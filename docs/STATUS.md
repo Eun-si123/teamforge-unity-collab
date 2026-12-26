@@ -1,5 +1,9 @@
 # TeamForge current status
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows test pre-release; not yet validated on two physical Windows PCs. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> Earlier records (r11 and older) ↓
+
 **English** | [한국어](STATUS.ko.md) | [简体中文](STATUS.zh-Hans.md)
 
 **2026-12-25 UTC:** Source update (not a release): [#1615](https://github.com/Eun-si123/teamforge-unity-collab/pull/1615) is merged. Removing a local copy of an already shared Scene no longer withdraws its source while the shared Hierarchy still declares it. The exact regression passed both Unity 6.3 LTS Editors and the experimental Editor; [main Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51844481277) passed all eight lanes. This does not repair already damaged Sessions or define explicit shared Scene retirement. [#1569](https://github.com/Eun-si123/teamforge-unity-collab/pull/1569) also preserves received name/active/settings edits during private Play Mode for an object created and saved after joining, using the exact saved identity on return. The new EditMode regression passed all three tested Editors. Source and automated evidence only; no new package or physical two-PC acceptance. Release readiness remains **FIELD BLOCKED**. The dated notes below preserve their historical scope.
@@ -14,7 +18,7 @@ Later on 2026-12-25, [#1598](https://github.com/Eun-si123/teamforge-unity-collab
 
 **Later 2026-12-25 UTC source checkpoint:** [#1609](https://github.com/Eun-si123/teamforge-unity-collab/pull/1609) · [#1610](https://github.com/Eun-si123/teamforge-unity-collab/pull/1610) · [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51829849791). Main Unity CI on the merged #1610 source passed all eight lanes. Supported Tilemap and Play Mode rejoin handling was extended, along with preservation of surviving children when shared groups are deleted and sharing saved supported Unity data assets (for example TerrainData and NavMeshData). Larger eligible ScriptableObject assets can be sent once through the media path; live edits remain subject to their supported property and file limits. This is source and automated test evidence, not arbitrary asset compatibility, a new Windows package, or physical two-PC acceptance. The Scene withdrawal correction is still unmerged; release readiness remains FIELD BLOCKED.
 
-_Current release-metadata review: 2026-11-21 (UTC). r11 is the latest published Windows test candidate and passed exact automated ZIP validation. Historical r9/r10 two-PC field reports are preserved, but the newly packaged M1–M4 features have NOT been validated on two physical Windows Editors. Readiness remains FIELD BLOCKED._
+**Earlier records (r11 and older):** _Current release-metadata review: 2026-11-21 (UTC). r11 is the latest published Windows test candidate and passed exact automated ZIP validation. Historical r9/r10 two-PC field reports are preserved, but the newly packaged M1–M4 features have NOT been validated on two physical Windows Editors. Readiness remains FIELD BLOCKED._
 
 > [!WARNING]
 > **Early Public Preview — do not use TeamForge as the only copy or recovery mechanism for an important Unity project.**
@@ -36,7 +40,7 @@ For exact product/runtime/protocol selections, use [`../release-contract.json`](
 - **M3:** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) adds native Capsule and Cylinder creation and typed Collider support. Automatic tests on three Unity Editor versions checked native creation, adoption of the original CapsuleCollider, and explicit removal through TeamForge. The broader Collider editing and save/reopen tests do not establish that full workflow for the two shapes. A plug-in that cannot read this typed state is not allowed to receive an incompatible snapshot. This does not establish native Delete for all cases, actual URP/HDRP project compatibility, or two physical Editors.
 - [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) and [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219) preserve the inactive checkbox, and supported built-in Tag/Layer and Static flags, when copying native primitives with their Collider. Unity CI ran on three Editor versions. The configured copy was tested end to end with Cube; the admission checks cover all four shapes. This is main-source behavior, not an r11 update, custom project settings or two physical Editors.
 - **M5, still partial:** [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) shows candidate asset moves in the Host preview. [#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) shows counts of saved local changes before updating when comparison succeeds. If the pre-activation recheck detects changed files, it retains the existing Project and requires a fresh review. It does not automatically merge the Projects. A running durable M4 Session still cannot rotate its Baseline in place.
-- Live native creation of general Prefab instances is still out of scope. r11 remains the last published ZIP and release readiness remains **FIELD BLOCKED**.
+- **Earlier records (r11 and older):** Live native creation of general Prefab instances is still out of scope. r11 remains the last published ZIP and release readiness remains **FIELD BLOCKED**.
 
 **2026-12-11 later source checkpoint (not a release):** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) remains open. The current source and test evidence covers these distinct workflows:
 
@@ -66,14 +70,14 @@ Post-M4 source hardening merged by this review includes: runtime file hash strea
 
 **Historical 2026-11-21 hold (superseded):** [#578](https://github.com/Eun-si123/teamforge-unity-collab/pull/578) was previously held for Publisher trust-pin timing, interruption after activation and publication-freshness review. It was **subsequently merged on 2026-11-22**, as recorded above. Its source merge is not field or release acceptance. Draft [#587](https://github.com/Eun-si123/teamforge-unity-collab/pull/587) (primitive deletion recovery), live external Asset/Prefab placement, and physical M5 end-to-end validation remain incomplete.
 
-**Next field acceptance:** The exact r11 ZIP passed automation and can still be tested for its own M1–M4 scope. It cannot validate later source changes or the newer [Test Lab edit comparisons](TEST_LAB.md#compare-selected-edits-between-editors). For one combined field round that includes those comparisons, use the same newer exact-validated Windows candidate on both PCs, once one is available. Verify the candidate SHA-256 on both PCs and run the [field checklist](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate), including ordinary editing, save/reopen, reconnect, Coordinator restart and preservation of the previous Active copy. Do not combine observations across candidates. Release readiness remains **FIELD BLOCKED**.
+**Earlier records (r11 and older):** **Next field acceptance:** The exact r11 ZIP passed automation and can still be tested for its own M1–M4 scope. It cannot validate later source changes or the newer [Test Lab edit comparisons](TEST_LAB.md#compare-selected-edits-between-editors). For one combined field round that includes those comparisons, use the same newer exact-validated Windows candidate on both PCs, once one is available. Verify the candidate SHA-256 on both PCs and run the [field checklist](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate), including ordinary editing, save/reopen, reconnect, Coordinator restart and preservation of the previous Active copy. Do not combine observations across candidates. Release readiness remains **FIELD BLOCKED**.
 
 - Product line: **`0.5.1`**
 - Source lineage: **`0.5.1-wp5.1-path-resilience`**
-- Latest published packaged candidate: **v0.5.1-prealpha-wp5.1-r11**
-- r11 source/tag commit: **5868efe02975aa94b2acd79f5dec39a7b830aa26**
-- r11 Windows ZIP: **Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip**
-- r11 artifact SHA-256: **28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989**
+- Latest published packaged candidate: **v0.5.1-prealpha-wp5.1-r12**
+- r12 source/tag commit: **a35100dda4658c1cda5e661834a64db4d7413629**
+- r12 Windows ZIP: **Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip**
+- r12 artifact SHA-256: **29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063**
 - Packaged target: **Windows x64**
 - Release-readiness state: **FIELD BLOCKED**
 - Unity line: **`6000.3`**; recorded candidate test Editor: **`6000.3.21f1`**
@@ -83,7 +87,7 @@ Post-M4 source hardening merged by this review includes: runtime file hash strea
 
 ### Source versus packaged candidate
 
-The latest [r11 Windows test pre-release](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11) was published 2026-11-21 (UTC) from 5868efe02975aa94b2acd79f5dec39a7b830aa26. The immutable ZIP SHA-256 is 28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989 and [r11 Exact Release Validation #44869428591](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44869428591) succeeded for the published bytes. It includes the merged M1–M4 features and scoped recovery/Host-preview work. **No post-r10 physical Windows two-Editor acceptance has been claimed.**
+The historical [r11 Windows test pre-release](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11) was published 2026-11-21 (UTC) from 5868efe02975aa94b2acd79f5dec39a7b830aa26. The immutable ZIP SHA-256 is 28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989 and [r11 Exact Release Validation #44869428591](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44869428591) succeeded for the published bytes. It includes the merged M1–M4 features and scoped recovery/Host-preview work. **No post-r10 physical Windows two-Editor acceptance has been claimed.**
 
 The [r10 pre-release](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r10) was published 2026-11-03 (UTC) from 693d3a9d647f9a511012f1ebba3209834531656e. Its ZIP passed [r10 Exact Release Validation #41630492102](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/41630492102) on the published source SHA; the older [r9 validation #39147057920](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/39147057920) remains historical. Automated packaging validation does not establish the installed bytes or physical field results on both PCs.
 
@@ -262,6 +266,10 @@ A result proves only what it exercised.
 - Historical phase/work-state/evidence notes remain valid for their recorded snapshots but do not override this page for current readiness.
 
 ## Remaining release-readiness gate
+
+1. Check the SHA-256 on both PCs, use the same r12 ZIP and follow the field checklist. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### Earlier records (r11 and older)
 
 Before release promotion, use the immutable r11 ZIP/hash for the new M1–M4 physical collaboration and recovery/negative gates. Preserve older r5–r10 field evidence rather than assigning it to r11.
 
