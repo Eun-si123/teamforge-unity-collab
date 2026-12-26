@@ -230,6 +230,12 @@ jobs:
           cat test-results/e2e/packaged-host.log
           exit 1
 
+      - name: Add URP and HDRP to the test project
+        # Both packages more than double the time of every other test: 3,900
+        # more files to import and slower script reloads. One Editor has them.
+        if: matrix.editor == '6000.3.28f1'
+        run: node scripts/add-render-pipelines.mjs
+
       - name: Initialize owned clone Editor probe
         id: clone-init
         if: matrix.editor == '6000.3.21f1'
@@ -308,6 +314,14 @@ jobs:
             args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.ScriptCompilationReattachesTheSameOwnedBridgeAndKeepsStopAvailable)
             args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.OwnedHostDefersInPrivatePlayAndRejoinsAfterExitAndScriptCompilation)
             args+=(--require-method EunSung.TeamForge.Tests.TeamForgeHostRetainedRuntimeTests.OwnedHostKeepsUnsavedEditMovementDuringPrivatePlayReconnect)
+            for pipeline in Urp Hdrp; do
+              args+=(--require-method "TeamForge.Validation.${pipeline}SurfaceTests.MenuSurfacesReachPeerAndMaterializeFromSnapshot")
+              args+=(--require-method "TeamForge.Validation.${pipeline}SurfaceTests.OrdinaryComponentMenuSurfacesReachPeerAndMaterializeFromSnapshot")
+            done
+            for shape in Plane Quad; do
+              args+=(--require-case "TeamForge.Validation.UrpSurfaceTests.MenuSurfaceRoundTripsInUniversalRenderer($shape)")
+              args+=(--require-case "TeamForge.Validation.HdrpSurfaceTests.MenuSurfaceRoundTripsInHighDefinition($shape)")
+            done
           fi
           python3 scripts/verify-wp6-editmode-results.py \
             --results "$UNITY_RESULTS_ROOT/editmode-results.xml" "${args[@]}"
