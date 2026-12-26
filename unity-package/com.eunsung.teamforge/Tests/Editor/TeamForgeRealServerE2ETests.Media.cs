@@ -195,6 +195,8 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Table.csv", "a,b")]
         [TestCase("Tint.shader", TintShader)]
         [TestCase("Tint.hlsl", "#define TINT 1")]
+        [TestCase("Intro.mp4", "\0\0\0\u0018ftypmp42\0\0\0\0mp42isom")]
+        [TestCase("Chair.dae", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\"/>\n")]
         [TestCase("Tint.compute", "#pragma kernel Main\n[numthreads(1,1,1)] void Main() {}\n")]
         public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
         {
@@ -202,6 +204,8 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 EnsureTemporaryFolder();
+                // There is no picture in this video and nothing in this model, and Unity says so.
+                LogAssert.ignoreFailingMessages = name.EndsWith(".mp4") || name.EndsWith(".dae");
                 path = NewFile(name, Encoding.ASCII.GetBytes(text));
                 var version = TeamForgeMediaFiles.Read(path);
                 Assert.That(version.IsKind, Is.True);
@@ -254,6 +258,35 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var made in new[] { AssetDatabase.GetAssetPath(tint), shaderPath, dataPath }) AssetDatabase.DeleteAsset(made);
             }
+        }
+
+        [Test]
+        public void ASpriteAtlasHasTheSettingsThatTeammatesTake()
+        {
+            string path = null;
+            try
+            {
+                EnsureTemporaryFolder();
+                path = AssetDatabase.GenerateUniqueAssetPath($"{TemporaryFolder}/Icons.spriteatlasv2");
+                UnityEditor.U2D.SpriteAtlasAsset.Save(new UnityEditor.U2D.SpriteAtlasAsset(), path);
+                AssetDatabase.ImportAsset(path);
+                var version = TeamForgeMediaFiles.Read(path);
+                Assert.That(version.IsKind, Is.True, "What Unity writes: " + File.ReadAllText(path));
+                Assert.That(TeamForgeMediaFiles.IsValidMeta(version.Meta, AssetDatabase.AssetPathToGUID(path), path), Is.True, "What Unity writes: " + version.Meta);
+            }
+            finally
+            {
+                if (path != null) AssetDatabase.DeleteAsset(path);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        [Test]
+        public void AFileOfAnotherKindIsNotPassedOverInSilence()
+        {
+            foreach (var path in new[] { "Assets/a.dll", "Assets/a.blend", "Assets/a.preset" }) Assert.That(TeamForgeMediaFiles.IsMedia(path), Is.False, path);
+            Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", true), Does.StartWith("'Assets/a.dll'").And.Contain("팀원"));
+            Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", false), Does.Contain("not sent to teammates"));
         }
 
         [Test]
@@ -398,9 +431,11 @@ namespace EunSung.TeamForge.Tests
         {
             bool Fits(string path, string head) => TeamForgeMediaFiles.IsKind(path, Array.ConvertAll(head.ToCharArray(), letter => (byte)letter));
             foreach (var (path, head) in new[] { ("a.png", "\u0089PNG\r\n\u001a\n"), ("a.png", "\u00ff\u00d8\u00ff"), ("a.tif", "II*\0"), ("a.wav", "RIFF1234WAVE"),
-                ("a.aif", "FORM1234AIFF"), ("a.mp3", "ID3"), ("a.mp3", "\0\u00ff\u00fb"), ("a.fbx", "Kaydara FBX Binary"), ("a.obj", "v 0 0 0"), ("a.ttf", "\0\u0001\0\0") })
+                ("a.aif", "FORM1234AIFF"), ("a.mp3", "ID3"), ("a.mp3", "\0\u00ff\u00fb"), ("a.fbx", "Kaydara FBX Binary"), ("a.obj", "v 0 0 0"), ("a.ttf", "\0\u0001\0\0"),
+                ("a.mp4", "\0\0\0\u0018ftypmp42"), ("a.webm", "\u001a\u0045\u00df\u00a3"), ("a.avi", "RIFF1234AVI "), ("a.dae", "<COLLADA") })
                 Assert.That(Fits(path, head), Is.True, path);
-            foreach (var (path, head) in new[] { ("a.png", "MZ"), ("a.wav", "RIFF1234AVI "), ("a.fbx", "BLENDER"), ("a.obj", "MZ\0"), ("a.ttf", "PK"), ("a.tga", "MZ") })
+            foreach (var (path, head) in new[] { ("a.png", "MZ"), ("a.wav", "RIFF1234AVI "), ("a.fbx", "BLENDER"), ("a.obj", "MZ\0"), ("a.ttf", "PK"), ("a.tga", "MZ"),
+                ("a.mp4", "MZ123456"), ("a.avi", "RIFF1234WAVE"), ("a.spriteatlasv2", "MZ"), ("a.spriteatlas", "MZ") })
                 Assert.That(Fits(path, head), Is.False, path);
         }
 

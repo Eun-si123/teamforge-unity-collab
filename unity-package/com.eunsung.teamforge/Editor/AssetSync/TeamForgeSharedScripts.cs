@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using UnityEditor;
 using UnityEngine;
@@ -38,7 +39,6 @@ namespace EunSung.TeamForge
         private const string ToldKey = "TeamForge.SharedScripts.Told";
         private const int MaximumLineLetters = 4000;
         private const double CheckSeconds = 0.5;
-        private const double NotificationSeconds = 6.0;
 
         // Versions the user took that are not here yet.
         internal static readonly HashSet<string> Taken = new HashSet<string>(StringComparer.Ordinal);
@@ -74,16 +74,12 @@ namespace EunSung.TeamForge
             foreach (var offer in offers) isAnyNew |= Told.Add(offer.Version);
             if (!isAnyNew) return;
             SessionState.SetString(ToldKey, string.Join("\n", Told));
-            var message = Summary(offers, TeamForgeEditorLanguage.UseKorean());
-            TeamForgeDiagnostics.Info(message);
-            if (SceneView.lastActiveSceneView is { } view) view.ShowNotification(new GUIContent(message), NotificationSeconds);
+            TeamForgeTeammateNews.Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
         }
 
         internal static string Summary(IReadOnlyList<Offer> offers, bool isKorean)
         {
-            var names = new List<string>();
-            foreach (var offer in offers) if (offer.By.Length != 0 && !names.Contains(offer.By)) names.Add(offer.By);
-            var who = names.Count == 0 ? (isKorean ? "팀원" : "A teammate") : string.Join(", ", names);
+            var who = TeamForgeTeammateNews.Who(offers.Select(offer => offer.By), isKorean);
             var count = offers.Count;
             var isOnlyMoved = true;
             foreach (var offer in offers) isOnlyMoved &= offer.MovedFrom != null;

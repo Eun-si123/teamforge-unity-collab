@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -25,7 +26,6 @@ namespace EunSung.TeamForge
         // More at once is another branch, or a new order of the whole Project.
         private const int MaximumAtOnce = 1000;
         private const double CheckSeconds = 0.5;
-        private const double NotificationSeconds = 6.0;
 
         // By GUID: what someone deleted, as the Session has it.
         private static readonly Dictionary<string, TeamForgeAssetDeleteDto> Deleted = new Dictionary<string, TeamForgeAssetDeleteDto>(StringComparer.Ordinal);
@@ -215,16 +215,12 @@ namespace EunSung.TeamForge
             var isAnyNew = false;
             foreach (var offer in offers) isAnyNew |= Told.Add(offer.Asset);
             if (!isAnyNew) return;
-            var message = Summary(offers, TeamForgeEditorLanguage.UseKorean());
-            TeamForgeDiagnostics.Info(message);
-            if (SceneView.lastActiveSceneView is { } view) view.ShowNotification(new GUIContent(message), NotificationSeconds);
+            TeamForgeTeammateNews.Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
         }
 
         internal static string Summary(IReadOnlyList<Offer> offers, bool isKorean)
         {
-            var names = new List<string>();
-            foreach (var offer in offers) if (offer.By.Length != 0 && !names.Contains(offer.By)) names.Add(offer.By);
-            var who = names.Count == 0 ? (isKorean ? "팀원" : "A teammate") : string.Join(", ", names);
+            var who = TeamForgeTeammateNews.Who(offers.Select(offer => offer.By), isKorean);
             var count = offers.Count;
             return isKorean ? $"{who}: 파일 {count}개를 지웠어요. 내 프로젝트에는 그대로 있어요. Window > TeamForge > Collaboration에서 정할 수 있어요."
                 : $"{who} deleted {count} file{(count == 1 ? string.Empty : "s")}. Your Project still has {(count == 1 ? "it" : "them")}. Decide in Window > TeamForge > Collaboration.";
