@@ -12,7 +12,11 @@ namespace EunSung.TeamForge
     {
         public string projectId, sessionId, projectUuid, durableSessionId, manifestHash, descriptorHash;
         public long baselineRevision;
-        internal string Key => TeamForgeTransformRecoveryStore.Digest(JsonUtility.ToJson(this));
+        [NonSerialized] private string key;
+        internal string Key => key ?? TeamForgeTransformRecoveryStore.Digest(JsonUtility.ToJson(this));
+        // Every object of a drag asks for the key of the same scope.
+        internal void KeepKey() => key = Key;
+        internal TeamForgeTransformRecoveryScope Copy() => (TeamForgeTransformRecoveryScope)MemberwiseClone();
         internal bool IsValid => Text(projectId, 128) && Text(sessionId, 128) &&
             TeamForgeDurableSessionWire.IsCanonicalUuid(projectUuid) && TeamForgeDurableSessionWire.IsCanonicalUuid(durableSessionId) &&
             Hash(manifestHash) && Hash(descriptorHash) && baselineRevision >= 0 && baselineRevision <= 9007199254740991L;
@@ -45,7 +49,12 @@ namespace EunSung.TeamForge
             TeamForgeDurableSessionWire.IsCanonicalUuid(authorityEpoch) &&
             (string.IsNullOrEmpty(operationId) || TeamForgeTransformRecoveryScope.Text(operationId, 128)) &&
             ValidPose(desired) && (before == null || ValidPose(before));
-        internal TeamForgeTransformRecoveryRow Copy() => JsonUtility.FromJson<TeamForgeTransformRecoveryRow>(JsonUtility.ToJson(this));
+        internal TeamForgeTransformRecoveryRow Copy()
+        {
+            var copy = (TeamForgeTransformRecoveryRow)MemberwiseClone();
+            copy.scope = scope?.Copy(); copy.desired = desired?.Clone(); copy.before = before?.Clone();
+            return copy;
+        }
         private static bool IsSceneAssetPath(string candidate)
         {
             if (!TeamForgeTransformRecoveryScope.Text(candidate, 1024) || !candidate.StartsWith("Assets/", StringComparison.Ordinal) ||
@@ -103,8 +112,10 @@ namespace EunSung.TeamForge
         {
             if (!readable) { error = RepairRequired; return false; }
             error = "Transform recovery intent is invalid or its bounded inbox is full.";
-            if (row == null || !row.IsValid || (!rows.ContainsKey(row.Key) && rows.Count >= MaximumRows)) return false;
-            rows[row.Key] = row.Copy(); return Save(out error);
+            if (row == null || !row.IsValid) return false;
+            var key = row.Key;
+            if (!rows.ContainsKey(key) && rows.Count >= MaximumRows) return false;
+            rows[key] = row.Copy(); return Save(out error);
         }
         internal bool Remove(string key, out string error)
         {

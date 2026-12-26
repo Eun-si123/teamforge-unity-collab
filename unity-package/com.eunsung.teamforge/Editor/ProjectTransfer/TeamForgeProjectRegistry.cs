@@ -16,6 +16,8 @@ namespace EunSung.TeamForge
         public int Count => _peers.Count;
         public long Version { get; private set; }
         public ProjectBaselineRecord Baseline => CopyBaseline(_baseline);
+        // Another object whenever it changes, to be compared without a copy.
+        internal object BaselineIdentity => _baseline;
 
         public bool ReplaceAll(
             ProjectBaselineRecord baseline,
