@@ -105,6 +105,158 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Only one of them is on its way, and the others wait for its answer.
+        [TestCase("move")]
+        [TestCase("name")]
+        [TestCase("active")]
+        [TestCase("layer")]
+        public void AChangeToSeveralObjectsSurvivesATeammatesNewObjectAboveThem(string change)
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var (objects, ids) = ReceiveTeammateCreates(scenario, "Shelf", "A", "B", "C");
+                var shelf = objects[0].transform;
+                shelf.localPosition = new Vector3(3f, 0f, 0f);
+                void Check(string when)
+                {
+                    for (var i = 1; i < 4; i++)
+                    {
+                        Assert.That(objects[i].transform.parent, Is.EqualTo(change == "move" ? shelf : shelf.parent), when);
+                        Assert.That(objects[i].name, Is.EqualTo((change == "name" ? "New " : string.Empty) + "ABC"[i - 1]), when);
+                        Assert.That(objects[i].activeSelf, Is.EqualTo(change != "active"), when);
+                        Assert.That(objects[i].layer, Is.EqualTo(change == "layer" ? 4 : 0), when);
+                    }
+                }
+                for (var i = 1; i < 4; i++)
+                    if (change == "move") objects[i].transform.SetParent(shelf, true);
+                    else if (change == "name") objects[i].name = "New " + objects[i].name;
+                    else if (change == "active") objects[i].SetActive(false);
+                    else objects[i].layer = 4;
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+
+                ReceiveTeammateCreate(scenario, "Lamp", 2, ShiftedRows(scenario, ids, 1));
+                Check("after the teammate's new object");
+                Assert.That(shelf.parent.Find("Lamp").GetSiblingIndex(), Is.EqualTo(2));
+                RefuseAsStale(scenario.SentOperations[0]);
+                Check("after the refusal");
+                scenario.Update();
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.SentOperations[1].kind, Is.EqualTo(scenario.SentOperations[0].kind));
+                Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(scenario.SentOperations[0].objectId));
+            }
+        }
+
+        // The teammate's own choice still counts where both changed the same thing.
+        [Test]
+        public void ATeammatesNameReplacesOneThatWasNotSharedYet()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var (objects, ids) = ReceiveTeammateCreates(scenario, "A");
+                objects[0].name = "Mine";
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, ids[0], out var renamed), Is.True);
+                renamed = renamed.Clone();
+                renamed.Name = "Theirs";
+                scenario.ReceiveTeammateChange("rename_object", ids[0], renamed);
+                RefuseAsStale(scenario.SentOperations[0]);
+                scenario.Update();
+                Assert.That(objects[0].name, Is.EqualTo("Theirs"));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+            }
+        }
+
+        [Test]
+        public void AnUnsentOrderSurvivesATeammatesNewObjectBetween()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var (objects, ids) = ReceiveTeammateCreates(scenario, "A", "B", "C", "D");
+                string Order() => OrderOf(scenario);
+                objects[0].transform.SetAsLastSibling();
+                Assert.That(Order(), Is.EqualTo("B C D A"));
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                Assert.That(scenario.SentOperations[0].kind, Is.EqualTo("reorder_sibling"));
+
+                ReceiveTeammateCreate(scenario, "Lamp", 3, ShiftedRows(scenario, ids, 2));
+                Assert.That(Order(), Is.EqualTo("B Lamp C D A"));
+                RefuseAsStale(scenario.SentOperations[0]);
+                scenario.Update();
+                Assert.That(Order(), Is.EqualTo("B Lamp C D A"));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(ids[0]));
+                Assert.That(scenario.SentOperations[1].siblingIndex, Is.EqualTo(5));
+            }
+        }
+
+        // What was moved to the end here does not take the teammate's along.
+        [Test]
+        public void ATeammatesOrderIsKeptNextToAnUnsentOne()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var (objects, ids) = ReceiveTeammateCreates(scenario, "A", "B", "C", "D");
+                objects[0].transform.SetAsLastSibling();
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                // From A B C D to A D B C.
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, ids[3], out var moved), Is.True);
+                moved = moved.Clone();
+                moved.SiblingIndex = 2;
+                scenario.ReceiveTeammateChange("reorder_sibling", ids[3], moved, ShiftedRows(scenario, new[] { ids[1], ids[2] }, 0));
+                Assert.That(OrderOf(scenario), Is.EqualTo("D B C A"));
+                RefuseAsStale(scenario.SentOperations[0]);
+                scenario.Update();
+                Assert.That(OrderOf(scenario), Is.EqualTo("D B C A"));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(ids[0]));
+                Assert.That(scenario.SentOperations[1].siblingIndex, Is.EqualTo(4));
+            }
+        }
+
+        // Without the child the Scene comes with.
+        private static string OrderOf(SceneLifecycleScenario scenario)
+        {
+            var names = new System.Collections.Generic.List<string>();
+            foreach (Transform child in scenario.FirstRoot.transform) names.Add(child.name);
+            return string.Join(" ", names.GetRange(1, names.Count - 1));
+        }
+
+        [Test]
+        public void AnEditOfWhatATeammateJustDeletedDoesNotPauseSharing()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var (objects, ids) = ReceiveTeammateCreates(scenario, "A", "B");
+                objects[1].layer = 4;
+                ScanLocalChanges(scenario);
+                var sent = scenario.SentOperations[0];
+                Assert.That(sent.objectId, Is.EqualTo(ids[1]));
+                scenario.ReceiveTeammateChange("delete_object", ids[1], null, ids[1]);
+                Assert.That(objects[1] == null, Is.True);
+                Refuse(sent, "object_deleted");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
+
+                objects[0].name = "Next";
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.SentOperations[1].kind, Is.EqualTo("rename_object"));
+            }
+        }
+
         // An Inspector value on its way gives its row a newer revision, so a
         // name changed right after it waits for the answer.
         [Test]
@@ -181,10 +333,33 @@ namespace EunSung.TeamForge.Tests
             }, shifted);
         }
 
-        private static void RefuseAsStale(HierarchyOperationMessage sent) => InvokeHierarchy("HandleHierarchyConflict", new HierarchyConflictMessage
+        // Behind the child the Scene comes with, in this order.
+        private static (GameObject[] Objects, string[] Ids) ReceiveTeammateCreates(SceneLifecycleScenario scenario, params string[] names)
         {
-            type = "hierarchy_conflict", requestId = sent.requestId, operationId = sent.operationId, sceneId = sent.sceneId, objectId = sent.objectId,
-            serverRevision = TeamForgeAuthorityView.Current.SessionRevision, reason = "stale_revision",
-        });
+            var objects = new GameObject[names.Length];
+            var ids = new string[names.Length];
+            for (var i = 0; i < names.Length; i++)
+            {
+                ReceiveTeammateCreate(scenario, names[i], i + 1);
+                objects[i] = scenario.FirstRoot.transform.Find(names[i]).gameObject;
+                Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(objects[i], out ids[i]), Is.True);
+            }
+            return (objects, ids);
+        }
+
+        // As the Coordinator has them, one place further down.
+        private static TeamForgeHierarchyState[] ShiftedRows(SceneLifecycleScenario scenario, string[] ids, int from)
+        {
+            var rows = new TeamForgeHierarchyState[ids.Length - from];
+            for (var i = 0; i < rows.Length; i++)
+            {
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, ids[from + i], out var row), Is.True);
+                rows[i] = row.Clone();
+                rows[i].SiblingIndex++;
+            }
+            return rows;
+        }
+
+        private static void RefuseAsStale(HierarchyOperationMessage sent) => Refuse(sent, "stale_revision");
     }
 }

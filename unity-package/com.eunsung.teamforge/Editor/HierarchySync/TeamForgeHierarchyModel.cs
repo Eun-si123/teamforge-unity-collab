@@ -518,6 +518,16 @@ namespace EunSung.TeamForge
             return count;
         }
 
+        // Not copies: only to look at.
+        internal List<TeamForgeHierarchyState> PeekChildren(string sceneId, string parentObjectId)
+        {
+            var children = new List<TeamForgeHierarchyState>();
+            foreach (var state in _objects.Values)
+                if (state.SceneId == sceneId && state.ParentObjectId == parentObjectId) children.Add(state);
+            children.Sort((left, right) => left.SiblingIndex.CompareTo(right.SiblingIndex));
+            return children;
+        }
+
         public List<TeamForgeHierarchyState> Snapshot()
         {
             var result = new List<TeamForgeHierarchyState>();
@@ -542,7 +552,7 @@ namespace EunSung.TeamForge
 
     public sealed class TeamForgePendingHierarchyOperation
     {
-        public TeamForgePendingHierarchyOperation(string operationId, string requestId, string sceneId, string objectId, string kind, bool authorityBeforeLocalMutation = false)
+        public TeamForgePendingHierarchyOperation(string operationId, string requestId, string sceneId, string objectId, string kind, bool authorityBeforeLocalMutation = false, long baseRevision = 0)
         {
             OperationId = operationId;
             RequestId = requestId;
@@ -550,6 +560,7 @@ namespace EunSung.TeamForge
             ObjectId = objectId;
             Kind = kind;
             AuthorityBeforeLocalMutation = authorityBeforeLocalMutation;
+            BaseRevision = baseRevision;
         }
 
         public string OperationId { get; }
@@ -558,5 +569,6 @@ namespace EunSung.TeamForge
         public string ObjectId { get; }
         public string Kind { get; }
         public bool AuthorityBeforeLocalMutation { get; }
+        public long BaseRevision { get; }
     }
 }

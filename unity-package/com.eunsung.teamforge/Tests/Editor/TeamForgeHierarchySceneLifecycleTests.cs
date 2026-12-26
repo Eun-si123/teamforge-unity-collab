@@ -4798,10 +4798,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(shared.Layer, Is.EqualTo(row.Layer));
                     Assert.That(target.name, Is.EqualTo(edit == "name" ? "Local name" : row.Name));
                     Assert.That(target.activeSelf, Is.EqualTo(edit != "active"));
-                    Assert.That(target.tag, Is.EqualTo(edit == "settings" ? "EditorOnly" : row.Tag));
-                    Assert.That(target.layer, Is.EqualTo(edit == "settings" ? 2 : row.Layer));
+                    Assert.That(target.tag, Is.EqualTo(edit == "settings" || edit == "localPose" ? "EditorOnly" : row.Tag));
+                    Assert.That(target.layer, Is.EqualTo(edit == "settings" || edit == "localPose" ? 2 : row.Layer));
                     Assert.That((int)GameObjectUtility.GetStaticEditorFlags(target),
-                        Is.EqualTo(edit == "settings" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
+                        Is.EqualTo(edit == "settings" || edit == "localPose" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
 
                     var priorSends = pendingKind == null ? 0 : 1;
                     if (pendingKind != null)
@@ -4823,7 +4823,7 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(parent.name, Is.EqualTo(originalName));
                     }
                     scenario.Update();
-                    if (edit == "correction" || edit == "localPose")
+                    if (edit == "correction")
                     {
                         Assert.That(scenario.SentOperations, Has.Count.EqualTo(priorSends));
                         return;
@@ -4992,7 +4992,7 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(shared.HierarchyRevision, Is.EqualTo(next));
                     Assert.That(target.name, Is.EqualTo(edit == "name" ? "Local name" : authority.Name));
                     Assert.That(target.activeSelf, Is.EqualTo(edit != "active"));
-                    Assert.That(target.layer, Is.EqualTo(edit == "settings" || edit == "leased" ? 2 : authority.Layer));
+                    Assert.That(target.layer, Is.EqualTo(edit == "active" || edit == "name" || edit == "bothLocked" ? authority.Layer : 2));
                     if (leased) Assert.That(mover.layer, Is.EqualTo(move.Layer), "Never retain edits on a peer-locked mover.");
                     if (edit == "correction") Assert.That(source.layer, Is.EqualTo(oldSibling.Layer));
                     var priorSends = additive ? 1 : 0;
@@ -5014,7 +5014,7 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(scenario.FirstRoot.layer, Is.Zero);
                     }
                     scenario.Update();
-                    if (edit == "correction" || edit == "localPose" || edit == "otherOwner" || edit == "bothLocked")
+                    if (edit == "bothLocked")
                     {
                         Assert.That(scenario.SentOperations, Has.Count.EqualTo(priorSends));
                         return;
@@ -5174,7 +5174,8 @@ namespace EunSung.TeamForge.Tests
                     if (edit == "leased" || edit == "shiftedLease")
                         Assert.That(TeamForgeTransformSyncService.Locks.Remove(sceneId, edit == "shiftedLease" ? authority.objectId : move.objectId), Is.True);
                     scenario.Update();
-                    if (edit == "correction" || edit == "localPose" || edit == "shiftedLease" || edit == "leased")
+                    // Only what a teammate has selected goes back.
+                    if (edit == "shiftedLease" || (edit == "leased" && editMover))
                     {
                         Assert.That(target.layer, Is.EqualTo(authority.layer));
                         Assert.That(scenario.SentOperations, Is.Empty);
