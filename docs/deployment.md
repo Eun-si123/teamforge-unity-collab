@@ -17,7 +17,7 @@ It is a how-to guide, not a release-readiness declaration.
 2. Before extracting or running anything, compute the ZIP's SHA-256 in Windows PowerShell. Replace the example path with the downloaded ZIP's actual path:
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\Users\YourName\Downloads\candidate-win-x64.zip'
+   Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $HOME 'Downloads\candidate-win-x64.zip')
    ```
 
    Compare the entire value in the `Hash` column with the SHA-256 published for **that exact filename** on the Release page; uppercase versus lowercase does not matter. If it differs, or if no matching published hash is available, stop. Do not extract or launch that download.

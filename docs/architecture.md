@@ -50,7 +50,7 @@ flowchart LR
     PC -. "signed project/baseline/peer metadata only" .-> PEG
 ```
 
-The configured TeamForge Server WebSocket is the implemented realtime authority route. Project payload bytes move directly between Project Peer processes over HTTP and do **not** pass through the TeamForge Server or Project Coordinator.
+The configured TeamForge Server WebSocket is the implemented realtime authority route. Project payload bytes move directly between Project Peer processes over HTTP and do **not** pass through the TeamForge Server or Project Coordinator. Here, Project payload means the signed baseline/manifest/file/chunk transfer, not negotiated realtime asset edits. Supported live media edits use the Session-scoped media protocol, with file, Session and chunk limits, content/type verification and SHA-256 addressing. The media store uses memory by default and can retain content beside an explicitly enabled durable Session database; only media referenced by that Session is available to its peers. It is not a general Project-transfer relay or baseline store.
 
 The normal packaged Windows Host/Guest path uses a manifest-pinned bundled Runtime. System Node/npm are source-development requirements rather than normal end-user prerequisites.
 
@@ -78,7 +78,7 @@ The normal packaged Windows Host/Guest path uses a manifest-pinned bundled Runti
 ## Dependency-direction invariants
 
 - The Server host composes authority/coordinator cores; it should not duplicate their state-transition rules.
-- Server/Coordinator Project state is metadata-only and memory-resident. The Server does not become a Project payload store.
+- Server/Coordinator baseline Project state is metadata-only; the Server does not become a baseline Project payload store. Opt-in durable Session checkpoints and the bounded live media store are separate realtime features. Coordinator metadata is memory-resident unless the enabled Session persistence path retains the approved publication identity.
 - Unity Transform and Hierarchy services consume observed authority state rather than becoming independent authority stores.
 - `TeamForgeConnectionService` owns lifecycle/routing around the configured connection path; it does not own a hidden fallback authority route.
 - Project transfer stays behind the Project Transfer source boundary. The current payload route is direct Project Peer HTTP.

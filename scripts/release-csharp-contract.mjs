@@ -169,3 +169,31 @@ export function assertVerifiedActiveLaunchFailureContract(source) {
     /var status = exception is ExecutionAliasUnavailableException\s*\? safeDetail\s*:\s*"[^"\\\r\n]+";\s*ShowFailure\(status, "unity_open_failed", safeDetail\);/u,
     "WP4 Active launch failure status must be redacted detail or the fixed safe message, under the stable code.");
 }
+
+
+// Keep the stronger diagnostic contract shared by source CI and packaged validation.
+// Match the actual executable call rather than a historical Bearer-only string.
+export function assertUnityDiagnosticRedactionContract(source) {
+  const start = source.indexOf("private static string RedactCredentials(string value)");
+  const end = source.indexOf("private static string Safe(string value)", start);
+  assert(start >= 0 && end > start, "WP5 Unity diagnostic redaction method must exist.");
+  const body = source.slice(start, end);
+  const masked = removeCSharpStringsAndComments(body);
+  const expected = [
+    String.raw`result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])(authorization[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");`,
+    String.raw`result = Regex.Replace(result, @"(?i)(?<![A-Za-z0-9])((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", "$1[redacted]");`,
+    String.raw`result = Regex.Replace(result, "(?i)(access(?:[-_ ]?code)?|password|token|secret|private[-_ ]?key|api[-_ ]?key)\\s*[=:]\\s*[^\\s;,]+", "$1=[redacted]");`,
+  ];
+  assert.match(masked, /var token = TeamForgeConnectionService\.Settings\?\.EffectiveAuthenticationToken \?\? string\.Empty;\s*if \(!string\.IsNullOrEmpty\(token\)\) result = result\.Replace\(token,\s*\);/u,
+    "WP5 Unity diagnostics must redact the live token.");
+  assert(body.includes('if (!string.IsNullOrEmpty(token)) result = result.Replace(token, "[redacted]");'),
+    "WP5 Unity diagnostics must replace the live token with the redaction marker.");
+  for (const call of expected) {
+    const index = body.indexOf(call);
+    assert(index >= 0 && masked.slice(index).startsWith("result = Regex.Replace(result,"),
+      "WP5 Unity diagnostics must redact all Authorization schemes, folded headers, cookies and named secrets through executable calls.");
+  }
+  assert.match(masked, /return result;\s*\}/u);
+  assert.match(removeCSharpStringsAndComments(source), /private static string Safe\(string value\) => Bound\(RedactCredentials\(value\)\);[\s\S]*private static string SafeForShare\(string value, string endpoint\)[\s\S]*result = RedactCredentials\(result\);[\s\S]*return Bound\(result\);/u,
+    "WP5 Unity diagnostics must redact and bound both local and shared output.");
+}
