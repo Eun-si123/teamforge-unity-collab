@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows test sürümüdür; iki fiziksel Windows bilgisayarda doğrulama henüz tamamlanmadı. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+26.12.2026 UTC kaynak güncellemesi (r12 içinde değil): #1626 bağımsız kardeş nesne gruplarındaki eşzamanlı Hierarchy düzenlemelerinde gereksiz sürüm çakışmalarını azaltır; gerçek çakışmalar yine uzlaştırılır. #1629 kod önizlemesini ve teklif edilen tam sürümün açıkça kabul edilmesini sağlar; yeni sürüm yeniden onaylanır. DLL, paket, silme ve yalnızca taşıma işlemleri kapsam dışıdır. Her PR’nin altı gerçek zamanlı düzenleme/kilit kontrolü main ile aynı ağaçlarda geçti; kabul ve yeniden derlemeden sonra düzenleme kurtarma testleri iki 6.3 LTS ve deneysel Editor’da geçti. Yeni ZIP veya iki fiziksel PC doğrulaması değildir. [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) · [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) · [STATUS](STATUS.md). **FIELD BLOCKED**.
+
 > Geçmiş kayıtlar (r11 ve öncesi) ↓
 
 **2026-12-25 UTC:** Kaynak kod güncellemesi (yeni sürüm değil): #1615 yalnızca yerel kopyası silinen ve ortak Hierarchy içinde kalan Scene dosyasını sonradan katılanlar için korur. #1569 katıldıktan sonra oluşturulan ve kaydedilen nesnelerde kişisel Play Mode sırasında alınan değişiklikleri korur. Yeni paket veya iki fiziksel PC doğrulaması değildir. Sınırlar ve kanıtlar: [STATUS](STATUS.md). FIELD BLOCKED.

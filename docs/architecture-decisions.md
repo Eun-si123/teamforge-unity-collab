@@ -33,7 +33,7 @@
 
 ### D-005 현재 상태 보충
 
-초기 결정의 핵심인 **Node.js + `ws` 기반 TeamForge Server** 구조는 유지된다. 다만 “Node.js 20+”라는 당시 Runtime 전제는 더 이상 현재 계약이 아니다. 0.5.1 WP5.1의 source-controlled `release-contract.json`은 bundled Node `24.19.0`, source/developer Node `>=22.23.2 <23 || >=24.18.1 <25`, `ws@8.21.3`을 선택한다. 앞으로도 정확한 Runtime version/floor는 이 ADR의 오래된 숫자가 아니라 Release Contract를 따라야 한다.
+초기 결정의 핵심인 **Node.js + `ws` 기반 TeamForge Server** 구조는 유지된다. 다만 “Node.js 20+”라는 당시 Runtime 전제는 더 이상 현재 계약이 아니다. 현재 bundled/source Node 및 `ws` 버전과 지원 범위는 source-controlled [Release Contract](../release-contract.json)를 따른다. 이 ADR에는 변경되는 버전을 복제하지 않는다.
 
 ## Phase 2 결정
 

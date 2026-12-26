@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — 這是 Windows 測試預發行版，尚未在兩台實體 Windows 電腦上完成協作驗證。 **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+2026-12-26 UTC 原始碼更新（未包含在 r12）：#1626 減少獨立同層物件群組並行編輯時不必要的 Hierarchy 修訂衝突，真正的衝突仍須協調。#1629 新增即時指令碼分享邀請，可預覽程式碼並明確接受所提供的確切版本；新版本需要重新確認。不含 DLL、套件、刪除及僅移動。兩個 PR 各六項即時與鎖定 Editor 檢查通過，測試合併樹與 main 相符；兩個 6.3 LTS 與實驗 Editor 的接受和重新編譯後編輯復原測試通過。不是新 ZIP 或兩台實體 PC 的驗證。 [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) · [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) · [STATUS](STATUS.md). **FIELD BLOCKED**.
+
 > 歷史紀錄（r11 及更早版本） ↓
 
 **2026-12-25 UTC:** 原始碼更新（不是新發行版）：#1615 已合併，本機刪除但仍在共享 Hierarchy 的 Scene 原始檔可供稍後加入者取得。 #1569 保留加入後建立並儲存的物件在個人 Play Mode 期間收到的隊友編輯，返回後套用至正確物件。 並非新安裝包或兩台實體 PC 驗證。詳情及限制見 [STATUS](STATUS.md)。FIELD BLOCKED。
