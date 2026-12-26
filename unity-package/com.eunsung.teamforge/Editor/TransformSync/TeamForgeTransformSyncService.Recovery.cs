@@ -13,8 +13,9 @@ namespace EunSung.TeamForge
         private static TeamForgeTransformRecoveryStore _transformRecovery = new TeamForgeTransformRecoveryStore(
             Path.Combine(Directory.GetCurrentDirectory(), "Library", "TeamForge", "TransformRecovery-v1.json"));
         private static readonly Dictionary<string, RecoverySharedState> RecoveryShared = new Dictionary<string, RecoverySharedState>(StringComparer.Ordinal);
-        private static TeamForgeTransformRecoveryScope _lastRecoveryScope, _scopeOfTick;
-        private static bool _isTicking;
+        private static TeamForgeTransformRecoveryScope _lastRecoveryScope;
+        // The scope of now, and what it was made from.
+        private static (TeamForgeTransformRecoveryScope Scope, object Source) _currentScope;
         private static string _lastRecoveryEpoch;
         private static bool _recoverySnapshotReady;
         private sealed class RecoverySharedState
@@ -57,16 +58,26 @@ namespace EunSung.TeamForge
         }
         private static bool TryRecoveryScope(out TeamForgeTransformRecoveryScope scope)
         {
-            // Each object that moves asks, and nothing in a tick changes it.
-            scope = _scopeOfTick;
-            if (scope != null) return true;
+            scope = null;
+            // Each object of a drag asks several times.
+            var source = (TeamForgeProjectService.DescriptorIdentity, TeamForgeProjectService.Registry.BaselineIdentity, TeamForgeProjectService.State,
+                TeamForgeConnectionService.ConnectionId, TeamForgeConnectionService.DurableSessionId, TeamForgeConnectionService.Settings.ProjectId, TeamForgeConnectionService.Settings.SessionId);
+            var isReady = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected && TeamForgeConnectionService.DurableSessionRecoveryAvailable &&
+                TeamForgeConnectionService.ProjectTransferAvailable && TeamForgeProjectService.RegistrySnapshotReceived;
+            if (isReady && source.Equals(_currentScope.Source))
+            {
+                scope = _currentScope.Scope;
+                return true;
+            }
             if (!TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
                 !TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out _)) return false;
             scope = new TeamForgeTransformRecoveryScope { projectId = pin.ProjectId, sessionId = pin.SessionId,
                 projectUuid = pin.ProjectUuid, baselineRevision = pin.BaselineRevision, manifestHash = pin.ManifestHash,
                 descriptorHash = pin.DescriptorHash, durableSessionId = TeamForgeConnectionService.DurableSessionId };
-            if (scope.IsValid && _isTicking) _scopeOfTick = scope;
-            return scope.IsValid;
+            if (!scope.IsValid) return false;
+            scope.KeepKey();
+            if (isReady) _currentScope = (scope, source);
+            return true;
         }
         private static bool HasRecoveryReview(string sceneId, string objectId)
         {

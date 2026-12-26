@@ -1193,7 +1193,6 @@ namespace EunSung.TeamForge
             var now = EditorApplication.timeSinceStartup;
             _sharedTransformTickOpen = TeamForgeConnectionService.RealtimeBatchAvailable && now >= _nextSharedTransformTickAt;
             _sentOnSharedTransformTick = false;
-            _isTicking = true;
             try
             {
                 ForEachTrackedTarget(UpdateTrackedTarget);
@@ -1201,8 +1200,6 @@ namespace EunSung.TeamForge
             }
             finally
             {
-                _isTicking = false;
-                _scopeOfTick = null;
                 if (_sentOnSharedTransformTick) _nextSharedTransformTickAt = now + SharedTransformSendInterval();
                 _sharedTransformTickOpen = false;
             }
