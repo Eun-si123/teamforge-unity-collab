@@ -102,6 +102,7 @@ namespace EunSung.TeamForge
             Shared.Clear();
             Renamed.Clear();
             TeamForgeAssetMoves.Clear();
+            TeamForgeSharedDeletes.Clear();
             ToRead.Clear();
             Scenes.Clear();
             AfterMedia.Clear();
@@ -114,6 +115,7 @@ namespace EunSung.TeamForge
             SentByRequest.Clear();
             ToMake.Clear();
             TeamForgeAssetMoves.Lost();
+            TeamForgeSharedDeletes.Lost();
             TeamForgeMediaAssets.Lost();
         }
 
@@ -134,6 +136,7 @@ namespace EunSung.TeamForge
             public List<string> scenes = new List<string>();
             public List<string> sceneTexts = new List<string>();
             public TeamForgeAssetMoves.Kept moves;
+            public TeamForgeSharedDeletes.Kept deletes;
             public TeamForgeMediaAssets.Kept media;
         }
 
@@ -160,6 +163,7 @@ namespace EunSung.TeamForge
             kept.scenes.AddRange(Scenes.Keys);
             kept.sceneTexts.AddRange(Scenes.Values);
             kept.moves = TeamForgeAssetMoves.Keep();
+            kept.deletes = TeamForgeSharedDeletes.Keep();
             return kept;
         }
 
@@ -177,6 +181,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.renamed.Count; index++) Renamed[kept.renamed[index]] = (kept.renamedTexts[index], kept.renamedVersions[index]);
             for (var index = 0; index < kept.scenes.Count; index++) Scenes[kept.scenes[index]] = kept.sceneTexts[index];
             TeamForgeAssetMoves.Restore(kept.moves);
+            TeamForgeSharedDeletes.Restore(kept.deletes);
             TeamForgeMediaAssets.Restore(kept.media);
         }
 
@@ -185,6 +190,7 @@ namespace EunSung.TeamForge
             if (_known != null)
             {
                 TeamForgeMediaAssets.Resume();
+                TakeBackDeleted();
                 return;
             }
             _known = new HashSet<string>(StringComparer.Ordinal);
@@ -332,6 +338,7 @@ namespace EunSung.TeamForge
                 var guid = AssetDatabase.AssetPathToGUID(path);
                 // What a teammate's move changes in it is not an edit of this user.
                 if (TeamForgeAssetMoves.IsPlacing(guid)) continue;
+                TeamForgeSharedDeletes.NoteBack(guid);
                 TeamForgeAssetEditService.NoteBaseline(path, _startedUtc);
                 if (path == _copy)
                 {
@@ -362,18 +369,31 @@ namespace EunSung.TeamForge
             else foreach (var guid in made)
                 if (!ToSend.Contains(guid)) ToSend.Add(guid);
 
-            // Version control deletes files too, and a teammate can be using this one right now.
-            if (TeamForgeConnectionService.AssetFilesAvailable && Array.Find(deleted, path => TeamForgeAssetMoves.IsMovedPath(path) &&
-                !OnlyHere.Contains(AssetDatabase.AssetPathToGUID(path))) is { } gone)
-                TeamForgeAssetEditService.Notice("deleted", $"'{gone}' was deleted in your Project only. Teammates keep the files you delete until the next Project Baseline.");
+            NoteDeleted(deleted);
             if (deleted.Length != 0) TeamForgeMediaAssets.NoteDeleted();
-            if (deleted.Length == 0 || Offered.Count == 0) return;
+            if (deleted.Length != 0) TakeBackDeleted();
+        }
+
+        // Teammates keep theirs; who joins later does not get it any more. Again
+        // after a reconnect, for what was deleted while the connection was away.
+        private static void TakeBackDeleted()
+        {
             foreach (var guid in new List<string>(Offered.Keys))
-            {
-                if (IsHere(guid)) continue;
-                // Teammates keep theirs; who joins later does not get it any more.
-                if (TeamForgeConnectionService.SendAssetFile(Message(Offered[guid], string.Empty, string.Empty))) Offered.Remove(guid);
-            }
+                if (!IsHere(guid) && !ToMake.Exists(file => GuidOf(file.asset) == guid) && TeamForgeConnectionService.SendAssetFile(Message(Offered[guid], string.Empty, string.Empty)))
+                    Offered.Remove(guid);
+        }
+
+        // Version control deletes files too, and a teammate can be using one right now, so each decides about their own.
+        private static void NoteDeleted(string[] deleted)
+        {
+            var gone = new List<(string Guid, string Path)>();
+            foreach (var path in deleted)
+                if (TeamForgeSharedDeletes.IsDeletedPath(path) && AssetDatabase.AssetPathToGUID(path) is { Length: 32 } guid && !OnlyHere.Contains(guid) && !IsHere(guid))
+                    gone.Add((guid, path));
+            // While the connection is away too. An older Coordinator cannot tell anyone.
+            if (gone.Count == 0 || (TeamForgeConnectionService.State == TeamForgeConnectionState.Connected && !TeamForgeConnectionService.AssetFilesAvailable)) return;
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected || TeamForgeConnectionService.AssetDeletesAvailable) TeamForgeSharedDeletes.Note(gone);
+            else TeamForgeAssetEditService.Notice("deleted", $"'{gone[0].Path}' was deleted in your Project only. Teammates keep the files you delete until the next Project Baseline.");
         }
 
         // Whichever line endings version control gave the file.
@@ -435,6 +455,7 @@ namespace EunSung.TeamForge
             if (EditorApplication.isUpdating) return;
             // First, so that a file whose name Unity changed goes to its new place.
             TeamForgeAssetMoves.Update();
+            TeamForgeSharedDeletes.Update();
             if (ToRead.Count != 0) ReadFiles();
             if (ToMake.Count != 0) Make();
             if (!TeamForgeConnectionService.AssetFilesAvailable) ToSend.Clear();
@@ -500,6 +521,7 @@ namespace EunSung.TeamForge
             }
             else if (TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json) is { } applied)
             {
+                if (applied.outcome != "kept" && !string.IsNullOrEmpty(applied.path)) TeamForgeSharedDeletes.Returned(GuidOf(applied.asset));
                 if (applied.connectionId != connection)
                     Receive(new TeamForgeAssetFileDto { asset = applied.asset, path = applied.path, data = applied.data, replaces = applied.replaces });
                 else if (SentByRequest.TryGetValue(applied.requestId, out var sent))
@@ -526,6 +548,7 @@ namespace EunSung.TeamForge
         internal static void OnRefused(ProtocolErrorMessage error)
         {
             TeamForgeAssetMoves.OnRefused(error);
+            TeamForgeSharedDeletes.OnRefused(error);
             TeamForgeMediaAssets.OnRefused(error);
             if (error?.requestId == null || !SentByRequest.TryGetValue(error.requestId, out var sent)) return;
             SentByRequest.Remove(error.requestId);
@@ -566,6 +589,12 @@ namespace EunSung.TeamForge
                 var hash = HashOf(text);
                 var isNews = !Shared.TryGetValue(guid, out var before) || before != hash;
                 Offered[guid] = file.asset;
+                // Deleted here while the connection was away, and it is still what it was then.
+                if (!IsHere(guid) && TeamForgeSharedDeletes.IsGone(guid) && !(isWhole && isNews))
+                {
+                    TakeBackDeleted();
+                    continue;
+                }
                 if (isWhole) Shared[guid] = hash;
                 _known?.Add(guid);
                 if (IsHere(guid) && !isWhole) continue;

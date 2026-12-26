@@ -564,7 +564,10 @@ namespace EunSung.TeamForge
         }
 
         // Also where it goes: that can be another assembly.
-        private static string VersionOf(Wanted wanted) => wanted.File.asset + ":" + wanted.Hash + ":" + wanted.File.path;
+        private static string VersionOf(Wanted wanted) => wanted.File.asset + ":" + wanted.Hash + ":" + PlaceOf(wanted);
+
+        // A teammate can have moved it since.
+        private static string PlaceOf(Wanted wanted) => TeamForgeAssetMoves.PathOf(wanted.File.asset, wanted.File.path);
 
         // Not one that is the same here already.
         private static bool IsUpToUser(Wanted wanted) => TeamForgeMediaFiles.IsCode(wanted.File.path) && wanted.Own?.Hash != wanted.Hash &&
@@ -581,10 +584,9 @@ namespace EunSung.TeamForge
                 // Being read, to tell what it replaces.
                 if (isHere && wanted.Own == null) continue;
                 offers.Add(new TeamForgeSharedScripts.Offer { Version = VersionOf(wanted), Asset = wanted.File.asset,
-                    CanLook = wanted.File.size <= MaximumSeenBytes, Path = wanted.File.path, By = wanted.File.by ?? string.Empty,
-                    IsNew = !isHere, IsChangedHere = isHere && IsChangedHere(wanted), IsBlocked = !isHere && IsPlaceTaken(wanted.File.path) });
+                    CanLook = wanted.File.size <= MaximumSeenBytes, Path = PlaceOf(wanted), By = wanted.File.by ?? string.Empty,
+                    IsNew = !isHere, IsChangedHere = isHere && IsChangedHere(wanted), IsBlocked = !isHere && IsPlaceTaken(PlaceOf(wanted)) });
             }
-            offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
             return offers;
         }
 
@@ -708,6 +710,7 @@ namespace EunSung.TeamForge
                 case "asset_media_applied":
                     var applied = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
                     if (applied == null) break;
+                    if (applied.outcome != "kept" && !string.IsNullOrEmpty(applied.path)) TeamForgeSharedDeletes.Returned(applied.asset);
                     if (applied.connectionId != connection)
                         Receive(new TeamForgeAssetMediaDto { asset = applied.asset, path = applied.path, sha256 = applied.sha256, size = applied.size,
                             meta = applied.meta, replaces = applied.replaces, by = applied.by });
@@ -931,8 +934,7 @@ namespace EunSung.TeamForge
                 ToRead.Insert(0, file.asset);
                 return false;
             }
-            // A teammate can have moved it since.
-            var place = TeamForgeAssetMoves.PathOf(file.asset, file.path);
+            var place = PlaceOf(wanted);
             if (TeamForgeMediaFiles.IsBehindLink(here ?? place))
             {
                 GiveUp(wanted, "its folder is a link to another place");

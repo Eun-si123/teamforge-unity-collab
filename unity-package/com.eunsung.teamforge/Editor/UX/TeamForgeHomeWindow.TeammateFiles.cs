@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace EunSung.TeamForge
+{
+    // What teammates did that waits for this user's decision (#1143): scripts
+    // they sent and files they deleted. Each card shows only while it has any.
+    public sealed partial class TeamForgeHomeWindow
+    {
+        private sealed class WaitingCard
+        {
+            internal readonly VisualElement Root;
+            internal readonly Label Title = new Label { style = { whiteSpace = WhiteSpace.Normal, unityFontStyleAndWeight = FontStyle.Bold } };
+            internal readonly ScrollView List = new ScrollView(ScrollViewMode.Vertical) { style = { maxHeight = 140, marginTop = 4 } };
+            internal readonly VisualElement Buttons = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 4 } };
+
+            internal WaitingCard(VisualElement parent, string note)
+            {
+                Root = Card(parent);
+                Root.Add(Title);
+                Root.Add(List);
+                Root.Add(new Label(note) { style = { whiteSpace = WhiteSpace.Normal, marginTop = 4 } });
+                Root.Add(Buttons);
+            }
+
+            // What is in the list, also when it changes at this moment.
+            internal void AddButton<T>(string text, string tooltip, Action<IReadOnlyList<T>> action) =>
+                LargeFlexButton(Buttons, new Button(() => { if (List.userData is IReadOnlyList<T> shown) action(shown); }) { text = text, tooltip = tooltip });
+
+            internal void Show<T>(IReadOnlyList<T> offers, string title, Func<T, VisualElement> lineOf)
+            {
+                Root.style.display = offers.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+                Title.text = title;
+                List.userData = offers;
+                List.Clear();
+                foreach (var offer in offers) List.Add(lineOf(offer));
+            }
+        }
+
+        private WaitingCard _scripts;
+        private WaitingCard _deletes;
+
+        private void AddSharedScripts(VisualElement parent)
+        {
+            _scripts = new WaitingCard(parent, T(
+                "Scripts run on this computer. Get them only from someone you trust. Nothing is added to your Project before you do.",
+                "스크립트는 이 컴퓨터에서 실행됩니다. 믿는 사람의 것만 받으세요. 받기 전에는 프로젝트에 아무것도 추가되지 않습니다."));
+            _scripts.AddButton<TeamForgeSharedScripts.Offer>(T("Get scripts", "스크립트 받기"),
+                T("Adds all of them to your Project together. Unity then compiles once.", "모두 한꺼번에 프로젝트에 추가합니다. 그 뒤 Unity가 한 번 컴파일합니다."),
+                TeamForgeSharedScripts.Take);
+            RefreshSharedScripts();
+        }
+
+        private void RefreshSharedScripts()
+        {
+            var offers = TeamForgeSharedScripts.Offers;
+            _scripts?.Show(offers, T($"Scripts from teammates ({offers.Count})", $"팀원이 보낸 스크립트 ({offers.Count}개)"), offer =>
+            {
+                var line = Line(TeamForgeSharedScripts.Describe(offer, UseKorean()));
+                if (offer.MovedFrom != null) return line;
+                line.style.flexGrow = 1;
+                line.style.flexShrink = 1;
+                var look = new Button(() => TeamForgeScriptPreviewWindow.Open(offer))
+                {
+                    text = T("View code", "코드 보기"),
+                    tooltip = offer.CanLook ? T("Shows it without adding it to your Project.", "프로젝트에 추가하지 않고 내용만 보여 줍니다.")
+                        : T("It is too large to show here.", "너무 커서 여기서 보여 줄 수 없습니다."),
+                };
+                look.style.flexShrink = 0;
+                look.SetEnabled(offer.CanLook);
+                var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
+                row.Add(line);
+                row.Add(look);
+                return row;
+            });
+        }
+
+        private void AddSharedDeletes(VisualElement parent)
+        {
+            _deletes = new WaitingCard(parent, T(
+                "They are still in your Project. Check that you do not use them any more before you delete them.",
+                "내 프로젝트에는 그대로 있습니다. 더 쓰지 않는지 확인하고 지우세요."));
+            _deletes.AddButton<TeamForgeSharedDeletes.Offer>(T("Delete mine too", "나도 지우기"),
+                T("Moves all of them to the trash of this computer.", "모두 이 컴퓨터의 휴지통으로 보냅니다."), offers => TeamForgeSharedDeletes.DeleteHere(offers));
+            _deletes.AddButton<TeamForgeSharedDeletes.Offer>(T("Keep mine", "그대로 두기"),
+                T("Takes them off this list. Your files stay.", "이 목록에서만 뺍니다. 파일은 그대로 있습니다."), TeamForgeSharedDeletes.KeepHere);
+            RefreshSharedDeletes();
+        }
+
+        private void RefreshSharedDeletes()
+        {
+            var offers = TeamForgeSharedDeletes.Offers;
+            _deletes?.Show(offers, T($"Files that teammates deleted ({offers.Count})", $"팀원이 지운 파일 ({offers.Count}개)"),
+                offer => Line(TeamForgeSharedDeletes.Describe(offer)));
+        }
+
+        private static Label Line(string text) => new Label(text) { enableRichText = false, style = { whiteSpace = WhiteSpace.Normal } };
+    }
+}

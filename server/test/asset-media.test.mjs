@@ -71,7 +71,7 @@ test("text and shaders have the importer that Unity itself has for them, and nev
     assert.match(validateAssetMedia(media(1, bytes, { path: "Assets/a.inputactions", meta: packed(`fileFormatVersion: 2\nguid: ${guid(1)}\n${hidden}`) })), /meta/);
 });
 
-test("a script has its own settings, and nothing moves one without asking (#1143)", () => {
+test("a script has its own settings (#1143)", () => {
   const bytes = Buffer.from("public class Player {}\n");
   const errorOf = (path, settings, changes = {}) => validateAssetMedia(media(1, bytes, { path, meta: packed(`fileFormatVersion: 2\nguid: ${guid(1)}\n${settings}`), ...changes }));
   const settings = "MonoImporter:\n  serializedVersion: 2\n  defaultReferences: []\n  executionOrder: 0\n  icon: {instanceID: 0}\n";
@@ -79,7 +79,7 @@ test("a script has its own settings, and nothing moves one without asking (#1143
     ["Assets/a.asmref", "AssemblyDefinitionReferenceImporter:\n  userData: \n"]]) {
     assert.equal(errorOf(path, text), null, `${path} ${text}`);
     assert.equal(isCodePath(path), true);
-    assert.equal(isMovedPath(path), false);
+    assert.equal(isMovedPath(path), true);
     assert.equal(isMediaContent(path, bytes), true);
     assert.equal(isMediaContent(path, Buffer.from("MZ\0")), false);
   }
