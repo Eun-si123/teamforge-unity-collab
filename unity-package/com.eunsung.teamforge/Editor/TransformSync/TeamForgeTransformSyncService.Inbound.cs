@@ -64,6 +64,8 @@ namespace EunSung.TeamForge
             }
         }
 
+        internal static bool IsMoveRequest(string requestId) => !string.IsNullOrEmpty(requestId) && PendingOperationByRequestId.ContainsKey(requestId);
+
         private static void OnProtocolErrorReceived(ProtocolErrorMessage message)
         {
             if (message == null || string.IsNullOrWhiteSpace(message.requestId))

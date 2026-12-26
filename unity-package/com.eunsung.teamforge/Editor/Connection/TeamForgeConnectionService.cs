@@ -1038,6 +1038,12 @@ namespace EunSung.TeamForge
                 // with the teammate's file, which is on its way or here already.
                 TeamForgeDiagnostics.Info(protocolError.message);
             }
+            else if (protocolError != null && protocolError.code == "lock_required" && TeamForgeTransformSyncService.IsMoveRequest(protocolError.requestId))
+            {
+                // A lock that ran out, as after a pause of the connection. The move is kept and
+                // sent with the next lock, or the service that sent it warns that it was not.
+                TeamForgeDiagnostics.Info(protocolError.message);
+            }
             else
             {
                 LastError = message;
