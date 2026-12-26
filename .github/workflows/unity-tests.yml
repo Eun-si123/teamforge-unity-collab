@@ -83,7 +83,10 @@ jobs:
     # Also when that job was skipped or could not tell.
     if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Cold startup/import took over 23 minutes in the experimental lane,
+    # and the LTS lane also approached 30 minutes. Reserve time for unchanged
+    # evidence gates and artifact upload after the Editor has finished.
+    timeout-minutes: 40
     # Every run in this repository uses the same few Unity license seats, so
     # those of all branches take turns. Nothing that waits is canceled.
     concurrency:
@@ -335,7 +338,7 @@ jobs:
         run: |
           python3 scripts/verify-component-structure-e2e-results.py \
             --editor '${{ matrix.editor }}' --results "$UNITY_RESULTS_ROOT/editmode-results.xml" \
-            --evidence test-results/component-structure-e2e --source-sha "$GITHUB_SHA" --require-primitive --require-durable --require-durable-transform --require-durable-hierarchy --require-durable-reparent --require-durable-sibling
+            --evidence test-results/component-structure-e2e --source-sha "$GITHUB_SHA" --require-primitive --require-durable --require-durable-transform --require-durable-hierarchy --require-durable-reparent --require-durable-sibling --require-inspector-rejoin
 
       - name: Verify CI peer observed full Unity lock handoff
         shell: bash

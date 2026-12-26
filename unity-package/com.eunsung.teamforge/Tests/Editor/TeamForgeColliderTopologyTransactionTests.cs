@@ -573,6 +573,48 @@ namespace EunSung.TeamForge.Tests
             Assert.That(plan.Rollback(out error), Is.True, error);
         }
 
+        [Test]
+        public void InspectorAddition_ReconnectAdoptsOnlyTheProposedColliderAndLeavesPrivateSiblingsAlone()
+        {
+            var local = owner.AddComponent<BoxCollider>();
+            local.center = Vector3.up;
+            var proposed = owner.AddComponent<BoxCollider>();
+            var row = Logical("UnityEngine.BoxCollider", 0);
+            Assert.That(TeamForgeColliderComponentBindings.ReserveInspectorAddition(row, proposed, out var error), Is.True, error);
+            Assert.That(TeamForgeColliderComponentBindings.TryResolve(row.sceneId, row.objectId, row.componentId,
+                row.typeName, out _, out _), Is.False, "A proposal cannot authorize a property write");
+            TeamForgeColliderComponentBindings.ClearContext();
+            SetContext(epoch);
+            row.serverRevision = 2;
+            var interrupted = Prepare(new[] { row }, NoComponents);
+            Assert.That(interrupted.Apply(out error), Is.True, error);
+            Assert.That(interrupted.Rollback(out error), Is.True, error);
+            Assert.That(TeamForgeColliderComponentBindings.TryResolve(row.sceneId, row.objectId, row.componentId,
+                row.typeName, out _, out _), Is.False, "Rollback must restore the proposal, not authorize writes");
+            var plan = Prepare(new[] { row }, NoComponents);
+            Assert.That(plan.Apply(out error), Is.True, error);
+            Assert.That(plan.Commit(out error), Is.True, error);
+            Assert.That(Resolve(row), Is.SameAs(proposed));
+            Assert.That(TeamForgeColliderComponentBindings.IsProposed(row.componentId), Is.False);
+            Assert.That(local.center, Is.EqualTo(Vector3.up));
+            Assert.That(owner.GetComponents<BoxCollider>(), Has.Length.EqualTo(2));
+        }
+
+        [Test]
+        public void InspectorAddition_MissingNativeTargetCannotBindItsReplacementOrCreateAnother()
+        {
+            var row = Logical("UnityEngine.BoxCollider", 0);
+            var native = owner.AddComponent<BoxCollider>();
+            Assert.That(TeamForgeColliderComponentBindings.ReserveInspectorAddition(row, native, out var error), Is.True, error);
+            UnityEngine.Object.DestroyImmediate(native);
+            var replacement = owner.AddComponent<BoxCollider>();
+            row.serverRevision = 1;
+            Assert.That(TeamForgeColliderTopologyTransaction.TryPrepare(new[] { row }, NoComponents, Rows(row), NoProperties,
+                out _, out error), Is.False);
+            Assert.That(error, Does.Contain("original Inspector Collider"));
+            Assert.That(owner.GetComponents<BoxCollider>(), Is.EqualTo(new[] { replacement }));
+        }
+
         private TeamForgeColliderTopologyTransaction.Plan Prepare(
             TeamForgeColliderComponentCatalogRow[] active, TeamForgeColliderComponentCatalogRow[] removed)
         {
