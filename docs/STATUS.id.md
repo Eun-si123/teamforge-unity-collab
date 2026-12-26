@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Prarilis uji Windows; pengujian pada dua PC Windows fisik belum selesai. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+Pembaruan kode 26-12-2026 UTC (belum termasuk r12): #1626 mengurangi konflik revisi yang tidak perlu saat mengedit kelompok objek saudara independen secara bersamaan; konflik nyata tetap perlu diselaraskan. #1629 menawarkan skrip dengan pratinjau kode dan persetujuan eksplisit atas versi yang tepat; versi baru memerlukan persetujuan lagi. DLL, paket, penghapusan, dan sekadar pemindahan tidak termasuk. Enam pemeriksaan real-time/penguncian setiap PR lulus pada tree yang sama dengan main; penerimaan skrip dan pemulihan setelah kompilasi ulang lulus pada kedua 6.3 LTS dan Editor eksperimental. Bukan ZIP baru atau verifikasi dua PC fisik. [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) · [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) · [STATUS](STATUS.md). **FIELD BLOCKED**.
+
 > Catatan sebelumnya (r11 dan lebih lama) ↓
 
 **2026-12-25 UTC:** Pembaruan kode sumber (bukan rilis baru): #1615 mempertahankan file Scene bersama untuk peserta yang bergabung kemudian bila hanya salinan lokal dihapus dan Scene tetap ada dalam Hierarchy bersama. #1569 mempertahankan perubahan yang diterima selama Play Mode pribadi pada objek yang dibuat dan disimpan setelah bergabung. Bukan paket baru atau verifikasi dua PC fisik. Batasan dan bukti: [STATUS](STATUS.md). FIELD BLOCKED.

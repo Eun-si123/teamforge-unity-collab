@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows test pre-release; not yet validated on two physical Windows PCs. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+**2026-12-26 UTC source update (not in r12):** [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) reduces unnecessary Hierarchy revision conflicts for concurrent edits to independent sibling groups; genuine conflicting changes still require reconciliation. [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) adds live script offers: recipients can view code and explicitly take an exact offered version; accepting a newer version requires a new decision. Scripts and assembly definitions are supported in the negotiated path; DLLs, packages, deletion and pure moves are not live-shared by this script feature. [Decision and limits](decisions/live-scripts.md). The exact tested merge trees match main's respective merge commits. [#1626 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51956289791) and [#1629 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) passed all six realtime/lock Editor lanes. The latter's three EditMode result files show the script offer/consent and script-reload merge cases passed on both Unity 6.3 LTS versions and the experimental Editor. This is source and automated evidence, not a new tested ZIP or two physical PCs. Release readiness remains **FIELD BLOCKED**.
+
 > Earlier records (r11 and older) ↓
 
 **English** | [한국어](STATUS.ko.md) | [简体中文](STATUS.zh-Hans.md)

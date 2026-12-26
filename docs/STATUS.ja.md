@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows テスト版です。実機の Windows PC 2 台での検証は未完了です。 **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+2026-12-26 UTC ソース更新（r12 には未収録）：#1626 は独立した兄弟オブジェクト群の同時 Hierarchy 編集で不要な競合を減らします。実際の競合は引き続き調整が必要です。#1629 はスクリプトの共有提案、コードの事前確認と提示された正確な版の明示的な受け取りを追加しました。新版は再確認が必要です。DLL・パッケージ・削除・移動のみは対象外です。両 PR の実時間・ロック Editor 検査 6 件は成功し、実際に検査したマージツリーは main と一致。後者の両 6.3 LTS と実験版で受け取りと再コンパイル前後の編集復旧テストが成功しました。新 ZIP や実機 2 台の検証ではありません。 [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) · [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) · [STATUS](STATUS.md). **FIELD BLOCKED**.
+
 > 過去の記録（r11 以前） ↓
 
 **2026-12-25 UTC:** ソース更新（新しい配布版ではありません）：#1615 が統合され、ローカルで削除しても共有 Hierarchy に残る Scene の元ファイルを途中参加時に取得できます。 #1569 は参加後に作成・保存したオブジェクトへの他メンバーの編集を個別 Play Mode から戻る際に保持します。 新しいパッケージや物理 PC 2 台の検証ではありません。詳細と制限は [STATUS](STATUS.md) を参照してください。FIELD BLOCKED。

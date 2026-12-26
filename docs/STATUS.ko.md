@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows 테스트 배포판이며, 실제 Windows PC 두 대의 협업은 아직 검증하지 않았습니다. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+**2026-12-26 UTC 소스 갱신(r12 미포함):** [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626)은 서로 다른 형제 오브젝트 그룹의 동시 Hierarchy 편집에서 불필요한 리비전 충돌을 줄입니다. 실제 충돌은 여전히 조정해야 합니다. [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629)는 스크립트 공유 제안을 추가했습니다. 받는 사용자가 코드를 미리 보고 제안된 정확한 버전을 직접 수락하며, 새 버전은 다시 확인합니다. 기능 협상이 된 연결에서 스크립트와 어셈블리 정의를 지원합니다. DLL·패키지·삭제·이동만 하는 작업은 이 스크립트 실시간 공유 기능에 포함되지 않습니다. [결정 및 제한](decisions/live-scripts.md). 실제 검사한 병합 트리는 각각 main 병합 커밋과 일치합니다. [#1626 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51956289791)와 [#1629 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750)는 실시간·잠금 Editor 검사 총 6개씩를 통과했습니다. 후자의 세 EditMode 결과에서 스크립트 제안/수락과 재컴파일 전후 편집 병합 검사가 두 Unity 6.3 LTS 및 실험 Editor 모두 통과한 것을 확인했습니다. 소스·자동 검사 근거이며 새 ZIP이나 물리 PC 두 대 검증이 아닙니다. **FIELD BLOCKED** 유지.
+
 > 과거 기록(r11 이하) ↓
 
 [English](STATUS.md) | **한국어** | [简体中文](STATUS.zh-Hans.md)

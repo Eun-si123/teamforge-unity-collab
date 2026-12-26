@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Bản phát hành thử nghiệm cho Windows; chưa được xác minh trên hai máy Windows vật lý. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+Cập nhật mã nguồn ngày 26/12/2026 UTC (chưa có trong r12): #1626 giảm xung đột phiên bản không cần thiết khi chỉnh sửa đồng thời các nhóm đối tượng cùng cấp độc lập; xung đột thật vẫn cần hòa giải. #1629 bổ sung đề xuất chia sẻ tập lệnh với bản xem trước mã và chấp nhận rõ ràng đúng phiên bản; phiên bản mới cần quyết định lại. DLL, gói, xóa và chỉ di chuyển không nằm trong phạm vi. Sáu phép kiểm tra chỉnh sửa thời gian thực/khóa của mỗi PR đều đạt trên cây mã giống main; thử nghiệm chấp nhận và khôi phục chỉnh sửa sau khi biên dịch lại đạt ở hai bản 6.3 LTS và Editor thử nghiệm. Không phải ZIP mới hoặc kiểm chứng trên hai PC vật lý. [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) · [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) · [STATUS](STATUS.md). **FIELD BLOCKED**.
+
 > Ghi chép trước đây (r11 trở về trước) ↓
 
 **2026-12-25 UTC:** Cập nhật mã nguồn (không phải bản phát hành mới): #1615 giữ tệp Scene đã chia sẻ cho người tham gia sau nếu chỉ xóa bản cục bộ và Scene vẫn còn trong Hierarchy chung. #1569 giữ các thay đổi nhận được trong Play Mode riêng tư đối với đối tượng được tạo và lưu sau khi tham gia. Không phải gói mới hay xác minh trên hai PC vật lý. Giới hạn và bằng chứng: [STATUS](STATUS.md). FIELD BLOCKED.
