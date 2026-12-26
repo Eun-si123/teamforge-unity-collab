@@ -12,7 +12,11 @@ namespace EunSung.TeamForge
     {
         public string projectId, sessionId, projectUuid, durableSessionId, manifestHash, descriptorHash;
         public long baselineRevision;
-        internal string Key => TeamForgeTransformRecoveryStore.Digest(JsonUtility.ToJson(this));
+        [NonSerialized] private string key;
+        internal string Key => key ?? TeamForgeTransformRecoveryStore.Digest(JsonUtility.ToJson(this));
+        // Every object of a drag asks for the key of the same scope.
+        internal void KeepKey() => key = Key;
+        internal TeamForgeTransformRecoveryScope Copy() => (TeamForgeTransformRecoveryScope)MemberwiseClone();
         internal bool IsValid => Text(projectId, 128) && Text(sessionId, 128) &&
             TeamForgeDurableSessionWire.IsCanonicalUuid(projectUuid) && TeamForgeDurableSessionWire.IsCanonicalUuid(durableSessionId) &&
             Hash(manifestHash) && Hash(descriptorHash) && baselineRevision >= 0 && baselineRevision <= 9007199254740991L;
@@ -45,7 +49,12 @@ namespace EunSung.TeamForge
             TeamForgeDurableSessionWire.IsCanonicalUuid(authorityEpoch) &&
             (string.IsNullOrEmpty(operationId) || TeamForgeTransformRecoveryScope.Text(operationId, 128)) &&
             ValidPose(desired) && (before == null || ValidPose(before));
-        internal TeamForgeTransformRecoveryRow Copy() => JsonUtility.FromJson<TeamForgeTransformRecoveryRow>(JsonUtility.ToJson(this));
+        internal TeamForgeTransformRecoveryRow Copy()
+        {
+            var copy = (TeamForgeTransformRecoveryRow)MemberwiseClone();
+            copy.scope = scope?.Copy(); copy.desired = desired?.Clone(); copy.before = before?.Clone();
+            return copy;
+        }
         private static bool IsSceneAssetPath(string candidate)
         {
             if (!TeamForgeTransformRecoveryScope.Text(candidate, 1024) || !candidate.StartsWith("Assets/", StringComparison.Ordinal) ||
@@ -66,15 +75,31 @@ namespace EunSung.TeamForge
     // target: review independently checks the current source, owner and lock.
     internal sealed class TeamForgeTransformRecoveryStore
     {
-        internal const int MaximumRows = 64;
-        private const int MaximumBytes = 256 * 1024;
+        // A row for each object that can be locked at once, and room for drafts.
+        internal const int MaximumRows = 320;
+        private const int MaximumBytes = 2 * 1024 * 1024;
         private const string RepairRequired = "The existing recovery file requires repair or export.";
         [Serializable] private sealed class Snapshot { public int version = 1; public TeamForgeTransformRecoveryRow[] rows; }
         [Serializable] private sealed class Envelope { public string payload, checksum; }
         private readonly Dictionary<string, TeamForgeTransformRecoveryRow> rows = new Dictionary<string, TeamForgeTransformRecoveryRow>(StringComparer.Ordinal);
         private readonly string path;
-        private bool readable = true;
+        private bool readable = true, unsaved, failed;
+        private int together;
         internal TeamForgeTransformRecoveryStore(string path) { this.path = path; }
+        // One Editor tick changes a row for each object that moves. They are written once,
+        // when the outermost scope ends, which is before the tick's messages leave.
+        internal IDisposable Together() { together++; return new SaveScope(this); }
+        private sealed class SaveScope : IDisposable
+        {
+            private TeamForgeTransformRecoveryStore store;
+            internal SaveScope(TeamForgeTransformRecoveryStore store) { this.store = store; }
+            public void Dispose()
+            {
+                var ended = store; store = null;
+                if (ended == null || --ended.together != 0 || !ended.unsaved) return;
+                if (!ended.Write(out var error)) TeamForgeDiagnostics.Warning(error);
+            }
+        }
         internal IReadOnlyList<TeamForgeTransformRecoveryRow> Rows()
         {
             var result = new List<TeamForgeTransformRecoveryRow>();
@@ -87,8 +112,10 @@ namespace EunSung.TeamForge
         {
             if (!readable) { error = RepairRequired; return false; }
             error = "Transform recovery intent is invalid or its bounded inbox is full.";
-            if (row == null || !row.IsValid || (!rows.ContainsKey(row.Key) && rows.Count >= MaximumRows)) return false;
-            rows[row.Key] = row.Copy(); return Save(out error);
+            if (row == null || !row.IsValid) return false;
+            var key = row.Key;
+            if (!rows.ContainsKey(key) && rows.Count >= MaximumRows) return false;
+            rows[key] = row.Copy(); return Save(out error);
         }
         internal bool Remove(string key, out string error)
         {
@@ -148,7 +175,14 @@ namespace EunSung.TeamForge
         }
         private bool Save(out string error)
         {
+            // After a failure each is tried by itself, so that nothing more is sent without it.
+            if (together == 0 || failed) return Write(out error);
+            error = string.Empty; unsaved = true; return true;
+        }
+        private bool Write(out string error)
+        {
             error = string.Empty; string temporary = null;
+            unsaved = false; failed = true;
             try
             {
                 var payload = JsonUtility.ToJson(new Snapshot { rows = new List<TeamForgeTransformRecoveryRow>(rows.Values).ToArray() });
@@ -161,7 +195,7 @@ namespace EunSung.TeamForge
                     var bytes = new UTF8Encoding(false).GetBytes(json); stream.Write(bytes, 0, bytes.Length); stream.Flush(true);
                 }
                 if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
-                return true;
+                failed = false; return true;
             }
             catch (Exception) { error = "Transform intent remains in this Editor, but its recovery checkpoint could not be saved. No command was sent."; return false; }
             finally

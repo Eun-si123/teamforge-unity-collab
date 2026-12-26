@@ -49,8 +49,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A pull request that was up to date is merged with exactly the files its own
+  # run tested. Testing them again on main would only hold the license seats.
+  tested:
+    name: Same files as the tested pull request
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Find the pull request run
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          tree_of() { gh api "$api/git/commits/$1" --jq .tree.sha; }
+          head="$(gh api "$api/git/commits/$GITHUB_SHA" --jq 'if (.parents | length) == 2 then .parents[1].sha else "" end')"
+          if [ -n "$head" ] && [ "$(tree_of "$head")" = "$(tree_of "$GITHUB_SHA")" ]; then
+            run="$(gh api "$api/actions/workflows/unity-tests.yml/runs?head_sha=$head&event=pull_request&status=success" --jq '.workflow_runs[0].html_url // ""')"
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+            [ -z "$run" ] || echo "Unity tested exactly these files before the merge: $run" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   editmode:
     name: Unity Realtime Authority E2E${{ matrix.nameSuffix }}
+    needs: tested
+    # Also when that job was skipped or could not tell.
+    if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Every run in this repository uses the same few Unity license seats, so
@@ -457,6 +488,8 @@ jobs:
 
   lock-contention-e2e:
     name: Unity Lock Contention E2E${{ matrix.nameSuffix }}
+    needs: tested
+    if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     concurrency:

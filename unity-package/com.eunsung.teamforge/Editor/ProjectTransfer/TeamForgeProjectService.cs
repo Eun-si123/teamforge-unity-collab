@@ -48,6 +48,7 @@ namespace EunSung.TeamForge
         public static TeamForgeProjectBootstrapState State { get; private set; }
         public static long Version { get; private set; }
         public static TeamForgeProjectDescriptor Descriptor => CopyDescriptor(_descriptor);
+        internal static object DescriptorIdentity => _descriptor;
         public static TeamForgeProjectInvitation Invitation => CopyInvitation(_invitation);
         public static string DescriptorError => _descriptorError;
         public static string LastError => _lastError;

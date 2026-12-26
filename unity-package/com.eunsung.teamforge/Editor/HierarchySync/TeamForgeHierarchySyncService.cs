@@ -830,6 +830,10 @@ namespace EunSung.TeamForge
 
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(changed, message.sceneId, message.deletedObjectIds);
+            // Moved since its creation was sent.
+            if (ownPending && message.kind == "create_object")
+                foreach (var state in changed)
+                    if (LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var made)) TeamForgeTransformSyncService.ShareMovedSince(state, made);
             ConfirmPrimitiveDeletes();
             _appliedHierarchyRevision = Math.Max(_appliedHierarchyRevision, message.serverRevision);
             if (message.componentTopologyChanged)

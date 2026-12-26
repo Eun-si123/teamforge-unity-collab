@@ -14,8 +14,9 @@ namespace EunSung.TeamForge
     // selection is in focus, so single-selection behavior is unchanged.
     public static partial class TeamForgeTransformSyncService
     {
-        // A larger selection is refused as a whole instead of sharing an
-        // arbitrary subset of the gesture. A server that sends many objects'
+        // A larger selection is not tracked as a whole instead of tracking an
+        // arbitrary subset of the gesture; its moves go out as those of objects
+        // that are not selected do. A server that sends many objects'
         // messages in one frame (#1143) also tells this connection its lock
         // limit; an older server granted at most 8 locks, and one frame per
         // message could not carry more objects within its message rate.
@@ -373,6 +374,7 @@ namespace EunSung.TeamForge
                 FinishSecondaryTargets(false);
                 var selection = Selection.gameObjects;
                 var active = Selection.activeGameObject;
+                MakeRoomForSelection(selection?.Length ?? 0);
                 BeginTrackingTarget(active, requestImmediately, pending);
                 if (selection == null || selection.Length <= 1 ||
                     selection.Length > MaximumTrackedSelection ||
@@ -553,8 +555,7 @@ namespace EunSung.TeamForge
                 var target = SelectionSlot(i);
                 if (target.SceneId == sceneId && target.ObjectId == objectId && target.Object != null) return target;
             }
-            var kept = KeptPoses.Sending;
-            return kept.SceneId == sceneId && kept.ObjectId == objectId && kept.Object != null ? kept : null;
+            return Array.Find(KeptPoses.Sending, kept => kept.SceneId == sceneId && kept.ObjectId == objectId && kept.Object != null);
         }
 
         private static TrackedTransformTarget TargetFor(GameObject gameObject)
@@ -578,7 +579,7 @@ namespace EunSung.TeamForge
                 var target = SelectionSlot(i);
                 if (target.PendingLockRequestId == requestId && target.Object != null) return target;
             }
-            return KeptPoses.Sending.PendingLockRequestId == requestId && KeptPoses.Sending.Object != null ? KeptPoses.Sending : null;
+            return Array.Find(KeptPoses.Sending, kept => kept.PendingLockRequestId == requestId && kept.Object != null);
         }
 
         // Events that belong to no tracked target keep the active selection in
@@ -798,6 +799,7 @@ namespace EunSung.TeamForge
             public bool LockLimitRefused;
             // Moved while the connection was gone, and no lock held since.
             public bool KeptPose;
+            public double KeptUntil;
             public double NextTransformSendAt;
             public double NextLockRenewalAt;
             public double LockExpiresAt;
