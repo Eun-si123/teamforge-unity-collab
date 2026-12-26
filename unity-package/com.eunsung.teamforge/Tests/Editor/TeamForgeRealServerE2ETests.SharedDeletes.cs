@@ -18,8 +18,12 @@ namespace EunSung.TeamForge.Tests
             {
                 folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Shared"));
                 AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), folder + "/Paint.mat");
-                foreach (var name in new[] { "Notes.txt", "Mine.txt", "Used.txt" }) File.WriteAllText(folder + "/" + name, name);
-                AssetDatabase.Refresh();
+                // Each by itself: a refresh also finds scripts that earlier tests left or deleted, and Unity then waits to compile.
+                foreach (var name in new[] { "Notes.txt", "Mine.txt", "Used.txt" })
+                {
+                    File.WriteAllText(folder + "/" + name, name);
+                    AssetDatabase.ImportAsset(folder + "/" + name);
+                }
                 new GameObject("Wall");
             }, delayMilliseconds: 60))
             {
@@ -37,7 +41,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty, "It is not here any more.");
                 File.WriteAllText(mine.Path, text);
                 File.WriteAllText(mine.Path + ".meta", meta);
-                AssetDatabase.Refresh();
+                AssetDatabase.ImportAsset(mine.Path);
+                Assert.That(AssetDatabase.AssetPathToGUID(mine.Path), Is.EqualTo(mine.Guid));
                 yield return Until(() => !teammate.Deletes.ContainsKey(mine.Guid), "the teammate to hear that it is back");
 
                 // Theirs: nothing happens to the files here.
