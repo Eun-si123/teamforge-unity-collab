@@ -69,6 +69,40 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ARefusedOrRepeatedSquareDoesNotDirtyAnUnchangedMap()
+        {
+            _mine.SetTile(Vector3Int.zero, _red);
+            var square = Values(_mine).Find(row => row.path == "tiles[0,0,0]");
+            var missing = new TeamForgeComponentValueDto { path = "tiles[1,0,0]", kind = TeamForgeComponentEdits.Text, value = "AAAAAAAAAAAAAAAAAAAAAQ|1*256" };
+            var scene = _theirs.gameObject.scene;
+            Assert.That(EditorSceneManager.SaveScene(scene, Folder + "/Pair.unity"), Is.True);
+            var refused = TeamForgeComponentProperties.Write(_theirs, new[] { square, missing }, _ => null, out var changed);
+            Assert.That(changed, Is.True);
+            Assert.That(refused.Keys, Is.EquivalentTo(new[] { missing.path }));
+            Assert.That(_theirs.GetTile(Vector3Int.zero), Is.EqualTo(_red));
+            Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+            var dirt = EditorUtility.GetDirtyCount(_theirs);
+            refused = TeamForgeComponentProperties.Write(_theirs, new[] { square, missing }, _ => null, out changed);
+            Assert.That(changed, Is.False);
+            Assert.That(refused.Keys, Is.EquivalentTo(new[] { missing.path }));
+            Assert.That(EditorUtility.GetDirtyCount(_theirs), Is.EqualTo(dirt));
+            Assert.That(scene.isDirty, Is.False);
+
+            _mine.SetTileFlags(Vector3Int.zero, TileFlags.None);
+            _mine.SetColor(Vector3Int.zero, Color.green);
+            square = Values(_mine).Find(row => row.path == "tiles[0,0,0]");
+            TeamForgeComponentProperties.Write(_theirs, new[] { square }, _ => null, out changed);
+            Assert.That(changed, Is.True, "Cell properties can change without replacing its tile.");
+            Assert.That(_theirs.GetColor(Vector3Int.zero), Is.EqualTo(Color.green));
+            square.value = string.Empty;
+            TeamForgeComponentProperties.Write(_theirs, new[] { square }, _ => null, out changed);
+            Assert.That(changed, Is.True);
+            Assert.That(_theirs.GetTile(Vector3Int.zero), Is.Null);
+            TeamForgeComponentProperties.Write(_theirs, new[] { square }, _ => null, out changed);
+            Assert.That(changed, Is.False);
+        }
+
+        [Test]
         public void ALargeMapStaysSmallEnoughToSend()
         {
             Fill(_mine, new BoundsInt(0, 0, 0, 256, 256, 1));

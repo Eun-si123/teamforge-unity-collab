@@ -240,7 +240,7 @@ namespace EunSung.TeamForge
         // Brings a Component to the shared values, except where this Editor has
         // an unsent change of its own: that stays and is sent next. Returns what
         // could not be written, by path, or null when nothing was missing.
-        internal Dictionary<string, string> Apply(Component component, TeamForgeComponentEditDto shared, Action<Component> beforeWrite)
+        internal Dictionary<string, string> Apply(Component component, TeamForgeComponentEditDto shared, Action<Component> afterWrite)
         {
             _baselines.TryGetValue(component, out var baseline);
             _refused.TryGetValue(component, out var refusedHere);
@@ -318,8 +318,8 @@ namespace EunSung.TeamForge
                 return null;
             }
 
-            beforeWrite(component);
-            var refused = TeamForgeComponentProperties.Write(component, write, _objectOf);
+            var refused = TeamForgeComponentProperties.Write(component, write, _objectOf, out var changed);
+            if (changed) afterWrite(component);
             // A script's OnValidate can change more than was written.
             var after = Read(component, shared: shared);
             if (after == null) return refused.Count == 0 ? null : refused;
@@ -337,7 +337,7 @@ namespace EunSung.TeamForge
         // Someone painted in a square of a Tilemap that this Editor has sent and
         // that will replace it for everyone. Theirs is taken in here, and goes
         // out again with the next edit.
-        internal void MergeWhileSent(Edit edit, TeamForgeComponentEditDto shared, Action<Component> beforeWrite)
+        internal void MergeWhileSent(Edit edit, TeamForgeComponentEditDto shared, Action<Component> afterWrite)
         {
             if (edit.Component == null || edit.Values.whole || !TeamForgeTilemapValues.Is(edit.Component)) return;
             Dictionary<string, TeamForgePropertyValue> current = null;
@@ -358,8 +358,8 @@ namespace EunSung.TeamForge
                 if (both != now.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
             }
             if (write.Count == 0) return;
-            beforeWrite(edit.Component);
-            TeamForgeComponentProperties.Write(edit.Component, write, _objectOf);
+            TeamForgeComponentProperties.Write(edit.Component, write, _objectOf, out var changed);
+            if (changed) afterWrite(edit.Component);
             NoteChanged(edit.Component);
         }
 
