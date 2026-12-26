@@ -1,5 +1,9 @@
 # TeamForge の現在の状況
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows テスト版です。実機の Windows PC 2 台での検証は未完了です。 **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> 過去の記録（r11 以前） ↓
+
 **2026-12-25 UTC:** ソース更新（新しい配布版ではありません）：#1615 が統合され、ローカルで削除しても共有 Hierarchy に残る Scene の元ファイルを途中参加時に取得できます。 #1569 は参加後に作成・保存したオブジェクトへの他メンバーの編集を個別 Play Mode から戻る際に保持します。 新しいパッケージや物理 PC 2 台の検証ではありません。詳細と制限は [STATUS](STATUS.md) を参照してください。FIELD BLOCKED。
 
 **2026-12-25 UTC ソースの確認（新しい配布版ではありません）：** M5 の復旧・切り替え実装と Guest 引き継ぎ（[#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)、[#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)）は main に統合され、関連する Unity/Windows ソース CI が通過しました。標準 Prefab 配置、Component の追加・削除、インスタンス内の変更も一部統合済みです。任意のコンポーネント・アセットや物理 PC 2 台での完全な Unity 切り替えは未検証です。以下は日付時点の記録です。r11 は不変で **FIELD BLOCKED** のままです。[最新の根拠](STATUS.md)。
@@ -54,10 +58,10 @@ _英語の基準文書 `STATUS.md` の 2026-11-20 版と照合したプレビュ
 
 - 製品系列: `0.5.1`
 - ソース系列: `0.5.1-wp5.1-path-resilience`
-- 最新公開候補: `v0.5.1-prealpha-wp5.1-r11`
-- r11 ソース commit: `5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256: `28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- 最新公開候補: `v0.5.1-prealpha-wp5.1-r12`
+- r12 ソース commit: `a35100dda4658c1cda5e661834a64db4d7413629`
+- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256: `29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - 対象: Windows x64
 - リリース準備状態: **FIELD BLOCKED**
 - Unity 系列: `6000.3`（記録済み test Editor: `6000.3.21f1`）
@@ -98,6 +102,10 @@ Presence、Selection、Transform 同期、基本 lock/ownership、対応する S
 一般的な Component/Inspector 同期、Prefab/一般 Asset collaboration、自動 Internet NAT traversal/relay は未対応です。M4 の選択式 Session 永続復旧はソースに実装済みですが、新配布物と実際の二台の Editor では未検証です。
 
 ## 残る実地検証
+
+1. 両方の PC で SHA-256 を確認し、同じ r12 ZIP で実機検証の手順を実施してください。 [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### 過去の記録（r11 以前）
 
 r11 で検証する場合は、r11 固有の確認に限る。
 

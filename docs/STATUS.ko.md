@@ -1,5 +1,9 @@
 # TeamForge 현재 상태
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows 테스트 배포판이며, 실제 Windows PC 두 대의 협업은 아직 검증하지 않았습니다. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> 과거 기록(r11 이하) ↓
+
 [English](STATUS.md) | **한국어** | [简体中文](STATUS.zh-Hans.md)
 
 **2026-12-25 UTC:** 소스 갱신(새 배포판 아님): [#1615](https://github.com/Eun-si123/teamforge-unity-collab/pull/1615)가 병합됐습니다. 이미 공유된 Scene을 로컬에서 제거해도 공유 Hierarchy에 남아 있으면 원본 Scene 파일을 늦게 참가한 Editor가 받을 수 있습니다. 두 Unity 6.3 LTS와 실험 버전에서 해당 재참여 회귀 검사가 통과했고 [main Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51844481277) 8개도 모두 성공했습니다. 이미 손상된 Session의 복구나 명시적인 공유 Scene 폐기까지 지원하는 것은 아닙니다. [#1569](https://github.com/Eun-si123/teamforge-unity-collab/pull/1569)는 참가 후 생성·저장한 오브젝트의 이름·활성화·설정 변경을 개인 Play Mode 동안 보존하고, 돌아올 때 정확한 저장 ID로 반영합니다. 세 Editor의 새 회귀 검사가 통과했습니다. 소스·자동 검사 근거이며 새 패키지나 물리 PC 두 대 검증이 아닙니다. **FIELD BLOCKED**는 유지됩니다. 아래는 당시의 기록입니다.
@@ -14,7 +18,7 @@
 
 **2026-12-25 UTC 후속 소스 체크포인트:** [#1609](https://github.com/Eun-si123/teamforge-unity-collab/pull/1609) · [#1610](https://github.com/Eun-si123/teamforge-unity-collab/pull/1610) · [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51829849791). #1610 병합 후 main Unity CI 8개가 모두 통과했습니다. 지원 Tilemap과 Play Mode 후 재접속 처리, 공유 그룹을 삭제할 때 남은 자식 보존, TerrainData·NavMeshData 등 지원 Unity 데이터 에셋의 저장 공유가 확대됐습니다. 조건에 맞는 대형 ScriptableObject는 미디어 경로로 최초 한 번 전송할 수 있으며, 이후 편집은 지원 속성·파일 제한을 따릅니다. 소스와 자동 검증 근거일 뿐 모든 에셋 호환, 새 Windows 패키지, 물리 PC 두 대 검증은 아닙니다. Scene 파일 제거 수정안은 아직 미병합이며 FIELD BLOCKED 상태는 그대로입니다.
 
-_게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 r11이 게시되었고 정확한 ZIP 자동 검증을 통과했습니다. 과거 r9/r10 두 PC 보고는 그대로 유지되지만 신규 M1–M4 기능을 두 물리 Editor에서 검증한 결과는 아닙니다. 전체 Readiness는 FIELD BLOCKED입니다._
+**과거 기록(r11 이하):** _게시 후보 정보 갱신: 2026-11-21 (UTC). 최신 Windows 테스트 후보 r11이 게시되었고 정확한 ZIP 자동 검증을 통과했습니다. 과거 r9/r10 두 PC 보고는 그대로 유지되지만 신규 M1–M4 기능을 두 물리 Editor에서 검증한 결과는 아닙니다. 전체 Readiness는 FIELD BLOCKED입니다._
 
 > [!WARNING]
 > **Early Public Preview — 중요한 Unity Project의 유일한 사본이나 유일한 복구 수단으로 TeamForge를 사용하지 마세요.**
@@ -67,7 +71,7 @@ M4 이후 `main`에 추가로 병합된 안정성·보안 작업은 Runtime 파�
 
 **2026-11-21 보류 결정(이후 해소된 과거 기록):** [#578](https://github.com/Eun-si123/teamforge-unity-collab/pull/578)은 당시 Publisher 신뢰 기록 시점·활성화 이후 취소·최신 게시본 일관성 검토로 병합을 보류했으나, **2026-11-22에 이후 병합**됐습니다. 소스 병합이 현장·배포 검증 완료를 뜻하지는 않습니다. 기본 오브젝트 삭제 복구 Draft [#587](https://github.com/Eun-si123/teamforge-unity-collab/pull/587), 외부 에셋/Prefab 실시간 배치, M5 물리 PC 2대의 최종 검증은 여전히 미완료입니다.
 
-**출시 전 남은 현장 검증:** r11 ZIP은 자동 검사를 통과했고, r11에 포함된 M1–M4 동작 검증에만 쓸 수 있습니다. 이후 소스 수정이나 최신 [Test Lab 편집 비교](TEST_LAB.md#compare-selected-edits-between-editors)는 r11에 없습니다. 편집 비교까지 한 번에 확인하려면, 이 기능이 들어 있고 ZIP 검증을 마친 새 Windows 후보가 나왔을 때 두 PC에서 같은 후보를 사용하세요. 양쪽 ZIP SHA-256을 확인하고 [현장 검증표](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)의 기본 편집, 저장·다시 열기, 재연결, Coordinator 재시작 및 이전 Active 보존을 실제로 확인합니다. 서로 다른 후보의 결과를 합치지 않습니다. 출시 상태는 계속 **FIELD BLOCKED**입니다.
+**과거 기록(r11 이하):** **출시 전 남은 현장 검증:** r11 ZIP은 자동 검사를 통과했고, r11에 포함된 M1–M4 동작 검증에만 쓸 수 있습니다. 이후 소스 수정이나 최신 [Test Lab 편집 비교](TEST_LAB.md#compare-selected-edits-between-editors)는 r11에 없습니다. 편집 비교까지 한 번에 확인하려면, 이 기능이 들어 있고 ZIP 검증을 마친 새 Windows 후보가 나왔을 때 두 PC에서 같은 후보를 사용하세요. 양쪽 ZIP SHA-256을 확인하고 [현장 검증표](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)의 기본 편집, 저장·다시 열기, 재연결, Coordinator 재시작 및 이전 Active 보존을 실제로 확인합니다. 서로 다른 후보의 결과를 합치지 않습니다. 출시 상태는 계속 **FIELD BLOCKED**입니다.
 
 ### M1 소스 통합: Collider 속성 공동 편집
 
@@ -105,10 +109,10 @@ save/reopen·8 Editor/1시간 soak·Windows exact artifact는 별도 미검증 �
 
 - Product line: **`0.5.1`**
 - Source lineage: **`0.5.1-wp5.1-path-resilience`**
-- 최신 Published Packaged Candidate: **v0.5.1-prealpha-wp5.1-r11**
-- r11 Source/tag commit: **5868efe02975aa94b2acd79f5dec39a7b830aa26**
-- r11 Windows ZIP: **Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip**
-- r11 Artifact SHA-256: **28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989**
+- 최신 Published Packaged Candidate: **v0.5.1-prealpha-wp5.1-r12**
+- r12 Source/tag commit: **a35100dda4658c1cda5e661834a64db4d7413629**
+- r12 Windows ZIP: **Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip**
+- r12 Artifact SHA-256: **29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063**
 - Packaged target: **Windows x64**
 - Release readiness: **FIELD BLOCKED**
 - Unity line: **`6000.3`**, 기록된 Candidate test Editor: **`6000.3.21f1`**
@@ -118,7 +122,7 @@ save/reopen·8 Editor/1시간 soak·Windows exact artifact는 별도 미검증 �
 
 ### Source와 Packaged Candidate의 차이
 
-[최신 r11 Windows 테스트 배포판](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11)은 2026-11-21 (UTC), 소스 커밋 5868efe02975aa94b2acd79f5dec39a7b830aa26에서 게시됐습니다. 정확한 ZIP SHA-256은 28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989이며 [r11 Windows Exact Release Validation #44869428591](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44869428591)를 통과했습니다. M1–M4 일부 신규 기능과 복구·Host 읽기 전용 미리보기 기능을 포함하지만 **물리 Windows Editor 2대의 해당 신규 기능 검증은 아직 NOT RUN**입니다.
+[이전 r11 Windows 테스트 배포판](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r11)은 2026-11-21 (UTC), 소스 커밋 5868efe02975aa94b2acd79f5dec39a7b830aa26에서 게시됐습니다. 정확한 ZIP SHA-256은 28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989이며 [r11 Windows Exact Release Validation #44869428591](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/44869428591)를 통과했습니다. M1–M4 일부 신규 기능과 복구·Host 읽기 전용 미리보기 기능을 포함하지만 **물리 Windows Editor 2대의 해당 신규 기능 검증은 아직 NOT RUN**입니다.
 
 [역사적 r10 사전 배포판](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r10)은 **2026-11-03 (UTC)**, 소스 커밋 **693d3a9d647f9a511012f1ebba3209834531656e**을 기준으로 게시됐습니다. r10 ZIP의 SHA-256은 해당 과거 GitHub Release에 기록되어 있으며, 게시된 r10 ZIP은 [r10 Exact Release Validation #41630492102](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/41630492102)를 통과했습니다. [r9 검증 #39147057920](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/39147057920)은 과거 r9 기록입니다. 자동 패키지 검증은 양쪽 물리 PC에 설치된 ZIP의 동일성과 현장 검증을 보증하지 않습니다.
 
@@ -255,6 +259,10 @@ Exact r5 ZIP/SHA pair를 Windows 물리 PC 두 대에서 사용해 위 표의 Sa
 - Historical phase/work-state/evidence note는 당시 Snapshot에는 유효하지만 현재 Readiness에서는 이 페이지를 대체하지 않습니다.
 
 ## 남은 Release-readiness gate
+
+1. 두 PC에서 각각 SHA-256을 확인하고 동일한 r12 ZIP으로 현장 체크리스트를 진행하세요. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### 과거 기록(r11 이하)
 
 TeamForge를 일반 설치 가능한 Alpha로 올리기 전에는 **최신 r11 Release의 정확한 ZIP/SHA-256**으로 신규 M1–M4 기능과 기존 협업의 Windows 실물 검증을 진행해야 합니다. r5~r10의 이전 테스트는 역사적 증거이며, r11의 실기기 검증으로 취급하지 않습니다.
 

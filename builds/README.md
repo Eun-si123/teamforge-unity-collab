@@ -19,7 +19,20 @@ TeamForge distinguishes **product/source-line identity** from **byte-level artif
 
 ## Current published candidate
 
-The latest SHA-256-pinned Windows x64 test pre-release is **r11**, published 2026-11-21 (UTC).
+Windows x64 test pre-release **r12**, published 2026-12-26 (UTC).
+
+- Product version: 0.5.1
+- Release identity: 0.5.1-wp5.1-path-resilience
+- GitHub Release tag: v0.5.1-prealpha-wp5.1-r12
+- Source/tag commit: a35100dda4658c1cda5e661834a64db4d7413629
+- File: Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip
+- SHA-256: 29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063
+
+The [r12 release](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) passed [exact Windows ZIP validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831). Verify this digest before extraction. **FIELD BLOCKED**: real two-PC collaboration and recovery are not established by these automated checks.
+
+## Historical r11 and r10
+
+The previous SHA-256-pinned Windows x64 test pre-release is **r11**, published 2026-11-21 (UTC).
 
 - Product version: 0.5.1
 - Release identity: 0.5.1-wp5.1-path-resilience

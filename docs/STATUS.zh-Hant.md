@@ -1,5 +1,9 @@
 # TeamForge 目前狀態
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — 這是 Windows 測試預發行版，尚未在兩台實體 Windows 電腦上完成協作驗證。 **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> 歷史紀錄（r11 及更早版本） ↓
+
 **2026-12-25 UTC:** 原始碼更新（不是新發行版）：#1615 已合併，本機刪除但仍在共享 Hierarchy 的 Scene 原始檔可供稍後加入者取得。 #1569 保留加入後建立並儲存的物件在個人 Play Mode 期間收到的隊友編輯，返回後套用至正確物件。 並非新安裝包或兩台實體 PC 驗證。詳情及限制見 [STATUS](STATUS.md)。FIELD BLOCKED。
 
 **2026-12-25 UTC 原始碼檢查點（非新版發行）：** M5 復原、版本切換實作及 Guest 交接（[#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)、[#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)）已合併至 main，相關 Unity 與 Windows 原始碼 CI 通過。原生 Prefab 配置、Component 新增移除及實例內變更亦有合併實作。任意元件及資產相容性、兩台實體 PC 的完整 Unity 切換尚未驗證。以下舊日期為歷史記錄；r11 未改變，仍為 **FIELD BLOCKED**。最新證據見 [STATUS.md](STATUS.md)。
@@ -54,10 +58,10 @@ _這份預覽翻譯已與 2026-11-20 版英文權威文件 `STATUS.md` 對照。
 
 - 產品線：`0.5.1`
 - Source lineage：`0.5.1-wp5.1-path-resilience`
-- 最新已發布候選：`v0.5.1-prealpha-wp5.1-r11`
-- r11 Source commit：`5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- Windows ZIP：`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256：`28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- 最新已發布候選：`v0.5.1-prealpha-wp5.1-r12`
+- r12 Source commit：`a35100dda4658c1cda5e661834a64db4d7413629`
+- Windows ZIP：`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256：`29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - 目標：Windows x64
 - 發布準備狀態：**FIELD BLOCKED**
 - Unity 系列：`6000.3`（已記錄測試 Editor：`6000.3.21f1`）
@@ -98,6 +102,10 @@ Presence、Selection、Transform 同步、基本 lock/ownership、受支援的 S
 一般 Component/Inspector 同步、Prefab/一般 Asset collaboration、自動 Internet NAT traversal/relay 仍不支援。M4 選擇式 Session 持久復原已在原始碼實作，但尚未通過新的雙機及發行套件驗證。
 
 ## 尚待實機驗證
+
+1. 在兩台電腦上分別核對 SHA-256，再用同一份 r12 ZIP 依清單進行實地驗證。 [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### 歷史紀錄（r11 及更早版本）
 
 若使用 r11，本清單只適用於 r11 本身的驗證。
 

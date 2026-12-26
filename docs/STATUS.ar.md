@@ -1,5 +1,9 @@
 # الحالة الحالية لـ TeamForge
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — إصدار تجريبي لنظام Windows؛ لم يكتمل اختباره على جهازي Windows فعليين. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> السجلات السابقة (r11 وما قبله) ↓
+
 **2026-12-25 UTC:** تحديث الشفرة المصدرية (ليس إصدارًا جديدًا): يحتفظ #1615 بملف Scene المشتركة للمنضمين لاحقًا إذا حُذفت النسخة المحلية فقط وبقيت Scene في Hierarchy المشتركة. يحافظ #1569 على التعديلات المستلمة أثناء Play Mode الخاص للكائنات التي أُنشئت وحُفظت بعد الانضمام. ليس حزمة جديدة أو تحققًا على حاسوبيْن فعليين. الحدود والأدلة: [STATUS](STATUS.md). FIELD BLOCKED.
 
 **حالة الشفرة بتاريخ 2026-12-25 UTC (ليست إصداراً جديداً):** دُمجت استعادة M5 وانتقال الإصدار وتسليم Guest ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)، [#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) في main، ونجحت اختبارات CI المرتبطة على Unity وWindows. دُمجت أيضاً بعض عمليات Prefab الأصلية وإضافة Component وإزالته والتغييرات داخل النسخ. لم يُتحقق من توافق جميع المكونات والأصول أو الانتقال الكامل في Unity على حاسوبين فعليين. الفقرات الأقدم سجلات تاريخية؛ تبقى r11 دون تغيير والحالة **FIELD BLOCKED**. [الأدلة](STATUS.md).
@@ -54,10 +58,10 @@ _تمت مقارنة ترجمة المعاينة هذه مع الوثيقة ال
 
 - خط المنتج: `0.5.1`
 - Source lineage: `0.5.1-wp5.1-path-resilience`
-- أحدث مرشح منشور: `v0.5.1-prealpha-wp5.1-r11`
-- Source commit لـ r11: `5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256: `28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- أحدث مرشح منشور: `v0.5.1-prealpha-wp5.1-r12`
+- Source commit لـ r12: `a35100dda4658c1cda5e661834a64db4d7413629`
+- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256: `29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - الهدف: Windows x64
 - جاهزية الإصدار: **FIELD BLOCKED**
 - خط Unity: `6000.3` (Editor الاختبار المسجل: `6000.3.21f1`)
@@ -98,6 +102,10 @@ _تمت مقارنة ترجمة المعاينة هذه مع الوثيقة ال
 لا تزال مزامنة Component/Inspector العامة وPrefab/Asset collaboration العامة وInternet NAT traversal/relay التلقائي غير مدعومة. تم دمج M4 الاختياري لاستعادة Session في المصدر، لكن اختبار الجهازين والحزمة الجديدة لم يكتمل.
 
 ## التحقق الميداني المتبقي
+
+1. تحقق من SHA-256 على الجهازين ثم اتبع قائمة الاختبارات باستخدام ملف ZIP نفسه للإصدار r12. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### السجلات السابقة (r11 وما قبله)
 
 عند استخدام r11، تقتصر هذه القائمة على التحقق الخاص بذلك الإصدار.
 
