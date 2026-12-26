@@ -7,8 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace EunSung.TeamForge
 {
-    // What TeamForge takes for an image, sound, model, font, text, shader or data such as
-    // a Terrain, and how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
+    // What TeamForge takes for an image, sound, model, font, text, shader, script or data such
+    // as a Terrain, and how it reads one (#1143). Mirrors server/src/asset-media.mjs. Uses no Unity API, so that
     // large files can be read on another thread.
     internal static class TeamForgeMediaFiles
     {
@@ -52,6 +52,9 @@ namespace EunSung.TeamForge
             { ".shadersubgraph", new[] { Scripted, "  script: {fileID: 11500000, guid: 60072b568d64c40a485e0fc55012dc9f, type: 3}" } },
             { ".uxml", new[] { Scripted, "  script: {fileID: 13804, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".uss", new[] { Scripted, "  script: {fileID: 12385, guid: 0000000000000000e000000000000000, type: 0}" } },
+            { ".cs", new[] { "MonoImporter" } },
+            { ".asmdef", new[] { "AssemblyDefinitionImporter" } },
+            { ".asmref", new[] { "AssemblyDefinitionReferenceImporter" } },
             // With other settings it writes a C# script.
             { ".inputactions", new[] { Scripted, "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}", "  generateWrapperCode: 0" } },
         };
@@ -86,6 +89,10 @@ namespace EunSung.TeamForge
 
         internal static bool IsData(string path) => Patterns.Data.IsMatch(path);
 
+        // It runs on the computer of everyone who has it.
+        internal static bool IsCode(string path) =>
+            ImporterOf(path) is "MonoImporter" or "AssemblyDefinitionImporter" or "AssemblyDefinitionReferenceImporter";
+
         internal static bool IsMediaPath(string path) => IsMedia(path) && TeamForgeNewAssets.IsAssetPath(path) && IsPortablePath(path);
 
         // The same on every computer, and one that the Project Baseline takes too.
@@ -102,9 +109,10 @@ namespace EunSung.TeamForge
         {
             if (string.IsNullOrEmpty(meta) || Patterns.Unprintable.IsMatch(meta)) return false;
             var lines = meta.Split('\n');
-            if (lines.Length < 3 || lines[0] != "fileFormatVersion: 2" || lines[1] != "guid: " + guid) return false;
+            if (lines.Length < 2 || lines[0] != "fileFormatVersion: 2" || lines[1] != "guid: " + guid) return false;
             var importer = (IsCopied(path) ? "DefaultImporter" : ImporterOf(path)) + ":";
-            var found = false;
+            // Unity writes none for a script that has the settings of a new one.
+            var found = IsCode(path) && !IsCopied(path) && Array.FindIndex(lines, 2, line => line.Length != 0) < 0;
             for (var index = 2; index < lines.Length; index++)
             {
                 if (lines[index].Length == 0 || lines[index][0] == ' ') continue;
@@ -212,6 +220,10 @@ namespace EunSung.TeamForge
                         (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
                 case "TrueTypeFontImporter":
                     return Starts(head, "\0\u0001\0\0") || Starts(head, "true") || Starts(head, "OTTO") || Starts(head, "ttcf");
+                case "MonoImporter":
+                case "AssemblyDefinitionImporter":
+                case "AssemblyDefinitionReferenceImporter":
+                    return Array.IndexOf(head, (byte)0) < 0;
                 case null:
                     return false;
                 // Whatever is in these is only read, by the Project's own scripts or for the graphics card.

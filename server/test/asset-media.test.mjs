@@ -8,7 +8,8 @@ import { gzipSync } from "node:zlib";
 import { WebSocket } from "ws";
 import { ChunkStore } from "../../project-peer/src/content-store.mjs";
 import { publicationFixture } from "../../project-peer/test/helpers.mjs";
-import { assetMediaHash, assetMediaOutcome, isMediaContent, isMediaPath, mediaChunkBytes, validateAssetMedia } from "../src/asset-media.mjs";
+import { assetMediaHash, assetMediaOutcome, isCodePath, isMediaContent, isMediaPath, mediaChunkBytes, validateAssetMedia } from "../src/asset-media.mjs";
+import { isMovedPath } from "../src/asset-moves.mjs";
 import { DEFAULTS, configFromEnv } from "../src/config.mjs";
 import { MediaStore, mediaFolderOf } from "../src/media-store.mjs";
 import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
@@ -32,9 +33,9 @@ test("a media file is an image, sound, model or font with Unity's own import set
   assert.equal(validateAssetMedia(media(1, bytes, { meta: packed(metaText(1).replaceAll("\n", "\r\n").replace("Texture", "licenseType: Free\r\nTexture")) })), null);
   for (const path of ["Assets/A.PNG", "Assets/소리/발걸음 1.wav", "Assets/a.jpeg", "Assets/a.tif", "Assets/a.exr", "Assets/a.aiff", "Assets/a.otf", "Assets/a.obj",
     "Assets/a.txt", "Assets/Data/Items.JSON", "Assets/a.bytes", "Assets/a.shadergraph", "Assets/a.uxml", "Assets/a.compute", "Assets/tokens.json", "Assets/server-token/a.txt",
-    "Assets/credentials/a.txt"])
+    "Assets/credentials/a.txt", "Assets/a.cs", "Assets/a.asmdef"])
     assert.equal(isMediaPath(path), true, path);
-  for (const path of ["Assets/a.blend", "Assets/a.png.meta", "Assets/a.cs", "Assets/a.dll", "Packages/a.png", "Assets/../a.png", "Assets/.git/a.png",
+  for (const path of ["Assets/a.blend", "Assets/a.png.meta", "Assets/a.dll", "Assets/csc.rsp", "Packages/a.png", "Assets/../a.png", "Assets/.git/a.png",
     "Assets/secrets/a.png", "Assets/a/Node_Modules/b.png", "Assets/e\u0301.png", "Assets/con/a.png", "Assets/a.mat",
     "Assets/a.yml", "Assets/Credentials.json", "Assets/a/owner-key.old.json", "Assets/TeamForgeProject.json", "Assets/server-token.txt", "Assets/my_auth_secret.v2.json"])
     assert.equal(isMediaPath(path), false, path);
@@ -68,6 +69,49 @@ test("text and shaders have the importer that Unity itself has for them, and nev
   for (const hidden of [`ScriptedImporter:\n generateWrapperCode: 1\n userData:\n${input}  generateWrapperCode: 0\n`,
     `ScriptedImporter:\n    generateWrapperCode: 1\n${input}  generateWrapperCode: 0\n`])
     assert.match(validateAssetMedia(media(1, bytes, { path: "Assets/a.inputactions", meta: packed(`fileFormatVersion: 2\nguid: ${guid(1)}\n${hidden}`) })), /meta/);
+});
+
+test("a script has its own settings, and nothing moves one without asking (#1143)", () => {
+  const bytes = Buffer.from("public class Player {}\n");
+  const errorOf = (path, settings, changes = {}) => validateAssetMedia(media(1, bytes, { path, meta: packed(`fileFormatVersion: 2\nguid: ${guid(1)}\n${settings}`), ...changes }));
+  const settings = "MonoImporter:\n  serializedVersion: 2\n  defaultReferences: []\n  executionOrder: 0\n  icon: {instanceID: 0}\n";
+  for (const [path, text] of [["Assets/Player.cs", settings], ["Assets/Player.CS", ""], ["Assets/Player.cs", "\n"], ["Assets/a.asmdef", "AssemblyDefinitionImporter:\n  userData: \n"],
+    ["Assets/a.asmref", "AssemblyDefinitionReferenceImporter:\n  userData: \n"]]) {
+    assert.equal(errorOf(path, text), null, `${path} ${text}`);
+    assert.equal(isCodePath(path), true);
+    assert.equal(isMovedPath(path), false);
+    assert.equal(isMediaContent(path, bytes), true);
+    assert.equal(isMediaContent(path, Buffer.from("MZ\0")), false);
+  }
+  for (const [path, text] of [["Assets/Player.cs", "TextScriptImporter:\n"], ["Assets/Player.cs", "  executionOrder: 0\n"], ["Assets/Player.cs", `${settings}TextScriptImporter:\n`],
+    ["Assets/a.asmdef", settings], ["Assets/a.txt", ""], ["Assets/a.png", ""]])
+    assert.match(errorOf(path, text), /meta/, `${path} ${text}`);
+  assert.equal(isCodePath("Assets/a.cs.txt"), false);
+});
+
+test("a script goes with its sender's name, and only to Editors that ask before they take one", async t => {
+  const connect = await memoryServer(t);
+  const scripts = { supportsAssetScripts: true };
+  const a = await connect("a", { ...scripts, userName: "Mina" });
+  const b = await connect("b", scripts);
+  const older = await connect("older");
+  assert.deepEqual([a.ack.assetScriptsEnabled, older.ack.assetScriptsEnabled], [true, undefined]);
+  const bytes = Buffer.from("public class Player {}\n");
+  const script = (index, changes) => media(index, bytes, { path: `Assets/Player${index}.cs`, meta: packed(`fileFormatVersion: 2\nguid: ${guid(index)}\n`), ...changes });
+  assert.equal((await a.share(script(1, { by: "Someone else" }), bytes)).outcome, "added");
+  const told = await b.heard(guid(1));
+  assert.deepEqual([told.path, told.by], ["Assets/Player1.cs", "Mina"]);
+  assert.deepEqual(await b.fetch(told), bytes);
+  older.send(script(2));
+  assert.equal((await older.next(message => message.type === "error")).code, "asset_scripts_not_negotiated");
+  // Anything else still goes to everyone, without a name.
+  const picture = png(100);
+  await a.share(media(3, picture), picture);
+  assert.equal((await older.heard(guid(3))).by, undefined);
+  assert.ok(older.received.every(message => !message.type.startsWith("asset_media")));
+  const files = client => client.next(message => message.type === "asset_media_snapshot").then(({ files }) => files.map(file => [file.asset, file.by]));
+  assert.deepEqual(await files(await connect("late", scripts)), [[guid(1), "Mina"], [guid(3), undefined]]);
+  assert.deepEqual(await files(await connect("old and late")), [[guid(3), undefined]]);
 });
 
 test("what a file begins with has to fit its extension", () => {

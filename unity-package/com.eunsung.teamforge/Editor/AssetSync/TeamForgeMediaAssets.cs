@@ -15,7 +15,8 @@ namespace EunSung.TeamForge
     // come down in chunks, one at a time, so that moves and other edits go in
     // between. A Terrain, NavMesh or other data goes the same way each time it is saved.
     // As with Prefabs, the first version made from another stays, and
-    // a file that was changed here too is kept as a copy.
+    // a file that was changed here too is kept as a copy. A script goes the same way,
+    // but nothing of a teammate's comes here before the user takes it in TeamForgeSharedScripts.
     // TeamForgeNewAssets notices the files and calls this.
     internal static class TeamForgeMediaAssets
     {
@@ -88,6 +89,8 @@ namespace EunSung.TeamForge
         }
 
         private static bool _isOn;
+        // Scripts too. Also known while the connection is away, as after each compile.
+        private static bool _hasScripts;
         // By GUID.
         private static readonly Dictionary<string, SharedFile> Shared = new Dictionary<string, SharedFile>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Stamps = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -126,7 +129,8 @@ namespace EunSung.TeamForge
             { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap" };
 
         // By name: a Project can be without the modules of these.
-        private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path));
+        private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path)) &&
+            (_hasScripts || !TeamForgeMediaFiles.IsCode(path));
 
         internal static bool IsData(string path) => AssetDatabase.GetMainAssetTypeAtPath(path) is { } type && DataTypes.Contains(type.Name);
 
@@ -173,6 +177,8 @@ namespace EunSung.TeamForge
         {
             Lost();
             _isOn = false;
+            _hasScripts = false;
+            TeamForgeSharedScripts.Taken.Clear();
             _reading = null;
             Shared.Clear();
             Stamps.Clear();
@@ -203,6 +209,8 @@ namespace EunSung.TeamForge
         internal sealed class Kept
         {
             public bool isOn;
+            public bool hasScripts;
+            public List<string> taken = new List<string>();
             public List<string> shared = new List<string>();
             public List<string> hashes = new List<string>();
             public List<string> here = new List<string>();
@@ -217,7 +225,8 @@ namespace EunSung.TeamForge
 
         internal static Kept Keep()
         {
-            var kept = new Kept { isOn = _isOn };
+            var kept = new Kept { isOn = _isOn, hasScripts = _hasScripts };
+            kept.taken.AddRange(TeamForgeSharedScripts.Taken);
             foreach (var pair in Shared)
             {
                 kept.shared.Add(pair.Key);
@@ -242,6 +251,8 @@ namespace EunSung.TeamForge
             Forget();
             if (kept == null || !kept.isOn) return;
             _isOn = true;
+            _hasScripts = kept.hasScripts;
+            TeamForgeSharedScripts.Taken.UnionWith(kept.taken);
             for (var index = 0; index < kept.shared.Count; index++)
                 Shared[kept.shared[index]] = new SharedFile { Hash = kept.hashes[index], Here = kept.here[index] };
             for (var index = 0; index < kept.stamped.Count; index++) Stamps[kept.stamped[index]] = kept.stamps[index];
@@ -253,7 +264,11 @@ namespace EunSung.TeamForge
             ToRead.AddRange(kept.toRead);
         }
 
-        internal static void Start() => _isOn = TeamForgeConnectionService.AssetMediaAvailable;
+        internal static void Start()
+        {
+            _isOn = TeamForgeConnectionService.AssetMediaAvailable;
+            _hasScripts = TeamForgeConnectionService.AssetScriptsAvailable;
+        }
 
         // One this Project had when the Session began. It is read little by
         // little, so that a change can say what it was made from.
@@ -475,9 +490,12 @@ namespace EunSung.TeamForge
                 return TeamForgeConnectionService.SendAssetMedia(Message("asset_media", new AssetMediaMessage
                     { userId = userId, asset = gone, path = string.Empty, sha256 = string.Empty, meta = string.Empty, changedFrom = string.Empty }));
             }
-            if (ToSend.Count == 0) return false;
-            var (guid, version) = ToSend[0];
-            ToSend.RemoveAt(0);
+            // A script goes once this Project compiles with it: with an error in it, nobody who took it could enter Play Mode.
+            var next = EditorApplication.isCompiling || EditorUtility.scriptCompilationFailed
+                ? ToSend.FindIndex(waiting => !TeamForgeMediaFiles.IsCode(AssetDatabase.GUIDToAssetPath(waiting.Guid))) : 0;
+            if (next < 0 || ToSend.Count == 0) return false;
+            var (guid, version) = ToSend[next];
+            ToSend.RemoveAt(next);
             // Deleted again before it was sent.
             if (!TeamForgeNewAssets.IsHere(guid))
             {
@@ -519,6 +537,33 @@ namespace EunSung.TeamForge
                 { requestId = _sent.RequestId, sha256 = _sent.Version.Sha256, offset = offset, data = Convert.ToBase64String(bytes) }));
         }
 
+        private static string VersionOf(Wanted wanted) => wanted.File.asset + ":" + wanted.Hash;
+
+        // Not one that is the same here already.
+        private static bool IsUpToUser(Wanted wanted) => TeamForgeMediaFiles.IsCode(wanted.File.path) && wanted.Own?.Hash != wanted.Hash &&
+            !TeamForgeSharedScripts.Taken.Contains(VersionOf(wanted));
+
+        // What the user can take now, by path.
+        internal static List<TeamForgeSharedScripts.Offer> Offers()
+        {
+            var offers = new List<TeamForgeSharedScripts.Offer>();
+            foreach (var wanted in ToGet.Values)
+            {
+                if (!IsUpToUser(wanted)) continue;
+                var isHere = TeamForgeNewAssets.IsHere(wanted.File.asset);
+                // Being read, to tell what it replaces.
+                if (isHere && wanted.Own == null) continue;
+                offers.Add(new TeamForgeSharedScripts.Offer { Version = VersionOf(wanted), Path = wanted.File.path, By = wanted.File.by ?? string.Empty,
+                    IsNew = !isHere, IsChangedHere = isHere && IsChangedHere(wanted) });
+            }
+            offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
+            return offers;
+        }
+
+        // Then the teammate did not make theirs from it, and it is kept as a copy.
+        private static bool IsChangedHere(Wanted wanted) => Array.IndexOf(wanted.File.replaces ?? Array.Empty<string>(),
+            Shared.TryGetValue(wanted.File.asset, out var shared) && shared.Here == wanted.Own.Hash ? shared.Hash : wanted.Own.Hash) < 0;
+
         private static string PartOf(Wanted wanted) => Folder + "/" + wanted.File.sha256;
 
         private static bool IsCurrent(Wanted wanted) => ToGet.TryGetValue(wanted.File.asset, out var current) && current == wanted;
@@ -530,7 +575,7 @@ namespace EunSung.TeamForge
             Wanted next = null;
             foreach (var wanted in ToGet.Values)
             {
-                if (wanted.HasContents || _checked == wanted || (wanted.Own == null && TeamForgeNewAssets.IsHere(wanted.File.asset))) continue;
+                if (wanted.HasContents || _checked == wanted || IsUpToUser(wanted) || (wanted.Own == null && TeamForgeNewAssets.IsHere(wanted.File.asset))) continue;
                 // Only the import settings changed.
                 if (wanted.Own?.Sha256 == wanted.File.sha256) wanted.HasContents = true;
                 // An object can be waiting for a model.
@@ -605,7 +650,7 @@ namespace EunSung.TeamForge
                     if (applied == null) break;
                     if (applied.connectionId != connection)
                         Receive(new TeamForgeAssetMediaDto { asset = applied.asset, path = applied.path, sha256 = applied.sha256, size = applied.size,
-                            meta = applied.meta, replaces = applied.replaces });
+                            meta = applied.meta, replaces = applied.replaces, by = applied.by });
                     else if (_sent != null && applied.requestId == _sent.RequestId) Settle();
                     break;
                 case "asset_media_wanted":
@@ -711,6 +756,13 @@ namespace EunSung.TeamForge
                 EditorApplication.isCompiling || EditorApplication.isUpdating) return;
             var ready = new List<Wanted>();
             foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedChanges(wanted)) ready.Add(wanted);
+            // Scripts use each other, so all that were taken come together and compile once.
+            foreach (var wanted in ToGet.Values)
+            {
+                if (wanted.HasContents || !TeamForgeMediaFiles.IsCode(wanted.File.path) || IsUpToUser(wanted)) continue;
+                ready.RemoveAll(other => TeamForgeMediaFiles.IsCode(other.File.path));
+                break;
+            }
             if (ready.Count == 0) return;
             _nextImport = now + RetrySeconds;
             var paths = new List<string>();
@@ -736,6 +788,7 @@ namespace EunSung.TeamForge
                 var guid = wanted.File.asset;
                 Importing.Add(guid);
                 ToGet.Remove(guid);
+                TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
                 Changed.Remove(guid);
                 Fresh.Remove(guid);
                 Unknown.Remove(guid);
@@ -825,13 +878,17 @@ namespace EunSung.TeamForge
             }
             var own = wanted.Own;
             if (own.Hash == wanted.Hash) return true;
-            var version = Shared.TryGetValue(file.asset, out var shared) && shared.Here == own.Hash ? shared.Hash : own.Hash;
-            if (wanted.SafeStamp != own.Stamp && Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0) TeamForgeNewAssets.KeepCopy(here, copy =>
+            var isCode = TeamForgeMediaFiles.IsCode(here);
+            // A class is found by the name of its file, which changes with it.
+            if (isCode && here != place && !TeamForgeMediaFiles.IsBehindLink(place) && !File.Exists(place) && !File.Exists(place + ".meta") &&
+                TeamForgeAssetMoves.MoveHere(file.asset, here, place).Length == 0) here = place;
+            if (wanted.SafeStamp != own.Stamp && IsChangedHere(wanted)) TeamForgeNewAssets.KeepCopy(here, copy =>
             {
-                File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
+                // As text: two scripts with the same class would not compile.
+                if (!isCode) File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
                 File.Copy(here, copy);
                 AssetDatabase.ImportAsset(copy);
-            });
+            }, isCode ? ".txt" : string.Empty);
             wanted.SafeStamp = own.Stamp;
             if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
             if (own.Meta != wanted.Meta) File.WriteAllText(here + ".meta", wanted.Meta);
