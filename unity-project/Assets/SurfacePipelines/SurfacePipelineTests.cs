@@ -35,7 +35,10 @@ namespace TeamForge.Validation
         }
 
         [UnityTest]
-        public IEnumerator MenuSurfacesReachPeerAndMaterializeFromSnapshot() => VerifySession();
+        public IEnumerator MenuSurfacesReachPeerAndMaterializeFromSnapshot() => VerifySession(true);
+
+        [UnityTest]
+        public IEnumerator OrdinaryComponentMenuSurfacesReachPeerAndMaterializeFromSnapshot() => VerifySession(false);
     }
 
     public sealed class HdrpSurfaceTests : SurfacePipelineTests
@@ -56,7 +59,10 @@ namespace TeamForge.Validation
         }
 
         [UnityTest]
-        public IEnumerator MenuSurfacesReachPeerAndMaterializeFromSnapshot() => VerifySession();
+        public IEnumerator MenuSurfacesReachPeerAndMaterializeFromSnapshot() => VerifySession(true);
+
+        [UnityTest]
+        public IEnumerator OrdinaryComponentMenuSurfacesReachPeerAndMaterializeFromSnapshot() => VerifySession(false);
     }
 
     // These assets belong only to the disposable Editor project. Each test
@@ -111,10 +117,10 @@ namespace TeamForge.Validation
             }
         }
 
-        protected IEnumerator VerifySession()
+        protected IEnumerator VerifySession(bool legacy)
         {
             _session = new TeamForgeStockSurfaceSession();
-            yield return _session.VerifyMenuAndReconstruction();
+            yield return _session.VerifyMenuAndReconstruction(legacy);
             Assert.That(GraphicsSettings.currentRenderPipeline, Is.SameAs(Pipeline));
         }
 

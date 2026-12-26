@@ -23,10 +23,12 @@ namespace EunSung.TeamForge.Tests
         private string _originalSettings, _descriptorPath, _scenePath;
         private byte[] _originalDescriptor;
         private Reply _reply;
+        private bool _legacy;
         private System.Threading.Tasks.Task<string> _errors;
 
-        public IEnumerator VerifyMenuAndReconstruction()
+        public IEnumerator VerifyMenuAndReconstruction(bool legacy = true)
         {
+            _legacy = legacy;
             Assert.That(Application.isBatchMode, Is.True);
             Assert.That(Environment.GetCommandLineArgs(), Does.Contain("-teamforgePrimitiveE2E"));
             Assert.That(Connection.State, Is.EqualTo(TeamForgeConnectionState.Disconnected));
@@ -44,7 +46,11 @@ namespace EunSung.TeamForge.Tests
             Assert.That(EditorSceneManager.SaveScene(scene, _scenePath), Is.True);
             yield return StartPeer(project.Parent.FullName);
             Connection.Connect();
-            yield return Settled(1, "Automatic admission");
+            yield return Wait(() => Connection.State == TeamForgeConnectionState.Connected && Hierarchy.SnapshotReady &&
+                Hierarchy.TrackedObjectCount == 1 && !Hierarchy.HasPendingOperation, "Initial shared Hierarchy");
+            Assert.That(Colliders.SharesWithOtherComponents, Is.True, "A new Session uses ordinary Component mode");
+            if (_legacy) Assert.That(Colliders.JoinActiveScene(out error), Is.True, error);
+            yield return Settled(1, _legacy ? "Explicit legacy Collider admission" : "Ordinary Component admission");
             var groupId = Id(group);
 
             yield return Read("observe");
@@ -66,6 +72,7 @@ namespace EunSung.TeamForge.Tests
                 meshes[i] = AssetIdentity(originalMesh);
                 Assert.That(AssetIdentity(source.GetComponent<MeshRenderer>().sharedMaterial), Is.EqualTo(material));
                 yield return Settled(i + 2, "Share " + shapes[i]);
+                if (!_legacy) yield return Wait(() => TeamForgeSurfaceDuplicateTests.SurfaceShared(source), "Shared mesh and Collider");
                 ids[i] = Id(source);
                 Assert.That(source.GetComponents<Collider>().Single(), Is.SameAs(collider));
                 Assert.That(source.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(originalMesh));
@@ -85,6 +92,9 @@ namespace EunSung.TeamForge.Tests
             for (var i = 0; i < ids.Length; i++)
             {
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ids[i], out var target), Is.True);
+                if (!_legacy) yield return Wait(() => target.GetComponent<MeshFilter>()?.sharedMesh != null &&
+                    target.GetComponent<MeshCollider>()?.sharedMesh != null && target.GetComponent<MeshRenderer>()?.sharedMaterial != null,
+                    "Reconstructed ordinary Components");
                 Assert.That(Id(target), Is.EqualTo(ids[i]));
                 if (i == 0) Assert.That(target.transform.parent, Is.Null);
                 else Assert.That(Id(target.transform.parent.gameObject), Is.EqualTo(groupId));
@@ -123,7 +133,12 @@ namespace EunSung.TeamForge.Tests
                 for (var i = 0; i < ids.Length; i++)
                 {
                     var row = _reply.objects.Single(item => item.objectId == ids[i]);
-                    Assert.That(row.primitiveTemplate, Is.EqualTo(templates[i]));
+                    if (_legacy) Assert.That(row.primitiveTemplate, Is.EqualTo(templates[i]));
+                    else
+                    {
+                        Assert.That(row.primitiveTemplate, Is.Null.Or.Empty);
+                        Assert.That(TeamForgeSurfaceDuplicateTests.HasSurfaceComponents(row.componentEdits), Is.True);
+                    }
                     Assert.That(row.parentObjectId, Is.EqualTo(i == 0 ? string.Empty : groupId));
                 }
             }
@@ -147,10 +162,10 @@ namespace EunSung.TeamForge.Tests
             return id;
         }
 
-        private static IEnumerator Settled(int count, string step) => Wait(() =>
+        private IEnumerator Settled(int count, string step) => Wait(() =>
             Connection.State == TeamForgeConnectionState.Connected && Connection.StockSurfacesAvailable &&
             Hierarchy.SnapshotReady && Hierarchy.TrackedObjectCount == count && !Hierarchy.HasPendingOperation &&
-            Colliders.StructureReady && !Colliders.Pending, step);
+            (_legacy ? Colliders.StructureReady : Colliders.SharesWithOtherComponents) && !Colliders.Pending, step);
 
         private static IEnumerator Wait(Func<bool> ready, string step)
         {
@@ -166,7 +181,7 @@ namespace EunSung.TeamForge.Tests
             {
                 FileName = Path.Combine(repo, "test-results", "host-bridge-node", "node"),
                 WorkingDirectory = repo,
-                Arguments = "server/test-support/surface-duplicate-peer.mjs " + _scenePath + " " + Application.unityVersion,
+                Arguments = "server/test-support/surface-duplicate-peer.mjs " + _scenePath + " " + Application.unityVersion + (_legacy ? " legacy" : " modern"),
                 UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
             });
             _errors = _peer.StandardError.ReadToEndAsync();
@@ -248,6 +263,7 @@ namespace EunSung.TeamForge.Tests
         private sealed class Row
         {
             public string objectId, parentObjectId, primitiveTemplate;
+            public TeamForgeComponentEditDto[] componentEdits;
         }
     }
 }

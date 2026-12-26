@@ -12,7 +12,9 @@ import { unityProjectDescriptorFromBaseline } from "../../project-peer/src/unity
 import { cleanup, createUnityProject, temporaryRoot } from "../../project-peer/test/helpers.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 
-const [scenePath, unityVersion] = process.argv.slice(2);
+const [scenePath, unityVersion, mode = "legacy"] = process.argv.slice(2);
+assert(["legacy", "modern"].includes(mode));
+const modern = mode === "modern";
 assert.match(scenePath, /^Assets\/TeamForgeDuplicate-[a-f0-9]{32}\.unity$/u);
 const scene = await readFile(path.join("unity-project", scenePath));
 const meta = await readFile(path.join("unity-project", scenePath + ".meta"));
@@ -61,8 +63,10 @@ async function connect(url, userId) {
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true, supportsProjectTransfer: true,
     supportsComponentPropertySync: true, supportsComponentStructureSync: true,
     supportsPrimitiveTemplateSync: true, supportsExtendedCollider: true, supportsStockSurfaces: true,
+    ...(modern ? { supportsAnyComponent: true, supportsRendererMaterials: true, supportsRigidbody: true, supportsAudioSource: true } : {}),
   }, "hello_ack");
   assert.equal(ack.stockSurfacesEnabled, true);
+  if (modern) assert.equal(ack.anyComponentEnabled, true);
   return { request, objects, creations, socket, get revision() { return revision; } };
 }
 
@@ -94,7 +98,7 @@ try {
     // replacing the live view with a snapshot after each edit.
     await peer.request("ping", { clientTimestampUnixMs: Date.now() }, "pong");
     const objects = [...peer.objects.values()];
-    if (command !== "check") {
+    if (command !== "check" && !modern) {
       const snapshot = await peer.request("component_scene_join", {
         sceneId: objects[0].sceneId, scenePath, sceneFileSha256: sha(scene), sceneMetaSha256: sha(meta),
         baseRevision: peer.revision, components: [], properties: [],
