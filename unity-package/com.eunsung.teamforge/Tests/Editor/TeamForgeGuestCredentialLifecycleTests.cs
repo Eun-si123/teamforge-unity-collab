@@ -291,7 +291,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ReloadWarnsOnlyForAnInterruptedLauncherHandoff(bool pendingHandoff)
+        public void ALauncherHandoffThatStillWaitsGoesOnAfterAReload(bool pendingHandoff)
         {
             RequireStoppedConnection("This fixture does not disturb an active collaboration.");
             const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
@@ -324,7 +324,6 @@ namespace EunSung.TeamForge.Tests
                 Environment.SetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable, FixtureOneShotCode);
 
                 reload.Invoke(null, null);
-                reload.Invoke(null, null); // The same stopped attempt must not warn again.
 
                 Assert.That(pending.GetValue(null), Is.Null);
                 Assert.That(pendingCode.GetValue(null), Is.EqualTo(string.Empty));
@@ -333,9 +332,16 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Environment.GetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable), Is.Null);
                 Assert.That(settings.AuthenticationToken, Is.EqualTo(FixturePersistedCode));
                 Assert.That(TeamForgeConnectionService.ConnectionDesired, Is.False);
-                Assert.That(warnings.Count, Is.EqualTo(pendingHandoff ? 1 : 0));
-                if (pendingHandoff)
-                    Assert.That(warnings[0], Is.EqualTo("[TeamForge] Guest bootstrap was rejected [guest_handoff_mismatch]. Unity reloaded scripts before it could join. Return to the Guest Launcher and use the invitation again."));
+                Assert.That(warnings, Is.Empty);
+
+                TeamForgeGuestHandoff.ReadLauncherHandoff();
+                var resumed = (TeamForgeGuestHandoffData)pending.GetValue(null);
+                Assert.That(resumed?.sessionJoinCode, Is.EqualTo(pendingHandoff ? "fixture-private-invite" : null));
+                Assert.That(pendingCode.GetValue(null), Is.EqualTo(pendingHandoff ? FixtureOneShotCode : string.Empty));
+                pending.SetValue(null, null);
+                pendingCode.SetValue(null, string.Empty);
+                TeamForgeGuestHandoff.ReadLauncherHandoff();
+                Assert.That(pending.GetValue(null), Is.Null, "It is read once.");
             }
             finally
             {

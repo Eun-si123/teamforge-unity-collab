@@ -55,6 +55,18 @@ namespace EunSung.TeamForge
         private static string _pendingAuthenticationToken = string.Empty;
         private static double _deadline;
 
+        // A handoff that waits while Unity compiles or imports, over the script reload that
+        // follows. In the memory of this Editor alone, never in a file, and read once.
+        private const string KeptForReloadKey = "EunSung.TeamForge.GuestHandoff.v1";
+
+        [Serializable]
+        private sealed class KeptForReload
+        {
+            public TeamForgeGuestHandoffData handoff;
+            public string authenticationToken = string.Empty;
+            public double deadline;
+        }
+
         static TeamForgeGuestHandoff()
         {
             EditorApplication.delayCall += ReadLauncherHandoff;
@@ -65,6 +77,7 @@ namespace EunSung.TeamForge
 
         internal static void ReadLauncherHandoff()
         {
+            if (TryTakeKeptForReload()) return;
             var handoffPath = Environment.GetEnvironmentVariable(PathEnvironmentVariable) ?? string.Empty;
             var expectedHash = Environment.GetEnvironmentVariable(HashEnvironmentVariable) ?? string.Empty;
             var authenticationToken = Environment.GetEnvironmentVariable(AuthenticationEnvironmentVariable) ?? string.Empty;
@@ -80,8 +93,7 @@ namespace EunSung.TeamForge
             {
                 if (!string.IsNullOrEmpty(authenticationToken))
                 {
-                    TeamForgeDiagnostics.Warning(
-                        "Guest bootstrap was rejected [guest_handoff_invalid]. Launcher authentication arrived without a verified handoff.");
+                    Refuse("guest_handoff_invalid", "Launcher authentication arrived without a verified handoff.");
                 }
                 return;
             }
@@ -89,20 +101,20 @@ namespace EunSung.TeamForge
             if (!TryValidateAuthenticationToken(authenticationToken, out var authenticationError))
             {
                 ClearSensitiveState();
-                TeamForgeDiagnostics.Warning("Guest bootstrap was rejected [guest_handoff_invalid]. " + authenticationError);
+                Refuse("guest_handoff_invalid", authenticationError);
                 return;
             }
 
             if (!TryReadAndConsume(handoffPath, expectedHash, out var data, out var error))
             {
                 ClearSensitiveState();
-                TeamForgeDiagnostics.Warning("Guest bootstrap was rejected [guest_handoff_invalid]. " + error);
+                Refuse("guest_handoff_invalid", error);
                 return;
             }
 
             _pending = data;
             _pendingAuthenticationToken = authenticationToken;
-            _deadline = EditorApplication.timeSinceStartup + 120.0;
+            _deadline = EditorApplication.timeSinceStartup + MaximumAgeMilliseconds / 1000.0;
             EditorApplication.update -= ApplyWhenEditorReady;
             EditorApplication.update += ApplyWhenEditorReady;
         }
@@ -129,7 +141,7 @@ namespace EunSung.TeamForge
             if (handoff.createdAtUnixMs < UnityStartedAt(now) - MaximumAgeMilliseconds ||
                 handoff.createdAtUnixMs > now + MaximumFutureSkewMilliseconds)
             {
-                Fail("The verified handoff is stale or has an invalid timestamp.");
+                Fail("The invitation was opened too long ago, or the clock of this PC changed.");
                 return;
             }
 
@@ -546,12 +558,33 @@ namespace EunSung.TeamForge
             {
                 // The code of a connection that resumes is kept by the connection.
                 _pendingAuthenticationToken = string.Empty;
-                Environment.SetEnvironmentVariable(AuthenticationEnvironmentVariable, null);
+                // A handoff that was not read yet needs its code after the reload.
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(PathEnvironmentVariable)))
+                    Environment.SetEnvironmentVariable(AuthenticationEnvironmentVariable, null);
                 return;
             }
 
-            // The one-shot handoff was already consumed. Losing the pending join must not be silent.
-            Fail("Unity reloaded scripts before it could join. Return to the Guest Launcher and use the invitation again.");
+            SessionState.SetString(KeptForReloadKey, JsonUtility.ToJson(new KeptForReload
+            {
+                handoff = _pending, authenticationToken = _pendingAuthenticationToken, deadline = _deadline,
+            }));
+            _pending = null;
+            EditorApplication.update -= ApplyWhenEditorReady;
+            ClearSensitiveState();
+        }
+
+        private static bool TryTakeKeptForReload()
+        {
+            var json = SessionState.GetString(KeptForReloadKey, string.Empty);
+            SessionState.EraseString(KeptForReloadKey);
+            if (string.IsNullOrEmpty(json)) return false;
+            var kept = JsonUtility.FromJson<KeptForReload>(json);
+            _pending = kept.handoff;
+            _pendingAuthenticationToken = kept.authenticationToken;
+            _deadline = kept.deadline;
+            EditorApplication.update -= ApplyWhenEditorReady;
+            EditorApplication.update += ApplyWhenEditorReady;
+            return true;
         }
 
         private static void ClearSensitiveState()
@@ -573,7 +606,14 @@ namespace EunSung.TeamForge
             _pending = null;
             ClearSensitiveState();
             EditorApplication.update -= ApplyWhenEditorReady;
-            TeamForgeDiagnostics.Warning("Guest bootstrap was rejected [guest_handoff_mismatch]. " + detail);
+            Refuse("guest_handoff_mismatch", detail);
+        }
+
+        private static void Refuse(string code, string detail)
+        {
+            TeamForgeDiagnostics.Warning($"Guest bootstrap was rejected [{code}]. {detail}");
+            // The Console alone would leave a TeamForge window that says nothing went wrong.
+            TeamForgeConnectionService.ReportJoinRefused(detail + " Return to the Guest Launcher and use the invitation again.");
         }
 
 #if UNITY_EDITOR_WIN

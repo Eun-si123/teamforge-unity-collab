@@ -356,6 +356,13 @@ namespace EunSung.TeamForge
             BeginConnect(retainedHost);
         }
 
+        internal static void ReportJoinRefused(string detail)
+        {
+            if (_connectionDesired || State != TeamForgeConnectionState.Disconnected && State != TeamForgeConnectionState.Faulted) return;
+            LastError = detail;
+            RaiseChanged();
+        }
+
         public static void Disconnect()
         {
             TeamForgeOwnedPlayReturn.Clear();
