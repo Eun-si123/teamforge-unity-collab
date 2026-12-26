@@ -38,9 +38,10 @@ const authorityEpochCommands = new Set([
 ]);
 const uuid = /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+let inspectorProbe;
 let server, relay, peer, sequence = 0, stopping = false, holdNextAck = false;
 let holdPrimitiveDeleteTarget = "";
-let placementProbe, siblingProbe;
+let placementProbe, siblingProbe, receivingUndoProbe;
 const relaySockets = new Set();
 let transitionWrites, renameFault, coldEditorId;
 const envelope = (type, fields = {}) => ({
@@ -127,10 +128,10 @@ async function client(url) {
   return connected;
 }
 
-async function connectPeer(url) {
+async function connectPeer(url, peerUserId = userId) {
   const connected = await client(url);
   const acknowledgement = await connected.request(envelope("hello", {
-    projectId, sessionId, userId, userName: "CI M2 Node peer", userColor: "#AABBCC",
+    projectId, sessionId, userId: peerUserId, userName: "CI M2 Node peer", userColor: "#AABBCC",
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
     supportsHierarchyActiveState: true, supportsHierarchyObjectSettings: true,
     supportsProjectTransfer: true, supportsComponentPropertySync: true,
@@ -170,6 +171,14 @@ async function startOwnedRelay(upstreamUrl) {
     let withheldDelete;
     relaySockets.add(downstream); relaySockets.add(upstream);
     downstream.on("message", data => {
+      if (inspectorProbe?.drop) {
+        const command = JSON.parse(data.toString("utf8"));
+        if (command.type === "component_structure_set" && command.kind === "add_component" &&
+            command.objectId === inspectorProbe.owner) {
+          inspectorProbe.drop(command);
+          return;
+        }
+      }
       if (siblingProbe) {
         const command = JSON.parse(data.toString("utf8"));
         if (command.type === "component_property_set" && command.componentId === siblingProbe.id &&
@@ -181,6 +190,12 @@ async function startOwnedRelay(upstreamUrl) {
             return;
           }
         }
+      }
+      if (receivingUndoProbe) {
+        const frame = JSON.parse(data.toString("utf8"));
+        const commands = frame.type === "realtime_batch" ? frame.messages : [frame];
+        receivingUndoProbe.push(...commands.filter(command =>
+          command.type === "hierarchy_operation" || command.type === "transform_update"));
       }
       if (placementProbe) {
         const command = JSON.parse(data.toString("utf8"));
@@ -227,6 +242,11 @@ async function startOwnedRelay(upstreamUrl) {
       }
       if (renameFault?.gated && (message.type === "hierarchy_snapshot" || renameFault.frames.length)) {
         renameFault.frames.push({ downstream, message });
+        return;
+      }
+      if (inspectorProbe && message.type === "component_structure_applied" && message.requestId &&
+          message.kind === "add_component" && message.objectId === inspectorProbe.owner) {
+        inspectorProbe.captured(() => downstream.send(data.toString("utf8")));
         return;
       }
       // Of an edit. The Editor's report on a revision that is no longer the latest is refused too.
@@ -669,12 +689,8 @@ async function run() {
   });
 
   let latestHierarchy;
-  async function currentSnapshot() {
-    peer.socket.terminate();
-    peer = await connectPeer(url);
-    const hierarchy = await peer.next(value => value.type === "hierarchy_snapshot");
-    latestHierarchy = hierarchy;
-    const snapshot = await peer.request(envelope("component_scene_join", {
+  async function readSnapshot(connection, hierarchy) {
+    const snapshot = await connection.request(envelope("component_scene_join", {
       sceneId: request.sceneId, scenePath: request.scenePath,
       sceneFileSha256: sha(sceneBytes), sceneMetaSha256: sha(metaBytes),
       baseRevision: hierarchy.serverRevision, components: [], properties: [],
@@ -684,6 +700,13 @@ async function run() {
     assert.equal(snapshot.source.sceneFileSha256, sha(sceneBytes));
     assert.equal(snapshot.source.sceneMetaSha256, sha(metaBytes));
     return snapshot;
+  }
+
+  async function currentSnapshot() {
+    peer.socket.terminate();
+    peer = await connectPeer(url);
+    latestHierarchy = await peer.next(value => value.type === "hierarchy_snapshot");
+    return readSnapshot(peer, latestHierarchy);
   }
 
   const phase = await waitJson("phase.json", value => value.phase === "remote");
@@ -1166,6 +1189,288 @@ async function run() {
           operationId: removal.operationId, colliderTombstone: true, hierarchyTombstone: true });
       }
     }
+  }
+  if (primitiveEnabled) for (const action of ["edit", "undo", "disconnect", "unsent"]) {
+    const name = "inspector-" + action;
+    const phase = await waitJson("phase.json", row => row.phase === name);
+    const before = await currentSnapshot();
+    const owner = phase.objectId;
+    const boxes = rows => rows.filter(row => row.objectId === owner && row.typeName === "UnityEngine.BoxCollider");
+    assert.deepEqual(boxes(before.components).map(row => row.componentId), [phase.componentId]);
+    const observed = [];
+    peer.socket.on("message", data => {
+      const row = JSON.parse(data.toString("utf8"));
+      if (row.type === "component_structure_applied" && row.objectId === owner) observed.push(row);
+    });
+    const held = new Promise(resolve => { inspectorProbe = { owner, captured: resolve }; });
+    const dropped = action === "unsent" ? new Promise(resolve => { inspectorProbe.drop = resolve; }) : null;
+    await output(name + "-ready.json", { owner });
+    let lost;
+    if (dropped) {
+      lost = await dropped;
+      await output(name + "-dropped.json", { componentId: lost.componentId });
+      await waitJson(name + "-retry.json", row => row.componentId === lost.componentId);
+      inspectorProbe.drop = undefined;
+      await output(name + "-retry-ready.json", { owner });
+    }
+    const add = await peer.next(row => row.type === "component_structure_applied" &&
+      row.objectId === owner && row.kind === "add_component");
+    assert.equal(add.userId, "ci-m2-unity");
+    if (lost) {
+      assert.equal(add.componentId, lost.componentId);
+      assert.notEqual(add.operationId, lost.operationId);
+    }
+    assert.notEqual(add.componentId, phase.componentId);
+    assert.deepEqual(boxes(add.components).map(row => row.componentId).sort(), [phase.componentId, add.componentId].sort());
+    let timer;
+    const deliver = await Promise.race([held, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Missing Inspector acceptance in the Editor relay.")), 10_000);
+    })]).finally(() => clearTimeout(timer));
+    await output(name + "-held.json", { componentId: add.componentId });
+    await waitJson(name + "-release.json", row => row.componentId === add.componentId);
+    if (action !== "disconnect") deliver();
+    inspectorProbe = undefined;
+    if (action === "edit") {
+      const edited = await peer.next(row => row.type === "component_property_applied" &&
+        row.componentId === add.componentId && row.propertyPath === "m_Center");
+      assert.deepEqual(edited.value, { x: 6, y: 0, z: 0 });
+      await output(name + "-edited.json", { componentId: add.componentId });
+    }
+    const removed = await peer.next(row => row.type === "component_structure_applied" &&
+      row.objectId === owner && row.kind === "remove_component");
+    assert.equal(removed.componentId, add.componentId);
+    assert.deepEqual(observed.map(row => row.kind), ["add_component", "remove_component"]);
+    assert.deepEqual(boxes(removed.components).map(row => row.componentId), [phase.componentId]);
+    await output(name + "-done.json", { componentId: add.componentId });
+    if (action === "edit") {
+      await waitJson(name + "-rejoined.json", row => row.componentId === add.componentId);
+      // A second socket with the same user ID would supersede the observer.
+      const reader = await connectPeer(url, "ci-m2-rejoin-reader");
+      try {
+        const hierarchy = await reader.next(value => value.type === "hierarchy_snapshot");
+        const afterRejoin = await readSnapshot(reader, hierarchy);
+        assert.deepEqual(boxes(afterRejoin.components).map(row => row.componentId), [phase.componentId]);
+        const originalCenter = snapshot => snapshot.properties.find(row =>
+          row.objectId === owner && row.componentId === phase.componentId && row.propertyPath === "m_Center");
+        const centerValue = snapshot => {
+          const row = originalCenter(snapshot);
+          return row == null ? null : { kind: row.valueKind, value: row.value };
+        };
+        assert.deepEqual(centerValue(afterRejoin), centerValue(before),
+          "The original Collider center must not inherit the removed Collider's edit");
+        // Drain the original observer's ordered stream through a server reply.
+        assert.equal((await peer.request(envelope("ping", { clientTimestampUnixMs: Date.now() }))).type, "pong");
+        assert.deepEqual(observed.map(row => row.kind), ["add_component", "remove_component"]);
+      } finally {
+        reader.socket.terminate();
+      }
+      await output(name + "-rejoin-verified.json", {
+        sourceSha, componentId: add.componentId, originalComponentId: phase.componentId,
+        addOperationId: add.operationId, removeOperationId: removed.operationId,
+      });
+    }
+  }
+  if (durableReparentEnabled) {
+    const name = "native-reparent-undo";
+    const phase = await waitJson("phase.json", value => value.phase === name);
+    assert.equal(phase.sceneId, request.sceneId);
+    const before = await currentSnapshot();
+    const rows = latestHierarchy.objects;
+    const mover = rows.find(row => row.objectId === phase.objectId);
+    const other = rows.find(row => row.objectId === phase.otherObjectId);
+    assert(mover && other && mover.objectId !== other.objectId);
+    assert.equal(mover.name, other.name);
+    assert.equal(mover.parentObjectId, request.objectId);
+    assert.equal(other.parentObjectId, request.objectId);
+    const order = (all, parent) => all.filter(row => row.sceneId === request.sceneId && row.parentObjectId === parent)
+      .sort((a, b) => a.siblingIndex - b.siblingIndex).map(row => row.objectId);
+    const originalRoots = order(rows, ""), originalChildren = order(rows, request.objectId);
+    const nextRoots = [...originalRoots, mover.objectId];
+    const nextChildren = originalChildren.filter(id => id !== mover.objectId);
+    const identity = { sourceSha, authorityEpoch: peer.authorityEpoch, durableSessionId: peer.durableSessionId,
+      objectId: mover.objectId, otherObjectId: other.objectId };
+    placementProbe = { objectId: mover.objectId, sent: [], conflicts: [] };
+    await output(name + "-ready.json", { ...identity, serverRevision: before.serverRevision, parentObjectId: request.objectId });
+    const operations = [];
+    let previousRows = rows;
+    const stable = ({ siblingIndex, hierarchyRevision, ...row }) => row;
+    const pose = row => [row.localPosition, row.localRotation, row.localScale];
+    for (let step = 0; step < 4; step++) {
+      const revision = before.serverRevision + step + 1;
+      const applied = await peer.next(value => value.type === "hierarchy_applied" &&
+        value.serverRevision >= revision);
+      assert.equal(applied.serverRevision, revision);
+      assert.equal(applied.kind, "reparent_object");
+      assert.equal(applied.objectId, mover.objectId);
+      assert.equal(applied.userId, "ci-m2-unity");
+      assert(!operations.includes(applied.operationId));
+      operations.push(applied.operationId);
+      const expectedParent = step % 2 === 0 ? "" : request.objectId;
+      const accepted = applied.changedObjects.find(row => row.objectId === mover.objectId);
+      assert.equal(accepted?.parentObjectId, expectedParent);
+      const after = await currentSnapshot();
+      assert.equal(after.serverRevision, revision);
+      assert.deepEqual(after.components, before.components);
+      assert.deepEqual(after.properties, before.properties);
+      assert.deepEqual(after.tombstones, before.tombstones);
+      const now = latestHierarchy.objects;
+      assert.deepEqual(now.map(row => row.objectId).sort(), rows.map(row => row.objectId).sort());
+      assert.deepEqual(order(now, ""), step % 2 === 0 ? nextRoots : originalRoots);
+      assert.deepEqual(order(now, request.objectId), step % 2 === 0 ? nextChildren : originalChildren);
+      const nowMover = now.find(row => row.objectId === mover.objectId);
+      assert.equal(nowMover.parentObjectId, expectedParent);
+      assert.equal(nowMover.name, mover.name);
+      assert.equal(nowMover.createdRevision, mover.createdRevision);
+      assert.deepEqual(pose(nowMover), pose(accepted));
+      if (step % 2 === 1) assert.deepEqual(pose(nowMover), pose(mover));
+      const changedIds = [mover.objectId];
+      for (const old of previousRows) if (old.objectId !== mover.objectId) {
+        const current = now.find(item => item.objectId === old.objectId);
+        assert.deepEqual(stable(current), stable(old));
+        if (current.siblingIndex !== old.siblingIndex) {
+          assert.equal(current.hierarchyRevision, revision);
+          changedIds.push(old.objectId);
+        } else assert.deepEqual(current, old);
+      }
+      assert.deepEqual(applied.changedObjects.map(row => row.objectId).sort(), changedIds.sort());
+      assert.equal(nowMover.hierarchyRevision, revision);
+      previousRows = now;
+      const proof = { ...identity, operationId: applied.operationId, serverRevision: revision, parentObjectId: expectedParent };
+      await output(name + "-" + step + ".json", proof);
+      const observed = await waitJson(name + "-" + step + "-observed.json", value => value.operationId === applied.operationId);
+      assert.deepEqual(observed, proof);
+    }
+    assert.deepEqual(placementProbe.sent.map(row => row.operationId), operations);
+    assert(placementProbe.sent.every(row => row.kind === "reparent_object" && row.objectId === mover.objectId));
+    assert.equal(placementProbe.conflicts.length, 0);
+    placementProbe = undefined;
+    await output(name + "-verified.json", { ...identity, operationIds: operations,
+      serverRevision: before.serverRevision + 4, parentObjectId: request.objectId, editorHierarchyCommands: 4 });
+  }
+  if (durableReparentEnabled) {
+    const name = "received-reparent-undo";
+    const phase = await waitJson("phase.json", value => value.phase === name);
+    assert.equal(phase.sceneId, request.sceneId);
+    const before = await currentSnapshot();
+    const initialRows = latestHierarchy.objects;
+    const mover = initialRows.find(row => row.objectId === phase.objectId);
+    const twin = initialRows.find(row => row.objectId === phase.otherObjectId);
+    assert(mover && twin && mover.objectId !== twin.objectId);
+    assert.equal(mover.name, twin.name);
+    assert.equal(mover.parentObjectId, request.objectId);
+    assert.equal(twin.parentObjectId, request.objectId);
+    const order = (rows, parent) => rows.filter(row => row.sceneId === request.sceneId && row.parentObjectId === parent)
+      .sort((a, b) => a.siblingIndex - b.siblingIndex).map(row => row.objectId);
+    const rootOrder = order(initialRows, ""), childOrder = order(initialRows, request.objectId);
+    const independentId = "tf:" + randomUUID().replaceAll("-", "");
+    const identity = { sourceSha, authorityEpoch: peer.authorityEpoch, durableSessionId: peer.durableSessionId,
+      objectId: mover.objectId, otherObjectId: twin.objectId, independentId };
+    const initialPosition = { x: 0, y: 0, z: 0 }, desired = { x: 3, y: -2, z: 1 };
+    const rotation = { x: 0, y: 0, z: 0, w: 1 }, scale = { x: 1, y: 1, z: 1 };
+    const independent = await peer.request(envelope("hierarchy_operation", { userId, sceneId: request.sceneId,
+      operationId: randomUUID(), kind: "create_object", objectId: independentId, name: "Independent native Transform",
+      parentObjectId: "", siblingIndex: rootOrder.length, baseRevision: before.serverRevision,
+      localPosition: initialPosition, localRotation: rotation, localScale: scale }));
+    assert.equal(independent.type, "hierarchy_applied");
+    assert.equal(independent.serverRevision, before.serverRevision + 1);
+    const baseline = await currentSnapshot();
+    const rows = latestHierarchy.objects;
+    const localRoot = rows.find(row => row.objectId === independentId);
+    assert(localRoot && localRoot.parentObjectId === "");
+    const roots = [...rootOrder, independentId];
+    assert.deepEqual(order(rows, ""), roots);
+    assert.deepEqual(order(rows, request.objectId), childOrder);
+    const ready = { ...identity, operationId: independent.operationId, kind: "create_object", serverRevision: baseline.serverRevision };
+    receivingUndoProbe = [];
+    await output(name + "-ready.json", ready);
+    const operationIds = [], editorOperationIds = [];
+    const detachedPosition = { x: 7, y: -3, z: 2 };
+    let previous = rows;
+    const stable = ({ siblingIndex, hierarchyRevision, localPosition, localRotation, localScale, parentObjectId, ...row }) => row;
+    for (let step = 0; step < 6; step++) {
+      const revision = baseline.serverRevision + step + 1;
+      const remoteMove = step === 1 || step === 5;
+      const detached = step >= 1 && step < 5;
+      const expectedPosition = [0, 1, 3].includes(step) ? desired : initialPosition;
+      let applied;
+      if (remoteMove) {
+        const lock = { userId, sceneId: request.sceneId, objectId: mover.objectId };
+        assert.equal((await peer.request(envelope("lock_request", lock))).type, "lock_granted");
+        applied = await peer.request(envelope("hierarchy_operation", { ...lock, operationId: randomUUID(),
+          kind: "reparent_object", baseRevision: revision - 1, parentObjectId: detached ? "" : request.objectId,
+          siblingIndex: detached ? roots.length : mover.siblingIndex,
+          localPosition: detached ? detachedPosition : mover.localPosition,
+          localRotation: mover.localRotation, localScale: mover.localScale }));
+        assert.equal(applied.type, "hierarchy_applied");
+        assert.equal(applied.kind, "reparent_object");
+        assert.equal(applied.userId, userId);
+        assert.equal(applied.objectId, mover.objectId);
+        assert.equal((await peer.request(envelope("lock_release", lock))).type, "lock_released");
+      } else {
+        applied = await peer.next(value => value.type === "transform_applied" && value.serverRevision >= revision);
+        assert.equal(applied.userId, "ci-m2-unity");
+        assert.equal(applied.objectId, independentId);
+        assert.deepEqual(applied.localPosition, expectedPosition);
+        assert.deepEqual(applied.localRotation, rotation);
+        assert.deepEqual(applied.localScale, scale);
+        editorOperationIds.push(applied.operationId);
+      }
+      assert.equal(applied.serverRevision, revision);
+      assert(!operationIds.includes(applied.operationId));
+      operationIds.push(applied.operationId);
+      const after = await currentSnapshot();
+      assert.equal(after.serverRevision, revision);
+      assert.deepEqual(after.components, baseline.components);
+      assert.deepEqual(after.properties, baseline.properties);
+      assert.deepEqual(after.tombstones, baseline.tombstones);
+      const now = latestHierarchy.objects;
+      assert.deepEqual(now.map(row => row.objectId).sort(), rows.map(row => row.objectId).sort());
+      assert.deepEqual(order(now, ""), detached ? [...roots, mover.objectId] : roots);
+      assert.deepEqual(order(now, request.objectId), detached ? childOrder.filter(id => id !== mover.objectId) : childOrder);
+      for (const old of previous) {
+        const row = now.find(value => value.objectId === old.objectId);
+        assert.deepEqual(stable(row), stable(old));
+        if (old.objectId === mover.objectId) {
+          assert.equal(row.parentObjectId, detached ? "" : request.objectId);
+          assert.deepEqual(row.localPosition, detached ? detachedPosition : mover.localPosition);
+          assert.deepEqual(row.localRotation, mover.localRotation);
+          assert.deepEqual(row.localScale, mover.localScale);
+          assert.equal(row.hierarchyRevision, remoteMove ? revision : old.hierarchyRevision);
+        } else if (old.objectId === independentId) {
+          assert.deepEqual(row, { ...old, localPosition: expectedPosition });
+        } else {
+          assert.deepEqual(row, remoteMove && row.siblingIndex !== old.siblingIndex
+            ? { ...old, siblingIndex: row.siblingIndex, hierarchyRevision: revision } : old);
+        }
+      }
+      previous = now;
+      const proof = { ...identity, operationId: applied.operationId, serverRevision: revision,
+        kind: remoteMove ? "reparent_object" : "transform_update" };
+      await output(name + "-" + step + ".json", proof);
+      const observed = await waitJson(name + "-" + step + "-observed.json", value => value.operationId === applied.operationId);
+      assert.deepEqual(observed, proof);
+    }
+    const cleanup = await waitJson(name + "-cleanup.json", value => value.operationId === ready.operationId);
+    assert.deepEqual(cleanup, ready);
+    assert.deepEqual(receivingUndoProbe.map(row => row.operationId), editorOperationIds);
+    assert(receivingUndoProbe.every(row => row.type === "transform_update" && row.objectId === independentId));
+    const final = await currentSnapshot();
+    assert.equal(final.serverRevision, baseline.serverRevision + 6);
+    const removed = await peer.request(envelope("hierarchy_operation", { userId, sceneId: request.sceneId,
+      operationId: randomUUID(), kind: "delete_object", objectId: independentId, baseRevision: final.serverRevision }));
+    assert.equal(removed.type, "hierarchy_applied");
+    assert.deepEqual(removed.deletedObjectIds, [independentId]);
+    assert.equal(removed.serverRevision, final.serverRevision + 1);
+    const cleaned = await currentSnapshot();
+    assert.equal(cleaned.serverRevision, removed.serverRevision);
+    assert.deepEqual(order(latestHierarchy.objects, ""), rootOrder);
+    assert.deepEqual(order(latestHierarchy.objects, request.objectId), childOrder);
+    assert.deepEqual(cleaned.components, baseline.components);
+    assert.deepEqual(cleaned.properties, baseline.properties);
+    assert.deepEqual(receivingUndoProbe.map(row => row.operationId), editorOperationIds);
+    receivingUndoProbe = undefined;
+    await output(name + "-verified.json", { ...identity, operationIds, editorOperationIds,
+      serverRevision: removed.serverRevision, cleanupOperationId: removed.operationId });
   }
   if (durableReparentEnabled) for (const inFlight of [false, true]) {
     const phaseName = inFlight ? "durable-inflight-insertion" : "durable-held-insertion";

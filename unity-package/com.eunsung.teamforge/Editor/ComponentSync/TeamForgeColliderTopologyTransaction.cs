@@ -14,9 +14,9 @@ namespace EunSung.TeamForge
     {
         private const int MaximumComponents = 512;
         private const int MaximumTombstones = 4096;
-        private const int MaximumLocalBeforeImage = 64 * 1024;
+        internal const int MaximumLocalBeforeImage = 64 * 1024;
         private const int MaximumArchivedComponents = 32;
-        private const int MaximumArchiveCharacters = 1024 * 1024;
+        internal const int MaximumArchiveCharacters = 1024 * 1024;
         private static readonly Dictionary<string, LocalArchive> DeletedLocal =
             new Dictionary<string, LocalArchive>(StringComparer.Ordinal);
         private static readonly Queue<string> DeletedLocalOrder = new Queue<string>();
@@ -160,7 +160,7 @@ namespace EunSung.TeamForge
             {
                 if (!_applied || _finished || !CurrentContext())
                 { error = "Only the applied current-context Collider topology can be committed."; return false; }
-                if (!TeamForgeColliderComponentBindings.RefreshSavedBindings(out error)) return false;
+                if (!TeamForgeColliderComponentBindings.CommitBindings(_active.ConvertAll(target => target.Row), out error)) return false;
                 foreach (var target in _active)
                     if (target.BoundNativeOrigin)
                         TeamForgeHierarchySyncService.CompleteNativePrimitiveOrigin(target.Row, target.Native);
@@ -261,6 +261,8 @@ namespace EunSung.TeamForge
                     if (target.BoundNativeOrigin &&
                         !TeamForgeColliderComponentBindings.TryUnbindProvisional(target.Row, target.Native))
                         failures++;
+                foreach (var target in _active)
+                    TeamForgeColliderComponentBindings.RollbackProposal(target.Row);
                 _applied = false;
                 if (failures == 0 && !TeamForgeColliderComponentBindings.RefreshSavedBindings(out var checkpointError))
                 {
@@ -356,6 +358,8 @@ namespace EunSung.TeamForge
             // The authenticated active catalog can restore an exact retained
             // tombstone alias. This never selects an unknown local sibling.
             TeamForgeColliderComponentBindings.TryResolveForRemoval(row, out var native, out _);
+            if (remove && native != null && TeamForgeColliderComponentBindings.IsProposed(row.componentId))
+            { error = "The proposed Inspector Collider was retired remotely. Keep the local copy for review."; return false; }
             var nativeOrigin = false;
             if (native == null && !remove &&
                 TeamForgeHierarchySyncService.TryResolveNativePrimitiveCollider(row, owner, out var adopted))
@@ -558,7 +562,7 @@ namespace EunSung.TeamForge
 
         // Bounded in-memory undo convenience only. It is never accepted from
         // network/disk and never establishes Component identity or authority.
-        private static void RememberDeletedLocal(string context, TeamForgeColliderComponentCatalogRow row,
+        internal static void RememberDeletedLocal(string context, TeamForgeColliderComponentCatalogRow row,
             string json, float contactOffset, bool enabled)
         {
             var key = context + "|" + row.componentId;
