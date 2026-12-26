@@ -150,3 +150,22 @@ export function validateCSharpSource(source, file, root) {
     `Unexpected Unity Progress API lifecycle was introduced in ${relative(root, file)}.`,
   );
 }
+
+
+// Kept in the source-testable contract so packaging does not discover drift
+// only after building the Windows binaries. Scope this to the online Active
+// launch, not the separate offline-open operation.
+export function assertVerifiedActiveLaunchFailureContract(source) {
+  const start = source.indexOf("private async Task TryOpenUnityAsync()");
+  const end = source.indexOf("private void ShowMissingUnityEditor(", start);
+  assert(start >= 0 && end > start, "Verified Active Unity launch method must exist.");
+  const body = source.slice(start, end);
+  const stripped = removeCSharpStringsAndComments(body);
+  const gate = /catch\s*\(Exception exception\)\s*when\s*\(exception is IOException[^\r\n]*\)\s*\{\s*if\s*\(!IsCurrentUnityOperation\(operation\)\)\s*return;\s*try\s*\{\s*var safeDetail = DiagnosticHistory\.Redact\(exception\.Message, _pendingAccessCode, AccessCodeBox\.Password\);\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*var status = exception is ExecutionAliasUnavailableException\s*\? safeDetail\s*:\s*;\s*ShowFailure\(status,\s*,\s*safeDetail\);\s*\}\s*finally\s*\{\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*\}\s*\}/u;
+  const matched = gate.exec(stripped);
+  assert(matched, "WP4 Active launch failure must redact before clearing, retire Ready, present only safe detail, and always clean up.");
+  const original = body.slice(matched.index, matched.index + matched[0].length);
+  assert.match(original,
+    /var status = exception is ExecutionAliasUnavailableException\s*\? safeDetail\s*:\s*"[^"\\\r\n]+";\s*ShowFailure\(status, "unity_open_failed", safeDetail\);/u,
+    "WP4 Active launch failure status must be redacted detail or the fixed safe message, under the stable code.");
+}
