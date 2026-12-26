@@ -77,6 +77,70 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A change to many objects goes out one by one. What a teammate deletes
+        // above them meanwhile gives each that still waits another place, and
+        // is no reason to undo it.
+        [UnityTest]
+        public IEnumerator RealServer_AChangeToManyObjectsSurvivesATeammateWorkingAboveThem()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var index = 0; index < 8; index++) new GameObject("Top " + index);
+                for (var index = 0; index < 20; index++) new GameObject("Item " + index).transform.localPosition = new Vector3(index, 1f, 0f);
+                new GameObject("Folder").transform.localPosition = new Vector3(5f, 0f, 0f);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-many-a");
+                var folder = GameObject.Find("Folder");
+                yield return Until(() => SharedRow(folder) != null && teammate.Rows.Count == 29, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(folder).SceneId;
+                var tops = new string[8];
+                for (var index = 0; index < 8; index++) tops[index] = SharedRow(GameObject.Find("Top " + index)).ObjectId;
+                var items = new GameObject[20];
+                for (var index = 0; index < 20; index++) items[index] = GameObject.Find("Item " + index);
+
+                Undo.SetCurrentGroupName("Many at once");
+                for (var index = 0; index < 20; index++)
+                {
+                    if (index < 10) Undo.SetTransformParent(items[index].transform, folder.transform, "Move");
+                    else
+                    {
+                        Undo.RecordObject(items[index], "Change");
+                        items[index].layer = 4;
+                        if (index % 2 == 0) items[index].name = "Renamed " + index;
+                        else items[index].SetActive(false);
+                    }
+                }
+                foreach (var top in tops)
+                {
+                    teammate.Delete(top);
+                    for (var end = EditorApplication.timeSinceStartup + 0.2; EditorApplication.timeSinceStartup < end;) yield return null;
+                }
+
+                yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && teammate.Rows.Count == 21 &&
+                    Array.TrueForAll(items, item => SharedRow(item) is { } row && row.Layer == item.layer), "every change to be shared");
+                yield return live.UntilSameAsServer(folder.scene);
+                for (var index = 0; index < 20; index++)
+                {
+                    var row = teammate.Rows[SharedRow(items[index]).ObjectId];
+                    if (index < 10)
+                    {
+                        Assert.That(items[index].transform.parent, Is.EqualTo(folder.transform), "Item " + index);
+                        Assert.That(Vector3.Distance(items[index].transform.position, new Vector3(index, 1f, 0f)), Is.LessThan(0.001f), "Item " + index);
+                        continue;
+                    }
+                    Assert.That(items[index].layer, Is.EqualTo(4), "Item " + index);
+                    Assert.That(row.layer, Is.EqualTo(4), "Item " + index);
+                    Assert.That(items[index].name, Is.EqualTo(index % 2 == 0 ? "Renamed " + index : "Item " + index));
+                    Assert.That(items[index].activeSelf, Is.EqualTo(index % 2 == 0), "Item " + index);
+                    Assert.That(row.activeState, Is.EqualTo(TeamForgeHierarchyState.ActiveStateOf(items[index])), "Item " + index);
+                }
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // The same thing changed by both: the last one at the Server counts, and
         // what someone deleted or removed stays gone.
         [UnityTest]
