@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
-// Images, sounds, models, fonts, text and shaders someone puts into the Project
+// Images, sounds, videos, models, fonts, Sprite Atlases, text and shaders someone puts into the Project
 // during this Session, and Terrain and NavMesh data someone paints or bakes, with
 // the import settings Unity keeps beside each in its .meta file (#1143). The Session holds only what a file is: its GUID, path, SHA-256,
 // size and .meta text. The contents are in the MediaStore and travel in chunks
@@ -46,6 +46,12 @@ const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
 const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
   (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
 
+// A Sprite Atlas, which only names the images in it.
+const ATLAS_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:612988286|687078895) &/;
+const isAtlas = head => ATLAS_TEXT.test(head.toString("latin1", 0, 128));
+const isVideo = head => ["ftyp", "moov", "mdat", "wide", "free", "skip"].includes(head.toString("latin1", 4, 8)) || startsWith("\x1a\x45\xdf\xa3")(head) ||
+  chunkFile(["RIFF"], "AVI ")(head);
+
 // The importers that Unity has in C#, each named by its script and never by one of the Project.
 const SCRIPTED = "ScriptedImporter";
 const madeBy = (fileId, guid, type) => `  script: {fileID: ${fileId}, guid: ${guid}, type: ${type}}`;
@@ -60,8 +66,11 @@ const KINDS = [
   { path: /\.(?:wav|ogg|aiff?|flac)$/i, importer: "AudioImporter", isKind: isSound },
   { path: /\.mp3$/i, importer: "AudioImporter", isKind: head => isSound(head) || isMp3(head) },
   { path: /\.fbx$/i, importer: "ModelImporter", isKind: startsWith("Kaydara FBX Binary", "; FBX") },
+  { path: /\.(?:mp4|m4v|mov|webm|avi)$/i, importer: "VideoClipImporter", isKind: isVideo },
+  { path: /\.spriteatlasv2$/i, importer: "SpriteAtlasImporter", isKind: isAtlas },
+  { path: /\.spriteatlas$/i, importer: "NativeFormatImporter", isKind: isAtlas },
   // Lines of plain text, with nothing they have to begin with.
-  { path: /\.obj$/i, importer: "ModelImporter", isKind: isPlainText },
+  { path: /\.(?:obj|dae)$/i, importer: "ModelImporter", isKind: isPlainText },
   { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
   { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
   // Whatever is in these is only read, by the Project's own scripts or for the graphics card.
@@ -127,7 +136,7 @@ const copyOf = ({ asset, path, sha256, size, meta, replaces, by }) =>
 
 function mediaError(file) {
   if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
-  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font, text, shader, script or .asset file under Assets.";
+  if (!isMediaPath(file.path)) return "path must be an image, sound, video, model, font, Sprite Atlas, text, shader, script or .asset file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
   if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined, by: undefined }) > MAXIMUM_FILE_BYTES)

@@ -68,6 +68,8 @@ namespace EunSung.TeamForge
         // By GUID, in the order they were made.
         private static readonly List<string> ToSend = new List<string>();
         private static readonly List<TeamForgeAssetFileDto> ToMake = new List<TeamForgeAssetFileDto>();
+        // By extension: the user was told that teammates do not get these.
+        private static readonly HashSet<string> OtherKinds = new HashSet<string>(StringComparer.Ordinal);
         // By GUID: the assets that a teammate who joins later gets.
         private static readonly Dictionary<string, string> Offered = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, (string Guid, string Text)> SentByRequest = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
@@ -108,6 +110,7 @@ namespace EunSung.TeamForge
             ToRead.Clear();
             Scenes.Clear();
             AfterMedia.Clear();
+            OtherKinds.Clear();
         }
 
         // What was not answered is asked again: the Coordinator keeps one file of a GUID.
@@ -359,6 +362,7 @@ namespace EunSung.TeamForge
                 {
                     OnlyHere.Add(guid);
                     if (Patterns.Values.IsMatch(path) || IsWhole(path)) made.Add(guid);
+                    else if (!IsScene(path) && !TeamForgeMediaFiles.IsMedia(path)) NoteOtherKind(path);
                 }
                 else if (Shared.TryGetValue(guid, out var shared))
                 {
@@ -519,6 +523,16 @@ namespace EunSung.TeamForge
         internal static string TooMany(int count, bool korean) => korean
             ? $"파일 {count}개를 한꺼번에 가져와 팀원에게 보내지 않았습니다. {MaximumAtOnce}개 이하로 나누어 가져오거나 Host가 Project를 다시 올리면 전달됩니다."
             : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or have the Host upload the Project again.";
+
+        // Such as a library or a file that only another program can open. Once for each kind.
+        private static void NoteOtherKind(string path)
+        {
+            if (OtherKinds.Add(Path.GetExtension(path).ToLowerInvariant())) TeamForgeTeammateNews.Tell(OtherKind(path, TeamForgeEditorLanguage.UseKorean()), true);
+        }
+
+        internal static string OtherKind(string path, bool korean) => korean
+            ? $"'{path}'은(는) 팀원에게 가지 않습니다. TeamForge가 Session 중에 보내지 않는 종류입니다. 팀원이 직접 넣거나 Host가 Project를 다시 올리면 전달됩니다."
+            : $"'{path}' is not sent to teammates: TeamForge does not share this kind of file during a Session. They add it themselves, or the Host uploads the Project again.";
 
         internal static void NotShared(string path, string reason) =>
             TeamForgeDiagnostics.Warning($"'{path}' is not shared yet: {reason}. Teammates get it with the next Project Baseline.");

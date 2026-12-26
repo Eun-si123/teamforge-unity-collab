@@ -16,16 +16,19 @@ namespace EunSung.TeamForge
         private const int MaximumMetaBytes = 1048576;
         private const string MetaExtension = ".meta";
         private const string Scripted = "ScriptedImporter";
+        private const string Video = "VideoClipImporter";
 
         private static class Patterns
         {
             private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
             internal static readonly Regex Texture = new Regex(@"\.(?:png|jpe?g|tiff?|psd|exr|hdr|bmp|gif|tga)\z", Options);
             internal static readonly Regex Audio = new Regex(@"\.(?:wav|ogg|aiff?|flac|mp3)\z", Options);
-            internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj)\z", Options);
+            internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj|dae)\z", Options);
             // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
             internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
             internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &", RegexOptions.CultureInvariant);
+            // A Sprite Atlas, which only names the images in it.
+            internal static readonly Regex AtlasText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:612988286|687078895) &", RegexOptions.CultureInvariant);
             internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
             internal static readonly Regex Font = new Regex(@"\.[to]tf\z", Options);
             internal static readonly Regex Text = new Regex(@"\.(?:txt|json|xml|yaml|csv|md|html?|bytes)\z", Options);
@@ -44,6 +47,13 @@ namespace EunSung.TeamForge
         // script, never by one of the Project.
         private static readonly Dictionary<string, string[]> Importers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
+            { ".mp4", new[] { Video } },
+            { ".m4v", new[] { Video } },
+            { ".mov", new[] { Video } },
+            { ".webm", new[] { Video } },
+            { ".avi", new[] { Video } },
+            { ".spriteatlasv2", new[] { "SpriteAtlasImporter" } },
+            { ".spriteatlas", new[] { "NativeFormatImporter" } },
             { ".shader", new[] { "ShaderImporter" } },
             { ".hlsl", new[] { "ShaderIncludeImporter" } },
             { ".cginc", new[] { "ShaderIncludeImporter" } },
@@ -214,7 +224,12 @@ namespace EunSung.TeamForge
                 case "AudioImporter":
                     return IsSound(head) || (extension == ".mp3" && IsMp3(head));
                 case "ModelImporter":
-                    return extension == ".obj" ? Array.IndexOf(head, (byte)0) < 0 : Starts(head, "Kaydara FBX Binary") || Starts(head, "; FBX");
+                    return extension == ".obj" || extension == ".dae" ? Array.IndexOf(head, (byte)0) < 0 : Starts(head, "Kaydara FBX Binary") || Starts(head, "; FBX");
+                case Video:
+                    return IsVideo(head);
+                case "SpriteAtlasImporter":
+                case "NativeFormatImporter" when extension == ".spriteatlas":
+                    return Patterns.AtlasText.IsMatch(Encoding.ASCII.GetString(head, 0, Math.Min(head.Length, 128)));
                 case "NativeFormatImporter":
                     return Patterns.DataText.IsMatch(Encoding.ASCII.GetString(head, 0, Math.Min(head.Length, 128))) ||
                         (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
@@ -234,6 +249,9 @@ namespace EunSung.TeamForge
 
         private static bool IsPicture(byte[] head) => Starts(head, "\u0089PNG\r\n\u001a\n") || Starts(head, "\u00ff\u00d8\u00ff") || Starts(head, "II*\0") ||
             Starts(head, "MM\0*") || Starts(head, "8BPS") || Starts(head, "\u0076\u002f\u0031\u0001") || Starts(head, "#?") || Starts(head, "BM") || Starts(head, "GIF8");
+
+        private static bool IsVideo(byte[] head) => Array.Exists(new[] { "ftyp", "moov", "mdat", "wide", "free", "skip" }, name => Starts(head, name, 4)) ||
+            Starts(head, "\u001a\u0045\u00df\u00a3") || (Starts(head, "RIFF") && Starts(head, "AVI ", 8));
 
         private static bool IsSound(byte[] head) => ((Starts(head, "RIFF") || Starts(head, "RF64")) && Starts(head, "WAVE", 8)) ||
             (Starts(head, "FORM") && (Starts(head, "AIFF", 8) || Starts(head, "AIFC", 8))) || Starts(head, "OggS") || Starts(head, "fLaC");
