@@ -241,6 +241,18 @@ first. The catalog also supports removing an individual Collider without
 deleting the visual object. Shared primitive templates use Unity's built-in
 references. Current verification and package status are in [STATUS](../docs/STATUS.md).
 
+### Ordinary Plane and Quad creation
+
+In a joined saved Scene, use **GameObject → 3D Object → Plane** or **Quad**.
+Each participating Hierarchy Editor must negotiate stock surfaces. Use Built-in,
+URP with the package Lit default or HDRP with the package DefaultHDMaterial.
+The receiver uses its own pipeline default and the engine mesh for both rendering and the
+single MeshCollider. The protocol carries no material or mesh asset. Custom
+materials, replacement meshes, custom probe settings and rendering layer
+overrides stay local.
+Use the same pipeline configuration on both Editors for matching visuals.
+Physical two-PC operation has not been verified.
+
 ### Ordinary Unity Cube, Sphere, Capsule and Cylinder creation
 
 In a joined saved Scene, **GameObject → 3D Object → Cube**, **Sphere**,
@@ -250,7 +262,7 @@ unmodified built-in primitive at the Scene root or under a GameObject that is
 already shared (for example after a right-click on it), and every participating Editor has
 negotiated the shared primitive capability. The local object, its built-in Mesh,
 material, Collider and Undo state stay in place while the Coordinator approves the
-Scene identity and Component catalog. Anything else (Plane, Quad or another 3D Object primitive,
+Scene identity and Component catalog. Anything else (an unsupported 3D Object primitive,
 a modified Cube, a child of a Prefab instance or of an object that is not shared yet,
 or a Prefab instance) is never guessed from its name: the
 Editor reports why it was not shared in the TeamForge status and preserves the
