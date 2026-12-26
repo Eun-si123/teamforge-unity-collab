@@ -450,6 +450,12 @@ namespace EunSung.TeamForge
                     SetState(TeamForgeHostFlowState.NeedsAction, firewallError);
                     return;
                 }
+                if (!plan.review.reuseExistingBaseline)
+                {
+                    // The last Session belongs to the files before these.
+                    currentSettings.HostedSessionId = string.Empty;
+                    currentSettings.SaveSettings();
+                }
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
