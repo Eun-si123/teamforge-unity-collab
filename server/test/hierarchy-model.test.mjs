@@ -9,12 +9,14 @@ import {
   exceedsSnapshotAdmission,
   SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
   isLogicalHierarchyObjectId,
+  noteHierarchyStructureChange,
   prepareHierarchyOperation,
   prepareHierarchySeed,
   restoreHierarchyCheckpoint,
   validateHierarchyOperation,
   validateHierarchySeed,
 } from "../src/hierarchy-model.mjs";
+import { createSessionState } from "../src/session-authority.mjs";
 
 const config = Object.freeze({
   maxHierarchyObjects: 3,
@@ -760,6 +762,51 @@ test("snapshot admission counts the envelope and UTF-8 bytes at the exact bounda
   const longest = hierarchySnapshotMessage(session, "\u0001".repeat(128), 1);
   assert.ok(Buffer.byteLength(JSON.stringify(longest)) <= bytes);
   assert.equal(exceedsSnapshotAdmission(longest, bytes), false);
+});
+
+test("a teammate's paste elsewhere does not make a structural edit stale (#1143)", () => {
+  const pasted = `tf:${"b".repeat(32)}`;
+  // Sent at revision 1, answered after the teammate's edit became revision 2.
+  const at = (kind, fields, teammates, objectId = "child") => {
+    const state = createSessionState();
+    commitPrepared(state, prepareHierarchySeed(state, seed("scene-ops", 0, [saved("parent"), saved("child", "parent"),
+      saved("inner", "child"), saved("other", "", 1), saved("target", "other")]), wideConfig));
+    state.hierarchySceneIds.add("scene-ops");
+    state.revision = 1;
+    for (const [teammatesKind, changed] of teammates) {
+      const message = operation(teammatesKind, { sceneId: "scene-ops", baseRevision: state.revision, ...changed });
+      const prepared = commitPrepared(state, prepareHierarchyOperation(state, message, { userId: "editor-b" }, wideConfig, false));
+      noteHierarchyStructureChange(state, teammatesKind, "scene-ops", prepared);
+    }
+    return prepareHierarchyOperation(state, operation(kind, { sceneId: "scene-ops", objectId, baseRevision: 1, ...fields }),
+      { userId: "editor-a" }, wideConfig, false).conflict ?? "applied";
+  };
+  const under = parentObjectId => ["create_object", { objectId: pasted, name: "Pasted", parentObjectId, siblingIndex: 0, ...transform() }];
+  const deleted = objectId => ["delete_object", { objectId }];
+  const create = ["create_object", { name: "New", parentObjectId: "parent", siblingIndex: 1, ...transform() }, `tf:${"a".repeat(32)}`];
+  const move = ["reparent_object", { parentObjectId: "target", siblingIndex: 0, ...transform() }];
+  const expect = (expected, [kind, fields, objectId], ...teammates) =>
+    assert.equal(at(kind, fields, teammates, objectId), expected, `${kind} after ${JSON.stringify(teammates.map(([, changed]) => changed))}`);
+
+  for (const edit of [create, move, ["reorder_sibling", { siblingIndex: 0 }], ["delete_object", {}]]) {
+    expect("applied", edit);
+    expect("applied", edit, under("other"));
+    expect("applied", edit, under(""), deleted(pasted));
+  }
+  // The list it is placed in, leaves or deletes changed.
+  expect("stale_revision", create, under("parent"));
+  expect("stale_revision", move, under("target"));
+  expect("stale_revision", move, under("parent"));
+  expect("stale_revision", ["reorder_sibling", { siblingIndex: 0 }], under("parent"));
+  expect("stale_revision", ["delete_object", {}], under("child"));
+  expect("stale_revision", ["delete_object", {}], under("inner"));
+  expect("stale_revision", ["delete_object", {}, "parent"], under("inner"));
+  // What it names was deleted or moved: the sender hears of that first.
+  expect("stale_revision", create, deleted("parent"));
+  expect("stale_revision", move, deleted("target"));
+  expect("stale_revision", move, deleted("child"));
+  expect("stale_revision", ["reparent_object", { parentObjectId: "target", siblingIndex: 0, ...transform() }, "parent"],
+    ["reparent_object", { objectId: "other", parentObjectId: "child", siblingIndex: 0, ...transform() }]);
 });
 
 test("only a change to what an edit depends on makes it stale (#1143)", () => {
