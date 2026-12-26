@@ -518,6 +518,16 @@ namespace EunSung.TeamForge
             return count;
         }
 
+        // Not copies: only to look at.
+        internal List<TeamForgeHierarchyState> PeekChildren(string sceneId, string parentObjectId)
+        {
+            var children = new List<TeamForgeHierarchyState>();
+            foreach (var state in _objects.Values)
+                if (state.SceneId == sceneId && state.ParentObjectId == parentObjectId) children.Add(state);
+            children.Sort((left, right) => left.SiblingIndex.CompareTo(right.SiblingIndex));
+            return children;
+        }
+
         public List<TeamForgeHierarchyState> Snapshot()
         {
             var result = new List<TeamForgeHierarchyState>();

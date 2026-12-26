@@ -149,28 +149,36 @@ namespace EunSung.TeamForge.Tests
             {
                 new GameObject("Lamp");
                 new GameObject("Shelf");
+                new GameObject("Crate");
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-pause-a");
+                var crate = GameObject.Find("Crate");
                 var lamp = GameObject.Find("Lamp");
                 var shelf = GameObject.Find("Shelf");
-                yield return Until(() => SharedRow(lamp) != null && SharedRow(shelf) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
-                var (lampId, shelfId) = (SharedRow(lamp).ObjectId, SharedRow(shelf).ObjectId);
-                Selection.objects = new UnityEngine.Object[] { lamp, shelf };
-                yield return Until(() => IsLocked(lamp) && IsLocked(shelf), "the locks on what is selected");
+                yield return Until(() => SharedRow(lamp) != null && SharedRow(shelf) != null && teammate.Rows.Count == 3, "the saved Scene to be shared");
+                var (lampId, shelfId, crateId) = (SharedRow(lamp).ObjectId, SharedRow(shelf).ObjectId, SharedRow(crate).ObjectId);
+                Selection.objects = new UnityEngine.Object[] { lamp, shelf, crate };
+                yield return Until(() => IsLocked(lamp) && IsLocked(shelf) && IsLocked(crate), "the locks on what is selected");
 
                 live.Paused = true;
                 for (var start = EditorApplication.timeSinceStartup; EditorApplication.timeSinceStartup < start + 17.0;)
                 {
-                    lamp.transform.localPosition = new Vector3((float)(EditorApplication.timeSinceStartup - start), 0f, 0f);
+                    var passed = (float)(EditorApplication.timeSinceStartup - start);
+                    lamp.transform.localPosition = new Vector3(passed, 0f, 0f);
+                    // One of them is moved and let go meanwhile.
+                    if (passed < 1f) crate.transform.localPosition = new Vector3(0f, 0f, passed);
+                    else if (passed > 2f && Selection.objects.Length == 3) Selection.objects = new UnityEngine.Object[] { lamp, shelf };
                     yield return null;
                 }
                 live.Paused = false;
                 yield return Until(() => teammate.Rows[lampId].localPosition.x == lamp.transform.localPosition.x, "where the drag ended");
                 shelf.transform.localPosition = new Vector3(0f, 2f, 0f);
                 yield return Until(() => teammate.Rows[shelfId].localPosition.y == 2f, "what was only selected to be moved");
+                yield return Until(() => teammate.Rows[crateId].localPosition.z == crate.transform.localPosition.z, "what was let go during the pause");
+                Assert.That(crate.transform.localPosition.z, Is.GreaterThan(0.5f));
                 Assert.That(lamp.transform.localPosition.x, Is.GreaterThan(16f));
                 Assert.That(TeamForgeConnectionService.State, Is.EqualTo(TeamForgeConnectionState.Connected));
             }

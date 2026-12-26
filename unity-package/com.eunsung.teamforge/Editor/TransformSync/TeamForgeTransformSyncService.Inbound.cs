@@ -85,8 +85,7 @@ namespace EunSung.TeamForge
             if (PendingOperationByRequestId.TryGetValue(message.requestId, out var pending))
             {
                 var lockRequired = string.Equals(message.code, "lock_required", StringComparison.Ordinal);
-                if (lockRequired && pending.Review == null && pending.SceneId == _selectedSceneId && pending.ObjectId == _selectedObjectId &&
-                    KeepPoseWithoutLock("The lock had ended."))
+                if (lockRequired && KeepsRefusedPose(pending))
                 {
                     if (pending.RecoveryKey != null && !_transformRecovery.Remove(pending.RecoveryKey, out var error)) TeamForgeDiagnostics.Warning(error);
                     RemovePendingOperation(pending.OperationId, message.requestId);

@@ -4798,10 +4798,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(shared.Layer, Is.EqualTo(row.Layer));
                     Assert.That(target.name, Is.EqualTo(edit == "name" ? "Local name" : row.Name));
                     Assert.That(target.activeSelf, Is.EqualTo(edit != "active"));
-                    Assert.That(target.tag, Is.EqualTo(edit == "settings" ? "EditorOnly" : row.Tag));
-                    Assert.That(target.layer, Is.EqualTo(edit == "settings" ? 2 : row.Layer));
+                    Assert.That(target.tag, Is.EqualTo(edit == "settings" || edit == "localPose" ? "EditorOnly" : row.Tag));
+                    Assert.That(target.layer, Is.EqualTo(edit == "settings" || edit == "localPose" ? 2 : row.Layer));
                     Assert.That((int)GameObjectUtility.GetStaticEditorFlags(target),
-                        Is.EqualTo(edit == "settings" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
+                        Is.EqualTo(edit == "settings" || edit == "localPose" ? (int)StaticEditorFlags.BatchingStatic : row.StaticFlags));
 
                     var priorSends = pendingKind == null ? 0 : 1;
                     if (pendingKind != null)
@@ -4823,7 +4823,7 @@ namespace EunSung.TeamForge.Tests
                         Assert.That(parent.name, Is.EqualTo(originalName));
                     }
                     scenario.Update();
-                    if (edit == "correction" || edit == "localPose")
+                    if (edit == "correction")
                     {
                         Assert.That(scenario.SentOperations, Has.Count.EqualTo(priorSends));
                         return;

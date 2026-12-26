@@ -180,12 +180,7 @@ namespace EunSung.TeamForge.Tests
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
             {
                 var (objects, ids) = ReceiveTeammateCreates(scenario, "A", "B", "C", "D");
-                string Order()
-                {
-                    var names = new System.Collections.Generic.List<string>();
-                    foreach (Transform child in scenario.FirstRoot.transform) names.Add(child.name);
-                    return string.Join(" ", names.GetRange(1, names.Count - 1));
-                }
+                string Order() => OrderOf(scenario);
                 objects[0].transform.SetAsLastSibling();
                 Assert.That(Order(), Is.EqualTo("B C D A"));
                 ScanLocalChanges(scenario);
@@ -201,6 +196,41 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(ids[0]));
                 Assert.That(scenario.SentOperations[1].siblingIndex, Is.EqualTo(5));
             }
+        }
+
+        // What was moved to the end here does not take the teammate's along.
+        [Test]
+        public void ATeammatesOrderIsKeptNextToAnUnsentOne()
+        {
+            using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
+            using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
+            using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
+            {
+                var (objects, ids) = ReceiveTeammateCreates(scenario, "A", "B", "C", "D");
+                objects[0].transform.SetAsLastSibling();
+                ScanLocalChanges(scenario);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                // From A B C D to A D B C.
+                Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, ids[3], out var moved), Is.True);
+                moved = moved.Clone();
+                moved.SiblingIndex = 2;
+                scenario.ReceiveTeammateChange("reorder_sibling", ids[3], moved, ShiftedRows(scenario, new[] { ids[1], ids[2] }, 0));
+                Assert.That(OrderOf(scenario), Is.EqualTo("D B C A"));
+                RefuseAsStale(scenario.SentOperations[0]);
+                scenario.Update();
+                Assert.That(OrderOf(scenario), Is.EqualTo("D B C A"));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(ids[0]));
+                Assert.That(scenario.SentOperations[1].siblingIndex, Is.EqualTo(4));
+            }
+        }
+
+        // Without the child the Scene comes with.
+        private static string OrderOf(SceneLifecycleScenario scenario)
+        {
+            var names = new System.Collections.Generic.List<string>();
+            foreach (Transform child in scenario.FirstRoot.transform) names.Add(child.name);
+            return string.Join(" ", names.GetRange(1, names.Count - 1));
         }
 
         [Test]

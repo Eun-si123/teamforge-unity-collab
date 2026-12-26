@@ -139,6 +139,22 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // Sent before anybody could know that the lock had ended, also for
+        // something that was deselected since.
+        private static bool KeepsRefusedPose(PendingTransformOperation refused)
+        {
+            var key = ObjectKey(refused.SceneId, refused.ObjectId);
+            if (refused.Review != null || ProtectedConflictKeys.Contains(key)) return false;
+            if (refused.SceneId == _selectedSceneId && refused.ObjectId == _selectedObjectId)
+                return _focus.KeptPose || KeepPoseWithoutLock("The lock had ended.") ||
+                    (!IsLockedByOther(key) && _lastConfirmedState?.ApproximatelyEquals(OwnPose()) == true);
+            if (KeptPoses.Waiting.ContainsKey(key)) return true;
+            if (!TeamForgeObjectIdentity.TryResolveGameObject(refused.ObjectId, out var target) || target == null ||
+                !(TeamForgeHierarchySyncService.SharedPoseOf(refused.SceneId, refused.ObjectId) is { } shared)) return false;
+            if (!shared.ApproximatelyEquals(OwnPose(target, shared))) KeptPoses.Waiting[key] = (target, shared.Clone());
+            return true;
+        }
+
         // The pose to compare with when this object starts being tracked.
         private static TeamForgeTransformState TakeKeptPose(GameObject target)
         {
