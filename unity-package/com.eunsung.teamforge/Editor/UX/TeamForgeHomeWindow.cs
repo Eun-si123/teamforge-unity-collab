@@ -816,7 +816,20 @@ namespace EunSung.TeamForge
             {
                 var line = new Label(TeamForgeSharedScripts.Describe(offer, UseKorean())) { enableRichText = false };
                 line.style.whiteSpace = WhiteSpace.Normal;
-                _scriptsList.Add(line);
+                line.style.flexGrow = 1;
+                line.style.flexShrink = 1;
+                var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
+                row.Add(line);
+                var look = new Button(() => TeamForgeScriptPreviewWindow.Open(offer))
+                {
+                    text = T("View code", "코드 보기"),
+                    tooltip = offer.CanLook ? T("Shows it without adding it to your Project.", "프로젝트에 추가하지 않고 내용만 보여 줍니다.")
+                        : T("It is too large to show here.", "너무 커서 여기서 보여 줄 수 없습니다."),
+                };
+                look.style.flexShrink = 0;
+                look.SetEnabled(offer.CanLook);
+                row.Add(look);
+                _scriptsList.Add(row);
             }
         }
 

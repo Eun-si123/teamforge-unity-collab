@@ -33,6 +33,7 @@ namespace EunSung.TeamForge
         private const double RetrySeconds = 1.0;
         // Another program, such as a virus scanner, can have a file open for a moment.
         private const int MaximumTries = 10;
+        internal const int MaximumSeenBytes = 1048576;
         private const int BytesInMegabyte = 1048576;
         // Kept when scripts compile or the connection drops, to go on from there.
         private const string Folder = "Library/TeamForge/Media";
@@ -66,6 +67,8 @@ namespace EunSung.TeamForge
             internal TeamForgeMediaFiles.Version Own;
             internal bool HasContents;
             internal bool WasDamaged;
+            // What there is of it to look at, in memory only, once the user asked.
+            internal MemoryStream Seen;
             // The one here whose changes are in a copy already, if it had any.
             internal string SafeStamp;
             internal int Tries;
@@ -117,6 +120,7 @@ namespace EunSung.TeamForge
         private static Wanted _getting;
         private static string _getRequestId;
         private static long _getOffset;
+        private static bool _isGettingToSee;
         private static bool _isDownloadsTurn;
         private static readonly Pace Up = new Pace();
         private static readonly Pace Down = new Pace();
@@ -576,7 +580,8 @@ namespace EunSung.TeamForge
                 var isHere = TeamForgeNewAssets.IsHere(wanted.File.asset);
                 // Being read, to tell what it replaces.
                 if (isHere && wanted.Own == null) continue;
-                offers.Add(new TeamForgeSharedScripts.Offer { Version = VersionOf(wanted), Path = wanted.File.path, By = wanted.File.by ?? string.Empty,
+                offers.Add(new TeamForgeSharedScripts.Offer { Version = VersionOf(wanted), Asset = wanted.File.asset,
+                    CanLook = wanted.File.size <= MaximumSeenBytes, Path = wanted.File.path, By = wanted.File.by ?? string.Empty,
                     IsNew = !isHere, IsChangedHere = isHere && IsChangedHere(wanted), IsBlocked = !isHere && IsPlaceTaken(wanted.File.path) });
             }
             offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
@@ -592,6 +597,23 @@ namespace EunSung.TeamForge
                 Array.IndexOf(wanted.File.replaces ?? Array.Empty<string>(), isShared ? shared.Hash : wanted.Own.Hash) < 0;
         }
 
+        // What an offered script says, before the user decides. None of it goes to a file.
+        internal static void Look(string version)
+        {
+            foreach (var wanted in ToGet.Values)
+                if (wanted.Seen == null && wanted.File.size <= MaximumSeenBytes && VersionOf(wanted) == version) wanted.Seen = new MemoryStream();
+        }
+
+        // Null while it is on its way, or when it is not offered any more.
+        internal static byte[] Seen(string version)
+        {
+            foreach (var wanted in ToGet.Values)
+                if (IsSeen(wanted) && VersionOf(wanted) == version) return wanted.Seen.ToArray();
+            return null;
+        }
+
+        private static bool IsSeen(Wanted wanted) => wanted.Seen != null && wanted.Seen.Length == wanted.File.size;
+
         // Under another name it would be the same class twice.
         private static bool IsPlaceTaken(string path) => File.Exists(path) || File.Exists(path + ".meta");
 
@@ -606,6 +628,7 @@ namespace EunSung.TeamForge
             Wanted next = null;
             foreach (var wanted in ToGet.Values)
             {
+                if (wanted.Seen != null && !IsSeen(wanted) && IsUpToUser(wanted)) return Ask(wanted, wanted.Seen.Length, true);
                 if (wanted.HasContents || _checked == wanted || IsUpToUser(wanted) || (wanted.Own == null && TeamForgeNewAssets.IsHere(wanted.File.asset))) continue;
                 // Only the import settings changed.
                 if (wanted.Own?.Sha256 == wanted.File.sha256) wanted.HasContents = true;
@@ -623,11 +646,17 @@ namespace EunSung.TeamForge
                 _check = Task.Run(() => TeamForgeMediaFiles.IsComplete(path, sha256, name));
                 return false;
             }
-            var message = Message("asset_media_get", new AssetMediaPartMessage { sha256 = next.File.sha256, offset = offset, length = Down.Bytes });
+            return Ask(next, offset, false);
+        }
+
+        private static bool Ask(Wanted wanted, long offset, bool isToSee)
+        {
+            var message = Message("asset_media_get", new AssetMediaPartMessage { sha256 = wanted.File.sha256, offset = offset, length = Down.Bytes });
             if (!TeamForgeConnectionService.SendAssetMedia(message)) return false;
-            _getting = next;
+            _getting = wanted;
             _getRequestId = message.requestId;
             _getOffset = offset;
+            _isGettingToSee = isToSee;
             Down.Asked();
             return true;
         }
@@ -767,6 +796,16 @@ namespace EunSung.TeamForge
             try
             {
                 var bytes = Convert.FromBase64String(chunk.data ?? string.Empty);
+                if (_isGettingToSee)
+                {
+                    if (bytes.Length == 0 || wanted.Seen.Length + bytes.Length > wanted.File.size) throw new FormatException("it arrived damaged");
+                    wanted.Seen.Write(bytes, 0, bytes.Length);
+                    if (!IsSeen(wanted)) return;
+                    wanted.Seen.Position = 0;
+                    if (TeamForgeMediaFiles.Sha256Of(wanted.Seen) == wanted.File.sha256) return;
+                    wanted.Seen = new MemoryStream();
+                    throw new FormatException("it arrived damaged");
+                }
                 Directory.CreateDirectory(Folder);
                 using (var part = new FileStream(PartOf(wanted), _getOffset == 0 ? FileMode.Create : FileMode.Open, FileAccess.Write))
                 {

@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
 using UnityEditor;
 using UnityEngine;
 
@@ -7,8 +10,9 @@ namespace EunSung.TeamForge
 {
     // The scripts that teammates wrote or changed during a Session (#1143). A
     // script runs on the computer of whoever has it, so nothing of one comes
-    // into this Project, not even as a download, before the user takes it. That
-    // is for the versions they saw: a later one is offered again.
+    // into this Project, not even as a download, before the user takes it. They
+    // can look at it first, which leaves it in memory only. Taking is for the
+    // versions they saw: a later one is offered again.
     // TeamForgeMediaAssets fetches and writes what was taken.
     internal static class TeamForgeSharedScripts
     {
@@ -16,6 +20,8 @@ namespace EunSung.TeamForge
         {
             // Names one version of one script.
             internal string Version;
+            internal string Asset;
+            internal bool CanLook;
             internal string Path;
             // Whoever sent it.
             internal string By;
@@ -27,6 +33,7 @@ namespace EunSung.TeamForge
         }
 
         private const string ToldKey = "TeamForge.SharedScripts.Told";
+        private const int MaximumLineLetters = 4000;
         private const double CheckSeconds = 0.5;
         private const double NotificationSeconds = 6.0;
 
@@ -81,6 +88,37 @@ namespace EunSung.TeamForge
                 : offer.IsNew ? (isKorean ? "새 파일" : "new")
                 : offer.IsChangedHere ? (isKorean ? "내가 바꾼 것은 (mine) 사본으로 남아요" : "yours is kept as a (mine) copy") : (isKorean ? "바뀜" : "changed");
             return offer.By.Length == 0 ? $"{offer.Path} · {what}" : $"{offer.Path} · {offer.By} · {what}";
+        }
+
+        // Hangul fillers, which can even be a name in code.
+        private static readonly char[] BlankLetters = { '\u115F', '\u1160', '\u3164', '\uFFA0' };
+
+        // The lines to look at. Marks what does not show, or turns the text around it
+        // (as in "Trojan Source"), so that code cannot read as something else.
+        internal static List<string> LinesOf(byte[] bytes)
+        {
+            string text;
+            using (var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, true)) text = reader.ReadToEnd();
+            var lines = new List<string>();
+            foreach (var line in text.Replace("\r\n", "\n").Split('\n', '\r', '\u2028', '\u2029', '\u0085'))
+            {
+                var shown = new StringBuilder(line.Length);
+                for (var index = 0; index < line.Length; index++)
+                {
+                    var letter = line[index];
+                    var isPair = char.IsSurrogatePair(line, index);
+                    var isHidden = char.IsControl(letter) || Array.IndexOf(BlankLetters, letter) >= 0 ||
+                        CharUnicodeInfo.GetUnicodeCategory(line, index) == UnicodeCategory.Format;
+                    if (letter == '\t') shown.Append("    ");
+                    else if (isHidden) shown.Append("\\u").Append((isPair ? char.ConvertToUtf32(line, index) : letter).ToString("X4"));
+                    else shown.Append(line, index, isPair ? 2 : 1);
+                    if (isPair) index++;
+                }
+                // A label shows only so much.
+                for (; shown.Length > MaximumLineLetters; shown.Remove(0, MaximumLineLetters)) lines.Add(shown.ToString(0, MaximumLineLetters));
+                lines.Add(shown.ToString());
+            }
+            return lines;
         }
 
         private static bool IsSame(List<Offer> offers)

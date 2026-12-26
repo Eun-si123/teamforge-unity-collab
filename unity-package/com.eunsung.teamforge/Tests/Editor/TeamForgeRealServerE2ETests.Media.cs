@@ -285,6 +285,13 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeSharedScripts.Describe(offers[1], false), Does.Contain("(mine)"));
         }
 
+        [Test]
+        public void ALookShowsWhatDoesNotShow()
+        {
+            var lines = TeamForgeSharedScripts.LinesOf(Encoding.UTF8.GetBytes("\uFEFFint a;\r\n\tint b; //\u202E x\u200B\u2028Evil();\n<b>가</b> 😀\u3164\U000E0041"));
+            Assert.That(lines, Is.EqualTo(new[] { "int a;", "    int b; //\\u202E x\\u200B", "Evil();", "<b>가</b> 😀\\u3164\\uE0041" }));
+        }
+
         // Unity does not compile what is in StreamingAssets, so nothing is loaded again in the middle of this.
         [UnityTest]
         public IEnumerator RealServer_NothingOfATeammatesScriptIsHereBeforeItIsTaken()
@@ -318,6 +325,10 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(AssetDatabase.IsValidFolder(folder), Is.False);
                     var part = "Library/TeamForge/Media/" + TeamForgeMediaFiles.Sha256Of(new MemoryStream(Version(1)));
                     Assert.That(File.Exists(part), Is.False, "Nor a download.");
+                    TeamForgeMediaAssets.Look(first[0].Version);
+                    yield return Until(() => TeamForgeMediaAssets.Seen(first[0].Version) != null, "what the script says");
+                    Assert.That(TeamForgeMediaAssets.Seen(first[0].Version), Is.EqualTo(Version(1)));
+                    Assert.That(File.Exists(part) || AssetDatabase.IsValidFolder(folder), Is.False, "Looking leaves nothing here.");
 
                     // What the user took is what they saw, and no later one.
                     yield return Until(() => teammate.IsAnswered, "the teammate's answer");
