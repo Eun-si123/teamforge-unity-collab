@@ -126,7 +126,7 @@ namespace EunSung.TeamForge
 
             var handoff = _pending;
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (handoff.createdAtUnixMs < now - MaximumAgeMilliseconds ||
+            if (handoff.createdAtUnixMs < UnityStartedAt(now) - MaximumAgeMilliseconds ||
                 handoff.createdAtUnixMs > now + MaximumFutureSkewMilliseconds)
             {
                 Fail("The verified handoff is stale or has an invalid timestamp.");
@@ -320,7 +320,7 @@ namespace EunSung.TeamForge
                 !IsLowerHex(data.manifestHash, 64) || !IsLowerHex(data.descriptorHash, 64) ||
                 !IsLowerHex(data.ownerKeyId, 64) || !IsLowerHex(data.publisherKeyId, 64) ||
                 string.IsNullOrWhiteSpace(data.activeProjectPath) || !Path.IsPathRooted(data.activeProjectPath) ||
-                data.createdAtUnixMs < now - MaximumAgeMilliseconds ||
+                data.createdAtUnixMs < UnityStartedAt(now) - MaximumAgeMilliseconds ||
                 data.createdAtUnixMs > now + MaximumFutureSkewMilliseconds)
             {
                 data = null;
@@ -508,6 +508,9 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // The first import of a large Project can take longer than a handoff lasts.
+        private static long UnityStartedAt(long now) => now - (long)(EditorApplication.timeSinceStartup * 1000.0);
+
         private static bool IsLowerHex(string value, int length)
         {
             return !string.IsNullOrWhiteSpace(value) && value.Length == length &&
@@ -529,7 +532,7 @@ namespace EunSung.TeamForge
 
         private static void ClearCredentialWhenConnectionStops()
         {
-            if (!TeamForgeConnectionService.ConnectionDesired &&
+            if (!TeamForgeConnectionService.ConnectionDesired && !TeamForgeConnectionService.ResumesSoon &&
                 (TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected ||
                  TeamForgeConnectionService.State == TeamForgeConnectionState.Faulted))
             {
@@ -541,12 +544,13 @@ namespace EunSung.TeamForge
         {
             if (_pending == null)
             {
-                ClearSensitiveState();
+                // The code of a connection that resumes is kept by the connection.
+                _pendingAuthenticationToken = string.Empty;
+                Environment.SetEnvironmentVariable(AuthenticationEnvironmentVariable, null);
                 return;
             }
 
-            // The one-shot handoff was already consumed. The access code must
-            // not survive reload, but losing the pending join must not be silent.
+            // The one-shot handoff was already consumed. Losing the pending join must not be silent.
             Fail("Unity reloaded scripts before it could join. Return to the Guest Launcher and use the invitation again.");
         }
 

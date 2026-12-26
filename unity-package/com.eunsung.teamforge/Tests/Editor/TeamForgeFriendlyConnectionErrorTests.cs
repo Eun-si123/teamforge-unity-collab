@@ -44,6 +44,20 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
         }
 
+        [TestCase("host_stopped", "The Host ended", "호스트가 협업을 끝냈습니다")]
+        [TestCase("Remote close: EndpointUnavailable host_stopped", "The Host ended", "호스트가 협업을 끝냈습니다")]
+        [TestCase("Server error session_replaced: The Host started a new Session.", "new invitation", "새 초대")]
+        public void SaysWhatTheHostDid(string error, string english, string korean)
+        {
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain(english));
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error, true), Does.Contain(korean));
+        }
+
+        [TestCase("Could not open Assets/host_stopped.unity.")]
+        [TestCase("Remote close: EndpointUnavailable")]
+        public void DoesNotTurnOtherDetailsIntoAStoppedHost(string error) =>
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
+
         [Test]
         public void BaselineErrorStillRecommendsTheHostProjectWhenTheObjectIdContains401()
         {

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using NUnit.Framework;
@@ -50,6 +51,60 @@ namespace EunSung.TeamForge.Tests
             }
             if (reuse) StringAssert.Contains("No new revision will be published.", text);
             else StringAssert.Contains("Publish & Start is an explicit approval", text);
+        }
+
+        [TestCase("192.168.0.12", true)]
+        [TestCase("10.0.0.5", false)]
+        [TestCase("203.0.113.9", false)]
+        [TestCase("host.example", false)]
+        [TestCase("127.0.0.1", false)]
+        public void AHostAddressOfAFormerNetworkIsNoticed(string host, bool former)
+        {
+            var choices = new List<TeamForgeLanAddressChoice> { new TeamForgeLanAddressChoice("10.0.0.5", "Wi-Fi", "Wireless80211") };
+            Assert.That(TeamForgeHostEndpointPolicy.IsNoLongerOfThisPc(host, choices), Is.EqualTo(former));
+        }
+
+        [Test]
+        public void AProjectFolderFromAnotherPcGetsAUserOfItsOwn()
+        {
+            var settings = TeamForgeConnectionSettings.instance;
+            settings.EnsureDefaults();
+            var previous = (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine);
+            try
+            {
+                settings.UserId = "kept";
+                settings.UserName = "Someone";
+                settings.UserMachine = string.Empty;
+                settings.EnsureDefaults();
+                Assert.That((settings.UserId, settings.UserName), Is.EqualTo(("kept", "Someone")), "Settings from before this was noted are this PC's.");
+                settings.EnsureDefaults();
+                Assert.That(settings.UserId, Is.EqualTo("kept"));
+
+                settings.UserMachine = "another PC";
+                settings.EnsureDefaults();
+                Assert.That(settings.UserId, Is.Not.EqualTo("kept").And.Not.Empty);
+                Assert.That(settings.UserName, Is.Not.EqualTo("Someone").And.Not.Empty);
+            }
+            finally
+            {
+                (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine) = previous;
+            }
+        }
+
+        [TestCase("external_local_package")]
+        [TestCase("non_nfc_path")]
+        [TestCase("windows_reserved_path")]
+        [TestCase("symlink_rejected")]
+        public void AProjectThatCannotBeSharedSaysWhatToDo(string code) =>
+            Assert.That(TeamForgeRecoveryUx.FromStableCode(code).Message, Does.Contain("Technical Details names").And.Contain("start again"));
+
+        [Test]
+        public void ANewSessionAloneIsNoReasonToAskAboutTheLaunchSettings()
+        {
+            const string saved = "{\n  \"projectId\": \"game\",\n  \"sessionId\": \"session-a\"\n}\n";
+            Assert.That(TeamForgeHostFlow.SameButForTheSession(saved, saved.Replace("session-a", "session-b")), Is.True);
+            Assert.That(TeamForgeHostFlow.SameButForTheSession(saved, saved.Replace("game", "other")), Is.False);
+            Assert.That(TeamForgeHostFlow.SameButForTheSession("not json", saved), Is.False);
         }
 
         [TestCase(TeamForgeHostFlowState.Preflighting)]

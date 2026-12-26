@@ -1299,6 +1299,11 @@ static Task TestWp5RecoveryModelAsync()
     True(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject));
     False(transferOnlyWithPrevious.Actions.Contains(RecoveryActionKind.Retry));
 
+    var replaced = RecoveryUx.Resolve("session_replaced", new DiagnosticContext());
+    True(replaced.Message.Contains("earlier session", StringComparison.Ordinal));
+    True(replaced.Actions.Contains(RecoveryActionKind.PasteNewInvite));
+    False(replaced.Actions.Contains(RecoveryActionKind.Retry));
+
     var version = RecoveryUx.Resolve("teamforge_version_mismatch", new DiagnosticContext
     {
         LauncherVersion = "0.5.0",

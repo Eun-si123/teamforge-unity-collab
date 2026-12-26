@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -47,6 +48,8 @@ namespace EunSung.TeamForge
             public bool componentPropertySync;
             public bool componentStructureSync;
             public bool primitiveTemplateSync;
+            public string continueSessionId;
+            public bool onlyThisSession;
         }
 
         [Serializable]
@@ -370,13 +373,28 @@ namespace EunSung.TeamForge
                     plan.review.reuseExistingBaseline
                         ? "Review the existing approved Baseline before starting its verified Seed."
                         : "Review the saved source changes before publishing.");
-                if (!EditorUtility.DisplayDialog(
+                var lastSessionId = plan.review.reuseExistingBaseline
+                    ? TeamForgeConnectionService.Settings.HostedSessionId?.Trim() ?? string.Empty : string.Empty;
+                var continuedSessionId = string.Empty;
+                bool approved;
+                if (lastSessionId.Length != 0)
+                {
+                    var choice = EditorUtility.DisplayDialogComplex("Continue the last Session?",
+                        ContinueSessionText(plan.review), "Continue Session", "Cancel", "Start New Session");
+                    approved = choice != 1;
+                    if (choice == 0) continuedSessionId = lastSessionId;
+                }
+                else
+                {
+                    approved = EditorUtility.DisplayDialog(
                         plan.review.reuseExistingBaseline
                             ? "TeamForge Existing Baseline Review"
                             : "TeamForge Publish Review",
                         PublishReviewText(plan.review),
                         plan.review.reuseExistingBaseline ? "Start Existing Baseline" : "Publish & Start",
-                        "Cancel"))
+                        "Cancel");
+                }
+                if (!approved)
                 {
                     SetState(TeamForgeHostFlowState.Idle, plan.review.reuseExistingBaseline
                         ? "Host start cancelled; no Coordinator registry was changed."
@@ -386,6 +404,12 @@ namespace EunSung.TeamForge
 
                 var currentSettings = TeamForgeConnectionService.Settings;
                 currentSettings.EnsureDefaults();
+                if (continuedSessionId.Length != 0)
+                {
+                    // Not in the launch settings file: the review was for the file as it is.
+                    exportedSettings.sessionId = currentSettings.SessionId = continuedSessionId;
+                    currentSettings.SaveSettings();
+                }
                 var launchRoute = new OwnedHostRoute(exportedSettings.projectId, exportedSettings.sessionId,
                     exportedSettings.realtimePath);
                 var preferredSeedPort = currentSettings.PreferredSeedPort;
@@ -418,6 +442,14 @@ namespace EunSung.TeamForge
                     SetState(TeamForgeHostFlowState.NeedsAction, saveError);
                     return;
                 }
+                // Before anything listens. Windows asks about a program that listens without a rule,
+                // and closing that question blocks the program, whatever rule comes after it.
+                var exposedHost = TeamForgeHostEndpointPolicy.IsExposedListenHost(currentSettings.CoordinatorListenHost);
+                if (!TryPrepareWindowsLanFirewallInteractive(currentSettings.ServerAddress, exposedHost, preferredSeedPort, out var firewallError))
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction, firewallError);
+                    return;
+                }
                 var ready = await SendAsync("commitHost", new Arguments
                 {
                     planId = plan.planId,
@@ -429,6 +461,8 @@ namespace EunSung.TeamForge
                     componentPropertySync = componentPropertySync,
                     componentStructureSync = componentStructureSync,
                     primitiveTemplateSync = primitiveTemplateSync,
+                    continueSessionId = continuedSessionId,
+                    onlyThisSession = true,
                 }, 120000);
                 if (!string.Equals(ready.state, "host_ready", StringComparison.Ordinal) ||
                     ready.server == null || !ready.server.ready || ready.seed == null || !ready.seed.ready ||
@@ -476,12 +510,11 @@ namespace EunSung.TeamForge
                     currentSettings.SaveSettings();
                 }
 
-                var exposedHost = TeamForgeHostEndpointPolicy.IsExposedListenHost(currentSettings.CoordinatorListenHost);
-                if (!TryPrepareWindowsLanFirewallInteractive(
+                if (ready.seed.port != preferredSeedPort && !TryPrepareWindowsLanFirewallInteractive(
                         currentSettings.ServerAddress,
                         exposedHost,
                         ready.seed.port,
-                        out var firewallError))
+                        out firewallError))
                 {
                     await StopAfterInvalidHostReadyAsync(firewallError, ready.previousSessionArchived);
                     return;
@@ -525,6 +558,8 @@ namespace EunSung.TeamForge
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
                 _runningLanSeedPort = ready.seed.port;
                 _ownedHostRoute = launchRoute;
+                currentSettings.HostedSessionId = exportedSettings.sessionId;
+                currentSettings.SaveSettings();
                 PinCheckpointPreview(launchPath, ready.baseline, exportedSettings.projectUuid);
                 if (ready.previousSessionArchived)
                 {
@@ -895,6 +930,10 @@ namespace EunSung.TeamForge
                 settings.ServerAddress = suggested;
                 settings.SaveSettings();
             }
+            else if (listenExposed && !TryReplaceFormerAddressInteractive(settings, out error))
+            {
+                return false;
+            }
 
             if (!TeamForgeHostEndpointPolicy.TryValidateHostingPolicy(
                     settings.ServerAddress,
@@ -905,6 +944,34 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            return true;
+        }
+
+        // This Editor reaches its own Host in any case. Only Guests would find
+        // that the invitation names an address of yesterday's network.
+        private static bool TryReplaceFormerAddressInteractive(TeamForgeConnectionSettings settings, out string error)
+        {
+            error = string.Empty;
+            if (!TeamForgeUriBuilder.TryValidateBaseAddress(settings.ServerAddress, out var current, out _) ||
+                !TeamForgeHostEndpointPolicy.TryDiscoverLanAddressChoices(out var choices, out _) ||
+                !TeamForgeHostEndpointPolicy.IsNoLongerOfThisPc(current.Host, choices) ||
+                !TeamForgeHostEndpointPolicy.TryDiscoverPreferredLanAddress(out var address, out _) ||
+                !TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(settings.ServerAddress, address, out var suggested, out _))
+                return true;
+            var list = string.Join("\n", choices.ConvertAll(choice => $"{choice.Address}  ({choice.AdapterName})"));
+            var answer = EditorUtility.DisplayDialogComplex(
+                "The Host address has changed",
+                $"This PC no longer has the address {current.Host} that Guests would get. Its addresses now are:\n\n{list}\n\n" +
+                $"Use {address}? To use another one, cancel and choose it in the Host settings.",
+                "Use " + address, "Cancel", "Keep " + current.Host);
+            if (answer == 1)
+            {
+                error = "Host start was cancelled before changing the Host address.";
+                return false;
+            }
+            if (answer != 0) return true;
+            settings.ServerAddress = suggested;
+            settings.SaveSettings();
             return true;
         }
 
@@ -1112,7 +1179,7 @@ namespace EunSung.TeamForge
                 if (File.Exists(destination))
                 {
                     var existing = File.ReadAllText(destination, Encoding.UTF8);
-                    if (!string.Equals(existing.Trim(), json.Trim(), StringComparison.Ordinal) &&
+                    if (!SameButForTheSession(existing, json) &&
                         !EditorUtility.DisplayDialog(
                             "Update TeamForge Launch Settings?",
                             "The existing secret-free launch settings differ from the current saved Project/session. " +
@@ -1134,6 +1201,14 @@ namespace EunSung.TeamForge
                 error = $"Launch settings could not be written ({exception.GetType().Name}).";
                 return false;
             }
+        }
+
+        // Every start names a new Session. That alone is nothing to ask about.
+        internal static bool SameButForTheSession(string existing, string json)
+        {
+            if (string.Equals(existing.Trim(), json.Trim(), StringComparison.Ordinal)) return true;
+            const string sessionId = "(\"sessionId\"\\s*:\\s*)\"[^\"\\\\]*\"";
+            return string.Equals(Regex.Replace(existing.Trim(), sessionId, "$1\"\""), Regex.Replace(json.Trim(), sessionId, "$1\"\""), StringComparison.Ordinal);
         }
 
         private static void PollHostHealth()
@@ -1609,6 +1684,13 @@ namespace EunSung.TeamForge
                 completion.TrySetResult(line);
             }
         }
+
+        internal static string ContinueSessionText(Review review) =>
+            "The saved files are the ones that the last Session started from.\n\n" +
+            "Continue Session: it goes on where it ended. Edits that were shared but not saved in their Scenes come back, " +
+            "and teammates who are still in it rejoin by themselves.\n\n" +
+            "Start New Session: it starts from the saved files alone. Those edits stay in the last Session on this PC, " +
+            "and everyone needs a new invitation." + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
 
         internal static string PublishReviewText(Review review)
         {
