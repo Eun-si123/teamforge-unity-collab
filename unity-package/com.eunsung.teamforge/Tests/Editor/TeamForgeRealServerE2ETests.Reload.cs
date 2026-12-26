@@ -186,20 +186,23 @@ namespace EunSung.TeamForge.Tests
             // Unity compiles it and loads everything here again.
             yield return new RecompileScripts(false);
             if (Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp") == null && Kept("cleaned").Length == 0) yield return new WaitForDomainReload();
+            if (Kept("cleaned").Length == 0) yield return UseTakenScript();
+            yield return new RecompileScripts(false);
+        }
+
+        // Apart, because what a lambda uses is made where its scope begins, and that was before the reload.
+        private static IEnumerator UseTakenScript()
+        {
             var taken = Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp");
             Assert.That(taken, Is.Not.Null, "It runs here now.");
-            if (Kept("cleaned").Length == 0)
-            {
-                if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected) yield return ConnectAsPrepared();
-                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Tall shelf").GetComponent(taken) != null, "the script on the teammate's object");
-                Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
-                TeamForgeConnectionService.Disconnect();
-                yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "the connection to end");
-                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                AssetDatabase.DeleteAsset(Kept("script"));
-                Keep("cleaned", "yes");
-            }
-            yield return new RecompileScripts(false);
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected) yield return ConnectAsPrepared();
+            yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Tall shelf")?.GetComponent(taken) != null, "the script on the teammate's object");
+            Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
+            TeamForgeConnectionService.Disconnect();
+            yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "the connection to end");
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            AssetDatabase.DeleteAsset(Kept("script"));
+            Keep("cleaned", "yes");
         }
 
         private static IEnumerator ConnectAsPrepared()
