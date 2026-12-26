@@ -15,6 +15,8 @@ on:
       - 'scripts/test_unity_clone_probe.py'
       - 'scripts/validate-workflows.test.mjs'
       - 'scripts/prepare-unity-runner.sh'
+      - 'scripts/add-render-pipelines.mjs'
+      - 'scripts/find-tested-unity-run.sh'
       - 'scripts/verify-wp6-editmode-results.py'
       - 'scripts/test_verify_wp6_editmode_results.py'
       - 'scripts/verify-component-e2e-results.py'
@@ -33,6 +35,8 @@ on:
       - 'scripts/test_unity_clone_probe.py'
       - 'scripts/validate-workflows.test.mjs'
       - 'scripts/prepare-unity-runner.sh'
+      - 'scripts/add-render-pipelines.mjs'
+      - 'scripts/find-tested-unity-run.sh'
       - 'scripts/verify-wp6-editmode-results.py'
       - 'scripts/test_verify_wp6_editmode_results.py'
       - 'scripts/verify-component-e2e-results.py'
@@ -49,8 +53,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A pull request that was up to date is merged with exactly the files its own
-  # run tested. Testing them again on main would only hold the license seats.
+  # What Unity reads is often on main exactly as the run of a merged pull request
+  # tested it. Testing it again would only hold the license seats.
   tested:
     name: Same files as the tested pull request
     if: github.event_name == 'push'
@@ -62,20 +66,23 @@ jobs:
     outputs:
       run: ${{ steps.find.outputs.run }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
       - name: Find the pull request run
         id: find
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY"
-          tree_of() { gh api "$api/git/commits/$1" --jq .tree.sha; }
-          head="$(gh api "$api/git/commits/$GITHUB_SHA" --jq 'if (.parents | length) == 2 then .parents[1].sha else "" end')"
-          if [ -n "$head" ] && [ "$(tree_of "$head")" = "$(tree_of "$GITHUB_SHA")" ]; then
-            run="$(gh api "$api/actions/workflows/unity-tests.yml/runs?head_sha=$head&event=pull_request&status=success" --jq '.workflow_runs[0].html_url // ""')"
-            echo "run=$run" >> "$GITHUB_OUTPUT"
-            [ -z "$run" ] || echo "Unity tested exactly these files before the merge: $run" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/unity-tests.yml/runs?event=pull_request&status=success&per_page=30" \
+            --jq '.workflow_runs[] | [.head_sha, .html_url] | @tsv')"
+          run="$(bash scripts/find-tested-unity-run.sh "$GITHUB_SHA" <<< "$runs")"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          [ -z "$run" ] || echo "Unity tested the same files before the merge: $run" >> "$GITHUB_STEP_SUMMARY"
 
   editmode:
     name: Unity Realtime Authority E2E${{ matrix.nameSuffix }}
