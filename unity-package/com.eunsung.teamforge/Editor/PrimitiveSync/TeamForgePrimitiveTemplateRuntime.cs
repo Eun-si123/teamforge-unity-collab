@@ -135,7 +135,7 @@ namespace EunSung.TeamForge
                 if (TeamForgeStockSurface.IsTemplate(template))
                 {
                     if (!TeamForgeStockSurface.SupportsPipeline)
-                        throw new InvalidOperationException("Stock surfaces require the Built-in pipeline.");
+                        throw new InvalidOperationException("Stock surfaces require Built-in, URP with package Lit or HDRP with DefaultHDMaterial.");
                     created = GameObject.CreatePrimitive(TeamForgeStockSurface.Shape(template));
                     if (!TryIdentifyStockSurface(created, out var shape) || shape != TeamForgeStockSurface.Shape(template))
                         throw new InvalidOperationException("Unexpected stock surface graph.");
@@ -343,7 +343,7 @@ namespace EunSung.TeamForge
                 if (TeamForgeStockSurface.IsTemplate(template))
                 {
                     if (TeamForgeStockSurface.TryIdentify(target, out var actual) && actual == template) return true;
-                    error = "The Built-in surface mesh, renderer or MeshCollider differs. Preserve local work before reconnecting.";
+                    error = "The stock surface mesh, renderer or MeshCollider differs. Preserve local work before reconnecting.";
                     return false;
                 }
                 var expected = Resources.GetBuiltinResource<Mesh>(MeshResource(template));

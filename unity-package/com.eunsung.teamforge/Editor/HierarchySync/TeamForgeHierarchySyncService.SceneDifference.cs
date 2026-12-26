@@ -359,7 +359,7 @@ namespace EunSung.TeamForge
                             "plain Transform (and, with compatible Editors, an empty RectTransform, a Directional, Point or " +
                             "Spot Light, a Camera, a Rigidbody or an Audio Source), not UI, Mesh, Renderer, Collider or other Components. " +
                             "Local objects are preserved. Publish a saved Project baseline for " +
-                            "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and Built-in Plane or Quad " +
+                            "component-bearing objects. Default Cube, Sphere, Capsule, Cylinder and stock Plane or Quad " +
                             "can share through Unity’s 3D Object menu with compatible Editors.";
                         if (!_componentOnlyCreationWarningIssued)
                         {
