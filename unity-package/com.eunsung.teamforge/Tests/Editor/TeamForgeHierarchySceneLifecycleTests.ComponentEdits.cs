@@ -1023,6 +1023,41 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Two same-type siblings are ordinary Components unless this Scene negotiated
+        // the separate Collider catalog. The typed fixture exercises the other writer.
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void NativeBoxSiblingStructureHasOnlyOneWriter(bool typedScene, bool remove)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            using (new NegotiatedCapability("ComponentPropertySyncAvailable"))
+            using (new NegotiatedCapability("RequiredComponentSceneId", typedScene ? scenario.FirstSceneId : string.Empty))
+            {
+                var owner = scenario.FirstRoot;
+                var original = owner.AddComponent<BoxCollider>();
+                var sibling = remove ? owner.AddComponent<BoxCollider>() : null;
+                RecordStructure(owner, scenario, scenario.FirstRootId);
+                if (remove) Object.DestroyImmediate(sibling);
+                else owner.AddComponent<BoxCollider>();
+                NoteStructure(owner);
+                InvokeHierarchy("TickComponentEdits");
+                Assert.That(owner.GetComponents<BoxCollider>()[0], Is.SameAs(original));
+                if (typedScene)
+                {
+                    Assert.That(scenario.SentOperations, Is.Empty, "ordinary writer cannot echo a typed Collider change");
+                    return;
+                }
+                int count = remove ? 1 : 2;
+                var rows = scenario.SentOperations.Single().componentEdits;
+                Assert.That(rows.Select(row => (row.type, row.index, row.count, row.whole)),
+                    Is.EqualTo(Enumerable.Range(0, count).Select(i =>
+                        (TeamForgeComponentProperties.TypeNameOf(original), i, count, true))));
+            }
+        }
+
         // Decided by the row and the Session's Collider Scene, so that two Editors never disagree on it.
         [Test]
         public void OnlyCollidersWithoutASharedIdentityTravelWithTheOtherComponents()
