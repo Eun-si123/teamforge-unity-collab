@@ -95,10 +95,29 @@ namespace EunSung.TeamForge.Tests
                     userColor = "#64B5F6", projectId = settings.ProjectId, sessionId = settings.SessionId, supportsPresence = true, supportsTransformSync = true,
                     supportsHierarchySync = true, supportsMessageParts = false, supportsRealtimeBatch = false,
                 });
+                // The teammate also writes a script and puts it on the shelf.
+                var script = "TeamForgeTaken" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                Keep("script", $"{TemporaryFolder}/{script}.cs");
+                var code = System.Text.Encoding.UTF8.GetBytes($"public sealed class {script} : UnityEngine.MonoBehaviour {{ public int height = 7; }}\n");
+                var scriptGuid = Guid.NewGuid().ToString("N");
+                var scriptMessage = JsonUtility.ToJson(new AssetMediaMessage
+                {
+                    type = "asset_media", protocolVersion = TeamForgeProtocol.Version, userId = "ci-reload-teammate", asset = scriptGuid, path = Kept("script"),
+                    sha256 = TeamForgeMediaFiles.Sha256Of(new MemoryStream(code)), size = code.Length,
+                    meta = TeamForgeNewAssets.Pack($"fileFormatVersion: 2\nguid: {scriptGuid}\n"), changedFrom = string.Empty,
+                });
+                var componentMessage = TeamForgePrimitiveHierarchyWire.SerializeOperation(new HierarchyOperationMessage
+                {
+                    type = "hierarchy_operation", protocolVersion = TeamForgeProtocol.Version, operationId = Guid.NewGuid().ToString("N"), userId = "ci-reload-teammate",
+                    kind = TeamForgeComponentEdits.OperationKind, sceneId = sceneId, objectId = shelfId, name = string.Empty, parentObjectId = string.Empty, hasComponentEdits = true,
+                    componentEdits = new[] { new TeamForgeComponentEditDto { type = script + ", Assembly-CSharp", index = 0, count = 1, whole = true,
+                        values = Array.Empty<TeamForgeComponentValueDto>() } },
+                });
                 File.WriteAllText(Path.Combine(folder, "teammate.json"), "{\"url\":\"ws://127.0.0.1:" + TeammatePort + "/ws\",\"hello\":" + hello + ",\"edits\":[" + string.Join(",",
                     EditOf("rename_object", shelfId, "Tall shelf", string.Empty),
                     EditOf("create_object", "tf:" + Guid.NewGuid().ToString("N"), "Theirs", shelfId),
-                    EditOf("delete_object", SharedRow(GameObject.Find("Old")).ObjectId, string.Empty, string.Empty)) + "]}");
+                    EditOf("delete_object", SharedRow(GameObject.Find("Old")).ObjectId, string.Empty, string.Empty),
+                    scriptMessage.Insert(1, "\"data\":\"" + Convert.ToBase64String(code) + "\","), componentMessage) + "]}");
                 File.WriteAllText(Path.Combine(folder, "teammate.mjs"), ReloadTeammateScript);
                 using (Process.Start(new ProcessStartInfo { FileName = node, Arguments = "teammate.mjs", WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true })) { }
                 yield return UntilTeammate("ready");
@@ -136,19 +155,54 @@ namespace EunSung.TeamForge.Tests
             }
 
             // Locals are gone, and so is the connection.
-            Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
-            yield return UntilTeammate("done");
-            yield return ConnectAsPrepared();
-            yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
-            yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && UnsharedHere() == null &&
-                SharedRow(GameObject.Find("Mine earlier"))?.Transform.LocalPosition == new Vector3(3f, 0f, 0f), "both to have everything");
-            Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(5));
-            Assert.That(GameObject.Find("Tall shelf/Theirs"), Is.Not.Null);
-            Assert.That(GameObject.Find("Crate of mine"), Is.Not.Null);
-            Assert.That(GameObject.Find("Mine earlier/Mine late"), Is.Not.Null);
-            Assert.That(GameObject.Find("Old") == null && GameObject.Find("Box") == null, Is.True);
-            Assert.That(SharedRow(GameObject.Find("Mine earlier")).ObjectId, Is.EqualTo(Kept("earlier")),
-                "It is still the same object, not a new one in its place.");
+            if (Kept("taken").Length == 0)
+            {
+                Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
+                yield return UntilTeammate("done");
+                yield return ConnectAsPrepared();
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
+                yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && UnsharedHere() == null &&
+                    SharedRow(GameObject.Find("Mine earlier"))?.Transform.LocalPosition == new Vector3(3f, 0f, 0f), "both to have everything");
+                Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(5));
+                Assert.That(GameObject.Find("Tall shelf/Theirs"), Is.Not.Null);
+                Assert.That(GameObject.Find("Crate of mine"), Is.Not.Null);
+                Assert.That(GameObject.Find("Mine earlier/Mine late"), Is.Not.Null);
+                Assert.That(GameObject.Find("Old") == null && GameObject.Find("Box") == null, Is.True);
+                Assert.That(SharedRow(GameObject.Find("Mine earlier")).ObjectId, Is.EqualTo(Kept("earlier")),
+                    "It is still the same object, not a new one in its place.");
+
+                // Offered, and nothing more.
+                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the teammate's script to be offered");
+                Assert.That(TeamForgeSharedScripts.Offers[0].Path, Is.EqualTo(Kept("script")));
+                Assert.That(TeamForgeSharedScripts.Offers[0].By, Is.EqualTo("ci-reload-teammate"));
+                Assert.That(File.Exists(Kept("script")), Is.False);
+                Assert.That(GameObject.Find("Tall shelf").GetComponents<Component>().Length, Is.EqualTo(1));
+                if (play) yield break;
+                TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                yield return Until(() => File.Exists(Kept("script")), "the script that was taken");
+                Keep("taken", "yes");
+            }
+
+            // Unity compiles it and loads everything here again.
+            yield return new RecompileScripts(false);
+            if (Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp") == null && Kept("cleaned").Length == 0) yield return new WaitForDomainReload();
+            if (Kept("cleaned").Length == 0) yield return UseTakenScript();
+            yield return new RecompileScripts(false);
+        }
+
+        // Apart, because what a lambda uses is made where its scope begins, and that was before the reload.
+        private static IEnumerator UseTakenScript()
+        {
+            var taken = Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp");
+            Assert.That(taken, Is.Not.Null, "It runs here now.");
+            if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected) yield return ConnectAsPrepared();
+            yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Tall shelf")?.GetComponent(taken) != null, "the script on the teammate's object");
+            Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
+            TeamForgeConnectionService.Disconnect();
+            yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "the connection to end");
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            AssetDatabase.DeleteAsset(Kept("script"));
+            Keep("cleaned", "yes");
         }
 
         private static IEnumerator ConnectAsPrepared()
@@ -199,9 +253,10 @@ namespace EunSung.TeamForge.Tests
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             if (Kept("descriptor").Length != 0) PackagedProject.Restore(Kept("descriptor").Substring(4));
             AssetDatabase.DeleteAsset(Kept("scene"));
+            if (File.Exists(Kept("script"))) AssetDatabase.DeleteAsset(Kept("script"));
             RemoveTemporaryFolderIfEmpty();
             SessionState.EraseBool(ReloadKey + "playOptions");
-            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading", "descriptor" }) SessionState.EraseString(ReloadKey + name);
+            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading", "descriptor", "script", "taken", "cleaned" }) SessionState.EraseString(ReloadKey + name);
         }
 
         // Joins, waits until the other one has left, makes its edits one after
@@ -215,7 +270,8 @@ const fail = (reason) => { mark('failed', String(reason)); process.exit(1); };
 let revision = 0, sent = 0;
 const next = () => {
     if (sent === edits.length) return mark('done');
-    socket.send(JSON.stringify({ ...edits[sent], requestId: 'edit-' + sent, baseRevision: revision }));
+    const { data, ...edit } = edits[sent];
+    socket.send(JSON.stringify({ ...edit, requestId: 'edit-' + sent, baseRevision: revision }));
 };
 socket.addEventListener('open', () => socket.send(JSON.stringify(hello)));
 socket.addEventListener('close', () => fail('The connection ended.'));
@@ -225,7 +281,9 @@ socket.addEventListener('message', ({ data }) => {
     revision = Math.max(revision, message.serverRevision ?? 0);
     if (message.type === 'hierarchy_snapshot') mark('ready');
     else if (message.type === 'user_left') next();
-    else if (message.type === 'hierarchy_applied' && message.requestId === 'edit-' + sent) { sent++; next(); }
+    else if (message.type === 'asset_media_wanted') socket.send(JSON.stringify({ type: 'asset_media_chunk', protocolVersion: 1, requestId: message.requestId,
+        sha256: message.sha256, offset: message.offset, data: edits[sent].data }));
+    else if (['hierarchy_applied', 'asset_media_applied'].includes(message.type) && message.requestId === 'edit-' + sent) { sent++; next(); }
     else if (message.type === 'error' || message.type === 'hierarchy_conflict') fail(data);
 });
 setInterval(() => { if (fs.existsSync('stop')) process.exit(0); }, 100);

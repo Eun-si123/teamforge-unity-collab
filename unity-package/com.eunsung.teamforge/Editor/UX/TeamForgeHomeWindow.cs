@@ -18,6 +18,9 @@ namespace EunSung.TeamForge
         private Label _headline;
         private Label _detail;
         private Label _hierarchyDelayNotice;
+        private VisualElement _scriptsCard;
+        private Label _scriptsTitle;
+        private ScrollView _scriptsList;
         private Label _projectValue;
         private Label _sessionValue;
         private Label _membersValue;
@@ -84,6 +87,7 @@ namespace EunSung.TeamForge
             TeamForgeProjectService.Changed += Refresh;
             TeamForgePresenceService.Registry.Changed += Refresh;
             TeamForgeHostFlow.Changed += Refresh;
+            TeamForgeSharedScripts.Changed += RefreshSharedScripts;
         }
 
         private void OnDisable()
@@ -95,6 +99,7 @@ namespace EunSung.TeamForge
             TeamForgeProjectService.Changed -= Refresh;
             TeamForgePresenceService.Registry.Changed -= Refresh;
             TeamForgeHostFlow.Changed -= Refresh;
+            TeamForgeSharedScripts.Changed -= RefreshSharedScripts;
         }
 
         public void CreateGUI()
@@ -157,6 +162,7 @@ namespace EunSung.TeamForge
             _hierarchyDelayNotice.style.whiteSpace = WhiteSpace.Normal;
             _hierarchyDelayNotice.style.marginTop = 4;
             statusCard.Add(_hierarchyDelayNotice);
+            AddSharedScripts(scroll);
 
             Section(
                 scroll,
@@ -765,6 +771,66 @@ namespace EunSung.TeamForge
             _hierarchyDelayNotice.text = show ? T(
                 "The Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes.",
                 "Hierarchy의 초기 상태에 대한 응답이 늦어지고 있습니다. 새 Hierarchy 변경은 아직 전송되지 않으니 로컬 변경을 보존하세요.") : string.Empty;
+        }
+
+        private void AddSharedScripts(VisualElement parent)
+        {
+            _scriptsCard = Card(parent);
+            _scriptsTitle = new Label();
+            _scriptsTitle.style.whiteSpace = WhiteSpace.Normal;
+            _scriptsTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
+            _scriptsCard.Add(_scriptsTitle);
+            _scriptsList = new ScrollView(ScrollViewMode.Vertical);
+            _scriptsList.style.maxHeight = 140;
+            _scriptsList.style.marginTop = 4;
+            _scriptsCard.Add(_scriptsList);
+            var warning = new Label(T(
+                "Scripts run on this computer. Get them only from someone you trust. Nothing is added to your Project before you do.",
+                "스크립트는 이 컴퓨터에서 실행됩니다. 믿는 사람의 것만 받으세요. 받기 전에는 프로젝트에 아무것도 추가되지 않습니다."));
+            warning.style.whiteSpace = WhiteSpace.Normal;
+            warning.style.marginTop = 4;
+            _scriptsCard.Add(warning);
+            var row = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 4 } };
+            _scriptsCard.Add(row);
+            // What is in the list, also when a newer version arrives at this moment.
+            LargeFlexButton(row, new Button(() =>
+            {
+                if (_scriptsList.userData is IReadOnlyList<TeamForgeSharedScripts.Offer> shown) TeamForgeSharedScripts.Take(shown);
+            })
+            {
+                text = T("Get scripts", "스크립트 받기"),
+                tooltip = T("Adds all of them to your Project together. Unity then compiles once.", "모두 한꺼번에 프로젝트에 추가합니다. 그 뒤 Unity가 한 번 컴파일합니다."),
+            });
+            RefreshSharedScripts();
+        }
+
+        private void RefreshSharedScripts()
+        {
+            if (_scriptsCard == null) return;
+            var offers = TeamForgeSharedScripts.Offers;
+            _scriptsCard.style.display = offers.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+            _scriptsTitle.text = T($"Scripts from teammates ({offers.Count})", $"팀원이 보낸 스크립트 ({offers.Count}개)");
+            _scriptsList.userData = offers;
+            _scriptsList.Clear();
+            foreach (var offer in offers)
+            {
+                var line = new Label(TeamForgeSharedScripts.Describe(offer, UseKorean())) { enableRichText = false };
+                line.style.whiteSpace = WhiteSpace.Normal;
+                line.style.flexGrow = 1;
+                line.style.flexShrink = 1;
+                var row = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
+                row.Add(line);
+                var look = new Button(() => TeamForgeScriptPreviewWindow.Open(offer))
+                {
+                    text = T("View code", "코드 보기"),
+                    tooltip = offer.CanLook ? T("Shows it without adding it to your Project.", "프로젝트에 추가하지 않고 내용만 보여 줍니다.")
+                        : T("It is too large to show here.", "너무 커서 여기서 보여 줄 수 없습니다."),
+                };
+                look.style.flexShrink = 0;
+                look.SetEnabled(offer.CanLook);
+                row.Add(look);
+                _scriptsList.Add(row);
+            }
         }
 
         // Host readiness covers the Coordinator and Seed. The local Editor

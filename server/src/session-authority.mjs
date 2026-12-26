@@ -1,5 +1,5 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
-import { assetMediaOutcome, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
+import { assetMediaOutcome, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
 import { commitAssetMoves, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
 import { commitAssetFile, restoreAssetFiles, validateAssetFile } from "./asset-files.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
@@ -328,6 +328,9 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
       continue;
     }
     if (channel === "asset media" && !member.supportsAssetMedia) {
+      continue;
+    }
+    if (channel === "asset scripts" && !member.supportsAssetScripts) {
       continue;
     }
     if (channel === "asset moves" && !member.supportsAssetMoves) {
@@ -818,6 +821,7 @@ export class SessionAuthority {
       supportsAssetEdits: connection.supportsAssetEdits === true,
       supportsAssetFiles: connection.supportsAssetFiles === true,
       supportsAssetMedia: connection.supportsAssetMedia === true,
+      supportsAssetScripts: connection.supportsAssetScripts === true,
       supportsAssetMoves: connection.supportsAssetMoves === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
@@ -859,7 +863,7 @@ export class SessionAuthority {
         effects.push(send(connection.connectionId, { type: "asset_moves_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, moves }));
     // First, so that nobody uses a new Prefab before the new model in it is there.
     if (connection.supportsAssetMedia)
-      for (const files of listsOf(session.assetMedia.values()))
+      for (const files of listsOf(Array.from(session.assetMedia.values()).filter(file => connection.supportsAssetScripts || !isCodePath(file.path))))
         effects.push(send(connection.connectionId, { type: "asset_media_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, files }));
     // Before the Hierarchy, whose objects can be instances of a new Prefab.
     if (connection.supportsAssetFiles)
@@ -1039,6 +1043,8 @@ export class SessionAuthority {
     const invalid = validateAssetMedia(message);
     if (invalid) return refuse("invalid_asset_media", invalid);
     if (message.userId !== connection.userId) return refuse("asset_media_identity_mismatch", "Media files can only be sent with this connection's identity.");
+    // Only an Editor that also asks before it takes one can send one.
+    if (isCodePath(message.path) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
     const outcome = assetMediaOutcome(active.session, message, this.config, true);
@@ -1049,7 +1055,7 @@ export class SessionAuthority {
     const file = active.session.assetMedia.get(message.asset) ?? { asset: message.asset, path: "", sha256: "", size: 0, meta: "" };
     const answer = { type: "asset_media_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, ...file, outcome };
-    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, "asset media", answer) : send(connection.connectionId, answer)] };
+    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, isCodePath(file.path) ? "asset scripts" : "asset media", answer) : send(connection.connectionId, answer)] };
   }
 
   // As with values, the last place of an asset that arrives here counts, and

@@ -9,6 +9,8 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // that the receiver asks for one by one, so other edits go in between. As with
 // asset files, the first version made from another stays, and a later one
 // that was made from the same is refused.
+// C# scripts go the same way, to Editors that ask their user before they get
+// any of one: whatever is in a script runs on that computer.
 
 const MAXIMUM_FILES = 1_024;
 // Small beside the 32 MiB a stored Session can have.
@@ -48,6 +50,7 @@ const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
 const SCRIPTED = "ScriptedImporter";
 const madeBy = (fileId, guid, type) => `  script: {fileID: ${fileId}, guid: ${guid}, type: ${type}}`;
 const isAny = () => true;
+const isPlainText = head => !head.includes(0);
 
 // Unity reads a picture or sound by its contents, whatever its name says, so
 // one kind of picture under another's extension is fine.
@@ -58,7 +61,7 @@ const KINDS = [
   { path: /\.mp3$/i, importer: "AudioImporter", isKind: head => isSound(head) || isMp3(head) },
   { path: /\.fbx$/i, importer: "ModelImporter", isKind: startsWith("Kaydara FBX Binary", "; FBX") },
   // Lines of plain text, with nothing they have to begin with.
-  { path: /\.obj$/i, importer: "ModelImporter", isKind: head => !head.includes(0) },
+  { path: /\.obj$/i, importer: "ModelImporter", isKind: isPlainText },
   { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
   { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
   // Whatever is in these is only read, by the Project's own scripts or for the graphics card.
@@ -73,6 +76,9 @@ const KINDS = [
   // With other settings it writes a C# script.
   { path: /\.inputactions$/i, importer: SCRIPTED, isKind: isAny,
     settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), "  generateWrapperCode: 0"] },
+  { path: /\.cs$/i, importer: "MonoImporter", isKind: isPlainText, isCode: true },
+  { path: /\.asmdef$/i, importer: "AssemblyDefinitionImporter", isKind: isPlainText, isCode: true },
+  { path: /\.asmref$/i, importer: "AssemblyDefinitionReferenceImporter", isKind: isPlainText, isCode: true },
 ];
 // Unity copies what is in here into a build as it is.
 const COPIED = /^Assets\/StreamingAssets\//;
@@ -82,6 +88,9 @@ const kindOf = path => KINDS.find(kind => kind.path.test(path));
 export const isPortablePath = path => path.normalize("NFC") === path && !PRIVATE.test(path);
 
 export const isMediaPath = path => isAssetPath(path) && isPortablePath(path) && kindOf(path) !== undefined;
+
+/** Whether this is code that runs on the computer of everyone who takes it. */
+export const isCodePath = path => typeof path === "string" && kindOf(path)?.isCode === true;
 
 /** Whether a file that begins like this is what its extension says. */
 export const isMediaContent = (path, head) => kindOf(path).isKind(head);
@@ -96,10 +105,12 @@ const metaTextOf = meta => textOf(meta)?.replaceAll("\r\n", "\n") ?? null;
 
 // One importer that only holds settings: the one Unity has for this extension.
 function isMeta(text, asset, path) {
-  const { importer, settings = [] } = COPIED.test(path) ? { importer: "DefaultImporter" } : kindOf(path);
+  const { importer, settings = [], isCode } = COPIED.test(path) ? { importer: "DefaultImporter" } : kindOf(path);
   if (!text || UNPRINTABLE.test(text)) return false;
   const [version, guid, ...lines] = text.split("\n");
   const top = lines.filter(line => line !== "" && !line.startsWith(" "));
+  // Unity writes none for a script that has the settings of a new one.
+  if (isCode && lines.every(line => line === "")) top.push(`${importer}:`);
   return version === "fileFormatVersion: 2" && guid === `guid: ${asset}` && top.pop() === `${importer}:` &&
     (settings.length === 0 || lines.slice(lines.indexOf(`${importer}:`) + 1).every((line, index) => line === "" || (SETTING.test(line) && (index > 0 || line[2] !== " ")))) &&
     settings.every(setting => lines.includes(setting) && lines.filter(line => line.startsWith(setting.slice(0, setting.indexOf(":") + 1))).length === 1) &&
@@ -111,17 +122,18 @@ export const assetMediaHash = ({ sha256, meta }) =>
   createHash("sha256").update(`${sha256}\n${metaTextOf(meta)}`).digest("hex").slice(0, 32);
 
 const bytesOf = file => Buffer.byteLength(JSON.stringify(file));
-const copyOf = ({ asset, path, sha256, size, meta, replaces }) =>
-  Object.freeze({ asset, path, sha256, size, meta, ...(replaces === undefined ? {} : { replaces }) });
+const copyOf = ({ asset, path, sha256, size, meta, replaces, by }) =>
+  Object.freeze({ asset, path, sha256, size, meta, ...(replaces === undefined ? {} : { replaces }), ...(by === undefined ? {} : { by }) });
 
 function mediaError(file) {
   if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
-  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font, text, shader or .asset file under Assets.";
+  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font, text, shader, script or .asset file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
-  if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES)
+  if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined, by: undefined }) > MAXIMUM_FILE_BYTES)
     return `The import settings of a file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
   if (!isMeta(metaTextOf(file.meta), file.asset, file.path)) return "meta must be the compressed .meta file of this asset, with Unity's own importer for it.";
+  if (file.by !== undefined && validateText(file.by, "by", 64)) return "by must be the name of whoever sent a script.";
   return file.replaces === undefined || isReplacedList(file.replaces) ? null : "A file names the one it replaces by its hash.";
 }
 
@@ -132,7 +144,7 @@ export function validateAssetMedia(message) {
   return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ?? validateText(message.userId, "userId", 128) ??
     (message.replaces === undefined ? null : "replaces is the Coordinator's to say.") ??
     (isRemoval(message) && typeof message.asset === "string" && ASSET_GUID.test(message.asset) ? null
-      : mediaError({ ...copyOf(message), replaces: message.changedFrom ? [message.changedFrom] : undefined }));
+      : mediaError({ ...copyOf(message), by: undefined, replaces: message.changedFrom ? [message.changedFrom] : undefined }));
 }
 
 /** The contents this Session needs. */
@@ -141,7 +153,8 @@ export const mediaContents = session => new Set(Array.from(session.assetMedia.va
 /**
  * "added", "changed", "kept" when nothing changed, "removed", "wanted" while
  * the contents are not here, or why the Session cannot take it. Changes the
- * Session only when `commit` is true.
+ * Session only when `commit` is true. `session.members` says whose name a
+ * script has, for whoever is asked about it.
  */
 export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, maxAssetMediaSessionBytes }, commit = false) {
   const prior = session.assetMedia.get(message.asset);
@@ -150,13 +163,14 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
     if (commit) put(session, message.asset, prior, null);
     return "removed";
   }
-  let file = copyOf({ ...message, replaces: message.changedFrom ? [message.changedFrom] : undefined });
+  const by = isCodePath(message.path) ? session.members.get(message.userId)?.presence.displayName : undefined;
+  let file = copyOf({ ...message, by, replaces: message.changedFrom ? [message.changedFrom] : undefined });
   if (prior) {
     const was = assetMediaHash(prior);
     if (assetMediaHash(message) === was) return session.mediaStore.has(prior.sha256, prior.size) ? "kept" : "wanted";
     // Made from another version than everyone has: a teammate was faster.
     if (message.changedFrom !== was) return "asset_media_outdated";
-    file = copyOf({ ...message, replaces: replacedHashes(prior, was) });
+    file = copyOf({ ...message, by, replaces: replacedHashes(prior, was) });
   }
   if (message.size > maxAssetMediaFileBytes) return "asset_media_too_large";
   const sizes = new Map([[file.sha256, file.size]]);

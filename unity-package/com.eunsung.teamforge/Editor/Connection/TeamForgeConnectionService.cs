@@ -208,6 +208,7 @@ namespace EunSung.TeamForge
         internal static bool AssetEditsAvailable { get; private set; }
         internal static bool AssetFilesAvailable { get; private set; }
         internal static bool AssetMediaAvailable { get; private set; }
+        internal static bool AssetScriptsAvailable { get; private set; }
         internal static bool AssetMovesAvailable { get; private set; }
         internal static long MaxAssetMediaFileBytes { get; private set; }
         internal static int MaxAssetMediaChunkBytes { get; private set; }
@@ -879,6 +880,7 @@ namespace EunSung.TeamForge
             AssetEditsAvailable = acknowledgement.assetEditsEnabled;
             AssetFilesAvailable = AssetEditsAvailable && acknowledgement.assetFilesEnabled;
             AssetMediaAvailable = AssetFilesAvailable && acknowledgement.assetMediaEnabled && acknowledgement.maxAssetMediaChunkBytes > 0;
+            AssetScriptsAvailable = AssetMediaAvailable && acknowledgement.assetScriptsEnabled;
             AssetMovesAvailable = AssetFilesAvailable && acknowledgement.assetMovesEnabled;
             MaxAssetMediaFileBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaFileBytes : 0;
             MaxAssetMediaChunkBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaChunkBytes : 0;
@@ -1295,6 +1297,7 @@ namespace EunSung.TeamForge
             AssetEditsAvailable = false;
             AssetFilesAvailable = false;
             AssetMediaAvailable = false;
+            AssetScriptsAvailable = false;
             AssetMovesAvailable = false;
             MaxAssetMediaFileBytes = 0;
             MaxAssetMediaChunkBytes = 0;

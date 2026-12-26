@@ -14,8 +14,8 @@ namespace EunSung.TeamForge
     // A Material, ScriptableObject, Prefab, animation or similar asset someone makes
     // during a Session is made in every teammate's Project too, with the same
     // GUID, so that what uses it works at once (#1143). TeamForgeMediaAssets does
-    // the same for images, sounds, models and fonts, whose files are larger.
-    // Anything else that is new, such as a script, comes with the next Project Baseline.
+    // the same for images, sounds, models and fonts, whose files are larger, and for scripts.
+    // Anything else that is new comes with the next Project Baseline.
     // A Prefab, animation or other file whose values are not shared one by one
     // replaces the same file everywhere when it is changed and saved, but never
     // one that was changed there too. TeamForgeAssetMoves does what is moved.
@@ -182,7 +182,11 @@ namespace EunSung.TeamForge
 
         internal static void Start()
         {
-            if (_known != null) return;
+            if (_known != null)
+            {
+                TeamForgeMediaAssets.Resume();
+                return;
+            }
             _known = new HashSet<string>(StringComparer.Ordinal);
             _startedUtc = DateTime.UtcNow;
             TeamForgeMediaAssets.Start();
@@ -639,10 +643,11 @@ namespace EunSung.TeamForge
             });
         }
 
-        // `make` makes and imports the copy.
-        internal static void KeepCopy(string path, Action<string> make)
+        // `make` makes and imports the copy, with another extension after its own if one is given.
+        internal static void KeepCopy(string path, Action<string> make, string extension = "")
         {
-            var copy = AssetDatabase.GenerateUniqueAssetPath(path.Insert(path.LastIndexOf('.'), " (mine)"));
+            var name = path + extension;
+            var copy = AssetDatabase.GenerateUniqueAssetPath(name.Insert(name.LastIndexOf('.'), " (mine)"));
             _copy = copy;
             try { make(copy); }
             finally { _copy = null; }

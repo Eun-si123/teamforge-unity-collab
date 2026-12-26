@@ -54,7 +54,7 @@ namespace EunSung.TeamForge.Tests
             yield return StartPeer(project.Parent.FullName);
             Connection.Connect();
             yield return Wait(() => Connection.State == TeamForgeConnectionState.Connected && Hierarchy.SnapshotReady &&
-                Hierarchy.TrackedObjectCount == 1 && !Hierarchy.HasPendingOperation, "Initial shared Hierarchy");
+                TeamForgeProjectService.RegistrySnapshotReceived && Hierarchy.TrackedObjectCount == 1 && !Hierarchy.HasPendingOperation, "Initial shared Hierarchy");
             Assert.That(Colliders.SharesWithOtherComponents, Is.True, "This new Session starts in ordinary Component mode");
             if (_legacy) Assert.That(Colliders.JoinActiveScene(out error), Is.True, error);
             yield return Settled(1, _legacy ? "Explicit legacy Collider admission" : "Ordinary Component admission");
