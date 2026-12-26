@@ -111,6 +111,8 @@ namespace EunSung.TeamForge
         public bool supportsAssetScripts = true;
         // Rename and move assets in the Project window for everyone (#1143).
         public bool supportsAssetMoves = true;
+        // Tell the user which files a teammate deleted, and delete none by itself (#1143).
+        public bool supportsAssetDeletes = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -182,6 +184,7 @@ namespace EunSung.TeamForge
         public bool assetEditsEnabled;
         public bool assetFilesEnabled;
         public bool assetMovesEnabled;
+        public bool assetDeletesEnabled;
         // The two limits are sent only with assetMediaEnabled.
         public bool assetMediaEnabled;
         public long maxAssetMediaFileBytes;
@@ -927,6 +930,35 @@ namespace EunSung.TeamForge
     public sealed class AssetMovesSnapshotMessage : ProtocolEnvelope
     {
         public TeamForgeAssetMoveDto[] moves;
+    }
+
+    // A file that `by` deleted. An empty path takes it off the list: it is back.
+    [Serializable]
+    public sealed class TeamForgeAssetDeleteDto
+    {
+        public string asset;
+        public string path;
+        public string by;
+    }
+
+    [Serializable]
+    public class AssetDeletesMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public TeamForgeAssetDeleteDto[] deletes;
+    }
+
+    [Serializable]
+    public sealed class AssetDeletesAppliedMessage : AssetDeletesMessage
+    {
+        public string connectionId;
+        public string outcome;
+    }
+
+    [Serializable]
+    public sealed class AssetDeletesSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetDeleteDto[] deletes;
     }
 
     // An image, sound, model, font or script: what it is, without its contents. An

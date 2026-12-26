@@ -398,7 +398,7 @@ namespace EunSung.TeamForge
         }
 
         // The folder that was moved is gone for the teammate too.
-        private static void RemoveEmptied(string folder)
+        internal static void RemoveEmptied(string folder)
         {
             for (; folder != "Assets" && Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length == 0; folder = FolderOf(folder))
                 if (!AssetDatabase.DeleteAsset(folder)) return;
