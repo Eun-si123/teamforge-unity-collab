@@ -64,5 +64,16 @@ namespace EunSung.TeamForge.Tests
             var error = "Saved baseline object GlobalObjectId_V1-2-a401bc-0-0 is missing locally";
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain("same saved Scene baseline"));
         }
+
+        [TestCase("Unable to connect to the remote server", false)]
+        [TestCase("Remote close: 1001 host_stopped", false)]
+        [TestCase("The server returned status code '401' when status code '101' was expected.", true)]
+        [TestCase("The server returned status code '503' when status code '101' was expected.", true)]
+        [TestCase("Remote close: 1013 session_full", true)]
+        [TestCase("Server error session_replaced: The Host started a new Session.", true)]
+        public void AHostThatRunsAgainIsHeardAfterItSaidGoodbye(string reason, bool answers)
+        {
+            Assert.That(TeamForgeQuickStartUtility.IsAnswerOfAHost(reason), Is.EqualTo(answers));
+        }
     }
 }

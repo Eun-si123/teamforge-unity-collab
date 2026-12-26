@@ -48,6 +48,8 @@ namespace EunSung.TeamForge
         public string SessionId = "default-session";
         // The last Session that this Editor was the Host of.
         public string HostedSessionId = string.Empty;
+        // A Host address that is none of this PC's and is meant so, as behind a second router.
+        public string KeptHostAddress = string.Empty;
         public string AuthenticationToken = string.Empty;
         public int ConnectionTimeoutSeconds = 10;
         public bool AutoReconnect = true;
@@ -284,7 +286,7 @@ namespace EunSung.TeamForge
             // Two people with one User ID would push each other out of the Session.
             if (!string.IsNullOrEmpty(UserMachine) && UserMachine != ThisMachine)
             {
-                UserId = UserName = UserColorHtml = string.Empty;
+                UserId = UserName = UserColorHtml = HostedSessionId = string.Empty;
             }
             UserMachine = ThisMachine;
 

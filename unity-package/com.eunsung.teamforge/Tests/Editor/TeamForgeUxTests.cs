@@ -69,7 +69,7 @@ namespace EunSung.TeamForge.Tests
         {
             var settings = TeamForgeConnectionSettings.instance;
             settings.EnsureDefaults();
-            var previous = (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine);
+            var previous = (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine, settings.HostedSessionId);
             try
             {
                 settings.UserId = "kept";
@@ -81,13 +81,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(settings.UserId, Is.EqualTo("kept"));
 
                 settings.UserMachine = "another PC";
+                settings.HostedSessionId = "their-session";
                 settings.EnsureDefaults();
                 Assert.That(settings.UserId, Is.Not.EqualTo("kept").And.Not.Empty);
                 Assert.That(settings.UserName, Is.Not.EqualTo("Someone").And.Not.Empty);
+                Assert.That(settings.HostedSessionId, Is.Empty, "The other PC was the Host of it.");
             }
             finally
             {
-                (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine) = previous;
+                (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine, settings.HostedSessionId) = previous;
             }
         }
 

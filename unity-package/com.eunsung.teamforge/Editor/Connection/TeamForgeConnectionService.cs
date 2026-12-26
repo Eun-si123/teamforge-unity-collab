@@ -373,6 +373,9 @@ namespace EunSung.TeamForge
             }
 
             _connectionDesired = false;
+            // Nothing rejoins by itself after this.
+            if (_hostStopped) LastError = string.Empty;
+            _hostStopped = false;
             ClearOwnedHostControlAddress();
             // Disconnect is an explicit session end: retire both memory-only Guest paths,
             // not only a Test Lab override, and leave the persisted manual code intact.
@@ -1125,10 +1128,12 @@ namespace EunSung.TeamForge
             HierarchySyncAvailable = false;
             ResetComponentRecoveryPreviewState();
             ProjectTransferAvailable = false;
-            _hostStopped = allowReconnect && (_hostStopped || TeamForgeQuickStartUtility.SaysHostStopped(reason));
-            LastError = _hostStopped ? TeamForgeQuickStartUtility.HostStopped : string.IsNullOrWhiteSpace(reason) ? "Connection ended." : reason;
-            if (isIntended) TeamForgeDiagnostics.Info(LastError);
-            else TeamForgeDiagnostics.Warning(LastError);
+            _hostStopped = allowReconnect && (TeamForgeQuickStartUtility.SaysHostStopped(reason) ||
+                _hostStopped && !TeamForgeQuickStartUtility.IsAnswerOfAHost(reason));
+            if (string.IsNullOrWhiteSpace(reason)) reason = "Connection ended.";
+            LastError = _hostStopped ? TeamForgeQuickStartUtility.HostStopped : reason;
+            if (isIntended) TeamForgeDiagnostics.Info(reason);
+            else TeamForgeDiagnostics.Warning(reason);
 
             var connectionPolicy = ResolvedProfile.Connection;
             if (_connectionDesired && allowReconnect && (isIntended || connectionPolicy.AutoReconnect) && !_editorIsShuttingDown)

@@ -959,6 +959,7 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             if (!TeamForgeUriBuilder.TryValidateBaseAddress(settings.ServerAddress, out var current, out _) ||
+                current.Host == settings.KeptHostAddress ||
                 !TeamForgeHostEndpointPolicy.TryDiscoverLanAddressChoices(out var choices, out _) ||
                 !TeamForgeHostEndpointPolicy.IsNoLongerOfThisPc(current.Host, choices) ||
                 !TeamForgeHostEndpointPolicy.TryDiscoverPreferredLanAddress(out var address, out _) ||
@@ -975,8 +976,8 @@ namespace EunSung.TeamForge
                 error = "Host start was cancelled before changing the Host address.";
                 return false;
             }
-            if (answer != 0) return true;
-            settings.ServerAddress = suggested;
+            if (answer == 0) settings.ServerAddress = suggested;
+            else settings.KeptHostAddress = current.Host;
             settings.SaveSettings();
             return true;
         }

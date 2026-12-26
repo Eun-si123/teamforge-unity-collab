@@ -50,8 +50,10 @@ namespace EunSung.TeamForge
         {
             clonePaths = new List<string>();
             string joinCode;
-            if (TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected ||
-                TeamForgeConnectionService.State == TeamForgeConnectionState.Faulted)
+            // A running Host serves its own Session alone, also while this Editor has left it.
+            if (TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready &&
+                (TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected ||
+                 TeamForgeConnectionService.State == TeamForgeConnectionState.Faulted))
             {
                 if (!TeamForgeQuickStartUtility.TryPrepareHost(out joinCode, out error))
                 {

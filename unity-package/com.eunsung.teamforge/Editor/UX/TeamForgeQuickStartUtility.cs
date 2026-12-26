@@ -200,6 +200,14 @@ namespace EunSung.TeamForge
         internal static bool SaysHostStopped(string reason) =>
             (reason ?? string.Empty).StartsWith("Remote close: ", StringComparison.Ordinal) && reason.EndsWith(" " + HostStopped, StringComparison.Ordinal);
 
+        // A wrong code, a full Session or a refusal comes from a Host that runs again.
+        internal static bool IsAnswerOfAHost(string reason)
+        {
+            var value = reason ?? string.Empty;
+            return !SaysHostStopped(value) && (value.StartsWith("Remote close: ", StringComparison.Ordinal) ||
+                value.StartsWith("Server error ", StringComparison.Ordinal) || HttpUnauthorizedStatus.IsMatch(value) || value.Contains("status code '"));
+        }
+
         public static string FriendlyConnectionError(string error) => FriendlyConnectionError(error, false);
 
         internal static string FriendlyConnectionError(string error, bool korean)
