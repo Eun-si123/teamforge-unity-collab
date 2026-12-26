@@ -105,6 +105,7 @@ namespace EunSung.TeamForge
             Renamed.Clear();
             TeamForgeAssetMoves.Clear();
             TeamForgeSharedDeletes.Clear();
+            TeamForgeSharedPackages.Clear();
             ToRead.Clear();
             Scenes.Clear();
             AfterMedia.Clear();
@@ -118,6 +119,7 @@ namespace EunSung.TeamForge
             ToMake.Clear();
             TeamForgeAssetMoves.Lost();
             TeamForgeSharedDeletes.Lost();
+            TeamForgeSharedPackages.Lost();
             TeamForgeMediaAssets.Lost();
         }
 
@@ -139,6 +141,7 @@ namespace EunSung.TeamForge
             public List<string> sceneTexts = new List<string>();
             public TeamForgeAssetMoves.Kept moves;
             public TeamForgeSharedDeletes.Kept deletes;
+            public TeamForgeSharedPackages.Kept packages;
             public TeamForgeMediaAssets.Kept media;
         }
 
@@ -166,6 +169,7 @@ namespace EunSung.TeamForge
             kept.sceneTexts.AddRange(Scenes.Values);
             kept.moves = TeamForgeAssetMoves.Keep();
             kept.deletes = TeamForgeSharedDeletes.Keep();
+            kept.packages = TeamForgeSharedPackages.Keep();
             return kept;
         }
 
@@ -184,11 +188,13 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.scenes.Count; index++) Scenes[kept.scenes[index]] = kept.sceneTexts[index];
             TeamForgeAssetMoves.Restore(kept.moves);
             TeamForgeSharedDeletes.Restore(kept.deletes);
+            TeamForgeSharedPackages.Restore(kept.packages);
             TeamForgeMediaAssets.Restore(kept.media);
         }
 
         internal static void Start()
         {
+            TeamForgeSharedPackages.Start();
             if (_known != null)
             {
                 TeamForgeMediaAssets.Resume();
@@ -458,6 +464,7 @@ namespace EunSung.TeamForge
             // First, so that a file whose name Unity changed goes to its new place.
             TeamForgeAssetMoves.Update();
             TeamForgeSharedDeletes.Update();
+            TeamForgeSharedPackages.Update();
             if (ToRead.Count != 0) ReadFiles();
             if (ToMake.Count != 0) Make();
             if (!TeamForgeConnectionService.AssetFilesAvailable) ToSend.Clear();
@@ -563,6 +570,7 @@ namespace EunSung.TeamForge
         {
             TeamForgeAssetMoves.OnRefused(error);
             TeamForgeSharedDeletes.OnRefused(error);
+            TeamForgeSharedPackages.OnRefused(error);
             TeamForgeMediaAssets.OnRefused(error);
             if (error?.requestId == null || !SentByRequest.TryGetValue(error.requestId, out var sent)) return;
             SentByRequest.Remove(error.requestId);

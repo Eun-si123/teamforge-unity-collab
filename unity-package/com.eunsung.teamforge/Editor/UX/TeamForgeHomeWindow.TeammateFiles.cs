@@ -5,8 +5,8 @@ using UnityEngine.UIElements;
 
 namespace EunSung.TeamForge
 {
-    // What teammates did that waits for this user's decision (#1143): scripts
-    // they sent and files they deleted. Each card shows only while it has any.
+    // What teammates did that waits for this user's decision (#1143): packages
+    // they installed, scripts they sent and files they deleted. Each card shows only while it has any.
     public sealed partial class TeamForgeHomeWindow
     {
         private sealed class WaitingCard
@@ -39,8 +39,30 @@ namespace EunSung.TeamForge
             }
         }
 
+        private WaitingCard _packages;
         private WaitingCard _scripts;
         private WaitingCard _deletes;
+
+        // First, because scripts can need one.
+        private void AddSharedPackages(VisualElement parent)
+        {
+            _packages = new WaitingCard(parent, T(
+                "Unity gets them from the registries of your Project, as the Package Manager does. A package runs on this computer, so check the names first.",
+                "Package Manager와 똑같이 내 프로젝트의 레지스트리에서 받습니다. 패키지는 이 컴퓨터에서 실행되니 이름을 먼저 확인하세요."));
+            _packages.AddButton<TeamForgeSharedPackages.Offer>(T("Do the same here", "나도 맞추기"),
+                T("Installs, changes or removes all of them together. Unity then compiles once.", "모두 한꺼번에 설치하거나 바꾸거나 제거합니다. 그 뒤 Unity가 한 번 컴파일합니다."),
+                TeamForgeSharedPackages.Take);
+            _packages.AddButton<TeamForgeSharedPackages.Offer>(T("Keep mine", "그대로 두기"),
+                T("Takes them off this list. Your packages stay.", "이 목록에서만 뺍니다. 내 패키지는 그대로 있습니다."), TeamForgeSharedPackages.KeepHere);
+            RefreshSharedPackages();
+        }
+
+        private void RefreshSharedPackages()
+        {
+            var offers = TeamForgeSharedPackages.Offers;
+            _packages?.Show(offers, T($"Unity packages that teammates changed ({offers.Count})", $"팀원이 바꾼 Unity 패키지 ({offers.Count}개)"),
+                offer => Line(TeamForgeSharedPackages.Describe(offer, UseKorean())));
+        }
 
         private void AddSharedScripts(VisualElement parent)
         {

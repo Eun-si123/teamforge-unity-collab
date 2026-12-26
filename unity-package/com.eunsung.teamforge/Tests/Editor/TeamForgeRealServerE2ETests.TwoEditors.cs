@@ -378,6 +378,7 @@ namespace EunSung.TeamForge.Tests
             internal int MovesHeard;
             // By GUID: the path of each file that somebody deleted.
             internal readonly Dictionary<string, string> Deletes = new Dictionary<string, string>(StringComparer.Ordinal);
+            internal readonly Dictionary<string, string> Packages = new Dictionary<string, string>(StringComparer.Ordinal);
             // Prefab assets by GUID, as "file" and "instance" of them came.
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
@@ -574,6 +575,14 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(JsonUtility.ToJson(message));
             }
 
+            internal void ChangePackages(params (string Name, string Version)[] packages)
+            {
+                var message = new AssetPackagesMessage { type = "asset_packages", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
+                    userId = _userId, packages = Array.ConvertAll(packages, package => new TeamForgeAssetPackageDto { name = package.Name, version = package.Version }) };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
             internal void MakeMedia(string guid, string path, byte[] bytes, string meta, string changedFrom = null)
             {
                 var message = new AssetMediaMessage { type = "asset_media", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
@@ -703,6 +712,11 @@ namespace EunSung.TeamForge.Tests
                         if (_unanswered.Remove(made.requestId)) break;
                         Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
                         if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
+                        break;
+                    case "asset_packages_applied":
+                        var changed = JsonUtility.FromJson<AssetPackagesAppliedMessage>(json);
+                        _unanswered.Remove(changed.requestId);
+                        foreach (var package in changed.packages) Packages[package.name] = package.version;
                         break;
                     case "asset_deletes_applied":
                         var gone = JsonUtility.FromJson<AssetDeletesAppliedMessage>(json);

@@ -1,0 +1,125 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        private static TeamForgeSharedPackages.Installed FromRegistry(string version, bool isDirect = true) =>
+            new TeamForgeSharedPackages.Installed { Version = version, IsDirect = isDirect, IsShareable = true };
+
+        // With a list in place of the manifest: nothing is installed in the Project of the tests.
+        [UnityTest]
+        public IEnumerator RealServer_APackageATeammateInstalledWaitsForTheUser()
+        {
+            var installed = new Dictionary<string, TeamForgeSharedPackages.Installed>
+            {
+                ["com.example.both"] = FromRegistry("1.0.0"),
+                ["com.example.old"] = FromRegistry("1.0.0"),
+                ["com.example.mine"] = new TeamForgeSharedPackages.Installed { Version = "file:../mine", IsDirect = true },
+            };
+            var asked = new List<string>();
+            var (read, apply) = (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply);
+            TeamForgeSharedPackages.Read = () => new Dictionary<string, TeamForgeSharedPackages.Installed>(installed);
+            TeamForgeSharedPackages.Apply = (added, removed) => asked.Add(string.Join(" ", added) + " | " + string.Join(" ", removed));
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-packages");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                    // Mine: one that was there before is not news, and one that only another needs is not told of.
+                    installed["com.example.new"] = FromRegistry("2.1.0");
+                    installed["com.example.needed"] = FromRegistry("3.0.0", isDirect: false);
+                    installed["com.example.git"] = new TeamForgeSharedPackages.Installed { Version = "https://example.com/a.git", IsDirect = true };
+                    installed.Remove("com.example.old");
+                    TeamForgeSharedPackages.NoteChanged();
+                    yield return Until(() => teammate.Packages.Count == 2, "the teammate to hear of both");
+                    Assert.That(teammate.Packages["com.example.new"], Is.EqualTo("2.1.0"));
+                    Assert.That(teammate.Packages["com.example.old"], Is.Empty);
+                    Assert.That(TeamForgeSharedPackages.Offers, Is.Empty, "It is so here already.");
+
+                    // Theirs: nothing happens before the user says so.
+                    teammate.ChangePackages(("com.example.both", "1.1.0"), ("com.example.camera", "3.1.2"), ("com.example.mine", "9.0.0"), ("com.unity.modules.example", "1.0.0"),
+                        ("com.example.unknown", ""));
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 3, "the list");
+                    Assert.That(TeamForgeSharedPackages.Offers[0].Here, Is.EqualTo("1.0.0"));
+                    Assert.That(TeamForgeSharedPackages.Offers[1].Here, Is.Null);
+                    foreach (var offer in TeamForgeSharedPackages.Offers) Assert.That(offer.By, Is.Not.Empty);
+                    Assert.That(asked, Is.Empty);
+                    TeamForgeSharedPackages.KeepHere(new[] { TeamForgeSharedPackages.Offers[0] });
+                    Assert.That(TeamForgeSharedPackages.Offers.Count, Is.EqualTo(2));
+
+                    // Exactly those on the list, and Unity then reloads the scripts.
+                    TeamForgeSharedPackages.Take(TeamForgeSharedPackages.Offers);
+                    Assert.That(asked, Is.EqualTo(new[] { "com.example.camera@3.1.2 com.unity.modules.example | " }));
+                    installed["com.example.camera"] = FromRegistry("3.1.2");
+                    installed["com.unity.modules.example"] = new TeamForgeSharedPackages.Installed { Version = "1.0.0", IsDirect = true, IsShareable = true, IsBuiltIn = true };
+                    var kept = JsonUtility.FromJson<TeamForgeSharedPackages.Kept>(JsonUtility.ToJson(TeamForgeSharedPackages.Keep()));
+                    yield return live.Drop();
+                    TeamForgeSharedPackages.Clear();
+                    TeamForgeSharedPackages.Restore(kept);
+                    yield return live.Connect("ci-packages");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady, "the Session again");
+                    for (var end = EditorApplication.timeSinceStartup + 2.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(TeamForgeSharedPackages.Offers, Is.Empty, "Taken, or kept as it is here.");
+                    Assert.That(teammate.Packages["com.example.both"], Is.EqualTo("1.1.0"), "Keeping an older one changes nothing for the others.");
+
+                    // A newer version is asked about again.
+                    teammate.ChangePackages(("com.example.both", "1.2.0"));
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 1, "the newer version");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply) = (read, apply);
+                TeamForgeSharedPackages.NoteChanged();
+            }
+        }
+
+        // The Coordinator checks the same.
+        [TestCase("com.unity.cinemachine", "3.1.2", ExpectedResult = true)]
+        [TestCase("com.unity.timeline", "", ExpectedResult = true)]
+        [TestCase("com.a_b.c-d", "1.0.0-pre.1", ExpectedResult = true)]
+        [TestCase("com.eunsung.teamforge", "9.0.0", ExpectedResult = false)]
+        [TestCase("cinemachine", "1.0.0", ExpectedResult = false)]
+        [TestCase("com.unity.x@1.0.0", "1.0.0", ExpectedResult = false)]
+        [TestCase("com.unity.x", "latest", ExpectedResult = false)]
+        [TestCase("com.unity.x", "file:../a", ExpectedResult = false)]
+        [TestCase("com.unity.x", "https://example.com/a.git", ExpectedResult = false)]
+        [TestCase("com.unity.x\n", "1.0.0", ExpectedResult = false)]
+        [TestCase("com.unity.x", null, ExpectedResult = false)]
+        public bool APackageIsANameAndARegistryVersion(string name, string version) =>
+            TeamForgeSharedPackages.IsValid(new TeamForgeAssetPackageDto { name = name, version = version });
+
+        [Test]
+        public void ThePackagesOfThisProjectCanBeRead()
+        {
+            var installed = TeamForgeSharedPackages.Read();
+            Assert.That(installed.ContainsKey("com.eunsung.teamforge"), Is.False);
+            Assert.That(installed.ContainsKey("com.unity.test-framework"), Is.True);
+            Assert.That(installed["com.unity.test-framework"].Version, Is.Not.Empty);
+        }
+
+        [Test]
+        public void WhatTeammatesDidWithPackagesIsSaidPlainly()
+        {
+            var added = new TeamForgeSharedPackages.Offer { Name = "com.a.x", Version = "2.0.0", By = "Mina" };
+            var changed = new TeamForgeSharedPackages.Offer { Name = "com.a.y", Version = "2.0.0", Here = "1.0.0", By = "Mina" };
+            var removed = new TeamForgeSharedPackages.Offer { Name = "com.a.z", Version = string.Empty, Here = "1.0.0", By = "Jun" };
+            Assert.That(TeamForgeSharedPackages.Describe(added, true), Is.EqualTo("com.a.x · 2.0.0 · Mina"));
+            Assert.That(TeamForgeSharedPackages.Describe(changed, true), Is.EqualTo("com.a.y · 2.0.0, 지금은 1.0.0 · Mina"));
+            Assert.That(TeamForgeSharedPackages.Describe(removed, true), Is.EqualTo("com.a.z · 제거함 · Jun"));
+            Assert.That(TeamForgeSharedPackages.Summary(new[] { added, removed }, true), Does.StartWith("Mina, Jun: Unity 패키지 2개"));
+        }
+    }
+}

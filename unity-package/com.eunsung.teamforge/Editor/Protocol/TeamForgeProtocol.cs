@@ -113,6 +113,8 @@ namespace EunSung.TeamForge
         public bool supportsAssetMoves = true;
         // Tell the user which files a teammate deleted, and delete none by itself (#1143).
         public bool supportsAssetDeletes = true;
+        // Tell the user which Unity packages a teammate installed, and install none by itself (#1143).
+        public bool supportsAssetPackages = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -185,6 +187,7 @@ namespace EunSung.TeamForge
         public bool assetFilesEnabled;
         public bool assetMovesEnabled;
         public bool assetDeletesEnabled;
+        public bool assetPackagesEnabled;
         // The two limits are sent only with assetMediaEnabled.
         public bool assetMediaEnabled;
         public long maxAssetMediaFileBytes;
@@ -959,6 +962,35 @@ namespace EunSung.TeamForge
     public sealed class AssetDeletesSnapshotMessage : ProtocolEnvelope
     {
         public TeamForgeAssetDeleteDto[] deletes;
+    }
+
+    // A Unity package that `by` installed or changed, or removed when the version is empty.
+    [Serializable]
+    public sealed class TeamForgeAssetPackageDto
+    {
+        public string name;
+        public string version;
+        public string by;
+    }
+
+    [Serializable]
+    public class AssetPackagesMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public TeamForgeAssetPackageDto[] packages;
+    }
+
+    [Serializable]
+    public sealed class AssetPackagesAppliedMessage : AssetPackagesMessage
+    {
+        public string connectionId;
+        public string outcome;
+    }
+
+    [Serializable]
+    public sealed class AssetPackagesSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetPackageDto[] packages;
     }
 
     // An image, sound, model, font or script: what it is, without its contents. An

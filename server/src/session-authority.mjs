@@ -1,6 +1,7 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
 import { assetMediaOutcome, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
 import { commitAssetDeletes, forgetAssetDelete, restoreAssetDeletes, validateAssetDeletes } from "./asset-deletes.mjs";
+import { commitAssetPackages, restoreAssetPackages, validateAssetPackages } from "./asset-packages.mjs";
 import { commitAssetMoves, hasMovedCode, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
 import { commitAssetFile, restoreAssetFiles, validateAssetFile } from "./asset-files.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
@@ -96,6 +97,8 @@ export function createSessionState() {
     // By GUID: what someone deleted and others may still have.
     assetDeletes: new Map(),
     assetDeleteBytes: 0,
+    // By name: the Unity packages that someone installed, changed or removed.
+    assetPackages: new Map(),
     revision: 0,
   };
 }
@@ -124,6 +127,7 @@ export function captureRealtimeCheckpoint(session) {
     ...(session.assetMedia.size ? { assetMedia: [...session.assetMedia.values()] } : {}),
     ...(session.assetMoves.size ? { assetMoves: [...session.assetMoves.values()] } : {}),
     ...(session.assetDeletes.size ? { assetDeletes: [...session.assetDeletes.values()] } : {}),
+    ...(session.assetPackages.size ? { assetPackages: [...session.assetPackages.values()] } : {}),
   };
 }
 
@@ -151,6 +155,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
   restoreAssetMedia(session, checkpoint.assetMedia);
   restoreAssetMoves(session, checkpoint.assetMoves);
   restoreAssetDeletes(session, checkpoint.assetDeletes);
+  restoreAssetPackages(session, checkpoint.assetPackages);
   for (const row of checkpoint.transforms) {
     if (!row || row.type !== "transform_applied" || row.protocolVersion !== PROTOCOL_VERSION ||
         validateTransformUpdate({...row, requestId: "restored"}) || row.sceneId !== row.sceneId.trim() ||
@@ -346,6 +351,9 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
       continue;
     }
     if (channel === "asset deletes" && !member.supportsAssetDeletes) {
+      continue;
+    }
+    if (channel === "asset packages" && !member.supportsAssetPackages) {
       continue;
     }
     connectionIds.push(member.connectionId);
@@ -712,6 +720,8 @@ export class SessionAuthority {
         return this.#handleAssetMoves(command.connection, command.message);
       case "asset_deletes":
         return this.#handleAssetDeletes(command.connection, command.message);
+      case "asset_packages":
+        return this.#handleAssetPackages(command.connection, command.message);
       case "lock_request":
         return this.#handleLockRequest(command.connection, command.message, command.nowUnixMs);
       case "lock_release":
@@ -838,6 +848,7 @@ export class SessionAuthority {
       supportsAssetScripts: connection.supportsAssetScripts === true,
       supportsAssetMoves: connection.supportsAssetMoves === true,
       supportsAssetDeletes: connection.supportsAssetDeletes === true,
+      supportsAssetPackages: connection.supportsAssetPackages === true,
       supportsMessageParts: connection.supportsMessageParts === true,
       presence: initialPresence(connection, timestamp),
     };
@@ -879,6 +890,9 @@ export class SessionAuthority {
     if (connection.supportsAssetDeletes)
       for (const deletes of listsOf(session.assetDeletes.values()))
         effects.push(send(connection.connectionId, { type: "asset_deletes_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, deletes }));
+    if (connection.supportsAssetPackages)
+      for (const packages of listsOf(session.assetPackages.values()))
+        effects.push(send(connection.connectionId, { type: "asset_packages_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, packages }));
     // First, so that nobody uses a new Prefab before the new model in it is there.
     if (connection.supportsAssetMedia)
       for (const files of listsOf(Array.from(session.assetMedia.values()).filter(file => connection.supportsAssetScripts || !isCodePath(file.path))))
@@ -1111,6 +1125,22 @@ export class SessionAuthority {
     const answer = { type: "asset_deletes_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, deletes, outcome: deletes.length === 0 ? "kept" : "deleted" };
     return { effects: [deletes.length === 0 ? send(connection.connectionId, answer) : broadcast(active.session, "asset deletes", answer)] };
+  }
+
+  // Only tells, too: each user installs it, or not.
+  #handleAssetPackages(connection, message) {
+    const refuse = (code, detail) => ({ effects: [send(connection.connectionId, errorMessage(code, detail, message.requestId ?? ""))] });
+    if (!connection.supportsAssetPackages) return refuse("asset_packages_not_negotiated", "Packages must be enabled in the Hello message.");
+    const invalid = validateAssetPackages(message);
+    if (invalid) return refuse("invalid_asset_packages", invalid);
+    if (message.userId !== connection.userId) return refuse("asset_packages_identity_mismatch", "Packages can only be named with this connection's identity.");
+    const active = this.activeSession(connection);
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const packages = commitAssetPackages(active.session, message.packages, active.session.members.get(connection.userId).presence.displayName);
+    if (packages === null) return refuse("asset_packages_limit", "This Session cannot hold more packages.");
+    const answer = { type: "asset_packages_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
+      connectionId: connection.connectionId, packages, outcome: packages.length === 0 ? "kept" : "changed" };
+    return { effects: [packages.length === 0 ? send(connection.connectionId, answer) : broadcast(active.session, "asset packages", answer)] };
   }
 
   #handleHierarchySeed(connection, message, timestamp) {
