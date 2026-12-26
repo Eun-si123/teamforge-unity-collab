@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { removeCSharpStringsAndComments, validateCSharpSource } from "./release-csharp-contract.mjs";
+import { assertVerifiedActiveLaunchFailureContract, removeCSharpStringsAndComments, validateCSharpSource } from "./release-csharp-contract.mjs";
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -760,9 +760,7 @@ assert.doesNotMatch(launcherMainWindow,
 // be redacted while the transient secret is still available, and only the safe
 // detail may reach UI/diagnostics *after* the credential and ready state retire.
 // Finally paths remain responsible for cleanup if UI rendering itself fails.
-assert.match(launcherOpenUnityBody,
-  /catch \(Exception exception\) when \(exception is IOException[\s\S]*?var safeDetail = DiagnosticHistory\.Redact\(exception\.Message, _pendingAccessCode, AccessCodeBox\.Password\);\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*ShowFailure\("Unity could not open the verified Active project safely[\s\S]*?"unity_open_failed", safeDetail\);/u,
-  "WP4 launch failure must redact the code before clearing it, retire Ready, and show only safe details.");
+assertVerifiedActiveLaunchFailureContract(launcherUnityLaunch);
 assert.match(launcherOpenUnityBody,
   /finally\s*\{\s*try\s*\{\s*if \(!started && launchProject is not null\) UnityLaunchPolicy\.DeleteRefreshedHandoff\(launchProject\)/u,
   "WP4 must retire only the launcher-created one-shot handoff after a failed start.");
