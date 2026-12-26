@@ -527,7 +527,8 @@ namespace EunSung.TeamForge
             SentByRequest.Remove(error.requestId);
             Scenes.Remove(sent.Guid);
             // For the other, the teammate's file came first and took its place.
-            if (error.code != "asset_file_outdated") NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), "the Coordinator did not take it");
+            if (error.code != "asset_file_outdated")
+                NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), error.code == "asset_files_limit" ? "this Session cannot hold more new files" : "the Coordinator did not take it");
         }
 
         private static void Receive(TeamForgeAssetFileDto file)
