@@ -16,7 +16,7 @@ import {
   validateVector3,
 } from "./protocol.mjs";
 import {
-  HIERARCHY_STRUCTURE_KINDS,
+  noteHierarchyStructureChange,
   isPrefabStructureRow,
   hierarchyOperationFingerprint,
   hierarchyRecordForTransform,
@@ -75,6 +75,10 @@ export function createSessionState() {
     hierarchySceneIds: new Set(),
     // The revision that last changed which objects exist or their order.
     hierarchyStructureRevision: 0,
+    // The same for the children of one parent, by its key. A parent that is
+    // not listed had its children changed at hierarchyChildrenKnownSince or before.
+    hierarchyChildrenRevisions: new Map(),
+    hierarchyChildrenKnownSince: 0,
     operations: new Map(),
     // Project assets have no place in a Scene, so no revision either.
     assetEdits: new Map(),
@@ -133,6 +137,7 @@ export function restoreRealtimeCheckpoint(checkpoint, config) {
     throw new Error("The stored realtime Session does not match the supported checkpoint format.");
   // Each later version requires the earlier capabilities too; retain every fence even after deletion.
   const session = {...createSessionState(), ...hierarchy, revision, hierarchyStructureRevision: revision,
+    hierarchyChildrenKnownSince: revision,
     ...(checkpoint.version >= 2 ? {prefabChildScaleUsed:true} : {}),
     ...(checkpoint.version >= 3 ? {prefabChildActiveUsed:true} : {}),
     ...(checkpoint.version === 4 ? {prefabOverridesUsed:true} : {})};
@@ -1530,7 +1535,7 @@ export class SessionAuthority {
       if (changesPrefabInstance) session.prefabOverridesUsed = true;
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
-      if (HIERARCHY_STRUCTURE_KINDS.has(message.kind)) session.hierarchyStructureRevision = prepared.serverRevision;
+      noteHierarchyStructureChange(session, message.kind, sceneId, prepared);
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);
         publicationEffects.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));
