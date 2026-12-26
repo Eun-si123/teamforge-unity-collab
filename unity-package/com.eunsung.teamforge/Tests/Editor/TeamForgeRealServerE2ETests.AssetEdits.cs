@@ -606,6 +606,49 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator RealServer_AnAssetPackIsSharedWhole()
+        {
+            const int materials = 60;
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-asset-pack");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                // Unity imports them together, as it does with a package.
+                var folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(live.Folder, "Pack"));
+                AssetDatabase.StartAssetEditing();
+                try
+                {
+                    for (var index = 0; index < materials; index++)
+                        AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")) { color = new Color(index / 100f, 0f, 0f) }, $"{folder}/Paint {index}.mat");
+                }
+                finally { AssetDatabase.StopAssetEditing(); }
+                yield return Until(() => teammate.Files.Count == materials && !TeamForgeNewAssets.HasUnsent, "every Material of the pack");
+                for (var index = 0; index < materials; index++)
+                    Assert.That(teammate.Files.Exists(file => file.path == $"{folder}/Paint {index}.mat"), Is.True, $"Paint {index}");
+                Assert.That(teammate.Refusals, Is.Empty);
+
+                // Who joins later gets all of them, too.
+                yield return live.LeaveAndReopen();
+                AssetDatabase.DeleteAsset(folder);
+                TeamForgeNewAssets.Clear();
+                yield return live.Connect("ci-asset-pack-late");
+                yield return Until(() => AssetDatabase.IsValidFolder(folder) && AssetDatabase.FindAssets("t:Material", new[] { folder }).Length == materials, "the pack");
+                Assert.That(AssetDatabase.LoadAssetAtPath<Material>($"{folder}/Paint 59.mat").color.r, Is.EqualTo(0.59f).Within(0.001f));
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
+        public void TooManyFilesAtOnceSaysWhatToDo()
+        {
+            Assert.That(TeamForgeNewAssets.TooMany(812, true), Does.StartWith("파일 812개").And.Contain("500개 이하"));
+            Assert.That(TeamForgeNewAssets.TooMany(812, false), Does.StartWith("812 files").And.Contain("500 or fewer"));
+        }
+
         // The Coordinator checks the same.
         [TestCase("Assets/A.mat", ExpectedResult = true)]
         [TestCase("Assets/Lamp.prefab", ExpectedResult = true)]

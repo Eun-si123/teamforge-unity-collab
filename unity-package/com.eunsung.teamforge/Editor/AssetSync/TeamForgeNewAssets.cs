@@ -22,8 +22,10 @@ namespace EunSung.TeamForge
     // TeamForgeAssetEditService owns the connection and calls this.
     internal static class TeamForgeNewAssets
     {
-        // More at once is an imported package or another folder, not something being made.
-        private const int MaximumAtOnce = 20;
+        // An asset pack has this many. More at once is another branch or a whole Project,
+        // and a Session does not hold much more than twice this.
+        internal const int MaximumAtOnce = 500;
+        private const double NotificationSeconds = 6.0;
         private const int MaximumFileBytes = 49152;
         // Of a Scene, a Prefab or another file that changes as a whole.
         private const int MaximumWholeFileBytes = 524288;
@@ -365,7 +367,7 @@ namespace EunSung.TeamForge
             }
             TeamForgeMediaAssets.SendNoted();
             if (made.Count > MaximumAtOnce)
-                TeamForgeDiagnostics.Warning($"{made.Count} new or changed assets were imported together. Teammates get them with the next Project Baseline.");
+                NoteTooMany(made.Count);
             else foreach (var guid in made)
                 if (!ToSend.Contains(guid)) ToSend.Add(guid);
 
@@ -505,6 +507,18 @@ namespace EunSung.TeamForge
             else ToSend.Add(guid);
         }
 
+        // Where the user looks, because teammates have none of them.
+        internal static void NoteTooMany(int count)
+        {
+            var message = TooMany(count, TeamForgeEditorLanguage.UseKorean());
+            TeamForgeDiagnostics.Warning(message);
+            if (SceneView.lastActiveSceneView is { } view) view.ShowNotification(new GUIContent(message), NotificationSeconds);
+        }
+
+        internal static string TooMany(int count, bool korean) => korean
+            ? $"파일 {count}개를 한꺼번에 가져와 팀원에게 보내지 않았습니다. {MaximumAtOnce}개 이하로 나누어 가져오거나 Host가 Project를 다시 올리면 전달됩니다."
+            : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or have the Host upload the Project again.";
+
         internal static void NotShared(string path, string reason) =>
             TeamForgeDiagnostics.Warning($"'{path}' is not shared yet: {reason}. Teammates get it with the next Project Baseline.");
 
@@ -554,8 +568,10 @@ namespace EunSung.TeamForge
             SentByRequest.Remove(error.requestId);
             Scenes.Remove(sent.Guid);
             // For the other, the teammate's file came first and took its place.
-            if (error.code != "asset_file_outdated")
-                NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), error.code == "asset_files_limit" ? "this Session cannot hold more new files" : "the Coordinator did not take it");
+            if (error.code == "asset_files_limit")
+                TeamForgeAssetEditService.Notice("files limit", $"'{AssetDatabase.GUIDToAssetPath(sent.Guid)}' and perhaps others are not shared yet: this Session cannot hold more new files. " +
+                    "Teammates get them with the next Project Baseline.");
+            else if (error.code != "asset_file_outdated") NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), "the Coordinator did not take it");
         }
 
         private static void Receive(TeamForgeAssetFileDto file)

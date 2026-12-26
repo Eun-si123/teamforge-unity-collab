@@ -13,6 +13,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- An asset pack reaches your teammates during a Session. Up to 500 files imported together are shared now. Before, more than 20 new Materials, Prefabs or other assets at once, or more than 200 images, sounds and models, were not shared at all, and only the Console said so. Above 500 the Scene view tells you what to do. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A folder with a script in it can be moved or renamed for everyone. Its other files move at once in every Project, and each teammate finds the scripts in the list of the TeamForge window, where Get scripts moves them too. Before, nothing of such a folder was shared. A folder with a Scene in it still is not. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A file of the Session that you delete while the connection is away stays deleted. Before, it came back when you reconnected. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Your teammates hear which files you delete during a Session. The TeamForge window lists them with your name while a teammate still has them, and they move theirs to the trash or keep them. Nothing is deleted by itself, because version control deletes files too and someone can be using one right now. A file that comes back, or that someone shares again, leaves the list. Scenes and .dll files are not part of it. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
