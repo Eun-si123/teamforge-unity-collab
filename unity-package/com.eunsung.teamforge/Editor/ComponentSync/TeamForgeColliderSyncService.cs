@@ -215,9 +215,11 @@ namespace EunSung.TeamForge
             TeamForgeConnectionService.Changed += OnConnectionChanged;
             TeamForgeConnectionService.Disconnecting += PreserveBeforeDisconnect;
             EditorApplication.update += Update;
+            ObjectChangeEvents.changesPublished += OnInspectorStructureChange;
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             AssemblyReloadEvents.beforeAssemblyReload += PreserveBeforeDisconnect;
             EditorApplication.quitting += PreserveBeforeDisconnect;
+            ObjectFactory.componentWasAdded += ObserveInspectorAddition;
             Undo.undoRedoEvent += OnUndoRedo;
             Undo.postprocessModifications += ObserveInspectorRetry;
             EditorSceneManager.sceneSaved += OnSceneSaved;
@@ -656,6 +658,7 @@ namespace EunSung.TeamForge
         private static void PreserveBeforeDisconnect()
         {
             CancelAutomaticRefresh();
+            InspectorAdditions.Clear();
             _retainedStructureSource = null;
             _extendedAdmissionWaitingKey = string.Empty;
             CaptureUnconfirmedChanges();
@@ -783,9 +786,11 @@ namespace EunSung.TeamForge
                 TickPendingRequest(now);
                 return;
             }
+            if (SubmitInspectorAddition()) return;
             if (now < _nextObservation) return;
             _nextObservation = now + 0.25;
             if (TryFindColliderEdit(out var before, out var desired)) Send(before, desired, string.Empty, 0);
+            else ObserveRemovalTargets();
         }
 
         private static UndoPropertyModification[] ObserveInspectorRetry(UndoPropertyModification[] modifications)
@@ -867,7 +872,10 @@ namespace EunSung.TeamForge
                     }
                     if (_structureVersion == 1 && failure == TeamForgeColliderProperty.ObservationFailure.Unreadable)
                         PauseRequests("The Collider is still present. " + error);
-                    else if (_structureVersion == 1) ObserveMissingStructureTarget(pair.Value, error);
+                    else if (_structureVersion == 1)
+                    {
+                        if (!AwaitRemovalEvent(pair.Value)) ObserveMissingStructureTarget(pair.Value, error);
+                    }
                     else { _ready = false; SetStatus("Collider identity changed: " + error + " Use shared Component controls or repair the local target before rejoining."); }
                     return false;
                 }
@@ -1003,6 +1011,8 @@ namespace EunSung.TeamForge
             _continued = default;
             if (_pending != null) _pending.InspectorLease = null;
             if (EditorApplication.isPlaying) return;
+            if (!info.isRedo && _structurePending?.Addition is { } addition && addition.Target == null)
+                addition.Undone = true;
             if (!_ready) { CaptureUnconfirmedChanges(); Save(); return; }
             OwnOperation compensation = null;
             // Undo and Redo can both restore the same value (0 -> 1 -> 0).
@@ -1597,6 +1607,7 @@ namespace EunSung.TeamForge
             Report(applied ? "applied" : "conflict");
             if (SaveColliderCheckpoint(out var persisted) && persisted && continued && applied && !Pending && CurrentContext())
                 _continued = (ownPending, row, local);
+            if (applied && !localConflict && !Pending) ObserveRemovalTargets();
             SetStatus("Server accepted Collider operation at revision " + _revision +
                 (!applied ? ". Editor apply failed; local work remains preserved for review." :
                  displaced != null && displaced == _pending ? ". This Editor's Collider edit is still awaiting its own reply." :

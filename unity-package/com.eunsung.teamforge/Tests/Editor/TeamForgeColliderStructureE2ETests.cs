@@ -518,6 +518,125 @@ namespace EunSung.TeamForge.Tests
             finally { _cleanup = null; }
         }
 
+        private IEnumerator ExerciseInspectorAdd(string root, TeamForgeColliderComponentCatalogRow original,
+            BoxCollider native, string action)
+        {
+            var owner = native.gameObject;
+            var name = "inspector-" + action;
+            string FileFor(string step) => Path.Combine(root, name + "-" + step + ".json");
+            WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
+                { phase = name, sceneId = original.sceneId, objectId = original.objectId, componentId = original.componentId }));
+            yield return Wait(() => File.Exists(FileFor("ready")) && OwnsSelectedLock(), 15, name + " peer ready");
+            Undo.IncrementCurrentGroup();
+            // Unity 6 AddComponentWindow.OnItemSelected dispatches this exact
+            // menu command on the Inspector's targets (also for a locked
+            // Inspector). Keep the internal Editor entry point test-only.
+            var dispatch = typeof(EditorApplication).GetMethod("ExecuteMenuItemOnGameObjects",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
+                new[] { typeof(string), typeof(GameObject[]) }, null);
+            Assert.That(dispatch, Is.Not.Null, "Unity Inspector Add Component dispatch");
+            Assert.That(dispatch.Invoke(null, new object[] { "Component/Physics/Box Collider", new[] { owner } }),
+                Is.EqualTo(true), name);
+            var added = owner.GetComponents<BoxCollider>().Single(box => box != native);
+            Undo.IncrementCurrentGroup();
+            if (action == "unsent")
+            {
+                yield return Wait(() => File.Exists(FileFor("dropped")), 12, "The original request never reached the server");
+                var dropped = JsonUtility.FromJson<HeldAcknowledgement>(File.ReadAllText(FileFor("dropped")));
+                TeamForgeConnectionService.Disconnect();
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
+                    10, "Disconnect after the dropped request");
+                TeamForgeConnectionService.Connect();
+                yield return Wait(ConnectionReady, 30, "Reconnect with the local-only proposal");
+                Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out var retryError), Is.True, retryError);
+                Selection.activeGameObject = owner;
+                yield return Wait(() => CatalogReady(2) && OwnsSelectedLock(), 20, "No automatic add replay");
+                Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.EqualTo(1));
+                Assert.That(FindRow(dropped.componentId), Is.Null);
+                WriteAtomic(FileFor("retry"), JsonUtility.ToJson(dropped));
+                yield return Wait(() => File.Exists(FileFor("retry-ready")), 10, "Allow the reviewed recovery operation");
+                Assert.That(TeamForgeColliderSyncService.ResubmitStructureRecovery(out retryError), Is.True, retryError);
+            }
+            yield return Wait(() => File.Exists(FileFor("held")) && TeamForgeColliderSyncService.Pending,
+                12, name + " peer received the new native Collider before the Editor ACK");
+            var held = JsonUtility.FromJson<HeldAcknowledgement>(File.ReadAllText(FileFor("held")));
+            Assert.That(FindRow(held.componentId), Is.Null);
+            if (action == "edit")
+            {
+                using var inspector = new SerializedObject(added);
+                inspector.FindProperty("m_Center").vector3Value = Vector3.right * 6;
+                Assert.That(inspector.ApplyModifiedProperties(), Is.True);
+            }
+            else if (action == "undo")
+            {
+                Undo.PerformUndo();
+                Assert.That(added == null, Is.True, "Unity removed the in-flight addition");
+            }
+            else if (action == "disconnect")
+            {
+                TeamForgeConnectionService.Disconnect();
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
+                    10, "Disconnect before Inspector add acknowledgement");
+            }
+            WriteAtomic(FileFor("release"), JsonUtility.ToJson(held));
+            if (action == "disconnect")
+            {
+                TeamForgeConnectionService.Connect();
+                yield return Wait(ConnectionReady, 30, "Reconnect to the retained Inspector addition");
+                Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out var joinError), Is.True, joinError);
+                Selection.activeGameObject = owner;
+            }
+            if (action != "undo")
+            {
+                yield return Wait(() => CatalogReady(3) && FindRow(held.componentId) != null && OwnsSelectedLock(),
+                    20, name + " exact addition and lease");
+                Assert.That(Resolve<BoxCollider>(FindRow(held.componentId)), Is.SameAs(added));
+                Assert.That(owner.GetComponents<BoxCollider>(), Has.Length.EqualTo(2));
+                if (action == "edit")
+                {
+                    yield return Wait(() => File.Exists(FileFor("edited")) && !TeamForgeColliderSyncService.Pending,
+                        15, "Inspector edit delivered after approval");
+                    Assert.That(added.center, Is.EqualTo(Vector3.right * 6));
+                    // Use the accepted property change as the observable boundary;
+                    // do not wait for or inject a private removal witness.
+                    Undo.DestroyObjectImmediate(added);
+                }
+                else
+                {
+                    Assert.That(TeamForgeColliderSyncService.RemoveCollider(FindRow(held.componentId), out var error),
+                        Is.True, error);
+                }
+            }
+            yield return Wait(() => File.Exists(FileFor("done")) && CatalogReady(2) && FindRow(held.componentId) == null,
+                15, name + " one peer add and one exact removal");
+            Assert.That(owner.GetComponents<BoxCollider>().Single(), Is.SameAs(native));
+            Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            Assert.That(native.center, Is.EqualTo(Vector3.zero));
+            if (action == "edit")
+            {
+                TeamForgeConnectionService.Disconnect();
+                yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
+                    10, "Disconnect after native removal has been observed by the peer");
+                TeamForgeConnectionService.Connect();
+                yield return Wait(ConnectionReady, 30, "Reconnect after native add and removal");
+                Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out var error), Is.True, error);
+                Selection.activeGameObject = owner;
+                yield return Wait(() => CatalogReady(2) && OwnsSelectedLock(), 20,
+                    "Rejoined catalog and lease after native add and removal");
+                Assert.That(FindRow(held.componentId), Is.Null, "Removal must survive rejoin");
+                Assert.That(Resolve<BoxCollider>(FindRow(original.componentId)), Is.SameAs(native));
+                Assert.That(owner.GetComponents<BoxCollider>().Single(), Is.SameAs(native));
+                Assert.That(native.center, Is.EqualTo(Vector3.zero), "The original Collider center survives rejoin");
+                Assert.That(TeamForgeColliderSyncService.StructureRecoveryCount, Is.Zero);
+                WriteAtomic(FileFor("rejoined"), JsonUtility.ToJson(new NativeInspectorRejoinEvidence
+                {
+                    sourceSha = _sourceSha, componentId = held.componentId, originalComponentId = original.componentId
+                }));
+                yield return Wait(() => File.Exists(FileFor("rejoin-verified")), 15,
+                    "The separate peer confirms no extra add or remove after the Editor rejoins");
+            }
+        }
+
         private IEnumerator ExerciseAdditionalPrimitiveCollider(TeamForgeColliderComponentCatalogRow original,
             BoxCollider native, List<string> properties)
         {
@@ -529,6 +648,10 @@ namespace EunSung.TeamForge.Tests
             Assert.That(second.gameObject, Is.SameAs(native.gameObject));
             Assert.That(second, Is.Not.SameAs(native));
             Assert.That(Resolve<BoxCollider>(original), Is.SameAs(native));
+            // Only the Inspector center edit is shared. Preserve these local
+            // physics settings through native removal and conditional restore.
+            second.contactOffset = 0.025f;
+            second.enabled = false;
             var before = properties.Count;
             using (var inspector = new SerializedObject(second))
             {
@@ -540,13 +663,16 @@ namespace EunSung.TeamForge.Tests
             Assert.That(JsonUtility.FromJson<TeamForgeComponentMessage>(properties[before]).componentId,
                 Is.EqualTo(added.componentId));
             Assert.That(native.center, Is.EqualTo(Vector3.zero));
-            Assert.That(TeamForgeColliderSyncService.RemoveCollider(added, out error), Is.True, error);
+            Undo.DestroyObjectImmediate(second);
             yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
-                "Remove only the second BoxCollider");
+                "Native Inspector removal on only the second BoxCollider");
             Assert.That(TeamForgeColliderSyncService.UndoOwnEdit(), Is.True);
             yield return Wait(() => CatalogReady(prior.Count + 1) && FindRow(added.componentId) != null, 15,
                 "Restore the edited sibling beside the original primitive Collider");
-            Assert.That(Resolve<BoxCollider>(FindRow(added.componentId)).center, Is.EqualTo(Vector3.right * 3));
+            var restored = Resolve<BoxCollider>(FindRow(added.componentId));
+            Assert.That(restored.center, Is.EqualTo(Vector3.right * 3));
+            Assert.That(restored.enabled, Is.False);
+            Assert.That(restored.contactOffset, Is.EqualTo(0.025f).Within(0.000001f));
             Assert.That(TeamForgeColliderSyncService.RedoOwnEdit(), Is.True);
             yield return Wait(() => CatalogReady(prior.Count) && FindRow(added.componentId) == null, 15,
                 "Redo the second BoxCollider removal");
@@ -1123,6 +1249,8 @@ namespace EunSung.TeamForge.Tests
             Assert.That(nativeCube.GetComponents<MeshRenderer>(), Has.Length.EqualTo(1));
             Selection.activeGameObject = nativeCube;
             yield return Wait(OwnsSelectedLock, 15, "Native Unity Cube shared edits lease");
+            foreach (var action in new[] { "edit", "undo", "disconnect", "unsent" })
+                yield return ExerciseInspectorAdd(fixtureRoot, nativeRow, nativeBox, action);
             yield return ExerciseAdditionalPrimitiveCollider(nativeRow, nativeBox, appliedProperties);
             yield return ExerciseNativeDeletion(nativeRow, nativeCube);
 
@@ -3210,6 +3338,12 @@ namespace EunSung.TeamForge.Tests
             public long createdRevision, serverRevision;
             public bool hierarchyTombstone, colliderTombstone;
         }
+        [Serializable]
+        private sealed class NativeInspectorRejoinEvidence
+        {
+            public string sourceSha, componentId, originalComponentId;
+        }
+
         [Serializable] private sealed class FixtureResult
         {
             public bool versionTransition;

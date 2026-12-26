@@ -50,6 +50,24 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
     def test_real_matching_case_and_all_evidence_pass(self):
         self.verify()
 
+    def test_inspector_rejoin_requires_both_exact_artifacts_and_distinct_operations(self):
+        with self.assertRaisesRegex(ValueError, "inspector-edit-rejoined.json"):
+            self.verify(require_inspector_rejoin=True)
+        rejoin = {"sourceSha": "a" * 40, "originalComponentId": "original", "componentId": "removed"}
+        peer = {**rejoin, "addOperationId": "add-1", "removeOperationId": "remove-1"}
+        self.write("inspector-edit-rejoined.json", rejoin)
+        with self.assertRaisesRegex(ValueError, "inspector-edit-rejoin-verified.json"):
+            self.verify(require_inspector_rejoin=True)
+        for field, value in (("sourceSha", "b" * 40), ("componentId", "unrelated"),
+                             ("originalComponentId", "removed"), ("addOperationId", None),
+                             ("removeOperationId", "add-1")):
+            with self.subTest(field=field):
+                self.write("inspector-edit-rejoin-verified.json", {**peer, field: value})
+                with self.assertRaisesRegex(ValueError, "Native Inspector rejoin"):
+                    self.verify(require_inspector_rejoin=True)
+        self.write("inspector-edit-rejoin-verified.json", peer)
+        self.verify(require_inspector_rejoin=True)
+
     def test_primitive_gate_requires_each_editor_step_and_node_confirmation(self):
         with self.assertRaisesRegex(ValueError, "Shared primitive"):
             self.verify(require_primitive=True)
