@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditor.PackageManager;
@@ -42,7 +43,6 @@ namespace EunSung.TeamForge
         private const string ModulePrefix = "com.unity.modules.";
         private const int MaximumInMessage = 50;
         private const double CheckSeconds = 1.0;
-        private const double NotificationSeconds = 6.0;
 
         // By name, as the Session has it.
         private static readonly Dictionary<string, TeamForgeAssetPackageDto> Packages = new Dictionary<string, TeamForgeAssetPackageDto>(StringComparer.Ordinal);
@@ -269,7 +269,7 @@ namespace EunSung.TeamForge
             Changed?.Invoke();
             var isAnyNew = false;
             foreach (var offer in offers) isAnyNew |= Told.Add(KeyOf(offer));
-            if (isAnyNew) Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
+            if (isAnyNew) TeamForgeTeammateNews.Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
         }
 
         // Nothing when this Project has it already, or has one of its own that no registry has.
@@ -285,18 +285,9 @@ namespace EunSung.TeamForge
 
         private static string KeyOf(Offer offer) => offer.Name + "@" + offer.Version;
 
-        private static void Tell(string message, bool isProblem = false)
-        {
-            if (isProblem) TeamForgeDiagnostics.Warning(message);
-            else TeamForgeDiagnostics.Info(message);
-            if (SceneView.lastActiveSceneView is { } view) view.ShowNotification(new GUIContent(message), NotificationSeconds);
-        }
-
         internal static string Summary(IReadOnlyList<Offer> offers, bool isKorean)
         {
-            var names = new List<string>();
-            foreach (var offer in offers) if (offer.By.Length != 0 && !names.Contains(offer.By)) names.Add(offer.By);
-            var who = names.Count == 0 ? (isKorean ? "팀원" : "A teammate") : string.Join(", ", names);
+            var who = TeamForgeTeammateNews.Who(offers.Select(offer => offer.By), isKorean);
             var count = offers.Count;
             return isKorean ? $"{who}: Unity 패키지 {count}개를 바꿨어요. Window > TeamForge > Collaboration에서 똑같이 맞출 수 있어요."
                 : $"{who} changed {count} Unity package{(count == 1 ? string.Empty : "s")}. Do the same here in Window > TeamForge > Collaboration.";
@@ -323,7 +314,7 @@ namespace EunSung.TeamForge
             if (_installing != null) return;
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
-                Tell(isKorean ? "Play Mode를 끝낸 뒤 다시 눌러 주세요." : "Press it again after Play Mode.");
+                TeamForgeTeammateNews.Tell(isKorean ? "Play Mode를 끝낸 뒤 다시 눌러 주세요." : "Press it again after Play Mode.");
                 return;
             }
             var (added, removed) = (new List<string>(), new List<string>());
@@ -331,7 +322,7 @@ namespace EunSung.TeamForge
                 if (offer.Version.Length == 0) removed.Add(offer.Name);
                 else added.Add(offer.Name.StartsWith(ModulePrefix, StringComparison.Ordinal) ? offer.Name : KeyOf(offer));
             if (added.Count + removed.Count == 0) return;
-            Tell(isKorean ? "Unity가 패키지를 맞추는 중이에요. 끝나면 스크립트를 한 번 컴파일해요." : "Unity is changing the packages. It compiles once after that.");
+            TeamForgeTeammateNews.Tell(isKorean ? "Unity가 패키지를 맞추는 중이에요. 끝나면 스크립트를 한 번 컴파일해요." : "Unity is changing the packages. It compiles once after that.");
             Apply(added.ToArray(), removed.ToArray());
             _nextCheck = 0;
             Refresh();
@@ -347,7 +338,7 @@ namespace EunSung.TeamForge
             NoteChanged();
             if (request.Status != StatusCode.Failure) return;
             var reason = request.Error?.message ?? string.Empty;
-            Tell(TeamForgeEditorLanguage.UseKorean() ? $"Unity가 패키지를 바꾸지 못했어요: {reason} Package Manager에서 직접 설치하거나 Host에게 Project를 다시 올려 달라고 해 주세요."
+            TeamForgeTeammateNews.Tell(TeamForgeEditorLanguage.UseKorean() ? $"Unity가 패키지를 바꾸지 못했어요: {reason} Package Manager에서 직접 설치하거나 Host에게 Project를 다시 올려 달라고 해 주세요."
                 : $"Unity could not change the packages: {reason} Install them in the Package Manager, or ask the Host to upload the Project again.", true);
         }
 

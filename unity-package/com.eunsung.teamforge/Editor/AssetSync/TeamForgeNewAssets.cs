@@ -25,7 +25,6 @@ namespace EunSung.TeamForge
         // An asset pack has this many. More at once is another branch or a whole Project,
         // and a Session does not hold much more than twice this.
         internal const int MaximumAtOnce = 500;
-        private const double NotificationSeconds = 6.0;
         private const int MaximumFileBytes = 49152;
         // Of a Scene, a Prefab or another file that changes as a whole.
         private const int MaximumWholeFileBytes = 524288;
@@ -515,12 +514,7 @@ namespace EunSung.TeamForge
         }
 
         // Where the user looks, because teammates have none of them.
-        internal static void NoteTooMany(int count)
-        {
-            var message = TooMany(count, TeamForgeEditorLanguage.UseKorean());
-            TeamForgeDiagnostics.Warning(message);
-            if (SceneView.lastActiveSceneView is { } view) view.ShowNotification(new GUIContent(message), NotificationSeconds);
-        }
+        internal static void NoteTooMany(int count) => TeamForgeTeammateNews.Tell(TooMany(count, TeamForgeEditorLanguage.UseKorean()), true);
 
         internal static string TooMany(int count, bool korean) => korean
             ? $"파일 {count}개를 한꺼번에 가져와 팀원에게 보내지 않았습니다. {MaximumAtOnce}개 이하로 나누어 가져오거나 Host가 Project를 다시 올리면 전달됩니다."
