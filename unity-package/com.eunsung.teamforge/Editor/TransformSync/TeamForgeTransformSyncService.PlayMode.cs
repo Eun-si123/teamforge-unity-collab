@@ -73,6 +73,7 @@ namespace EunSung.TeamForge
 
         private static void OnTransformPlayModeStateChanged(PlayModeStateChange change)
         {
+            if (change == PlayModeStateChange.ExitingEditMode && _wasConnected && _recoverySnapshotReady) QueueMoves(true);
             if (change == PlayModeStateChange.EnteredEditMode)
             {
                 ApplyPlayModeDeferredTransforms();

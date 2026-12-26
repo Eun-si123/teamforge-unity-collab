@@ -568,7 +568,7 @@ namespace EunSung.TeamForge.Tests
                 var placedBefore = teammate.Prefabs.Count;
                 using (var edit = new PrefabUtility.EditPrefabContentsScope(towerPath))
                 {
-                    var large = new byte[90000];
+                    var large = new byte[600000];
                     new System.Random(1).NextBytes(large);
                     var chimney = new GameObject("Chimney", typeof(TeamForgeComponentEditProbe));
                     chimney.GetComponent<TeamForgeComponentEditProbe>().title = Convert.ToBase64String(large);

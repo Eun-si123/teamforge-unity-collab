@@ -5,10 +5,11 @@ using UnityEngine;
 
 namespace EunSung.TeamForge
 {
-    // Objects moved here while the connection was gone, that nobody else moved
-    // (#1143). Each is locked, sent and released like an object that is dragged,
-    // one after the other, without being selected. One that is selected is sent
-    // by its own tracking.
+    // Objects moved here while the connection was gone, that nobody else moved,
+    // and those that an Editor tool, Revert or a drag of too many objects moved
+    // without their being tracked (#1143). Each is locked, sent and released like
+    // an object that is dragged, some at a time, without being selected. One that
+    // is selected is sent by its own tracking.
     public static partial class TeamForgeTransformSyncService
     {
         // Its state, cleared as one.
@@ -17,7 +18,11 @@ namespace EunSung.TeamForge
             // Waiting to be sent, with the pose the Session has.
             internal static readonly Dictionary<string, (GameObject Target, TeamForgeTransformState Shared)> Waiting =
                 new Dictionary<string, (GameObject, TeamForgeTransformState)>(StringComparer.Ordinal);
-            internal static readonly TrackedTransformTarget Sending = new TrackedTransformTarget();
+            internal static readonly TrackedTransformTarget[] Sending =
+                Array.ConvertAll(new int[ItemsPerRateUnit], _ => new TrackedTransformTarget());
+            // Changed since the last look, by whatever it was.
+            internal static readonly HashSet<GameObject> Moved = new HashSet<GameObject>();
+            internal static double NextLookAt, NextStartAt;
             // When the connection ended: poses it had not answered, which the
             // Session may have, and objects whose pose waited for a decision.
             internal static readonly Dictionary<string, List<TeamForgeTransformState>> Unanswered =
@@ -25,12 +30,22 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<string> Undecided = new HashSet<string>(StringComparer.Ordinal);
             // The server grants no more locks for now.
             internal static double NotBefore;
+
+            // As many locks or poses as one batch carries for the price of a message.
+            private const int ItemsPerRateUnit = 16;
+            internal const double SecondsBetween = 0.1, LookBudgetSeconds = 0.004, SendingSeconds = 10.0;
+            internal const int EnoughWaiting = 8 * ItemsPerRateUnit;
+            internal static bool IsIdle => Waiting.Count == 0 && Moved.Count == 0 && !Array.Exists(Sending, target => target.Object != null);
         }
+
+        private static bool IsSendingKeptPose => Array.IndexOf(KeptPoses.Sending, _focus) >= 0;
 
         private static void EndKeptPoses()
         {
-            using (FocusOn(KeptPoses.Sending)) ResetSelectionTracking();
+            foreach (var sending in KeptPoses.Sending)
+                using (FocusOn(sending)) ResetSelectionTracking();
             KeptPoses.Waiting.Clear();
+            KeptPoses.Moved.Clear();
             KeptPoses.NotBefore = 0;
             foreach (var target in TrackedTargetSnapshot()) target.KeptPose = false;
             if (!_recoverySnapshotReady) return; // Nothing newer than at the last end.
@@ -124,8 +139,8 @@ namespace EunSung.TeamForge
         private static void StopSendingKeptPose(GameObject selected)
         {
             StoreFocusedTarget();
-            var sending = KeptPoses.Sending;
-            if (ReferenceEquals(_focus, sending) || sending.Object == null || sending.Object != selected) return;
+            var sending = selected == null ? null : Array.Find(KeptPoses.Sending, target => target.Object == selected);
+            if (sending == null || ReferenceEquals(_focus, sending)) return;
             var key = ObjectKey(sending.SceneId, sending.ObjectId);
             var shared = sending.LastObserved?.Clone();
             using (FocusOn(sending))
@@ -136,10 +151,16 @@ namespace EunSung.TeamForge
             if (shared != null) KeptPoses.Waiting[key] = (selected, shared);
         }
 
-        private static bool IsLockedByOther(string key)
+        private static (string SceneId, string ObjectId) SplitObjectKey(string key)
         {
             var end = key.IndexOf('\n');
-            return Authority.Locks.TryGet(key.Substring(0, end), key.Substring(end + 1), out var held) && held.ownerConnectionId != Authority.ConnectionId;
+            return (key.Substring(0, end), key.Substring(end + 1));
+        }
+
+        private static bool IsLockedByOther(string key)
+        {
+            var (sceneId, objectId) = SplitObjectKey(key);
+            return Authority.Locks.TryGet(sceneId, objectId, out var held) && held.ownerConnectionId != Authority.ConnectionId;
         }
 
         private static void WaitWithKeptPose()
@@ -149,56 +170,165 @@ namespace EunSung.TeamForge
             if (target != null && shared != null) KeptPoses.Waiting[key] = (target, shared.Clone());
         }
 
+        private static void NoteMoves(ref ObjectChangeEventStream stream)
+        {
+            if (!_wasConnected || PlayModeActive || TeamForgeRemoteApplyScope.IsActive) return;
+            for (var index = 0; index < stream.length; index++)
+            {
+                switch (stream.GetEventType(index))
+                {
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
+                        if (TeamForgeHierarchySyncService.ObjectOf(change) is Transform moved) KeptPoses.Moved.Add(moved.gameObject);
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                        // A Prefab instance was reverted, for example. What a layout places
+                        // is placed by the layout of each Editor.
+                        stream.GetChangeGameObjectStructureHierarchyEvent(index, out var tree);
+                        if (!(TeamForgeHierarchySyncService.ObjectOf(tree) is GameObject root)) break;
+                        foreach (var part in root.GetComponentsInChildren<Transform>(true))
+                            if (!(part is RectTransform rect && rect.drivenByObject != null)) KeptPoses.Moved.Add(part.gameObject);
+                        break;
+                }
+            }
+        }
+
+        // What teammates do not have yet. A teammate's own move is as shared.
+        private static void QueueMoves(bool all = false)
+        {
+            var now = EditorApplication.timeSinceStartup;
+            if (KeptPoses.Moved.Count == 0 || !TeamForgeHierarchySyncService.SnapshotReady || (!all && now < KeptPoses.NextLookAt)) return;
+            KeptPoses.NextLookAt = now + KeptPoses.SecondsBetween;
+            var end = now + KeptPoses.LookBudgetSeconds;
+            var isTooLarge = Selection.gameObjects.Length > MaximumTrackedSelection;
+            KeptPoses.Moved.RemoveWhere(target => (all || (KeptPoses.Waiting.Count < KeptPoses.EnoughWaiting && EditorApplication.timeSinceStartup < end)) &&
+                (target == null || Queue(target, isTooLarge)));
+        }
+
+        // False to look at it again.
+        private static bool Queue(GameObject target, bool isTooLarge)
+        {
+            if (!TeamForgeHierarchySyncService.TryFindSharedRow(target, out var shared) || shared.Transform == null) return true;
+            var key = ObjectKey(shared.SceneId, shared.ObjectId);
+            if (KeptPoses.Waiting.ContainsKey(key)) return true;
+            // An answer on its way can be this very move. One to another parent takes the pose along.
+            if (HasPendingTransformForObject(shared.SceneId, shared.ObjectId) || TargetFor(shared.SceneId, shared.ObjectId) is { } busy && TargetFor(target) != busy ||
+                TeamForgeHierarchySyncService.IsReconciliationPendingFor(shared.SceneId, shared.ObjectId, target)) return false;
+            var pose = OwnPose(target, shared.Transform);
+            // What needs a decision keeps its draft.
+            if (shared.Transform.ApproximatelyEquals(pose) || ProtectedConflictKeys.Contains(key) ||
+                RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId) || HasRecoveryReview(shared.SceneId, shared.ObjectId)) return true;
+            if (TargetFor(target) is { } tracked)
+            {
+                // Moved and selected in one step, so tracking took it for the shared pose.
+                using (FocusOn(tracked))
+                    if (!_syncBlocked && _lastObservedState != null && _lastObservedState.ApproximatelyEquals(pose) &&
+                        !(RecoveryShared.TryGetValue(key, out var reviewed) && reviewed.PreservedReviewEdit != null))
+                    {
+                        _lastObservedState = shared.Transform.Clone();
+                        _lastConfirmedState = shared.Transform.Clone();
+                        _stateAtLockRequest = shared.Transform.Clone();
+                    }
+            }
+            // Tracking said why a selected one is not shared.
+            else if (isTooLarge || !Selection.Contains(target)) KeptPoses.Waiting[key] = (target, shared.Transform.Clone());
+            return true;
+        }
+
         private static void SendKeptPoses()
         {
             if (!_recoverySnapshotReady || PlayModeActive || TeamForgeRemoteApplyScope.IsActive) return;
-            var sending = KeptPoses.Sending;
-            if (sending.Object == null)
+            QueueMoves();
+            var free = new List<TrackedTransformTarget>();
+            foreach (var sending in KeptPoses.Sending)
             {
-                if (KeptPoses.Waiting.Count == 0 || EditorApplication.timeSinceStartup < KeptPoses.NotBefore ||
-                    Selection.gameObjects.Length > MaximumTrackedSelection) return;
-                var next = default(KeyValuePair<string, (GameObject Target, TeamForgeTransformState Shared)>);
-                foreach (var pair in KeptPoses.Waiting)
-                {
-                    // It goes out when that teammate is done.
-                    if (IsLockedByOther(pair.Key) || TeamForgeAnimationPreview.DrivesPose(pair.Value.Target)) continue;
-                    next = pair;
-                    break;
-                }
-                if (next.Key == null) return;
-                if (next.Value.Target == null || TargetFor(next.Value.Target) != null)
-                {
-                    KeptPoses.Waiting.Remove(next.Key);
-                    return;
-                }
-                using (FocusOn(sending)) BeginTrackingTarget(next.Value.Target, true);
-                if (KeptPoses.Waiting.Remove(next.Key)) // Refused, so not taken.
-                    TeamForgeDiagnostics.Warning($"The move of '{next.Value.Target.name}' made while disconnected was not shared: {sending.Status}");
-                return;
+                if (sending.Object != null) ContinueKeptPose(sending);
+                if (sending.Object == null) free.Add(sending);
             }
-
-            // A teammate selected it first. The move stays until they are done.
-            if (IsLockedByOther(ObjectKey(sending.SceneId, sending.ObjectId)))
+            var now = EditorApplication.timeSinceStartup;
+            if (KeptPoses.Waiting.Count == 0 || now < KeptPoses.NotBefore || now < KeptPoses.NextStartAt) return;
+            KeptPoses.NextStartAt = now + KeptPoses.SecondsBetween;
+            // Without batches each takes messages of its own. With them, the selection needs its locks.
+            var room = TeamForgeConnectionService.RealtimeBatchAvailable
+                ? TeamForgeConnectionService.MaxLocksPerConnection - TrackedSelectionCount - (KeptPoses.Sending.Length - free.Count)
+                : 1 - (KeptPoses.Sending.Length - free.Count);
+            foreach (var pair in new List<KeyValuePair<string, (GameObject Target, TeamForgeTransformState Shared)>>(KeptPoses.Waiting))
             {
-                using (FocusOn(sending)) WaitWithKeptPose();
-                return;
+                if (free.Count == 0 || room <= 0) return;
+                var (sceneId, objectId) = SplitObjectKey(pair.Key);
+                var target = pair.Value.Target;
+                // Play Mode built the Scene again.
+                if (target == null && TeamForgeObjectIdentity.TryResolveGameObject(objectId, out target)) KeptPoses.Waiting[pair.Key] = (target, pair.Value.Shared);
+                if (target == null || TargetFor(target) != null)
+                {
+                    KeptPoses.Waiting.Remove(pair.Key);
+                    continue;
+                }
+                // It goes out when that teammate is done, or what it depends on is settled.
+                if (IsLockedByOther(pair.Key) || TeamForgeAnimationPreview.DrivesPose(target) || !TeamForgeColliderSyncService.IsSceneEditReady(sceneId) ||
+                    TeamForgeHierarchySyncService.IsReconciliationPendingFor(sceneId, objectId, target)) continue;
+                if (HasRecoveryReview(sceneId, objectId) || (TeamForgeHierarchySyncService.SharedPoseOf(sceneId, objectId) is { } pose && pose.ApproximatelyEquals(OwnPose(target, pose))))
+                {
+                    KeptPoses.Waiting.Remove(pair.Key);
+                    continue;
+                }
+                var sending = free[free.Count - 1];
+                free.RemoveAt(free.Count - 1);
+                sending.KeptUntil = now + KeptPoses.SendingSeconds;
+                room--;
+                using (FocusOn(sending)) BeginTrackingTarget(target, true);
+                if (KeptPoses.Waiting.Remove(pair.Key)) // Refused, so not taken.
+                    TeamForgeAssetEditService.Notice("move " + pair.Key, $"The move of '{target.name}' was not shared: {sending.Status}");
             }
+        }
 
+        // Each sends one pose and lets go. What moves on after that is noted again.
+        private static void ContinueKeptPose(TrackedTransformTarget sending)
+        {
             using (FocusOn(sending))
             {
-                UpdateTrackedTarget();
+                // A teammate selected it first. The move stays until they are done.
+                if (IsLockedByOther(ObjectKey(_selectedSceneId, _selectedObjectId)))
+                {
+                    WaitWithKeptPose();
+                    return;
+                }
+                if (_selectedLockGranted && !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) &&
+                    (_syncBlocked || (_lastConfirmedState != null && !_lastConfirmedState.ApproximatelyEquals(_stateAtLockRequest)) ||
+                     (_lastObservedState != null && _lastObservedState.ApproximatelyEquals(OwnPose())) || HasRecoveryReview(_selectedSceneId, _selectedObjectId)))
+                {
+                    FinishTrackingTarget(false);
+                    return;
+                }
+                if (!HasPendingTransformForObject(_selectedSceneId, _selectedObjectId)) UpdateTrackedTarget();
                 if (_selectedObject == null) return;
                 if (_lockLimitRefused)
                 {
                     WaitWithKeptPose();
                     KeptPoses.NotBefore = EditorApplication.timeSinceStartup + 5;
-                    return;
                 }
-                var settled = !_dirty && !TeamForgeAnimationPreview.DrivesPose(_selectedObject) && string.IsNullOrEmpty(_pendingLockRequestId) && !_awaitingColliderScene &&
-                    !HasPendingTransformForObject(_selectedSceneId, _selectedObjectId) && _lastObservedState != null &&
-                    _lastObservedState.ApproximatelyEquals(TeamForgeTransformState.Capture(_selectedObject.transform));
-                if (settled || _syncBlocked) FinishTrackingTarget(false);
+                else if (_syncBlocked) FinishTrackingTarget(false);
+                // Others get their turn when this one cannot go.
+                else if (_awaitingColliderScene || IsHierarchyReconciliationInProgress() || EditorApplication.timeSinceStartup > sending.KeptUntil) StopSending();
             }
+        }
+
+        // The rest waits, and its lock is free for another object.
+        private static void StopSending()
+        {
+            var (sceneId, objectId, granted) = (_selectedSceneId, _selectedObjectId, _selectedLockGranted);
+            WaitWithKeptPose();
+            if (granted) SendLockReleaseFor(sceneId, objectId, leavingSelection: true);
+        }
+
+        // Each selected object needs a lock too.
+        private static void MakeRoomForSelection(int selected)
+        {
+            if (selected > MaximumTrackedSelection) return;
+            var room = MaximumTrackedSelection - selected;
+            foreach (var sending in KeptPoses.Sending)
+                if (sending.Object != null && --room < 0)
+                    using (FocusOn(sending)) StopSending();
         }
     }
 }

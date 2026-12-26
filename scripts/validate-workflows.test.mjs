@@ -209,6 +209,16 @@ test("Unity jobs of all branches take turns, and none that waits is canceled", (
     assert.ok(unityWorkflow.includes(`    concurrency:\n      group: unity-license-seat-${lane}\n      queue: max\n`), lane);
 });
 
+test("Unity tests main again unless a pull request run passed with the same files", () => {
+  const [, tested, rest] = unityWorkflow.split(/^  (?:tested|editmode):\n/mu);
+  // Only the same tree and a run that succeeded count.
+  assert.match(tested, /if: github\.event_name == 'push'/u);
+  assert.match(tested, /"\$\(tree_of "\$head"\)" = "\$\(tree_of "\$GITHUB_SHA"\)"/u);
+  assert.match(tested, /head_sha=\$head&event=pull_request&status=success/u);
+  assert.equal(rest.split("    needs: tested\n").length, 3);
+  assert.equal(rest.split("    if: ${{ !cancelled() && !needs.tested.outputs.run }}\n").length, 3);
+});
+
 test("Unity matrices cannot collide artifact names or change baseline check names", () => {
   assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace("unity-realtime-e2e-results${{ matrix.artifactSuffix }}", "unity-realtime-e2e-results")),
     /isolate matrix artifacts/u);
@@ -219,7 +229,7 @@ test("Unity matrices cannot collide artifact names or change baseline check name
 test("Unity matrices keep reviewed permissions, managed runners and transient secret routing", () => {
   assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace("contents: read", "contents: write")),
     /reviewed permissions/u);
-  assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace("runs-on: ubuntu-latest", "runs-on: self-hosted")),
+  assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replaceAll("runs-on: ubuntu-latest", "runs-on: self-hosted")),
     /isolated GitHub-managed runners/u);
   assert.throws(() => assertUnityWorkflowMatrix(unityWorkflow.replace("UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}", "UNITY_PASSWORD: ${{ vars.UNITY_PASSWORD }}")));
 });

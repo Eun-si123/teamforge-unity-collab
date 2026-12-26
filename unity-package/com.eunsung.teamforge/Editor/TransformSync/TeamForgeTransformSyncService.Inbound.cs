@@ -615,7 +615,7 @@ namespace EunSung.TeamForge
             }
 
             reconciled = true;
-            var trackedTarget = TargetFor(target);
+            var trackedTarget = TargetFor(message.sceneId, message.objectId);
             if (trackedTarget != null)
             {
                 using (FocusOn(trackedTarget))

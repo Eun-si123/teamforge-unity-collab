@@ -13,7 +13,8 @@ namespace EunSung.TeamForge
         private static TeamForgeTransformRecoveryStore _transformRecovery = new TeamForgeTransformRecoveryStore(
             Path.Combine(Directory.GetCurrentDirectory(), "Library", "TeamForge", "TransformRecovery-v1.json"));
         private static readonly Dictionary<string, RecoverySharedState> RecoveryShared = new Dictionary<string, RecoverySharedState>(StringComparer.Ordinal);
-        private static TeamForgeTransformRecoveryScope _lastRecoveryScope;
+        private static TeamForgeTransformRecoveryScope _lastRecoveryScope, _scopeOfTick;
+        private static bool _isTicking;
         private static string _lastRecoveryEpoch;
         private static bool _recoverySnapshotReady;
         private sealed class RecoverySharedState
@@ -46,6 +47,7 @@ namespace EunSung.TeamForge
             TransformRecoveryArchiveError = error;
         }
         internal static IReadOnlyList<TeamForgeTransformRecoveryRow> RecoveryRows() => _transformRecovery.Rows();
+        internal static IDisposable SaveRecoveryTogether() => _transformRecovery.Together();
         internal static bool TryReparentRecoveryRevision(string sceneId, string objectId, out long revision)
         {
             revision = 0;
@@ -55,12 +57,15 @@ namespace EunSung.TeamForge
         }
         private static bool TryRecoveryScope(out TeamForgeTransformRecoveryScope scope)
         {
-            scope = null;
+            // Each object that moves asks, and nothing in a tick changes it.
+            scope = _scopeOfTick;
+            if (scope != null) return true;
             if (!TeamForgeConnectionService.DurableSessionRecoveryAvailable ||
                 !TeamForgeWp6PreviewSourceGate.TryCaptureCurrentProjectPin(out var pin, out _)) return false;
             scope = new TeamForgeTransformRecoveryScope { projectId = pin.ProjectId, sessionId = pin.SessionId,
                 projectUuid = pin.ProjectUuid, baselineRevision = pin.BaselineRevision, manifestHash = pin.ManifestHash,
                 descriptorHash = pin.DescriptorHash, durableSessionId = TeamForgeConnectionService.DurableSessionId };
+            if (scope.IsValid && _isTicking) _scopeOfTick = scope;
             return scope.IsValid;
         }
         private static bool HasRecoveryReview(string sceneId, string objectId)
@@ -288,7 +293,9 @@ namespace EunSung.TeamForge
                 var newerEdit = current != null && !TeamForgeAnimationPreview.DrivesPose(_selectedObject) && pending.LiveAtSend != null && (pending.Review != null
                     ? !StillAtReviewedPose(live, pending.LiveAtSend)
                     : !current.ApproximatelyEquals(pending.LiveAtSend));
-                if (newerEdit && !ArchiveTransformIntent(current, null, true, out _, out var captureError))
+                // In a drag every answer finds a newer pose, and the next message has it. Only a reviewed
+                // one was meant to be the last.
+                if (newerEdit && !ArchiveTransformIntent(current, null, pending.Review != null, out _, out var captureError))
                 { SetStatus(captureError); return; }
                 if (pending.Review != null && pending.Desired != null && TeamForgeTransformRecoveryRow.MatchesReview(pending.Desired, state))
                 {

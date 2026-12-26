@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { test } from "node:test";
 import { gzipSync } from "node:zlib";
@@ -35,8 +35,22 @@ test("a new asset file is a small data asset of Unity's own, at a path every com
   for (const [changes, expected] of [[{ asset: "x" }, /GUID/], [{ data: "binary" }, /text asset/], [{ data: packed("binary") }, /text asset/],
     [{ data: packed(`${header}--- !u!1 &1\nGameObject:\n`) }, /type/], [{ data: packed(`${material("Red")}--- !u!115 &2\nMonoScript:\n`) }, /type/],
     [{ path: "Assets/Run.prefab", data: packed(`${header}--- !u!115 &2\nMonoScript:\n`) }, /type/], [{ data: "A".repeat(50_000) }, /49152/],
-    [{ data: packed(material("x".repeat(1_100_000))) }, /text asset/]])
+    [{ data: packed(material("x".repeat(8_400_000))) }, /text asset/]])
     assert.match(validateAssetFile(file(1, changes)), expected);
+});
+
+test("a Scene or Prefab of thousands of objects fits, and values that change one by one stay small (#1143)", () => {
+  // What does not repeat in an object is mostly its file ids.
+  const id = index => BigInt(`0x${createHash("sha256").update(`${index}`).digest("hex").slice(0, 15)}`);
+  const objects = count => header + Array.from({ length: count }, (_, index) =>
+    `--- !u!1 &${id(index)}\nGameObject:\n  m_Component:\n  - component: {fileID: ${id(-1 - index)}}\n  m_Name: Rock ${index}\n`).join("");
+  for (const path of ["Assets/Level.unity", "Assets/Village.prefab"]) {
+    const large = file(1, { path, data: packed(objects(6_000)) });
+    assert.ok(large.data.length > 150_000, `${large.data.length}`);
+    assert.equal(validateAssetFile(large), null);
+    assert.match(validateAssetFile({ ...large, data: packed(objects(20_000)) }), /524288/);
+  }
+  assert.match(validateAssetFile(file(1, { data: packed(objects(6_000).replace("!u!1 ", "!u!21 ")) })), /49152/);
 });
 
 test("a Session keeps the first file of a GUID, forgets one taken back and survives a restart", () => {

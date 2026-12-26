@@ -66,15 +66,31 @@ namespace EunSung.TeamForge
     // target: review independently checks the current source, owner and lock.
     internal sealed class TeamForgeTransformRecoveryStore
     {
-        internal const int MaximumRows = 64;
-        private const int MaximumBytes = 256 * 1024;
+        // A row for each object that can be locked at once, and room for drafts.
+        internal const int MaximumRows = 320;
+        private const int MaximumBytes = 2 * 1024 * 1024;
         private const string RepairRequired = "The existing recovery file requires repair or export.";
         [Serializable] private sealed class Snapshot { public int version = 1; public TeamForgeTransformRecoveryRow[] rows; }
         [Serializable] private sealed class Envelope { public string payload, checksum; }
         private readonly Dictionary<string, TeamForgeTransformRecoveryRow> rows = new Dictionary<string, TeamForgeTransformRecoveryRow>(StringComparer.Ordinal);
         private readonly string path;
-        private bool readable = true;
+        private bool readable = true, unsaved, failed;
+        private int together;
         internal TeamForgeTransformRecoveryStore(string path) { this.path = path; }
+        // One Editor tick changes a row for each object that moves. They are written once,
+        // when the outermost scope ends, which is before the tick's messages leave.
+        internal IDisposable Together() { together++; return new SaveScope(this); }
+        private sealed class SaveScope : IDisposable
+        {
+            private TeamForgeTransformRecoveryStore store;
+            internal SaveScope(TeamForgeTransformRecoveryStore store) { this.store = store; }
+            public void Dispose()
+            {
+                var ended = store; store = null;
+                if (ended == null || --ended.together != 0 || !ended.unsaved) return;
+                if (!ended.Write(out var error)) TeamForgeDiagnostics.Warning(error);
+            }
+        }
         internal IReadOnlyList<TeamForgeTransformRecoveryRow> Rows()
         {
             var result = new List<TeamForgeTransformRecoveryRow>();
@@ -148,7 +164,14 @@ namespace EunSung.TeamForge
         }
         private bool Save(out string error)
         {
+            // After a failure each is tried by itself, so that nothing more is sent without it.
+            if (together == 0 || failed) return Write(out error);
+            error = string.Empty; unsaved = true; return true;
+        }
+        private bool Write(out string error)
+        {
             error = string.Empty; string temporary = null;
+            unsaved = false; failed = true;
             try
             {
                 var payload = JsonUtility.ToJson(new Snapshot { rows = new List<TeamForgeTransformRecoveryRow>(rows.Values).ToArray() });
@@ -161,7 +184,7 @@ namespace EunSung.TeamForge
                     var bytes = new UTF8Encoding(false).GetBytes(json); stream.Write(bytes, 0, bytes.Length); stream.Flush(true);
                 }
                 if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
-                return true;
+                failed = false; return true;
             }
             catch (Exception) { error = "Transform intent remains in this Editor, but its recovery checkpoint could not be saved. No command was sent."; return false; }
             finally
