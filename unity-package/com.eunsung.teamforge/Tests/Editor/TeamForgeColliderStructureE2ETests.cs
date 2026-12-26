@@ -1477,7 +1477,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(nativeRecord.primitiveTemplate, Is.EqualTo(TeamForgePrimitiveTemplateRuntime.Cube));
                 Debug.Log("TeamForge verified a pending native Cube rename after signed creation and Collider adoption.");
 
-                var incoming = new GameObject("Incoming shared root");
+                var incoming = new GameObject(_durableReparentEnabled ? existingChild.name : "Incoming shared root");
                 if (incoming.scene != scene) SceneManager.MoveGameObjectToScene(incoming, scene);
                 EditorSceneManager.MarkSceneDirty(scene);
                 yield return Wait(() => TeamForgeHierarchySyncService.TrackedObjectCount == beforeSibling + 3 &&
@@ -1677,6 +1677,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(incoming.transform.parent, Is.SameAs(parent.transform));
                 if (_durableReparentEnabled)
                 {
+                    yield return ExerciseNativeReparentUndo(fixtureRoot, sceneId, incoming, existingChild, accepted);
+                    yield return ExerciseReceivedReparentUndo(fixtureRoot, sceneId, incoming, existingChild);
                     yield return ExerciseHeldInsertion(fixtureRoot, sceneId, incoming, existingChild, accepted, false);
                     yield return ExerciseHeldInsertion(fixtureRoot, sceneId, incoming, existingChild, accepted, true);
                 }
@@ -2142,6 +2144,249 @@ namespace EunSung.TeamForge.Tests
             else if (pendingSceneId != null)
                 Debug.Log("TeamForge verified an unsent copy moved and renamed during first admission: " + label);
             else if (interior) Debug.Log("TeamForge verified two signed native copies inserted before the same shared sibling.");
+        }
+
+        private IEnumerator ExerciseNativeReparentUndo(string fixtureRoot, string sceneId, GameObject mover,
+            GameObject other, List<HierarchyAppliedMessage> accepted)
+        {
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(mover, out var moverId), Is.True);
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(other, out var otherId), Is.True);
+            Assert.That(moverId, Is.Not.EqualTo(otherId));
+            Assert.That(mover.name, Is.EqualTo(other.name));
+            Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(moverId, mover), Is.True);
+            Assert.That(TeamForgeHierarchyIdentityRegistry.HasCurrentSavedAlias(otherId, other), Is.True);
+            var parent = mover.transform.parent;
+            Assert.That(parent, Is.SameAs(other.transform.parent));
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(parent.gameObject, out var parentId), Is.True);
+            var originalIndex = mover.transform.GetSiblingIndex();
+            var originalOtherIndex = other.transform.GetSiblingIndex();
+            var originalPose = TeamForgeTransformState.Capture(mover.transform);
+            var originalWorldPosition = mover.transform.position;
+            var otherPose = TeamForgeTransformState.Capture(other.transform);
+            var count = CountSceneObjects(mover.scene);
+            var name = "native-reparent-undo";
+            var received = accepted.Count;
+            var conflictCount = TeamForgeHierarchySyncService.ConflictCount;
+            WriteAtomic(Path.Combine(fixtureRoot, "phase.json"), JsonUtility.ToJson(new FixturePhase
+            { phase = name, sceneId = sceneId, objectId = moverId, otherObjectId = otherId }));
+            var ready = Path.Combine(fixtureRoot, name + "-ready.json");
+            yield return Wait(() => File.Exists(ready), 20, "The independent peer captured the ordinary native move baseline");
+            var operationIds = new HashSet<string>();
+            Undo.IncrementCurrentGroup();
+            var group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Native Hierarchy root move");
+            for (var index = 0; index < 4; index++)
+            {
+                if (index == 0)
+                {
+                    Undo.SetTransformParent(mover.transform, null, "Native Hierarchy root move");
+                    Undo.FlushUndoRecordObjects();
+                    Undo.CollapseUndoOperations(group);
+                    Undo.IncrementCurrentGroup();
+                }
+                else if (index == 2) Undo.PerformRedo();
+                else Undo.PerformUndo();
+                var step = index;
+                var peerPath = Path.Combine(fixtureRoot, name + "-" + step + ".json");
+                var expectedParent = step % 2 == 0 ? string.Empty : parentId;
+                yield return Wait(() => File.Exists(peerPath) &&
+                    accepted.Skip(received).Count(row => row.kind == "reparent_object" && row.objectId == moverId) >= step + 1 &&
+                    !TeamForgeHierarchySyncService.HasPendingOperation, 25, "Native reparent/Undo/Redo receipt " + step);
+                var proof = JsonUtility.FromJson<NativeReparentUndoReceipt>(File.ReadAllText(peerPath));
+                var applied = accepted.Skip(received).Where(row => row.kind == "reparent_object" && row.objectId == moverId).ToArray();
+                Assert.That(applied, Has.Length.EqualTo(step + 1));
+                var receipt = applied[step];
+                Assert.That(proof.sourceSha, Is.EqualTo(_sourceSha));
+                Assert.That(proof.authorityEpoch, Is.EqualTo(TeamForgeConnectionService.AuthorityEpoch));
+                Assert.That(proof.durableSessionId, Is.EqualTo(TeamForgeConnectionService.DurableSessionId));
+                Assert.That(proof.objectId, Is.EqualTo(moverId));
+                Assert.That(proof.otherObjectId, Is.EqualTo(otherId));
+                Assert.That(proof.operationId, Is.EqualTo(receipt.operationId));
+                Assert.That(operationIds.Add(receipt.operationId), Is.True);
+                Assert.That(proof.serverRevision, Is.EqualTo(receipt.serverRevision));
+                Assert.That(proof.parentObjectId, Is.EqualTo(expectedParent));
+                Assert.That(receipt.changedObjects.Single(row => row.objectId == moverId).parentObjectId, Is.EqualTo(expectedParent));
+                Assert.That(mover.transform.parent, Is.SameAs(step % 2 == 0 ? null : parent));
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(moverId, out var live), Is.True);
+                Assert.That(live, Is.SameAs(mover));
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherId, out var twin), Is.True);
+                Assert.That(twin, Is.SameAs(other));
+                Assert.That(other.transform.parent, Is.SameAs(parent));
+                Assert.That(TeamForgeTransformState.Capture(other.transform).ApproximatelyEquals(otherPose), Is.True);
+                Assert.That(CountSceneObjects(mover.scene), Is.EqualTo(count));
+                Assert.That(Vector3.Distance(mover.transform.position, originalWorldPosition), Is.LessThan(0.0001f));
+                if (step % 2 == 1)
+                {
+                    Assert.That(mover.transform.GetSiblingIndex(), Is.EqualTo(originalIndex));
+                    Assert.That(other.transform.GetSiblingIndex(), Is.EqualTo(originalOtherIndex));
+                    Assert.That(TeamForgeTransformState.Capture(mover.transform).ApproximatelyEquals(originalPose), Is.True);
+                }
+                else Assert.That(mover.transform.GetSiblingIndex(), Is.EqualTo(mover.scene.rootCount - 1));
+                Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.EqualTo(conflictCount));
+                WriteAtomic(Path.Combine(fixtureRoot, name + "-" + step + "-observed.json"), JsonUtility.ToJson(proof));
+            }
+            var verified = Path.Combine(fixtureRoot, name + "-verified.json");
+            yield return Wait(() => File.Exists(verified), 20, "The peer verified no extra reparent or unrelated Hierarchy edit");
+            Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+            Undo.IncrementCurrentGroup();
+            Debug.Log("TeamForge verified four exact ordinary native reparent, Undo, Redo and Undo receipts.");
+        }
+
+        // The independent Node participant moves the exact saved sibling while
+        // the actual receiving Editor has an ordinary native Transform Undo
+        // record. The peer audits every outgoing hierarchy/transform command.
+        private IEnumerator ExerciseReceivedReparentUndo(string root, string sceneId, GameObject mover, GameObject twin)
+        {
+            const string phase = "received-reparent-undo";
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(mover, out var moverId), Is.True);
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(twin, out var twinId), Is.True);
+            var parent = mover.transform.parent;
+            Assert.That(parent, Is.SameAs(twin.transform.parent));
+            Assert.That(TeamForgeObjectIdentity.TryGetCollaborativeObjectId(parent.gameObject, out var parentId), Is.True);
+            var moverPose = TeamForgeTransformState.Capture(mover.transform);
+            var twinPose = TeamForgeTransformState.Capture(twin.transform);
+            var originalChildren = parent.Cast<Transform>().ToArray();
+            var originalRoots = mover.scene.GetRootGameObjects();
+            var transforms = new List<TransformAppliedMessage>();
+            var hierarchy = new List<HierarchyAppliedMessage>();
+            void CaptureTransform(string type, string json)
+            {
+                if (type == "transform_applied") transforms.Add(JsonUtility.FromJson<TransformAppliedMessage>(json));
+            }
+            void CaptureHierarchy(string type, string json)
+            {
+                if (type != "hierarchy_applied") return;
+                var message = JsonUtility.FromJson<HierarchyAppliedMessage>(json);
+                if (!message.replayed) hierarchy.Add(message);
+            }
+            TeamForgeConnectionService.TransformMessageReceived += CaptureTransform;
+            TeamForgeConnectionService.HierarchyMessageReceived += CaptureHierarchy;
+            try
+            {
+                WriteAtomic(Path.Combine(root, "phase.json"), JsonUtility.ToJson(new FixturePhase
+                { phase = phase, sceneId = sceneId, objectId = moverId, otherObjectId = twinId }));
+                var readyPath = Path.Combine(root, phase + "-ready.json");
+                yield return Wait(() => File.Exists(readyPath), 20, "Peer creates an independent root for native Transform Undo");
+                var ready = JsonUtility.FromJson<ReceivedReparentUndoReceipt>(File.ReadAllText(readyPath));
+                Assert.That(ready.sourceSha, Is.EqualTo(_sourceSha));
+                Assert.That(ready.authorityEpoch, Is.EqualTo(TeamForgeConnectionService.AuthorityEpoch));
+                Assert.That(ready.durableSessionId, Is.EqualTo(TeamForgeConnectionService.DurableSessionId));
+                Assert.That(ready.objectId, Is.EqualTo(moverId));
+                Assert.That(ready.otherObjectId, Is.EqualTo(twinId));
+                Assert.That(ready.independentId, Is.Not.EqualTo(moverId).And.Not.EqualTo(twinId).And.Not.EqualTo(parentId));
+                GameObject independent = null;
+                yield return Wait(() => TeamForgeObjectIdentity.TryResolveGameObject(ready.independentId, out independent)
+                    && independent != null && !TeamForgeHierarchySyncService.HasPendingOperation,
+                    20, "The receiving Editor resolves the independent root");
+                Assert.That(independent.transform.parent, Is.Null);
+                var baseRoots = originalRoots.Concat(new[] { independent }).ToArray();
+                Assert.That(mover.scene.GetRootGameObjects(), Is.EqualTo(baseRoots));
+                var independentBefore = TeamForgeTransformState.Capture(independent.transform);
+                var desired = independentBefore.LocalPosition + new Vector3(3f, -2f, 1f);
+                var detachedPose = new Vector3(7f, -3f, 2f);
+                var conflicts = TeamForgeHierarchySyncService.ConflictCount;
+                Selection.activeGameObject = independent;
+                yield return Wait(OwnsSelectedLock, 15, "Own the independent ordinary Transform edit lease");
+                Undo.IncrementCurrentGroup();
+                var group = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("Independent native Transform");
+                Undo.RecordObject(independent.transform, "Independent native Transform");
+                independent.transform.localPosition = desired;
+                Undo.FlushUndoRecordObjects();
+                Undo.CollapseUndoOperations(group);
+                Undo.IncrementCurrentGroup();
+                var operations = new HashSet<string>();
+                for (var step = 0; step < 6; step++)
+                {
+                    Assert.That(TeamForgeRemoteApplyScope.IsActive, Is.False);
+                    if (step == 2 || step == 4) Undo.PerformUndo();
+                    else if (step == 3) Undo.PerformRedo();
+                    var path = Path.Combine(root, phase + "-" + step + ".json");
+                    yield return Wait(() => File.Exists(path), 30, "Receive independent authoritative step " + step);
+                    var proof = JsonUtility.FromJson<ReceivedReparentUndoReceipt>(File.ReadAllText(path));
+                    var move = step == 1 || step == 5;
+                    var isDetached = step >= 1 && step < 5;
+                    var expectedPosition = step == 0 || step == 1 || step == 3 ? desired : independentBefore.LocalPosition;
+                    Assert.That(proof.sourceSha, Is.EqualTo(_sourceSha));
+                    Assert.That(proof.authorityEpoch, Is.EqualTo(ready.authorityEpoch));
+                    Assert.That(proof.durableSessionId, Is.EqualTo(ready.durableSessionId));
+                    Assert.That(proof.objectId, Is.EqualTo(moverId));
+                    Assert.That(proof.otherObjectId, Is.EqualTo(twinId));
+                    Assert.That(proof.independentId, Is.EqualTo(ready.independentId));
+                    Assert.That(proof.serverRevision, Is.EqualTo(ready.serverRevision + step + 1));
+                    Assert.That(operations.Add(proof.operationId), Is.True);
+                    if (move)
+                    {
+                        Assert.That(proof.kind, Is.EqualTo("reparent_object"));
+                        yield return Wait(() => hierarchy.Any(row => row.operationId == proof.operationId) &&
+                            mover.transform.parent == (isDetached ? null : parent), 15, "Apply remote move " + step);
+                        var received = hierarchy.Single(row => row.operationId == proof.operationId);
+                        Assert.That(received.userId, Is.EqualTo("ci-m2-peer"));
+                        Assert.That(received.serverRevision, Is.EqualTo(proof.serverRevision));
+                        Assert.That(received.objectId, Is.EqualTo(moverId));
+                    }
+                    else
+                    {
+                        Assert.That(proof.kind, Is.EqualTo("transform_update"));
+                        yield return Wait(() => transforms.Any(row => row.operationId == proof.operationId),
+                            15, "Observe the actual local Transform receipt " + step);
+                        var received = transforms.Single(row => row.operationId == proof.operationId);
+                        Assert.That(received.userId, Is.EqualTo("ci-m2-unity"));
+                        Assert.That(received.serverRevision, Is.EqualTo(proof.serverRevision));
+                        Assert.That(received.objectId, Is.EqualTo(ready.independentId));
+                        Assert.That(new Vector3(received.localPosition.x, received.localPosition.y, received.localPosition.z),
+                            Is.EqualTo(expectedPosition));
+                    }
+                    // Allow the normal selection publication and Hierarchy scan to
+                    // settle; the relay counts any delayed extra outgoing command.
+                    var until = EditorApplication.timeSinceStartup + 1.5;
+                    while (EditorApplication.timeSinceStartup < until) yield return null;
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(moverId, out var live), Is.True);
+                    Assert.That(live, Is.SameAs(mover));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(twinId, out var other), Is.True);
+                    Assert.That(other, Is.SameAs(twin));
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(ready.independentId, out var local), Is.True);
+                    Assert.That(local, Is.SameAs(independent));
+                    Assert.That(mover.transform.parent, Is.SameAs(isDetached ? null : parent));
+                    Assert.That(mover.scene.GetRootGameObjects(), Is.EqualTo(isDetached
+                        ? baseRoots.Concat(new[] { mover }).ToArray() : baseRoots));
+                    Assert.That(parent.Cast<Transform>().ToArray(), Is.EqualTo(isDetached
+                        ? originalChildren.Where(value => value != mover.transform).ToArray() : originalChildren));
+                    Assert.That(mover.transform.localPosition, Is.EqualTo(isDetached ? detachedPose : moverPose.LocalPosition));
+                    Assert.That(mover.transform.localRotation, Is.EqualTo(moverPose.LocalRotation));
+                    Assert.That(mover.transform.localScale, Is.EqualTo(moverPose.LocalScale));
+                    Assert.That(hierarchy.Count(row => row.serverRevision > ready.serverRevision), Is.EqualTo(step < 1 ? 0 : step < 5 ? 1 : 2));
+                    Assert.That(transforms.Count(row => row.serverRevision > ready.serverRevision), Is.EqualTo(step switch
+                    {
+                        0 => 1, 1 => 1, 2 => 2, 3 => 3, 4 => 4, _ => 4,
+                    }));
+
+                    Assert.That(TeamForgeTransformState.Capture(twin.transform).ApproximatelyEquals(twinPose), Is.True);
+                    Assert.That(independent.transform.localPosition, Is.EqualTo(expectedPosition));
+                    Assert.That(independent.transform.localRotation, Is.EqualTo(independentBefore.LocalRotation));
+                    Assert.That(independent.transform.localScale, Is.EqualTo(independentBefore.LocalScale));
+                    Assert.That(TeamForgeHierarchySyncService.ConflictCount, Is.EqualTo(conflicts));
+                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                    Assert.That(OwnsSelectedLock(), Is.True);
+                    WriteAtomic(Path.Combine(root, phase + "-" + step + "-observed.json"), JsonUtility.ToJson(proof));
+                }
+                Selection.activeObject = null;
+                yield return Wait(() => !TeamForgeAuthorityView.Current.Locks.TryGet(sceneId, ready.independentId, out _),
+                    15, "Release the independent test root before peer cleanup");
+                WriteAtomic(Path.Combine(root, phase + "-cleanup.json"), JsonUtility.ToJson(ready));
+                yield return Wait(() => File.Exists(Path.Combine(root, phase + "-verified.json")) && independent == null,
+                    20, "Peer removes the independent fixture root after all commands are audited");
+                Assert.That(mover.scene.GetRootGameObjects(), Is.EqualTo(originalRoots));
+                Assert.That(parent.Cast<Transform>().ToArray(), Is.EqualTo(originalChildren));
+                Assert.That(TeamForgeTransformState.Capture(mover.transform).ApproximatelyEquals(moverPose), Is.True);
+                Undo.IncrementCurrentGroup();
+            }
+            finally
+            {
+                TeamForgeConnectionService.TransformMessageReceived -= CaptureTransform;
+                TeamForgeConnectionService.HierarchyMessageReceived -= CaptureHierarchy;
+                Selection.activeObject = null;
+            }
         }
 
         private IEnumerator ExerciseHeldInsertion(string fixtureRoot, string sceneId, GameObject mover, GameObject other,
@@ -2941,6 +3186,16 @@ namespace EunSung.TeamForge.Tests
             public string sourceSha; public string authorityEpoch; public string durableSessionId;
             public string objectId; public string operationId; public string[] order;
             public long hierarchyRevision; public long serverRevision;
+        }
+        [Serializable] private sealed class NativeReparentUndoReceipt
+        {
+            public string sourceSha, authorityEpoch, durableSessionId, objectId, otherObjectId, parentObjectId, operationId;
+            public long serverRevision;
+        }
+        [Serializable] private sealed class ReceivedReparentUndoReceipt
+        {
+            public string sourceSha, authorityEpoch, durableSessionId, objectId, otherObjectId, independentId, operationId, kind;
+            public long serverRevision;
         }
         [Serializable] private sealed class DurableSiblingConcurrentResult
         {

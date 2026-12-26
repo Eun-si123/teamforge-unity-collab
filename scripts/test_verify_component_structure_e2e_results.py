@@ -173,7 +173,58 @@ class ComponentStructureEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing .*durable-dirty-reopen-verified"):
             self.verify(require_durable_reparent=True)
         self.write("durable-dirty-reopen-verified.json", {**reopened, "editorHierarchyCommands": 0})
+        native = {"sourceSha": "a" * 40, "authorityEpoch": restart["newEpoch"],
+                  "durableSessionId": restart["durableSessionId"], "objectId": "tf:" + "1" * 32,
+                  "otherObjectId": "tf:" + "2" * 32}
+        self.write("native-reparent-undo-ready.json", {**native, "parentObjectId": renamed["objectId"], "serverRevision": 30})
+        steps = []
+        for i in range(4):
+            step = {**native, "operationId": f"native-op-{i}", "serverRevision": 31 + i,
+                    "parentObjectId": renamed["objectId"] if i % 2 else ""}
+            steps.append(step)
+            self.write(f"native-reparent-undo-{i}.json", step)
+            self.write(f"native-reparent-undo-{i}-observed.json", step)
+        completed = {**native, "parentObjectId": renamed["objectId"], "serverRevision": 34,
+                     "operationIds": [step["operationId"] for step in steps], "editorHierarchyCommands": 4}
+        self.write("native-reparent-undo-verified.json", completed)
+        receive = {**native, "independentId": "tf:" + "3" * 32}
+        receive_ready = {**receive, "operationId": "independent-create", "kind": "create_object", "serverRevision": 35}
+        self.write("received-reparent-undo-ready.json", receive_ready)
+        self.write("received-reparent-undo-cleanup.json", receive_ready)
+        receive_steps = []
+        for i in range(6):
+            receipt = {**receive, "operationId": f"receive-{i}", "serverRevision": 36 + i,
+                       "kind": "reparent_object" if i in (1, 5) else "transform_update"}
+            receive_steps.append(receipt)
+            self.write(f"received-reparent-undo-{i}.json", receipt)
+            self.write(f"received-reparent-undo-{i}-observed.json", receipt)
+        receive_ops = [row["operationId"] for row in receive_steps]
+        receive_verified = {**receive, "operationIds": receive_ops,
+                            "editorOperationIds": [receive_ops[i] for i in (0, 2, 3, 4)],
+                            "serverRevision": 42, "cleanupOperationId": "independent-delete"}
+        self.write("received-reparent-undo-verified.json", receive_verified)
         self.verify(require_durable_reparent=True)
+        for field, value in (("editorOperationIds", receive_ops), ("serverRevision", 41),
+                             ("cleanupOperationId", receive_ops[0]), ("independentId", native["objectId"])):
+            self.write("received-reparent-undo-verified.json", {**receive_verified, field: value})
+            with self.assertRaisesRegex(ValueError, "Received reparent Undo"):
+                self.verify(require_durable_reparent=True)
+        self.write("received-reparent-undo-verified.json", receive_verified)
+        self.write("received-reparent-undo-2-observed.json", {**receive_steps[2], "operationId": receive_ops[3]})
+        with self.assertRaisesRegex(ValueError, "Received reparent Undo"):
+            self.verify(require_durable_reparent=True)
+        self.write("received-reparent-undo-2-observed.json", receive_steps[2])
+        for step, wrong in [(1, {"parentObjectId": ""}), (2, {"operationId": steps[1]["operationId"]}),
+                            (3, {"serverRevision": 33}), (0, {"otherObjectId": native["objectId"]})]:
+            filename = f"native-reparent-undo-{step}.json"
+            self.write(filename, {**steps[step], **wrong})
+            with self.assertRaisesRegex(ValueError, "Native reparent Undo"):
+                self.verify(require_durable_reparent=True)
+            self.write(filename, steps[step])
+        self.write("native-reparent-undo-verified.json", {**completed, "editorHierarchyCommands": 5})
+        with self.assertRaisesRegex(ValueError, "Native reparent Undo"):
+            self.verify(require_durable_reparent=True)
+        self.write("native-reparent-undo-verified.json", completed)
 
         self.write("result.json", {**self.editor, **dict.fromkeys(MODULE.PRIMITIVE_CHECKS, True),
                                   **dict.fromkeys(("durableRestartVerified", "durableTransformVerified",

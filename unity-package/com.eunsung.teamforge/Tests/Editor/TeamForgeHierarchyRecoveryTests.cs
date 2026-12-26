@@ -186,6 +186,305 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReceivedReparentAndInversePreserveWorldPoseUnderRotatedScaledParent(bool sourceFirst)
+        {
+            using (var scenario = new RecoveryScene())
+            {
+                var parent = scenario.Parent.transform;
+                var mover = scenario.Target.transform;
+                var twin = scenario.Decoy.transform;
+                parent.localPosition = new Vector3(10, 0, 0);
+                parent.localRotation = Quaternion.Euler(0, 0, 90);
+                parent.localScale = Vector3.one * 2;
+                mover.SetParent(parent, false);
+                mover.localPosition = Vector3.right;
+                mover.localRotation = Quaternion.identity;
+                mover.localScale = Vector3.one * 0.5f;
+                twin.SetParent(parent, false);
+                twin.name = mover.name;
+                twin.localPosition = new Vector3(3, 5, 7);
+                var twinPose = TeamForgeTransformState.Capture(twin);
+                var expectedWorld = new Vector3(10, 2, 0);
+                var expectedRotation = Quaternion.Euler(0, 0, 90);
+                Assert.That(EditorSceneManager.SaveScene(mover.gameObject.scene), Is.True);
+                var path = mover.gameObject.scene.path;
+                var parentId = CollaborativeId(parent.gameObject);
+                var twinId = CollaborativeId(twin.gameObject);
+                Assert.That(scenario.Registry.TryGet(scenario.SceneId, parentId, out var parentRow), Is.True);
+                Assert.That(scenario.Registry.TryGet(scenario.SceneId, twinId, out var twinRow), Is.True);
+                parentRow.Transform = TeamForgeTransformState.Capture(parent);
+                parentRow.SiblingIndex = parent.GetSiblingIndex();
+                scenario.Registry.Upsert(parentRow);
+                twinRow.ParentObjectId = parentId;
+                twinRow.Name = twin.name;
+                twinRow.Transform = twinPose.Clone();
+                twinRow.SiblingIndex = 1;
+                scenario.Registry.Upsert(twinRow);
+                var nested = scenario.Original.Clone();
+                nested.ParentObjectId = parentId;
+                nested.SiblingIndex = 0;
+                nested.Transform = TeamForgeTransformState.Capture(mover);
+                scenario.Registry.Upsert(nested);
+                var root = nested.Clone();
+                root.ParentObjectId = string.Empty;
+                root.SiblingIndex = 1;
+                root.Transform = new TeamForgeTransformState
+                {
+                    LocalPosition = expectedWorld, LocalRotation = expectedRotation, LocalScale = Vector3.one,
+                };
+                var apply = typeof(TeamForgeHierarchySyncService).GetMethod("ApplyRemoteAppliedMessage",
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(apply, Is.Not.Null);
+                // Exercise the receiving placement path, not local Undo or a
+                // fabricated second live connection. Durable recovery is tested separately.
+                var capability = typeof(TeamForgeConnectionService).GetField(
+                    "<HierarchyReparentRecoveryAvailable>k__BackingField", BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(capability, Is.Not.Null);
+                var previous = capability.GetValue(null);
+                try
+                {
+                    capability.SetValue(null, false);
+                    for (var index = 0; index < 4; index++)
+                    {
+                        var detached = index % 2 == 0;
+                        var row = (detached ? root : nested).Clone();
+                        row.HierarchyRevision = index + 2;
+                        var sibling = twinRow.Clone();
+                        sibling.SiblingIndex = detached ? 0 : 1;
+                        sibling.HierarchyRevision = row.HierarchyRevision;
+                        var changed = sourceFirst && detached
+                            ? new List<TeamForgeHierarchyState> { sibling, row }
+                            : new List<TeamForgeHierarchyState> { row, sibling };
+                        var args = new object[] { new HierarchyAppliedMessage
+                        {
+                            sceneId = scenario.SceneId, objectId = row.ObjectId, kind = "reparent_object",
+                            deletedObjectIds = Array.Empty<string>(), baseRevision = row.HierarchyRevision - 1,
+                            serverRevision = row.HierarchyRevision,
+                        }, changed, null };
+                        Assert.That((bool)apply.Invoke(null, args), Is.True, (string)args[2]);
+                        scenario.Registry.Upsert(row);
+                        scenario.Registry.Upsert(sibling);
+                        Assert.That(mover.parent, Is.EqualTo(detached ? null : parent));
+                        Assert.That(mover.GetSiblingIndex(), Is.EqualTo(row.SiblingIndex));
+                        Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(row.Transform), Is.True);
+                        Assert.That(Vector3.Distance(mover.position, expectedWorld), Is.LessThan(0.0001f));
+                        Assert.That(Quaternion.Angle(mover.rotation, expectedRotation), Is.LessThan(0.01f));
+                        Assert.That(Vector3.Distance(mover.lossyScale, Vector3.one), Is.LessThan(0.0001f));
+                        Assert.That(twin.parent, Is.SameAs(parent));
+                        Assert.That(twin.GetSiblingIndex(), Is.EqualTo(sibling.SiblingIndex));
+                        Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
+                        Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var live), Is.True);
+                        Assert.That(live, Is.SameAs(mover.gameObject));
+                    }
+                    Assert.That(EditorSceneManager.SaveScene(mover.gameObject.scene), Is.True);
+                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(nested.ObjectId, out var reopened), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(twinId, out var reopenedTwin), Is.True);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(parentId, out var reopenedParent), Is.True);
+                    Assert.That(reopened.transform.parent, Is.SameAs(reopenedParent.transform));
+                    Assert.That(reopened.transform.GetSiblingIndex(), Is.Zero);
+                    Assert.That(TeamForgeTransformState.Capture(reopened.transform).ApproximatelyEquals(nested.Transform), Is.True);
+                    Assert.That(Vector3.Distance(reopened.transform.position, expectedWorld), Is.LessThan(0.0001f));
+                    Assert.That(Quaternion.Angle(reopened.transform.rotation, expectedRotation), Is.LessThan(0.01f));
+                    Assert.That(Vector3.Distance(reopened.transform.lossyScale, Vector3.one), Is.LessThan(0.0001f));
+                    Assert.That(reopenedTwin.name, Is.EqualTo(reopened.name));
+                    Assert.That(reopenedTwin.transform.parent, Is.SameAs(reopenedParent.transform));
+                    Assert.That(reopenedTwin.transform.GetSiblingIndex(), Is.EqualTo(1));
+                    Assert.That(TeamForgeTransformState.Capture(reopenedTwin.transform).ApproximatelyEquals(twinPose), Is.True);
+                }
+                finally { capability.SetValue(null, previous); }
+            }
+        }
+
+        [TestCase(false, "none", true)]
+        [TestCase(false, "remote", true)]
+        [TestCase(true, "none", true)]
+        [TestCase(false, "none", false)]
+        [TestCase(false, "native", false)]
+        [TestCase(false, "remote", false)]
+        [TestCase(true, "none", false)]
+        [TestCase(true, "native", false)]
+        [TestCase(true, "remote", false)]
+        public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach, string delivery, bool completeUndo)
+        {
+            ExerciseIndependentUndo(detach, delivery, completeUndo, false);
+        }
+
+        [Test]
+        public void CompleteObjectUndoRootOrderLimitationMatchesNativeControl()
+        {
+            // Unity's full-object Undo restores root order as well as position.
+            // Actual 6.3 LTS native-only and receiving fixtures both reproduced
+            // the drift after moving a different object to the root tail.
+            // This is a characterization, NOT proof the resulting order is
+            // collaboration-safe. Ordinary RecordObject tests above remain strict.
+            var native = ExerciseIndependentUndo(true, "native", true, true);
+            var remote = ExerciseIndependentUndo(true, "remote", true, true);
+            Assert.That(native, Has.Length.EqualTo(3));
+            Assert.That(native[0], Is.EqualTo("parent,twin,independent,mover"));
+            Assert.That(native[1], Is.EqualTo("parent,twin,mover,independent"));
+            Assert.That(remote, Is.EqualTo(native),
+                "The full-object remote path must not add any divergence beyond the measured Unity behavior.");
+        }
+
+        private static string[] ExerciseIndependentUndo(bool detach, string delivery, bool completeUndo, bool characterizeRootOrder)
+        {
+            using (var scenario = new RecoveryScene())
+            {
+                var mover = scenario.Target.transform;
+                var parent = scenario.Parent.transform;
+                var twin = scenario.Decoy.transform;
+                twin.name = mover.name;
+                twin.localPosition = new Vector3(7, 11, 13);
+                var unrelated = new GameObject("Independent local Undo target");
+                parent.SetSiblingIndex(0);
+                twin.SetSiblingIndex(1);
+                unrelated.transform.SetSiblingIndex(2);
+                mover.SetSiblingIndex(3);
+                if (detach) mover.SetParent(parent, true);
+                Assert.That(EditorSceneManager.SaveScene(mover.gameObject.scene), Is.True);
+                var independentRow = scenario.RegisterExtraObject(unrelated);
+                var parentId = CollaborativeId(parent.gameObject);
+                var twinId = CollaborativeId(twin.gameObject);
+                foreach (var transform in new[] { parent, twin, mover })
+                {
+                    Assert.That(scenario.Registry.TryGet(scenario.SceneId,
+                        CollaborativeId(transform.gameObject), out var row), Is.True);
+                    row.Name = transform.name;
+                    row.ParentObjectId = transform.parent == null ? string.Empty : parentId;
+                    row.SiblingIndex = transform.GetSiblingIndex();
+                    row.Transform = TeamForgeTransformState.Capture(transform);
+                    scenario.Registry.Upsert(row);
+                }
+                Assert.That(independentRow.SiblingIndex, Is.EqualTo(2));
+                Assert.That(scenario.Registry.TryGet(scenario.SceneId, scenario.TargetId, out var before), Is.True);
+                var accepted = before.Clone();
+                accepted.ParentObjectId = detach ? string.Empty : parentId;
+                accepted.SiblingIndex = detach ? 3 : 0;
+                var world = mover.position;
+                accepted.Transform = before.Transform.Clone();
+                accepted.Transform.LocalPosition = detach ? world : parent.InverseTransformPoint(world);
+                accepted.HierarchyRevision = 2;
+                var twinPose = TeamForgeTransformState.Capture(twin);
+                var original = unrelated.transform.localPosition;
+                var edited = original + new Vector3(3, 5, 7);
+                // Select before recording the edit: Unity can record a selection
+                // group separately from the Transform edit. The no-receipt
+                // variants prove the native Undo baseline by the same procedure.
+                Selection.activeGameObject = unrelated;
+                Undo.IncrementCurrentGroup();
+                Undo.SetCurrentGroupName("Independent local edit");
+                if (completeUndo) Undo.RegisterCompleteObjectUndo(unrelated.transform, "Independent local edit");
+                else Undo.RecordObject(unrelated.transform, "Independent local edit");
+                unrelated.transform.localPosition = edited;
+                Undo.FlushUndoRecordObjects();
+
+                var apply = typeof(TeamForgeHierarchySyncService).GetMethod("ApplyRemoteAppliedMessage",
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(apply, Is.Not.Null);
+                var capability = typeof(TeamForgeConnectionService).GetField(
+                    "<HierarchyReparentRecoveryAvailable>k__BackingField", BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(capability, Is.Not.Null);
+                var previous = capability.GetValue(null);
+                try
+                {
+                    capability.SetValue(null, false);
+                    var args = new object[] { new HierarchyAppliedMessage
+                    {
+                        sceneId = scenario.SceneId, objectId = scenario.TargetId, kind = "reparent_object",
+                        deletedObjectIds = Array.Empty<string>(), baseRevision = 1, serverRevision = 2,
+                    }, new List<TeamForgeHierarchyState> { accepted }, null };
+                    string RootOrder()
+                    {
+                        var roots = mover.gameObject.scene.GetRootGameObjects();
+                        var labels = new List<string>();
+                        foreach (var sceneRoot in roots)
+                        {
+                            var tr = sceneRoot.transform;
+                            labels.Add(tr == mover ? "mover" : tr == twin ? "twin" :
+                                tr == parent ? "parent" : sceneRoot == unrelated ? "independent" : "unexpected");
+                        }
+                        return string.Join(",", labels);
+                    }
+                    var orderBefore = RootOrder();
+                    if (delivery == "remote")
+                    {
+                        Assert.That((bool)apply.Invoke(null, args), Is.True, (string)args[2]);
+                        scenario.Registry.Upsert(accepted);
+                    }
+                    else if (delivery == "native")
+                    {
+                        // Native control uses the same affected-object history
+                        // invalidation and placement writes, without the receipt.
+                        using (TeamForgeRemoteApplyScope.Enter())
+                        {
+                            Undo.ClearUndo(mover);
+                            Undo.ClearUndo(mover.gameObject);
+                            mover.SetParent(detach ? null : parent, false);
+                            accepted.Transform.WritePose(mover);
+                            mover.SetSiblingIndex(accepted.SiblingIndex);
+                            EditorSceneManager.MarkSceneDirty(mover.gameObject.scene);
+                        }
+                    }
+                    var orderAfter = RootOrder();
+                    var receive = delivery != "none";
+                    var settled = receive ? accepted : before;
+                    var settledParent = (detach != receive) ? parent : null;
+                    // Do not clear or seed the Undo history after the remote move.
+                    var directions = new List<bool>();
+                    var rootOrders = new List<string>();
+                    void Observe(in UndoRedoInfo info) => directions.Add(info.isRedo);
+                    Undo.undoRedoEvent += Observe;
+                    try
+                    {
+                        for (var step = 0; step < 3; step++)
+                        {
+                            if (step == 1) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                            if (step == 2) using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformRedo();
+                            Assert.That(unrelated.transform.localPosition, Is.EqualTo(step == 1 ? original : edited),
+                                $"step={step}, receive={receive}, group={Undo.GetCurrentGroup()}, name={Undo.GetCurrentGroupName()}, events={string.Join(",", directions)}");
+                            Assert.That(Selection.activeGameObject, Is.SameAs(unrelated));
+                            Assert.That(mover.parent, Is.SameAs(settledParent));
+                            var order = RootOrder();
+                            rootOrders.Add(order);
+                            if (!characterizeRootOrder || step == 0)
+                                Assert.That(mover.GetSiblingIndex(), Is.EqualTo(settled.SiblingIndex),
+                                    $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={order}");
+                            else
+                            {
+                                // Record native order after Undo/Redo without
+                                // treating that order drift as intended sharing.
+                                Assert.That(order.Split(','), Is.EquivalentTo(new[] { "parent", "twin", "independent", "mover" }));
+                            }
+                            Assert.That(TeamForgeTransformState.Capture(mover).ApproximatelyEquals(settled.Transform), Is.True);
+                            Assert.That(Vector3.Distance(mover.position, world), Is.LessThan(0.0001f));
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.TargetId, out var live), Is.True);
+                            Assert.That(live, Is.SameAs(mover.gameObject));
+                            Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(twinId, out var liveTwin), Is.True);
+                            Assert.That(liveTwin, Is.SameAs(twin.gameObject));
+                            Assert.That(twin.name, Is.EqualTo(mover.name));
+                            Assert.That(twin.parent, Is.Null);
+                            Assert.That(twin.GetSiblingIndex(), Is.EqualTo(1));
+                            if (!characterizeRootOrder || step == 0)
+                                Assert.That(unrelated.transform.GetSiblingIndex(), Is.EqualTo(2),
+                                    $"step={step}, delivery={delivery}, completeUndo={completeUndo}, before={orderBefore}, after={orderAfter}, now={order}");
+                            Assert.That(TeamForgeTransformState.Capture(twin).ApproximatelyEquals(twinPose), Is.True);
+                        }
+                        Assert.That(directions, Is.EqualTo(new[] { false, true }));
+                        return rootOrders.ToArray();
+                    }
+                    finally { Undo.undoRedoEvent -= Observe; }
+                }
+                finally
+                {
+                    capability.SetValue(null, previous);
+                    Undo.ClearUndo(unrelated.transform);
+                }
+            }
+        }
+
         [Test]
         public void CyclicLocalParentRefusesRecoveryWithoutChangingObjects()
         {
