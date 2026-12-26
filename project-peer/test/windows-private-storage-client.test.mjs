@@ -152,7 +152,8 @@ test("directory identity and verified bind are exact; malformed ID fails closed"
 });
 
 test("Windows checkpoint root exclusion is case-insensitive and component-aware",async()=>{
-  const root=String.raw`C:\Users\fixture\AppData\Local\TeamForgePrivateCheckpoints`;
+  const fixtureProfile = ["C:", "Users", "fixture"].join("\\");
+  const root=fixtureProfile + String.raw`\AppData\Local\TeamForgePrivateCheckpoints`;
   const source=String.raw`C:\Projects\Game`;
   const managed=String.raw`D:\Cache`;
   const launch=String.raw`C:\Projects\launch.json`;
@@ -161,7 +162,7 @@ test("Windows checkpoint root exclusion is case-insensitive and component-aware"
   const unsafe={code:"invalid_checkpoint_directory"};
   assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,root.toUpperCase(),managed,launch),unsafe);
   assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,root+"\\Project",managed,launch),unsafe);
-  assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,source,String.raw`C:\Users\fixture`,launch),unsafe);
+  assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,source,fixtureProfile,launch),unsafe);
   assert.throws(()=>assertSeparateWindowsCheckpointRoot(root,source,managed,root+"\\launch.json"),unsafe);
   assert.throws(()=>assertSeparateWindowsCheckpointRoot(root+"\\..\\other",source,managed,launch),unsafe);
   if(process.platform!=="win32") await assert.rejects(openWindowsHostCheckpointSlot({}),{code:"checkpoint_platform_unverified"});

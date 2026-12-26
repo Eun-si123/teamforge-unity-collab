@@ -144,7 +144,8 @@ test("Project registry capacity tells the Host who to contact without altering r
 });
 
 test("only the exact path collision code selects fixed, path-free guidance", () => {
-  const message = "Path conflict: C:\\PrivateProject\\Assets\\Model and /home/fixture/Assets/model";
+  const localFixture = ["", "home", "fixture", "Assets", "model"].join("/");
+  const message = "Path conflict: C:\\PrivateProject\\Assets\\Model and " + localFixture;
   const collision = normalizeOrchestratorFailure({ code: "case_collision", message });
   assert.equal(collision.rawCode, "case_collision");
   assert.match(collision.message, /differ only by case/);

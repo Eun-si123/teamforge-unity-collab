@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { assertVerifiedActiveLaunchFailureContract, removeCSharpStringsAndComments, validateCSharpSource } from "./release-csharp-contract.mjs";
+import { assertServerFilesystemContract, assertBoundedLiveMediaContract, assertPresenceFixtureSceneSafety, assertHierarchyTransformAdmissionContract, assertFreshUnityResultContract, assertHostReloadWiring, assertHierarchyOutInitialization, assertCanonicalSelectionRearm, assertPresenceIdentityGate, assertJoinCodeNoCredentialSerialization, assertHomeSnapshotReadiness, assertBootstrapStateSummary, assertHierarchyFixtureRestore } from "./release-source-contract.mjs";
+import { assertUnityDiagnosticRedactionContract, assertVerifiedActiveLaunchFailureContract, removeCSharpStringsAndComments, validateCSharpSource } from "./release-csharp-contract.mjs";
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -855,8 +856,7 @@ for (const requiredLauncherSurface of [
     `WP5 Launcher surface is missing: ${requiredLauncherSurface}`);
 }
 assert.match(unityRecoveryUx, /MaximumHistory\s*=\s*32[\s\S]*BuildCopyDiagnostics/u);
-assert(unityRecoveryUx.includes("authorization\\\\s*:\\\\s*bearer") && unityRecoveryUx.includes("[redacted]"),
-  "WP5 Unity diagnostics must be bounded, copyable, and secret-safe.");
+assertUnityDiagnosticRedactionContract(unityRecoveryUx);
 assert(!/Process\.Kill|Stop-Process|kill-port/u.test(`${launcherDiagnosticsRecovery}\n${unityRecoveryUx}`),
   "WP5 diagnostic/recovery code must not terminate an unknown process.");
 assert.match(wp5FocusedTests,
@@ -1224,7 +1224,7 @@ assert.match(unityHostFlow, /requireRealtimeBootstrap = true[\s\S]*LooksLikeColl
 assert.match(unityHostFlow, /CopyCollaborationInvite[\s\S]*SaveCollaborationInvite/u);
 assert.match(unityHostEndpointPolicy,
   /advertisedWildcard[\s\S]*listenExposed && advertisedLocalOnly[\s\S]*listenExposed && string\.IsNullOrWhiteSpace\(authenticationToken\)/u);
-assert.match(unityHostFlow, /AssemblyReloadEvents\.beforeAssemblyReload/u);
+assertHostReloadWiring(unityConnectionService);
 assert.match(unityHostFlow, /TeamForgeRuntimeDiscovery\.Resolve\(\)/u);
 assert.match(unityHostFlow, /TEAMFORGE_RUNTIME_KIND/u);
 assert(!/TEAMFORGE_WORKSPACE_ROOT|TEAMFORGE_NODE_PATH/u.test(unityHostFlow),
@@ -1355,11 +1355,7 @@ assert.match(
   /Resources\.EntityIdToObject\(/,
   "Hierarchy identity registry must resolve cached live EntityIds with Resources.EntityIdToObject.",
 );
-assert.match(
-  unityHierarchyService,
-  /out string error,\s*bool applyTransform\)\s*\{\s*target = null;\s*error = string\.Empty;/u,
-  "EnsureAndApplyObject must initialize its out error on every successful control-flow path (Unity C# CS0177 regression).",
-);
+assertHierarchyOutInitialization(unityHierarchyService);
 assert.match(
   unityHierarchyService,
   /\(message\.kind == "create_object" \|\| message\.kind == "reparent_object"\)[\s\S]*state\.ObjectId == message\.objectId/u,
@@ -1370,21 +1366,13 @@ assert.match(
   /RemoteRenamePreservesLiveTransformWhenHierarchyRecordTransformIsStale/,
   "Unity EditMode coverage must retain the remote-rename Transform preservation regression.",
 );
-assert.match(
-  serverSessionAuthority,
-  /hierarchyRecord\.localPosition = copyVector3\(message\.localPosition\);[\s\S]*hierarchySnapshotByteLength\(session\)/u,
-  "Accepted Transform updates must refresh the authoritative Hierarchy record and keep Hierarchy snapshot size checks active.",
-);
+assertHierarchyTransformAdmissionContract(serverSessionAuthority, await readFile(join(root, "server/src/hierarchy-model.mjs"), "utf8"));
 assert.match(
   serverIntegrationTests,
   /Transform updates keep authoritative Hierarchy transforms current across rename and late join/,
   "Server integration coverage must retain Transform/Hierarchy coherence across rename and late join.",
 );
-assert.match(
-  unityTransformService,
-  /selectedAuthoritativeState[\s\S]*BeginTrackingSelection\(_wasConnected\)/u,
-  "Hierarchy authority must re-arm Transform selection tracking after a newly-created selected object enters the baseline.",
-);
+assertCanonicalSelectionRearm(unityTransformService);
 assert.match(unityAuthorityView, /interface IAuthorityView/);
 assert.match(unityAuthorityView, /long SessionRevision/);
 assert.match(unityAuthorityView, /TeamForgeLockRegistry Locks/);
@@ -1489,11 +1477,7 @@ assert.match(
   /presenceScene = !string\.IsNullOrEmpty\(selectedObjectId\)[\s\S]*\? selected\.scene[\s\S]*: activeScene/u,
   "Presence Scene identity must describe the selected object when a selection identity is transmitted.",
 );
-assert.match(
-  unityPresenceService,
-  /IsLogicalId\(objectId\)[\s\S]*!TeamForgeHierarchyIdentityRegistry\.IsSessionCanonicalLogicalId\(objectId\)[\s\S]*return false/u,
-  "A persisted-only logical alias must fail closed on Presence resolution.",
-);
+assertPresenceIdentityGate(unityPresenceService);
 assert.match(
   unityHierarchyService,
   /TryGetSessionLogicalId\(gameObject, out var logicalId\)/,
@@ -1603,10 +1587,7 @@ assert(
   !/!File\.Exists\(fullPath\)\s*\|\|\s*!TryHashFile\(fullPath,\s*out var localHash,\s*out error\)/u.test(unityBaselineFingerprint),
   "Do not combine File.Exists with TryHashFile(out error) using ||; short-circuiting leaves the out parameter unassigned (CS0177).",
 );
-assert(
-  !/AuthenticationToken|Bearer Token|ownerPrivateKey|privateKey/u.test(unityJoinCode),
-  "Join Code implementation must not serialize credentials or private keys.",
-);
+assertJoinCodeNoCredentialSerialization(unityJoinCode);
 assert.match(unityTestLab, /"Library", "Temp", "Logs", "obj", "UserSettings"/);
 assert.match(unityTestLab, /TEAMFORGE_TESTLAB_AUTH_TOKEN/);
 assert.match(unityTestLab, /EditorApplication\.applicationPath/);
@@ -1644,11 +1625,7 @@ assert.match(
   /TryPrepareAutomationScene[\s\S]*HasDirtyLoadedScenes\(\)[\s\S]*stay offline/u,
   "Automatic clone Scene preparation must fail closed rather than discard dirty local Scenes.",
 );
-assert.match(
-  unityHomeWindow,
-  /SnapshotReady[\s\S]*Collaboration partially ready/u,
-  "Home UI must not claim full collaboration readiness before the authoritative Hierarchy snapshot is accepted.",
-);
+assertHomeSnapshotReadiness(unityHomeWindow);
 
 const developerScript = await readFile(join(root, "scripts/teamforge.ps1"), "utf8");
 assert.match(developerScript, /'unity-test'/);
@@ -1660,9 +1637,7 @@ assert.doesNotMatch(developerScript, /^[ \t]*(?:\$[^=\r\n]+=[ \t]*)?Start-Proces
 assert.match(developerScript,
   /'-projectPath', \('"\{0\}"' -f \$project\)[\s\S]*'-testResults', \('"\{0\}"' -f \$results\)[\s\S]*'-logFile', \('"\{0\}"' -f \$log\)/u,
   "Unity test entrypoint must preserve quoted project and evidence paths.");
-assert.match(developerScript,
-  /Remove-Item -LiteralPath \$generatedPath[\s\S]*HasAttribute\('result'\)[\s\S]*'total', 'passed', 'failed', 'skipped', 'inconclusive'/u,
-  "Unity test entrypoint must reject stale or malformed result XML.");
+assertFreshUnityResultContract(developerScript);
 const isolatedWorkspaceInstalls = developerScript.match(
   /& \$Npm\.Source --prefix \(Join-Path \$Root '(?:server|project-peer)'\) ci --ignore-scripts --workspaces=false/gu,
 ) ?? [];
@@ -1684,8 +1659,9 @@ assert.match(unityProjectContract, /Ready\s*=\s*6/);
 assert.match(unityProjectContract, /InvitationMismatch\s*=\s*9/);
 assert.match(unityProjectContract, /BaselineAvailableNoSeed\s*=\s*10/);
 assert.match(unityProjectService, /ResolveAvailability\(\s*true,\s*TryGetPreferredSeed/u);
-assert.match(unityWindow, /Verified baseline exists · no direct seed is online/);
-assert.match(unityWindow, /No verified baseline has been published/);
+const unityQuickStartSummary = await readFile(
+  join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeQuickStartUtility.cs"), "utf8");
+assertBootstrapStateSummary(unityWindow, unityQuickStartSummary);
 
 const transformModelTests = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeTransformModelTests.cs"),
@@ -1708,7 +1684,8 @@ for (const [name, source] of [
   ["TeamForgePresenceSafetyTests.cs", presenceSafetyTests],
   ["TeamForgeGlobalObjectIdProbeTests.cs", globalObjectIdTests],
 ]) {
-  assert(
+  if (name === "TeamForgePresenceSafetyTests.cs") assertPresenceFixtureSceneSafety(source);
+  else assert(
     !source.includes("NewSceneMode.Additive"),
     `${name} must not create additive EditMode test scenes while Unity can own an unsaved Untitled scene.`,
   );
@@ -1791,11 +1768,7 @@ assert.match(
   /internal ReconnectRearmScenario\(\)[\s\S]*catch[\s\S]*Dispose\(\)[\s\S]*throw;/u,
   "A failed scenario constructor must clean up its shared Editor state before rethrowing.",
 );
-assert.match(
-  unityIdentityAuthorityAuditTests,
-  /"_pendingOperation",\s*"_recoveryBlocked",\s*"_scanScheduled"/u,
-  "Identity/Authority tests must restore the Hierarchy scan scheduler as well as snapshot state.",
-);
+assertHierarchyFixtureRestore(unityIdentityAuthorityAuditTests);
 assert.match(unityIdentityAuthorityAuditTests, /PresenceSelectionSceneMatchesSelectedObjectInAdditiveSceneEditing/);
 assert.match(unityIdentityAuthorityAuditTests, /\[TestCase\(true, false\)\]/);
 assert.match(unityIdentityAuthorityAuditTests, /\[TestCase\(false, true\)\]/);
@@ -1821,25 +1794,15 @@ assert.match(
   "Invitation policy regression must exercise the actual ScriptableSingleton instance.",
 );
 
-// Realtime Session checkpoint storage is allowed only in the bounded opt-in
-// durable-session-store implementation. The Server may not persist/relay Project
-// file payloads; other Server modules must remain free of filesystem I/O.
+// Baseline Project Transfer remains direct; bounded Session persistence,
+// metadata path checks and negotiated live media have explicit owners.
 for (const file of files.filter((path) => path.startsWith(join(root, "server/src")) && path.endsWith(".mjs"))) {
-  // Keep the allowlist identity stable on both Windows and POSIX runners.
   const name = relative(root, file).replaceAll("\\", "/");
-  const source = await readFile(file, "utf8");
-  if (name === "server/src/durable-session-store.mjs") {
-    assert.match(source, /require\(['"]node:sqlite['"]\)/u, "Session store must use the scoped SQLite implementation.");
-    assert.match(source, /CREATE TABLE session_checkpoints/u, "Session store must retain checkpoint schema.");
-    assert.match(source, /CREATE TABLE operation_results/u, "Session store must retain operation results schema.");
-    assert.match(source, /scopeArgs\(scope\)/u, "Session store must bind operation scope.");
-    assert.doesNotMatch(source, /\b(?:writeFile|appendFile|createWriteStream)\s*\(/u,
-      "Durable Session store must not write Project payload files.");
-    continue;
-  }
-  assert(!/from\s+["']node:fs(?:\/promises)?["']/.test(source), `${name} must not write Project payload to disk.`);
-  assert(!/\b(?:writeFile|appendFile|createWriteStream)\s*\(/.test(source), `${name} contains a disk write API.`);
+  assertServerFilesystemContract(name, await readFile(file, "utf8"));
 }
+assertBoundedLiveMediaContract(
+  await readFile(join(root, "server/src/media-store.mjs"), "utf8"), serverSessionAuthority, serverHost,
+  await readFile(join(root, "server/src/asset-media.mjs"), "utf8"));
 assert.match(serverProjectCoordinator, /Project payload and unknown fields are rejected/);
 assert.match(serverHost, /createSessionAuthority/);
 assert.match(serverHost, /createProjectCoordinatorCore/);
@@ -1909,7 +1872,7 @@ assert.match(
 );
 assert.match(
   phase45Architecture,
-  /Server\/Coordinator Project state is metadata-only[\s\S]*Server does not become a Project payload store[\s\S]*current payload route is direct Project Peer HTTP/u,
+  /Server\/Coordinator baseline Project state is metadata-only[\s\S]*Server does not become a baseline Project payload store[\s\S]*bounded live media store are separate realtime features[\s\S]*current payload route is direct Project Peer HTTP/u,
   "Current architecture must keep Project payload bytes out of the Server/Coordinator.",
 );
 assert.match(
