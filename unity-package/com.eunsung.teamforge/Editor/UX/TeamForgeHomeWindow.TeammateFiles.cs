@@ -59,6 +59,7 @@ namespace EunSung.TeamForge
             _scripts?.Show(offers, T($"Scripts from teammates ({offers.Count})", $"팀원이 보낸 스크립트 ({offers.Count}개)"), offer =>
             {
                 var line = Line(TeamForgeSharedScripts.Describe(offer, UseKorean()));
+                if (offer.MovedFrom != null) return line;
                 line.style.flexGrow = 1;
                 line.style.flexShrink = 1;
                 var look = new Button(() => TeamForgeScriptPreviewWindow.Open(offer))

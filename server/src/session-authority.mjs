@@ -1,7 +1,7 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
 import { assetMediaOutcome, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
 import { commitAssetDeletes, forgetAssetDelete, restoreAssetDeletes, validateAssetDeletes } from "./asset-deletes.mjs";
-import { commitAssetMoves, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
+import { commitAssetMoves, hasMovedCode, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
 import { commitAssetFile, restoreAssetFiles, validateAssetFile } from "./asset-files.mjs";
 import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from "./rect-transform-layout.mjs";
 import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
@@ -340,6 +340,9 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
       continue;
     }
     if (channel === "asset moves" && !member.supportsAssetMoves) {
+      continue;
+    }
+    if (channel === "script moves" && !(member.supportsAssetMoves && member.supportsAssetScripts)) {
       continue;
     }
     if (channel === "asset deletes" && !member.supportsAssetDeletes) {
@@ -871,7 +874,7 @@ export class SessionAuthority {
 
     // Before any file, so that one made during the Session is made where it is now.
     if (connection.supportsAssetMoves)
-      for (const moves of listsOf(session.assetMoves.values()))
+      for (const moves of listsOf(Array.from(session.assetMoves.values()).filter(move => connection.supportsAssetScripts || !isCodePath(move.path))))
         effects.push(send(connection.connectionId, { type: "asset_moves_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, moves }));
     if (connection.supportsAssetDeletes)
       for (const deletes of listsOf(session.assetDeletes.values()))
@@ -1085,11 +1088,13 @@ export class SessionAuthority {
     if (message.userId !== connection.userId) return refuse("asset_moves_identity_mismatch", "Assets can only be moved with this connection's identity.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    const hasCode = hasMovedCode(message.moves);
+    if (hasCode && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const outcome = commitAssetMoves(active.session, message.moves);
     if (outcome === "asset_moves_limit") return refuse(outcome, "This Session cannot hold more moved assets.");
     const answer = { type: "asset_moves_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, moves: message.moves.map(({ asset, path }) => ({ asset, path })), outcome };
-    return { effects: [outcome === "moved" ? broadcast(active.session, "asset moves", answer) : send(connection.connectionId, answer)] };
+    return { effects: [outcome === "moved" ? broadcast(active.session, hasCode ? "script moves" : "asset moves", answer) : send(connection.connectionId, answer)] };
   }
 
   // Only tells: what a teammate still has is theirs to delete.

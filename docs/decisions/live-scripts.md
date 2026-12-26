@@ -27,6 +27,6 @@ Writing them without asking was rejected. So was leaving them to the Baseline, b
 
 - **View code** shows files up to 1 MB. For a script the user has already, it marks lines that their file does not have, and not those that were taken out.
 - A new script whose place another file has here waits until that file has another name, because the same class twice does not compile.
-- Only moving a script is not shared. A deleted one is listed for teammates, who decide about their own.
+- A script that a teammate moved is listed too, and moves only when the user takes it: another place can be another assembly. A deleted one is listed for teammates, who decide about their own.
 - A script is sent once the sender's Project compiles. It can still need a package or `.dll` that a teammate lacks.
 - Unity and two-PC evidence: see the changelog entry.

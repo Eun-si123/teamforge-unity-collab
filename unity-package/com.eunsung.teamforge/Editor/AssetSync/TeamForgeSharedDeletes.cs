@@ -98,7 +98,7 @@ namespace EunSung.TeamForge
         }
 
         // Mirrors server/src/asset-deletes.mjs. The Project Baseline names its Scene by path, so no Scene.
-        internal static bool IsDeletedPath(string path) => TeamForgeAssetMoves.IsMovedPath(path) || (TeamForgeMediaFiles.IsMediaPath(path) && TeamForgeMediaFiles.IsCode(path));
+        internal static bool IsDeletedPath(string path) => TeamForgeAssetMoves.IsMovedPath(path);
 
         // By GUID and the path each had, without those that only this Project had.
         internal static void Note(List<(string Guid, string Path)> gone)

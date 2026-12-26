@@ -265,7 +265,7 @@ namespace EunSung.TeamForge.Tests
             {
                 Assert.That(TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path), Is.True, path + settings);
                 Assert.That(TeamForgeMediaFiles.IsCode(path), Is.True, path);
-                Assert.That(TeamForgeAssetMoves.IsMovedPath(path), Is.False, "Nobody else moves a script here: " + path);
+                Assert.That(TeamForgeAssetMoves.IsMovedPath(path), Is.True, path);
                 Assert.That(TeamForgeMediaFiles.IsKind(path, new byte[] { 0x4d, 0x5a, 0 }), Is.False, path);
             }
             foreach (var (path, settings) in new[] { ("Assets/a.cs", "\nTextScriptImporter:\n"), ("Assets/a.cs", "\n  executionOrder: 0\n"), ("Assets/a.txt", "\n"),
@@ -374,6 +374,19 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && !TeamForgeSharedScripts.Offers[0].IsBlocked, "the name to be free");
                     TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
                     yield return Until(() => AssetDatabase.AssetPathToGUID(ownPath) == other && File.Exists(ownPath), "the other script");
+
+                    // A teammate moves one: it stays here until the user takes that too. Mine go out.
+                    var moved = folder + "/Heroes/Hero.cs";
+                    teammate.MoveAssets((guid, moved));
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].MovedFrom == renamed, "the move to be offered");
+                    yield return Wait(1.5);
+                    Assert.That(File.Exists(renamed) && !File.Exists(moved), Is.True);
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                    yield return Until(() => AssetDatabase.GUIDToAssetPath(guid) == moved && File.Exists(moved), "the script at its new place");
+                    Assert.That(File.ReadAllBytes(moved), Is.EqualTo(Version(3)));
+                    Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
+                    Assert.That(AssetDatabase.RenameAsset(folder + "/Heroes", "People"), Is.Empty);
+                    yield return Until(() => teammate.Moves.TryGetValue(guid, out var there) && there == folder + "/People/Hero.cs", "my folder with a script in it");
                     Assert.That(teammate.Refusals, Is.Empty);
                 }
                 finally { AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets"); }
