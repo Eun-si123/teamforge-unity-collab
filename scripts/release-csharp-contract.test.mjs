@@ -207,3 +207,38 @@ test("baseline storage isolation permits only existing bounded Session I/O owner
     assert.throws(()=>assertBoundedLiveMediaContract(...mutated),{name:"AssertionError"},before);
   }
 });
+
+test("release source inventory passes the real staging privacy guard before building binaries", async () => {
+  const { sourceSpecs, excludedSourceDirectories, assertReleaseTextPrivacy } = await import("./release-stage-source-contract.mjs");
+  const { existsSync, lstatSync, readdirSync } = await import("node:fs");
+  const { join, relative, sep } = await import("node:path");
+  let scanned = 0;
+  function inspect(file) {
+    const name = relative(root,file).split(sep).join("/");
+    // Package-only generated content is verified by the actual staging step.
+    if (name === "launcher/win-x64" || name === "unity-package/com.eunsung.teamforge/Runtime~") return;
+    const info=lstatSync(file);
+    assert(!info.isSymbolicLink(), "Release source must not include symlinks: " + name);
+    if (info.isDirectory()) {
+      for (const entry of readdirSync(file,{withFileTypes:true})) {
+        if (entry.isDirectory() && excludedSourceDirectories.has(entry.name)) continue;
+        inspect(join(file,entry.name));
+      }
+    } else if (info.isFile() && info.size < 5_000_000 && /\.(?:cs|json|md|mjs|js|ps1|cmd|sh|txt|xml|props|targets|csproj|sln|yaml|yml)$/iu.test(name)) {
+      assertReleaseTextPrivacy(name,readFileSync(file,"utf8"));
+      scanned++;
+    }
+  }
+  for (const spec of sourceSpecs) {
+    if (spec === "launcher/win-x64") continue;
+    assert(existsSync(resolve(root,spec)), "Missing staged source spec: " + spec);
+    inspect(resolve(root,spec));
+  }
+  assert(scanned > 100, "No meaningful release source scan was performed.");
+  for (const sample of [
+    ["", "home", "fixture", "project"].join("/"),
+    ["", "Users", "fixture", "project"].join("/"),
+    ["C:", "Users", "fixture", "project"].join("\\"),
+    ["-----BEGIN ", "PRIVATE KEY-----"].join(""),
+  ]) assert.throws(()=>assertReleaseTextPrivacy("fixture.txt",sample),{name:"AssertionError"});
+});
