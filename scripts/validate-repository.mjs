@@ -637,7 +637,7 @@ assert.match(uxBootstrapWp1Report, /Unity 6000\.3 EditMode: \*\*NOT RUN\*\*/u);
 assert.match(uxBootstrapWp1Report, /WP2 Server\/Seed lifecycle[\s\S]*Component Sync/u);
 assert.match(serverHost, /service:\s*"unity-teamforge-server"[\s\S]*lifecycleInstanceId/u);
 assert.match(serverLifecycleChild, /TEAMFORGE_LIFECYCLE_TOKEN/u);
-assert.match(serverLifecycleChild, /await server\.stop\(\)/u);
+assert.match(serverLifecycleChild, /await server\.stop\(\{ closeReason: "host_stopped" \}\)/u);
 assert.match(peerCli, /transferTokenFingerprint:\s*createHash\("sha256"\)/u);
 assert.match(peerProcessLifecycle, /probeCoordinatorHealth/u);
 assert.match(peerProcessLifecycle, /randomBytes\(32\)/u);
@@ -785,8 +785,14 @@ assert.match(unityConnectionSettings,
   /RetireTransientGuestCredentialsOnSessionStop\(\)[\s\S]*_testLabGuestOverrideActive \|\| HasGuestTransientAuthenticationToken[\s\S]*ClearGuestTransientAuthenticationToken\(\)[\s\S]*return retired/u,
   "A session end must retire both memory-only Guest credential paths, not only the Test Lab override.");
 assert.match(unityConnectionSettings,
-  /CanResumeAfterAssemblyReload\(bool connectionDesired, bool autoReconnect\)[\s\S]*!_testLabGuestOverrideActive && !HasGuestTransientAuthenticationToken/u,
-  "A memory-only Guest code must not be advertised as resumable across an Assembly Reload.");
+  /CanResumeAfterAssemblyReload\(bool connectionDesired, bool autoReconnect\)\s*\{\s*return connectionDesired && autoReconnect && !_testLabGuestOverrideActive;/u,
+  "A Test Lab override must not be advertised as resumable across an Assembly Reload.");
+assert.match(unityConnectionSettings,
+  /void KeepGuestCodeForReload\(\)\s*\{\s*SessionState\.EraseString\(KeptGuestCodeKey\);\s*if \(_testLabGuestOverrideActive \|\| !HasGuestTransientAuthenticationToken \|\| !instance\.MatchesTransientTarget\(\)\) return;/u,
+  "Only a Launcher Guest's code for its exact target may go along with an Assembly Reload, in Editor memory.");
+assert.match(unityConnectionSettings,
+  /void TakeGuestCodeKeptForReload\(bool resumes\)\s*\{\s*var json = SessionState\.GetString\(KeptGuestCodeKey, string\.Empty\);\s*SessionState\.EraseString\(KeptGuestCodeKey\);\s*if \(!resumes/u,
+  "The kept Guest code must be erased when it is read, whether or not the connection resumes.");
 assert.match(launcherCoreTests, /TryGetProperty\("authenticationToken", out _\)/u,
   "Launcher regression coverage must prove the refreshed handoff does not serialize the access code.");
 assert.match(launcherUnityPolicy,
