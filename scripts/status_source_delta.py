@@ -24,6 +24,44 @@ def git(root: Path, *args: str, preserve_output: bool = False) -> str:
     return output if preserve_output else output.strip()
 
 
+def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=root, capture_output=True, timeout=15,
+    )
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.returncode == 0
+
+
+def require_known_status_history(root: Path, status_commit: str, head: str) -> None:
+    if git(root, "rev-parse", "--is-shallow-repository") != "true":
+        return
+
+    # Git treats shallow commits as root commits. A boundary can therefore
+    # appear to have edited STATUS even when the actual edit is much older.
+    # A boundary on another merged branch can also hide source commits in the
+    # requested range. Require evidence that every reachable boundary lies
+    # strictly before the selected STATUS commit; unrelated branches do not
+    # affect this checkout. No full-history fetch is necessary when the
+    # available graph already proves the entire STATUS..HEAD interval.
+    shallow_path = Path(git(root, "rev-parse", "--git-path", "shallow"))
+    if not shallow_path.is_absolute():
+        shallow_path = root / shallow_path
+    boundaries = shallow_path.read_text(encoding="ascii").splitlines()
+    if not boundaries or any(not re.fullmatch(r"[0-9a-f]{40}", commit) for commit in boundaries):
+        raise ValueError("Shallow Git history has unknown boundaries; source freshness is UNKNOWN.")
+    for boundary in boundaries:
+        if not is_ancestor(root, boundary, head):
+            continue
+        if boundary == status_commit or not is_ancestor(root, boundary, status_commit):
+            raise ValueError(
+                "Shallow Git history does not prove the last STATUS edit or all later source commits; "
+                "source freshness is UNKNOWN. Deepen the current branch history "
+                "(git fetch --deepen=100 origin) and retry; do not mark source as current."
+            )
+
+
 def report(root: Path) -> dict:
     try:
         status_line = git(root, "log", "-1", "--format=%H%x09%cI", "--", "docs/STATUS.md")
@@ -35,6 +73,7 @@ def report(root: Path) -> dict:
     status_commit, edited_at = match.groups()
     head = git(root, "rev-parse", "HEAD")
     git(root, "merge-base", "--is-ancestor", status_commit, head)
+    require_known_status_history(root, status_commit, head)
     # NUL-delimited output preserves non-ASCII/whitespace paths. A move counts
     # both changed paths so a cross-area move is not hidden from the old area.
     changed = git(root, "diff", "--name-only", "-z", "--no-renames", status_commit, head, "--", *PATHS,
