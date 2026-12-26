@@ -1196,7 +1196,7 @@ export class SessionAuthority {
     if (isStockSurface(message.primitiveTemplate) &&
         (!connection.supportsStockSurfaces || hasLegacyHierarchyPeer(session, connection, "supportsStockSurfaces"))) {
       return { effects: [send(connection.connectionId, errorMessage("stock_surface_editor_required",
-        "Every connected Hierarchy Editor must support Built-in Plane and Quad. The object stays local.", message.requestId))] };
+        "Every connected Hierarchy Editor must support stock Plane and Quad. The object stays local.", message.requestId))] };
     }
     const primitiveOperation = isPrimitiveTemplate(message.primitiveTemplate) || duplicate?.applied.componentTopologyChanged === true;
     if (primitiveOperation) {
