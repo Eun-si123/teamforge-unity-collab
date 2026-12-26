@@ -20,14 +20,17 @@ must be reported separately. Do not infer either from Node/static validation.
 
 ## URP stock surface verification
 
-Only this validation project declares Universal RP and High Definition RP. The realtime EditMode suite
+The project does not list Universal RP and High Definition RP, because they more than double the time of
+every other test. `node scripts/add-render-pipelines.mjs` adds both, and the tests in `Assets/SurfacePipelines`
+exist only then. In CI, Unity 6000.3.28f1 runs with them. The realtime EditMode suite
 uses `-teamforgeCiE2E -teamforgePrimitiveE2E` on a disposable checkout with Node and the server
 and project-peer dependencies already staged. The two
 `TeamForge.Validation.UrpSurfaceTests.MenuSurfaceRoundTripsInUniversalRenderer`
 cases can also run with a Unity 6.3 LTS Editor from the repository root on a
-fresh disposable copy, without a running Coordinator or Node.
+fresh disposable copy, without a running Coordinator.
 
 ```sh
+node scripts/add-render-pipelines.mjs
 "$UNITY_EDITOR" -batchmode -nographics -projectPath "$PWD/unity-project" \
   -runTests -testPlatform EditMode -teamforgeCiE2E -teamforgePrimitiveE2E \
   -testFilter TeamForge.Validation.UrpSurfaceTests.MenuSurfaceRoundTripsInUniversalRenderer \

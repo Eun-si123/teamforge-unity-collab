@@ -2973,6 +2973,62 @@ test("owned generation refuses a healthy legacy listener without changing its st
     assert.equal((await owner.health()).state,"host_ready");
   });
 
+test("an Editor Host refuses the Session it replaced, and continues the last one when nothing changed",
+  { timeout: 45_000 }, async t => {
+    const root = await temporaryRoot("teamforge-host-session-");
+    const previous = process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    delete process.env.TEAMFORGE_DURABLE_SESSION_DB;
+    const host = new TeamForgeHostOrchestrator({workspaceRoot});
+    const editors=[];
+    t.after(async()=>{
+      for(const editor of editors) editor.socket.close();
+      await host.stop();
+      if(previous!==undefined) process.env.TEAMFORGE_DURABLE_SESSION_DB=previous;
+      await cleanup(root);
+    });
+    const fixture=await hostFixture(root);
+    const start=async options=>{
+      const review=await host.planHost({launchSettingsPath:fixture.launchPath});
+      assert.equal(review.state,"awaiting_publish_confirmation",JSON.stringify(review.failure));
+      return host.commitHost({planId:review.planId,reviewFingerprint:review.reviewFingerprint,confirmation:"PUBLISH",onlyThisSession:true,...options});
+    };
+    const join=async(sessionId,userId)=>{
+      const editor=await durableEditor({...fixture,sessionId},userId);
+      editors.push(editor);
+      return editor;
+    };
+    assert.equal((await start()).state,"host_ready");
+    const teammate=await join(fixture.sessionId,"host-editor");
+    const edit=await confirmUnsavedHostMove(teammate);
+    assert.equal((await join("another-session","mistaken")).ack.code,"session_replaced");
+    const closed=once(teammate.socket,"close");
+    await host.stop();
+    const [code,reason]=await closed;
+    assert.deepEqual([code,String(reason)],[1001,"host_stopped"]);
+
+    // The next day the launch settings name a new Session.
+    const launch=JSON.parse(await readFile(fixture.launchPath,"utf8"));
+    await writeFile(fixture.launchPath,JSON.stringify({...launch,sessionId:"next-day"}));
+    const fresh=await start();
+    assert.equal(fresh.state,"host_ready",JSON.stringify(fresh.failure));
+    assert.equal((await join(fixture.sessionId,"teammate")).ack.code,"session_replaced");
+    assert.equal((await join("next-day","teammate")).ack.type,"hello_ack");
+    await host.stop();
+
+    const continued=await start({continueSessionId:fixture.sessionId});
+    assert.equal(continued.state,"host_ready",JSON.stringify(continued.failure));
+    assert.equal(JSON.parse(continued.invite).payload?.sessionId ?? JSON.parse(continued.invite).sessionId,fixture.sessionId);
+    const back=await join(fixture.sessionId,"teammate");
+    assert.equal((await back.snapshot("hierarchy_snapshot")).serverRevision,edit.serverRevision);
+    assert.equal((await join("next-day","mistaken")).ack.code,"session_replaced");
+    await host.stop();
+
+    await writeFile(path.join(fixture.projectRoot,"Assets","Host.txt"),"changed");
+    const refused=await start({continueSessionId:fixture.sessionId});
+    assert.equal(refused.state,"needs_action");
+    assert.equal(refused.failure.rawCode,"invalid_cli_option");
+  });
+
 test("owned generation handoff accepts alternate sessions for its project but not a mistaken project",
   { timeout: 45_000 }, async t => {
     const root = await temporaryRoot("teamforge-m5-project-selection-");

@@ -47,6 +47,8 @@ namespace EunSung.TeamForge
         private static string _lastHierarchySizeWarning = string.Empty;
         private static int _connectionEpoch;
         private static int _reconnectAttempt;
+        // The Host said that it ended. What the tries to reach it again fail with says less.
+        private static bool _hostStopped;
         private static bool _connectionDesired;
         private static bool _editorIsShuttingDown;
         private static DateTime _nextReconnectUtc;
@@ -134,6 +136,7 @@ namespace EunSung.TeamForge
                 TeamForgeOwnedPlayReturn.OnPlayStateChanged(state, ConnectionId, _connectionEpoch);
             AssemblyReloadEvents.beforeAssemblyReload += BeforeAssemblyReload;
 
+            TeamForgeConnectionSettings.TakeGuestCodeKeptForReload(Settings.ResumeAfterAssemblyReload);
             if (Settings.ResumeAfterAssemblyReload && ResolvedProfile.Connection.AutoReconnect)
             {
                 _resumeAfterAssemblyReloadPending = true;
@@ -157,6 +160,7 @@ namespace EunSung.TeamForge
         internal static TeamForgeProfile ResolvedProfile => TeamForgeProfile.ResolveLegacy(Settings);
         public static TeamForgeConnectionState State { get; private set; } = TeamForgeConnectionState.Disconnected;
         public static bool ConnectionDesired => _connectionDesired;
+        internal static bool ResumesSoon => _resumeAfterAssemblyReloadPending;
         internal static bool OwnedHostConnectionDesired => _connectionDesired &&
             !string.IsNullOrEmpty(_ownedHostControlAddress);
         public static string CurrentEndpoint { get; private set; } = string.Empty;
@@ -338,6 +342,7 @@ namespace EunSung.TeamForge
             // A retained Host is already running. This is its automatic Editor
             // rejoin, including when Play starts while the socket is opening.
             _reconnectAttempt = retainedHost ? 1 : 0;
+            _hostStopped = false;
             LastError = string.Empty;
             LastRoundTripMilliseconds = null;
             if (retainedHost && PrimitiveOfferRequiresEditMode())
@@ -349,6 +354,13 @@ namespace EunSung.TeamForge
                 return;
             }
             BeginConnect(retainedHost);
+        }
+
+        internal static void ReportJoinRefused(string detail)
+        {
+            if (_connectionDesired || State != TeamForgeConnectionState.Disconnected && State != TeamForgeConnectionState.Faulted) return;
+            LastError = detail;
+            RaiseChanged();
         }
 
         public static void Disconnect()
@@ -368,6 +380,9 @@ namespace EunSung.TeamForge
             }
 
             _connectionDesired = false;
+            // Nothing rejoins by itself after this.
+            if (_hostStopped) LastError = string.Empty;
+            _hostStopped = false;
             ClearOwnedHostControlAddress();
             // Disconnect is an explicit session end: retire both memory-only Guest paths,
             // not only a Test Lab override, and leave the persisted manual code intact.
@@ -889,6 +904,7 @@ namespace EunSung.TeamForge
             ProjectTransferAvailable = acknowledgement.projectTransferEnabled;
             _helloRequestId = string.Empty;
             _reconnectAttempt = 0;
+            _hostStopped = false;
             LastError = string.Empty;
             TeamForgeColliderSyncService.CaptureRetainedStructureSource();
             SetState(TeamForgeConnectionState.Connected);
@@ -1038,6 +1054,12 @@ namespace EunSung.TeamForge
                 // with the teammate's file, which is on its way or here already.
                 TeamForgeDiagnostics.Info(protocolError.message);
             }
+            else if (protocolError != null && protocolError.code == "lock_required" && TeamForgeTransformSyncService.IsMoveRequest(protocolError.requestId))
+            {
+                // A lock that ran out, as after a pause of the connection. The move is kept and
+                // sent with the next lock, or the service that sent it warns that it was not.
+                TeamForgeDiagnostics.Info(protocolError.message);
+            }
             else
             {
                 LastError = message;
@@ -1119,9 +1141,12 @@ namespace EunSung.TeamForge
             HierarchySyncAvailable = false;
             ResetComponentRecoveryPreviewState();
             ProjectTransferAvailable = false;
-            LastError = string.IsNullOrWhiteSpace(reason) ? "Connection ended." : reason;
-            if (isIntended) TeamForgeDiagnostics.Info(LastError);
-            else TeamForgeDiagnostics.Warning(LastError);
+            _hostStopped = allowReconnect && (TeamForgeQuickStartUtility.SaysHostStopped(reason) ||
+                _hostStopped && !TeamForgeQuickStartUtility.IsAnswerOfAHost(reason));
+            if (string.IsNullOrWhiteSpace(reason)) reason = "Connection ended.";
+            LastError = _hostStopped ? TeamForgeQuickStartUtility.HostStopped : reason;
+            if (isIntended) TeamForgeDiagnostics.Info(reason);
+            else TeamForgeDiagnostics.Warning(reason);
 
             var connectionPolicy = ResolvedProfile.Connection;
             if (_connectionDesired && allowReconnect && (isIntended || connectionPolicy.AutoReconnect) && !_editorIsShuttingDown)
@@ -2150,6 +2175,7 @@ namespace EunSung.TeamForge
                     requested, ResolvedProfile.Connection.AutoReconnect) &&
                 string.IsNullOrEmpty(_ownedHostControlAddress);
             Settings.SaveSettings();
+            if (Settings.ResumeAfterAssemblyReload) TeamForgeConnectionSettings.KeepGuestCodeForReload();
             ClearOwnedHostControlAddress();
 
             _editorIsShuttingDown = true;

@@ -1237,7 +1237,7 @@ namespace EunSung.TeamForge
             var now = EditorApplication.timeSinceStartup;
             if (_selectedLockGranted && _selectedLockExpiresAt > 0 && now >= _selectedLockExpiresAt)
             {
-                BlockSelectedObjectAfterLeaseDeadline();
+                LoseLeaseAtDeadline();
                 return;
             }
             if (now >= _nextIdentityValidationAt)
@@ -1330,7 +1330,7 @@ namespace EunSung.TeamForge
             if (_selectedLockExpiresAt > 0 &&
                 EditorApplication.timeSinceStartup >= _selectedLockExpiresAt)
             {
-                BlockSelectedObjectAfterLeaseDeadline();
+                LoseLeaseAtDeadline();
                 return false;
             }
 

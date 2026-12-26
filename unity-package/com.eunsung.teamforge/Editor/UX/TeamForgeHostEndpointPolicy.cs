@@ -220,6 +220,16 @@ namespace EunSung.TeamForge
             return choices.Count > 0;
         }
 
+        // An address of a home or office network that none of this PC's adapters has any more,
+        // as after joining another Wi-Fi. A public address can be a router's, which is fine.
+        internal static bool IsNoLongerOfThisPc(string host, List<TeamForgeLanAddressChoice> choices)
+        {
+            if (!IPAddress.TryParse(host, out var address) || !IsUsableLanAddress(address)) return false;
+            var bytes = address.GetAddressBytes();
+            var isPrivate = bytes[0] == 10 || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] < 32) || (bytes[0] == 192 && bytes[1] == 168);
+            return isPrivate && !choices.Exists(choice => choice.Address == address.ToString());
+        }
+
         internal static bool IsValidLanAddressCandidate(string value)
         {
             return IPAddress.TryParse(value, out var ip) && IsUsableLanAddress(ip);

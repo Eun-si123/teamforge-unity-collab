@@ -80,6 +80,12 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.PasteNewInvite);
                 AddExistingAction(actions, state);
                 break;
+            case "session_replaced":
+                title = "The Host started a new session";
+                message = "This invite is for an earlier session. Ask the Host for the new signed Collaboration Invite and paste it.";
+                actions.Add(RecoveryActionKind.PasteNewInvite);
+                AddExistingAction(actions, state);
+                break;
             case "access_code_incorrect":
             case "invalid_authentication_token":
                 title = "Access code is incorrect";

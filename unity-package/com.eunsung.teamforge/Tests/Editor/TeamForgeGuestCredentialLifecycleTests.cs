@@ -11,9 +11,9 @@ namespace EunSung.TeamForge.Tests
     // A transient Guest access code is a one-session authorization for one verified
     // target. The ordinary Launcher/handoff path must be retired by an explicit
     // Disconnect exactly like a Test Lab override, a retired code must not be revived
-    // by returning to the same target, and a memory-only code must never be advertised
-    // as resumable across an Assembly Reload. The persisted manual/Host code is the
-    // only credential these transitions may keep.
+    // by returning to the same target, and only a reload that resumes the same connection
+    // may take it along, once and for that target alone. The persisted manual/Host code is
+    // the only credential that these transitions otherwise keep.
     public sealed class TeamForgeGuestCredentialLifecycleTests
     {
         private const string FixtureServer = "https://fixture.invalid";
@@ -197,7 +197,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void TransientGuestSessionIsNotResumableAcrossAssemblyReload()
+        public void AGuestComesBackAfterAReloadButATestLabGuestDoesNot()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var previous = new SettingsSnapshot(settings);
@@ -219,8 +219,8 @@ namespace EunSung.TeamForge.Tests
                     error);
                 Assert.That(
                     TeamForgeConnectionSettings.CanResumeAfterAssemblyReload(true, true),
-                    Is.False,
-                    "A memory-only code is dropped before reload, so its session cannot be resumed.");
+                    Is.True,
+                    "The code of a Launcher Guest goes along, so compiling a script does not end the collaboration.");
 
                 settings.AuthenticationToken = string.Empty;
                 Assert.That(
@@ -241,9 +241,57 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void TheCodeOfAGuestGoesAlongWithAReloadOnceAndForItsTargetOnly()
+        {
+            RequireStoppedConnection("This fixture does not disturb an active collaboration.");
+            var settings = TeamForgeConnectionSettings.instance;
+            var previous = new SettingsSnapshot(settings);
+            void Give()
+            {
+                PinFixtureTarget(settings);
+                Assert.That(TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(FixtureOneShotCode, out var error), Is.True, error);
+            }
+            // What the new domain finds: its static fields are empty.
+            string AfterReload(bool resumes)
+            {
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+                TeamForgeConnectionSettings.TakeGuestCodeKeptForReload(resumes);
+                return settings.EffectiveAuthenticationToken;
+            }
+            try
+            {
+                settings.AuthenticationToken = string.Empty;
+                Give();
+                TeamForgeConnectionSettings.KeepGuestCodeForReload();
+                Assert.That(AfterReload(true), Is.EqualTo(FixtureOneShotCode));
+                settings.SessionId = "other-session";
+                Assert.That(settings.EffectiveAuthenticationToken, Is.Empty, "Another Session must not get the code.");
+                settings.SessionId = FixtureSession;
+                Assert.That(AfterReload(true), Is.Empty, "The code is read once.");
+
+                Give();
+                TeamForgeConnectionSettings.KeepGuestCodeForReload();
+                Assert.That(AfterReload(false), Is.Empty, "Without a connection to resume, the code is dropped.");
+                Assert.That(AfterReload(true), Is.Empty);
+
+                Give();
+                settings.SessionId = "other-session";
+                TeamForgeConnectionSettings.KeepGuestCodeForReload();
+                settings.SessionId = FixtureSession;
+                Assert.That(AfterReload(true), Is.Empty, "A code for another target is not kept.");
+            }
+            finally
+            {
+                TeamForgeConnectionSettings.TakeGuestCodeKeptForReload(false);
+                TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
+                previous.Restore(settings);
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
-        public void ReloadWarnsOnlyForAnInterruptedLauncherHandoff(bool pendingHandoff)
+        public void ALauncherHandoffThatStillWaitsGoesOnAfterAReload(bool pendingHandoff)
         {
             RequireStoppedConnection("This fixture does not disturb an active collaboration.");
             const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
@@ -276,17 +324,24 @@ namespace EunSung.TeamForge.Tests
                 Environment.SetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable, FixtureOneShotCode);
 
                 reload.Invoke(null, null);
-                reload.Invoke(null, null); // The same stopped attempt must not warn again.
 
                 Assert.That(pending.GetValue(null), Is.Null);
                 Assert.That(pendingCode.GetValue(null), Is.EqualTo(string.Empty));
-                Assert.That(TeamForgeConnectionSettings.HasGuestTransientAuthenticationToken, Is.False);
+                Assert.That(TeamForgeConnectionSettings.HasGuestTransientAuthenticationToken, Is.EqualTo(!pendingHandoff),
+                    "The connection decides about the code of a Guest who has joined.");
                 Assert.That(Environment.GetEnvironmentVariable(TeamForgeGuestHandoff.AuthenticationEnvironmentVariable), Is.Null);
                 Assert.That(settings.AuthenticationToken, Is.EqualTo(FixturePersistedCode));
                 Assert.That(TeamForgeConnectionService.ConnectionDesired, Is.False);
-                Assert.That(warnings.Count, Is.EqualTo(pendingHandoff ? 1 : 0));
-                if (pendingHandoff)
-                    Assert.That(warnings[0], Is.EqualTo("[TeamForge] Guest bootstrap was rejected [guest_handoff_mismatch]. Unity reloaded scripts before it could join. Return to the Guest Launcher and use the invitation again."));
+                Assert.That(warnings, Is.Empty);
+
+                TeamForgeGuestHandoff.ReadLauncherHandoff();
+                var resumed = (TeamForgeGuestHandoffData)pending.GetValue(null);
+                Assert.That(resumed?.sessionJoinCode, Is.EqualTo(pendingHandoff ? "fixture-private-invite" : null));
+                Assert.That(pendingCode.GetValue(null), Is.EqualTo(pendingHandoff ? FixtureOneShotCode : string.Empty));
+                pending.SetValue(null, null);
+                pendingCode.SetValue(null, string.Empty);
+                TeamForgeGuestHandoff.ReadLauncherHandoff();
+                Assert.That(pending.GetValue(null), Is.Null, "It is read once.");
             }
             finally
             {

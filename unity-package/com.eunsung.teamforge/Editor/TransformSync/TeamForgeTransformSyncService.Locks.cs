@@ -392,10 +392,8 @@ namespace EunSung.TeamForge
                         SetStatus("Collider admission is pending. Local Transform work was preserved for an authorized retry.");
                     return;
                 }
-                HandleSelectedLockLoss(
-                    message.reason == "lease_expired"
-                        ? "Lock lease expired."
-                        : "Object is unlocked.");
+                if (message.reason == "lease_expired") HandleSelectedLockLoss("Lock lease expired.", expired: true);
+                else HandleSelectedLockLoss("Object is unlocked.");
             }
         }
 
@@ -441,9 +439,9 @@ namespace EunSung.TeamForge
             HandleSelectedLockLoss($"Locked by {lockState.ownerDisplayName}.");
         }
 
-        private static void HandleSelectedLockLoss(string unlockedStatus)
+        private static void HandleSelectedLockLoss(string unlockedStatus, bool expired = false)
         {
-            if (HoldKeptPose(unlockedStatus)) return;
+            if (HoldKeptPose(unlockedStatus) || (expired && KeepPoseWithoutLock(unlockedStatus))) return;
             _selectedLockGranted = false;
             _selectedLockExpiresAt = 0;
             _pendingLockRequestId = string.Empty;
@@ -527,26 +525,12 @@ namespace EunSung.TeamForge
             _selectedLockExpiresAt = now + remainingSeconds;
         }
 
-        private static void BlockSelectedObjectAfterLeaseDeadline()
+        // A pause of the connection, or of this Editor, as long as the lease.
+        // The renewal can still be answered; nobody else is known to have it.
+        private static void LoseLeaseAtDeadline()
         {
-            if (_selectedObject == null)
-            {
-                return;
-            }
-
-            RecoverableTransformConflicts.MarkNonRecoverable(_selectedSceneId, _selectedObjectId);
-            ProtectedConflictKeys.Add(ObjectKey(_selectedSceneId, _selectedObjectId));
-            SendLockReleaseFor(_selectedSceneId, _selectedObjectId);
-            _selectedLockGranted = false;
-            _selectedLockExpiresAt = 0;
-            _pendingLockRequestId = string.Empty;
-            _syncBlocked = true;
-            _dirty = false;
-            SetStatus(
-                "Lock lease confirmation expired; local value was not shared. " +
-                "Review it, then disconnect and reconnect.");
-            TeamForgeDiagnostics.Warning(
-                "Transform sending stopped because the authoritative lock lease deadline passed.");
+            HandleSelectedLockLoss("The connection was too slow to renew the lock.", expired: true);
+            if (string.IsNullOrEmpty(_pendingLockRequestId)) SendLockRequest(false);
         }
     }
 }

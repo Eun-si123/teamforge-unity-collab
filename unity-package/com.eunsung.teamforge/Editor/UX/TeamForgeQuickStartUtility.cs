@@ -195,9 +195,36 @@ namespace EunSung.TeamForge
             @"(?:\A\s*401(?:\s+Unauthorized\.?)?\s*\z|\b(?:HTTP(?:/[0-9.]+)?|status(?:\s+code)?)\s*(?:[:=]\s*)?['""]?401\b|\(401\)\s+Unauthorized\b)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        public static string FriendlyConnectionError(string error)
+        internal const string HostStopped = "host_stopped";
+
+        internal static bool SaysHostStopped(string reason) =>
+            (reason ?? string.Empty).StartsWith("Remote close: ", StringComparison.Ordinal) && reason.EndsWith(" " + HostStopped, StringComparison.Ordinal);
+
+        // A wrong code, a full Session or a refusal comes from a Host that runs again.
+        internal static bool IsAnswerOfAHost(string reason)
+        {
+            var value = reason ?? string.Empty;
+            return !SaysHostStopped(value) && (value.StartsWith("Remote close: ", StringComparison.Ordinal) ||
+                value.StartsWith("Server error ", StringComparison.Ordinal) || HttpUnauthorizedStatus.IsMatch(value) || value.Contains("status code '"));
+        }
+
+        public static string FriendlyConnectionError(string error) => FriendlyConnectionError(error, false);
+
+        internal static string FriendlyConnectionError(string error, bool korean)
         {
             var value = error ?? string.Empty;
+            if (value == HostStopped || SaysHostStopped(value))
+            {
+                return korean
+                    ? "호스트가 협업을 끝냈습니다. 씬을 저장하세요. 호스트가 같은 세션을 다시 시작하면 자동으로 이어집니다."
+                    : "The Host ended the collaboration. Save your Scene. If the Host continues the same Session, this Editor rejoins by itself.";
+            }
+            if (value.StartsWith("Server error session_replaced:", StringComparison.Ordinal))
+            {
+                return korean
+                    ? "호스트가 새 세션을 시작했습니다. 씬을 저장한 뒤, 호스트에게 새 초대를 받아 참가하세요. 이 Editor에서 한 작업은 새 세션에 자동으로 들어가지 않습니다."
+                    : "The Host started a new Session. Save your Scene, then join with a new invitation from the Host. Work done in this Editor is not added to the new Session by itself.";
+            }
             // The editor may see the protocol error first or only the
             // WebSocket close reason. Treat either representation alike.
             if (string.Equals(value, "session_superseded", StringComparison.OrdinalIgnoreCase) ||

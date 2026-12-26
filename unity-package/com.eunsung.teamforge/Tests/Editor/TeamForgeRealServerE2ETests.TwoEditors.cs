@@ -77,6 +77,113 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A change to many objects goes out one by one. What a teammate deletes
+        // above them meanwhile gives each that still waits another place, and
+        // is no reason to undo it.
+        [UnityTest]
+        public IEnumerator RealServer_AChangeToManyObjectsSurvivesATeammateWorkingAboveThem()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var index = 0; index < 8; index++) new GameObject("Top " + index);
+                for (var index = 0; index < 20; index++) new GameObject("Item " + index).transform.localPosition = new Vector3(index, 1f, 0f);
+                new GameObject("Folder").transform.localPosition = new Vector3(5f, 0f, 0f);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-many-a");
+                var folder = GameObject.Find("Folder");
+                yield return Until(() => SharedRow(folder) != null && teammate.Rows.Count == 29, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(folder).SceneId;
+                var tops = new string[8];
+                for (var index = 0; index < 8; index++) tops[index] = SharedRow(GameObject.Find("Top " + index)).ObjectId;
+                var items = new GameObject[20];
+                for (var index = 0; index < 20; index++) items[index] = GameObject.Find("Item " + index);
+
+                Undo.SetCurrentGroupName("Many at once");
+                for (var index = 0; index < 20; index++)
+                {
+                    if (index < 10) Undo.SetTransformParent(items[index].transform, folder.transform, "Move");
+                    else
+                    {
+                        Undo.RecordObject(items[index], "Change");
+                        items[index].layer = 4;
+                        if (index % 2 == 0) items[index].name = "Renamed " + index;
+                        else items[index].SetActive(false);
+                    }
+                }
+                foreach (var top in tops)
+                {
+                    teammate.Delete(top);
+                    for (var end = EditorApplication.timeSinceStartup + 0.2; EditorApplication.timeSinceStartup < end;) yield return null;
+                }
+
+                yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && teammate.Rows.Count == 21 &&
+                    Array.TrueForAll(items, item => SharedRow(item) is { } row && row.Layer == item.layer), "every change to be shared");
+                yield return live.UntilSameAsServer(folder.scene);
+                for (var index = 0; index < 20; index++)
+                {
+                    var row = teammate.Rows[SharedRow(items[index]).ObjectId];
+                    if (index < 10)
+                    {
+                        Assert.That(items[index].transform.parent, Is.EqualTo(folder.transform), "Item " + index);
+                        Assert.That(Vector3.Distance(items[index].transform.position, new Vector3(index, 1f, 0f)), Is.LessThan(0.001f), "Item " + index);
+                        continue;
+                    }
+                    Assert.That(items[index].layer, Is.EqualTo(4), "Item " + index);
+                    Assert.That(row.layer, Is.EqualTo(4), "Item " + index);
+                    Assert.That(items[index].name, Is.EqualTo(index % 2 == 0 ? "Renamed " + index : "Item " + index));
+                    Assert.That(items[index].activeSelf, Is.EqualTo(index % 2 == 0), "Item " + index);
+                    Assert.That(row.activeState, Is.EqualTo(TeamForgeHierarchyState.ActiveStateOf(items[index])), "Item " + index);
+                }
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Longer than the lease of a lock, and shorter than a disconnect.
+        [UnityTest]
+        public IEnumerator RealServer_ADragGoesOnAfterThePauseOfAWeakConnection()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Lamp");
+                new GameObject("Shelf");
+                new GameObject("Crate");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-pause-a");
+                var crate = GameObject.Find("Crate");
+                var lamp = GameObject.Find("Lamp");
+                var shelf = GameObject.Find("Shelf");
+                yield return Until(() => SharedRow(lamp) != null && SharedRow(shelf) != null && teammate.Rows.Count == 3, "the saved Scene to be shared");
+                var (lampId, shelfId, crateId) = (SharedRow(lamp).ObjectId, SharedRow(shelf).ObjectId, SharedRow(crate).ObjectId);
+                Selection.objects = new UnityEngine.Object[] { lamp, shelf, crate };
+                yield return Until(() => IsLocked(lamp) && IsLocked(shelf) && IsLocked(crate), "the locks on what is selected");
+
+                live.Paused = true;
+                for (var start = EditorApplication.timeSinceStartup; EditorApplication.timeSinceStartup < start + 17.0;)
+                {
+                    var passed = (float)(EditorApplication.timeSinceStartup - start);
+                    lamp.transform.localPosition = new Vector3(passed, 0f, 0f);
+                    // One of them is moved and let go meanwhile.
+                    if (passed < 1f) crate.transform.localPosition = new Vector3(0f, 0f, passed);
+                    else if (passed > 2f && Selection.objects.Length == 3) Selection.objects = new UnityEngine.Object[] { lamp, shelf };
+                    yield return null;
+                }
+                live.Paused = false;
+                yield return Until(() => teammate.Rows[lampId].localPosition.x == lamp.transform.localPosition.x, "where the drag ended");
+                shelf.transform.localPosition = new Vector3(0f, 2f, 0f);
+                yield return Until(() => teammate.Rows[shelfId].localPosition.y == 2f, "what was only selected to be moved");
+                yield return Until(() => teammate.Rows[crateId].localPosition.z == crate.transform.localPosition.z, "what was let go during the pause");
+                Assert.That(crate.transform.localPosition.z, Is.GreaterThan(0.5f));
+                Assert.That(lamp.transform.localPosition.x, Is.GreaterThan(16f));
+                Assert.That(TeamForgeConnectionService.State, Is.EqualTo(TeamForgeConnectionState.Connected));
+            }
+        }
+
         // The same thing changed by both: the last one at the Server counts, and
         // what someone deleted or removed stays gone.
         [UnityTest]
@@ -653,6 +760,18 @@ namespace EunSung.TeamForge.Tests
             private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
             private readonly List<TcpClient> _ends = new List<TcpClient>();
             private readonly int _delay;
+            private volatile TaskCompletionSource<bool> _paused;
+
+            // As a weak Wi-Fi does: nothing comes through, and nothing is lost.
+            internal bool Paused
+            {
+                set
+                {
+                    var before = _paused;
+                    _paused = value ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                    before?.SetResult(true);
+                }
+            }
 
             internal string Address => "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
 
@@ -690,10 +809,11 @@ namespace EunSung.TeamForge.Tests
                 to.Close();
             }
 
-            private static async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes)
+            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes)
             {
                 await before;
                 await delay;
+                while (_paused is { } paused) await paused.Task;
                 await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, bytes.Count);
             }
 

@@ -676,6 +676,8 @@ export class TeamForgeHostOrchestrator {
     componentPropertySync = true,
     componentStructureSync = true,
     primitiveTemplateSync = true,
+    continueSessionId = "",
+    onlyThisSession = false,
   } = {}) {
     const operationId = randomUUID();
     const blocked = this.#transitionFailure(operationId, "commitHost", true);
@@ -710,7 +712,13 @@ export class TeamForgeHostOrchestrator {
       }
       stage = "prepare_host_endpoint";
       let selectedSeedPort = normalizePreferredSeedPort(preferredSeedPort);
-      const settings = plan.launch.settings;
+      // The files are those of the last Session, so it can go on where it ended.
+      if (typeof continueSessionId !== "string" || continueSessionId.length > 128 || /[\u0000-\u001f\u007f]/u.test(continueSessionId) ||
+          (continueSessionId && plan.mode !== "existing_baseline")) {
+        throw new TeamForgePeerError("invalid_cli_option", "Only an unchanged Project can continue its last Session.");
+      }
+      const settings = continueSessionId.trim()
+        ? { ...plan.launch.settings, sessionId: continueSessionId.trim() } : plan.launch.settings;
       const authToken = String(process.env[settings.authenticationTokenEnvironmentVariable] ?? "");
       const endpoint = resolveCoordinatorEndpoint(settings, authToken);
       const controlAddress = ownedCoordinatorControlAddress(endpoint);
@@ -755,6 +763,7 @@ export class TeamForgeHostOrchestrator {
         requireOwnedStore: coordinatorEnvironment.hostOwnedDatabase,
         ownedLegacyStore: coordinatorEnvironment.hostOwnedDatabase && !generationPath,
         ownedProjectId: generationPath ? settings.projectId : "",
+        ownedSessionId: generationPath && onlyThisSession === true ? settings.sessionId : "",
         ownedProjectUuid: generationPath ? plan.publication.project.projectUuid : "",
         generationDescriptorHash: generationPath ? plan.publication.descriptor.descriptorHash : "",
         resumeOwnedStore: Boolean(generationPath && plan.mode === "existing_baseline"),

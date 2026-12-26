@@ -30,8 +30,12 @@ namespace EunSung.TeamForge
             return Path.GetFullPath(Path.Combine("Library", "TeamForge", "verified-guest-reconnect.json"));
         }
 
-        internal static bool Matches(TeamForgeGuestHandoffData handoff)
+        internal static bool Matches(TeamForgeGuestHandoffData handoff) => MatchesBaseline(handoff, out var sameSession) && sameSession;
+
+        // Without the same Session, this Editor joined another one of the same files before.
+        internal static bool MatchesBaseline(TeamForgeGuestHandoffData handoff, out bool sameSession)
         {
+            sameSession = false;
             if (handoff == null ||
                 !TeamForgeJoinCode.TryParse(handoff.sessionJoinCode, out var session, out _))
             {
@@ -60,8 +64,8 @@ namespace EunSung.TeamForge
                     return false;
                 }
 
+                sameSession = string.Equals(marker.sessionId, session.sessionId, StringComparison.Ordinal);
                 return string.Equals(marker.projectUuid, handoff.projectUuid, StringComparison.Ordinal) &&
-                       string.Equals(marker.sessionId, session.sessionId, StringComparison.Ordinal) &&
                        marker.baselineRevision == handoff.baselineRevision &&
                        string.Equals(marker.manifestHash, handoff.manifestHash, StringComparison.Ordinal) &&
                        string.Equals(marker.descriptorHash, handoff.descriptorHash, StringComparison.Ordinal) &&
