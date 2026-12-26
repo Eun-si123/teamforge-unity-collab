@@ -190,6 +190,7 @@ namespace EunSung.TeamForge
             if (_known != null)
             {
                 TeamForgeMediaAssets.Resume();
+                TakeBackDeleted();
                 return;
             }
             _known = new HashSet<string>(StringComparer.Ordinal);
@@ -370,13 +371,16 @@ namespace EunSung.TeamForge
 
             NoteDeleted(deleted);
             if (deleted.Length != 0) TeamForgeMediaAssets.NoteDeleted();
-            if (deleted.Length == 0 || Offered.Count == 0) return;
+            if (deleted.Length != 0) TakeBackDeleted();
+        }
+
+        // Teammates keep theirs; who joins later does not get it any more. Again
+        // after a reconnect, for what was deleted while the connection was away.
+        private static void TakeBackDeleted()
+        {
             foreach (var guid in new List<string>(Offered.Keys))
-            {
-                if (IsHere(guid)) continue;
-                // Teammates keep theirs; who joins later does not get it any more.
-                if (TeamForgeConnectionService.SendAssetFile(Message(Offered[guid], string.Empty, string.Empty))) Offered.Remove(guid);
-            }
+                if (!IsHere(guid) && !ToMake.Exists(file => GuidOf(file.asset) == guid) && TeamForgeConnectionService.SendAssetFile(Message(Offered[guid], string.Empty, string.Empty)))
+                    Offered.Remove(guid);
         }
 
         // Version control deletes files too, and a teammate can be using one right now, so each decides about their own.
@@ -585,6 +589,12 @@ namespace EunSung.TeamForge
                 var hash = HashOf(text);
                 var isNews = !Shared.TryGetValue(guid, out var before) || before != hash;
                 Offered[guid] = file.asset;
+                // Deleted here while the connection was away, and it is still what it was then.
+                if (!IsHere(guid) && TeamForgeSharedDeletes.IsGone(guid) && !(isWhole && isNews))
+                {
+                    TakeBackDeleted();
+                    continue;
+                }
                 if (isWhole) Shared[guid] = hash;
                 _known?.Add(guid);
                 if (IsHere(guid) && !isWhole) continue;

@@ -50,11 +50,17 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeSharedDeletes.KeepHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers).FindAll(offer => offer.Asset == used.Guid));
                 Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
 
-                // The list and the choice come back after a reconnect.
+                // The list and the choice come back after a reconnect, and what is deleted meanwhile does not.
+                var clip = TeamForgeAssetReference.Of(NewAsset(new AnimationClip { frameRate = 30f }, "Walk.anim"));
+                var clipGuid = clip.Substring(0, 32);
+                yield return Until(() => teammate.Files.Exists(file => file.asset == clip) && !TeamForgeNewAssets.HasUnsent, "the new clip");
                 yield return live.Drop();
+                Assert.That(AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(clipGuid)), Is.True);
                 yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 0, "the list to go with the connection");
                 yield return live.Connect("ci-deletes");
                 yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 2, "the list to be back");
+                yield return Until(() => teammate.Deletes.ContainsKey(clipGuid), "the teammate to hear of the clip");
+                Assert.That(TeamForgeNewAssets.IsHere(clipGuid), Is.False);
 
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);

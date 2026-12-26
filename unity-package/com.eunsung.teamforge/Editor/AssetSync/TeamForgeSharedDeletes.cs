@@ -122,7 +122,14 @@ namespace EunSung.TeamForge
         }
 
         // Someone shared the file itself again.
-        internal static void Returned(string guid) => Forget(guid);
+        internal static void Returned(string guid)
+        {
+            Gone.Remove(guid);
+            Forget(guid);
+        }
+
+        // Deleted here, and nobody shared it again since.
+        internal static bool IsGone(string guid) => Gone.Contains(guid);
 
         private static void Forget(string guid)
         {
