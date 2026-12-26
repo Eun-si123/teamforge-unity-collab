@@ -134,7 +134,8 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/a.otf", ExpectedResult = true)]
         [TestCase("Assets/a.blend", ExpectedResult = false)]
         [TestCase("Assets/a.png.meta", ExpectedResult = false)]
-        [TestCase("Assets/a.cs", ExpectedResult = false)]
+        [TestCase("Assets/a.cs", ExpectedResult = true)]
+        [TestCase("Assets/a.dll", ExpectedResult = false)]
         [TestCase("Packages/a.png", ExpectedResult = false)]
         [TestCase("Assets/../a.png", ExpectedResult = false)]
         [TestCase("Assets/.git/a.png", ExpectedResult = false)]
@@ -252,6 +253,105 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Encoding.ASCII.GetString(teammate.ContentsOf(shaderGuid)), Is.EqualTo(TintShader));
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var made in new[] { AssetDatabase.GetAssetPath(tint), shaderPath, dataPath }) AssetDatabase.DeleteAsset(made);
+            }
+        }
+
+        [Test]
+        public void AScriptIsCodeWhateverItsSettings()
+        {
+            const string start = "fileFormatVersion: 2\nguid: " + MediaGuid;
+            foreach (var (path, settings) in new[] { ("Assets/a.cs", string.Empty), ("Assets/a.CS", "\n"), ("Assets/a.cs", "\nMonoImporter:\n  executionOrder: 0\n"),
+                ("Assets/a.asmdef", "\nAssemblyDefinitionImporter:\n"), ("Assets/a.asmref", "\nAssemblyDefinitionReferenceImporter:\n") })
+            {
+                Assert.That(TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path), Is.True, path + settings);
+                Assert.That(TeamForgeMediaFiles.IsCode(path), Is.True, path);
+                Assert.That(TeamForgeAssetMoves.IsMovedPath(path), Is.False, "Nobody else moves a script here: " + path);
+                Assert.That(TeamForgeMediaFiles.IsKind(path, new byte[] { 0x4d, 0x5a, 0 }), Is.False, path);
+            }
+            foreach (var (path, settings) in new[] { ("Assets/a.cs", "\nTextScriptImporter:\n"), ("Assets/a.cs", "\n  executionOrder: 0\n"), ("Assets/a.txt", "\n"),
+                ("Assets/a.asmdef", "\nMonoImporter:\n"), ("Assets/StreamingAssets/a.cs", "\n") })
+                Assert.That(TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path), Is.False, path + settings);
+            Assert.That(TeamForgeMediaFiles.IsCode("Assets/a.cs.txt"), Is.False);
+        }
+
+        [Test]
+        public void AnOfferSaysWhoAndWhat()
+        {
+            var offers = new[] { new TeamForgeSharedScripts.Offer { Path = "Assets/A.cs", By = "Mina", IsNew = true },
+                new TeamForgeSharedScripts.Offer { Path = "Assets/B.cs", By = "Mina", IsChangedHere = true } };
+            Assert.That(TeamForgeSharedScripts.Summary(offers, false), Does.StartWith("Mina sent 2 scripts."));
+            Assert.That(TeamForgeSharedScripts.Summary(offers, true), Does.StartWith("Mina: 스크립트 2개"));
+            Assert.That(TeamForgeSharedScripts.Describe(offers[0], false), Is.EqualTo("Assets/A.cs · Mina · new"));
+            Assert.That(TeamForgeSharedScripts.Describe(offers[1], false), Does.Contain("(mine)"));
+        }
+
+        // Unity does not compile what is in StreamingAssets, so nothing is loaded again in the middle of this.
+        [UnityTest]
+        public IEnumerator RealServer_NothingOfATeammatesScriptIsHereBeforeItIsTaken()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var hadFolder = AssetDatabase.IsValidFolder("Assets/StreamingAssets");
+                var folder = "Assets/StreamingAssets/TeamForgeCi" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-scripts");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var guid = Guid.NewGuid().ToString("N");
+                var path = folder + "/Player.cs";
+                var meta = $"fileFormatVersion: 2\nguid: {guid}\nDefaultImporter:\n  userData: \n";
+                byte[] Version(int number) => Encoding.ASCII.GetBytes($"class Player {{ const int Version = {number}; }}\n");
+                string HashOf(byte[] bytes) => TeamForgeMediaFiles.HashOf(TeamForgeMediaFiles.Sha256Of(new MemoryStream(bytes)), meta);
+                IEnumerator Wait(double seconds)
+                {
+                    for (var end = EditorApplication.timeSinceStartup + seconds; EditorApplication.timeSinceStartup < end;) yield return null;
+                }
+                teammate.MakeMedia(guid, path, Version(1), meta);
+                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the script to be offered");
+                var first = TeamForgeSharedScripts.Offers;
+                Assert.That(first[0].IsNew, Is.True);
+                Assert.That(first[0].By, Is.Not.Empty);
+                yield return Wait(1.5);
+                Assert.That(AssetDatabase.IsValidFolder(folder), Is.False);
+                var part = "Library/TeamForge/Media/" + TeamForgeMediaFiles.Sha256Of(new MemoryStream(Version(1)));
+                Assert.That(File.Exists(part), Is.False, "Nor a download.");
+
+                // What the user took is what they saw, and no later one.
+                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+                teammate.MakeMedia(guid, path, Version(2), meta, HashOf(Version(1)));
+                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].Version != first[0].Version, "the next version");
+                TeamForgeSharedScripts.Take(first);
+                yield return Wait(1.5);
+                Assert.That(File.Exists(path), Is.False);
+                TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                yield return Until(() => AssetDatabase.AssetPathToGUID(path) == guid && File.Exists(path), "the script");
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(2)));
+                Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
+
+                // Changed by both, and renamed by the teammate: mine is kept as text, which does not compile.
+                var renamed = folder + "/Hero.cs";
+                teammate.MakeMedia(guid, renamed, Version(3), meta, HashOf(Version(2)));
+                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the third version");
+                Assert.That(TeamForgeSharedScripts.Offers[0].IsNew || TeamForgeSharedScripts.Offers[0].IsChangedHere, Is.False);
+                File.WriteAllBytes(path, Version(9));
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].IsChangedHere, "my change to be noticed");
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(9)));
+                TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                yield return Until(() => AssetDatabase.AssetPathToGUID(renamed) == guid && File.Exists(renamed), "the renamed script");
+                Assert.That(File.ReadAllBytes(renamed), Is.EqualTo(Version(3)));
+                Assert.That(File.Exists(path), Is.False);
+                Assert.That(File.ReadAllBytes(renamed + " (mine).txt"), Is.EqualTo(Version(9)));
+
+                // Mine go out by themselves.
+                var ownPath = folder + "/Mine.cs";
+                File.WriteAllBytes(ownPath, Version(5));
+                AssetDatabase.ImportAsset(ownPath);
+                yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(ownPath)) != null, "my script to be shared");
+                Assert.That(teammate.ContentsOf(AssetDatabase.AssetPathToGUID(ownPath)), Is.EqualTo(Version(5)));
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets");
             }
         }
 

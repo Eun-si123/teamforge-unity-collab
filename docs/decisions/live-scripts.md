@@ -1,0 +1,29 @@
+# Live sharing of C# scripts (#1143)
+
+Date: 2026-12-26
+Status: Accepted by the repository owner on 2026-12-26: a teammate's script is added only after the user takes it.
+
+## Trade-off
+
+A script compiles into the Editor of whoever has it and runs there with that user's rights, for example from `[InitializeOnLoad]`. Before this, scripts came only with a Project Baseline, whose Publish the Host reviews and whose first Activation the Guest confirms. Sending them live saves a new Baseline for each edit. It also means that code can arrive from any member of the Session, at any time.
+
+Writing them without asking was rejected. So was leaving them to the Baseline, because objects and Prefabs that use a new script are shared at once and stay incomplete without it.
+
+## Who could do harm, and what stops it
+
+| Threat | What stops it | What is left |
+| --- | --- | --- |
+| A member, or someone with a member's access code, sends harmful code | Nothing is downloaded or written before the user presses **Get scripts**. The list names each file and its sender. | The window does not show the code. A user who trusts the wrong person runs it. |
+| Harmless code is taken, then replaced | Taking counts for the exact SHA-256 and `.meta` on the list. A later version is offered again. | None known. |
+| Code travels as another kind of file | The Coordinator and the receiving Editor both decide by the extension. A media file cannot become code by a move, an importer of the Project's own is refused, and `.inputactions` that writes a script is refused. | Any file that Unity later learns to compile. |
+| A member uses another name | `by` is the name of the sending connection, never of the message. | Names are chosen by users, as everywhere in a Session. |
+| An older Editor would write it without asking | Scripts go only to connections that negotiated `supportsAssetScripts`. | None known. |
+| A path leads outside the Project | The rules of every shared file: below `Assets`, no links, no other kind of file under the same GUID. | None known. |
+
+`.dll` files and packages are not shared live: nobody can read what they do, and a package belongs to `manifest.json`.
+
+## Limits
+
+- Deleting or only moving a script is not shared. Teammates get that with the next Baseline.
+- A script is sent once the sender's Project compiles. It can still need a package or `.dll` that a teammate lacks.
+- Unity and two-PC evidence: see the changelog entry.
