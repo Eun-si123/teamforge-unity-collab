@@ -1095,14 +1095,16 @@ function changedRecords(objects, changedKeys) {
 }
 
 /** The edits that change which objects exist or how they are parented and ordered. */
-export const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delete_object", "reparent_object", "reorder_sibling"]));
+const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delete_object", "reparent_object", "reorder_sibling"]));
 
 // The Session revision also advances for every confirmed Transform, so while
 // someone drags an object an Editor is always a few revisions behind. An edit
 // is stale only when something it depends on changed since: the object itself,
-// or for a structural edit any parent or order, and for a move under another
-// parent, whose message carries a pose, the object's own Transform. A shared
-// primitive's Collider is checked where that transaction is prepared.
+// for a structural edit the children it is placed among or deletes, and for a
+// move under another parent, whose message carries a pose, the object's own
+// Transform. Otherwise a long paste kept a teammate from creating or moving
+// anything until it ended. A shared primitive's Collider is checked where that
+// transaction is prepared.
 function hasSeenWhatItEdits(session, message, key) {
   const seen = message.baseRevision;
   if (seen === session.revision) return true;
@@ -1111,9 +1113,42 @@ function hasSeenWhatItEdits(session, message, key) {
   const target = session.hierarchyObjects.get(key);
   if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
-  // Unknown after a restore or for a Session built elsewhere: assume just now.
-  if ((session.hierarchyStructureRevision ?? session.revision) > seen) return false;
+  if (!hasSeenChildrenItEdits(session, message, seen, target)) return false;
   return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
+}
+
+function hasSeenChildrenItEdits(session, message, seen, target) {
+  // Unknown after a restore or for a Session built elsewhere: assume just now.
+  if ((session.hierarchyStructureRevision ?? session.revision) <= seen) return true;
+  const objects = session.hierarchyObjects;
+  const sceneId = message.sceneId.trim();
+  const unchanged = parentId => (session.hierarchyChildrenRevisions?.get(objectKey(sceneId, parentId)) ??
+    session.hierarchyChildrenKnownSince ?? session.revision) <= seen;
+  if (message.kind === "create_object" || message.kind === "reparent_object") {
+    // A parent deleted since, or moved under this object, is news to the
+    // sender: it applies that first and then looks at its own edit again.
+    const parentId = message.parentObjectId.trim();
+    if (parentId && !authoritativeObject(objects, sceneId, parentId)) return false;
+    if (!unchanged(parentId)) return false;
+    if (message.kind === "create_object") return true;
+    return Boolean(target) && unchanged(target.parentObjectId) &&
+      !wouldCreateCycle(objects, sceneId, message.objectId.trim(), parentId);
+  }
+  if (!target) return false;
+  // Its own place in the list does not matter to a delete, what is in it does.
+  if (message.kind === "delete_object") return descendantsIncluding(objects, sceneId, message.objectId.trim()).every(unchanged);
+  return unchanged(target.parentObjectId);
+}
+
+/** Remembers which lists of children a committed structural edit changed. */
+export function noteHierarchyStructureChange(session, kind, sceneId, prepared) {
+  if (!HIERARCHY_STRUCTURE_KINDS.has(kind)) return;
+  session.hierarchyStructureRevision = prepared.serverRevision;
+  session.hierarchyChildrenRevisions ??= new Map();
+  for (const parentId of prepared.affectedParentIds)
+    session.hierarchyChildrenRevisions.set(objectKey(sceneId, parentId), prepared.serverRevision);
+  for (const deletedId of prepared.deletedObjectIds)
+    session.hierarchyChildrenRevisions.delete(objectKey(sceneId, deletedId));
 }
 
 export function prepareHierarchyOperation(

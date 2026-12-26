@@ -734,7 +734,8 @@ test("Windows timeout cleans an orphan whose parent exited with inherited output
   let emergencyKillFailure = null;
   const isExactNodeAlive = (pid) => {
     const observed = spawnSync("tasklist", ["/FI", "PID eq " + pid, "/FO", "CSV", "/NH"], {
-      encoding: "utf8", timeout: 5000,
+      // The first tasklist on a busy runner can take longer than 5 s to start.
+      encoding: "utf8", timeout: 20_000,
     });
     if (observed.error || observed.status !== 0) {
       probeFailure = observed.error?.message ?? "tasklist status " + observed.status;
