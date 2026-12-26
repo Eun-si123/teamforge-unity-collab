@@ -66,6 +66,7 @@ namespace EunSung.TeamForge.Tests
 
             var wrongSession = CreateHandoff(root, "session-b");
             Assert.That(TeamForgeVerifiedGuestReconnect.Matches(wrongSession), Is.False);
+            Assert.That(TeamForgeVerifiedGuestReconnect.MatchesBaseline(wrongSession, out var sameSession) && !sameSession, Is.True);
 
             var wrongDescriptor = CreateHandoff(root, "session-a");
             wrongDescriptor.descriptorHash = new string('d', 64);

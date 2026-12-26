@@ -162,15 +162,18 @@ namespace EunSung.TeamForge
             TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
 
             var verifiedReconnect = TeamForgeVerifiedGuestReconnect.Matches(handoff);
-            string applyError;
+            string applyError, failureCode = string.Empty;
             var applied = verifiedReconnect
                 ? TeamForgeVerifiedGuestReconnect.TryApplyJoinCode(handoff.sessionJoinCode, true, out applyError)
-                : TeamForgeJoinCode.TryApply(handoff.sessionJoinCode, true, out applyError);
+                : TeamForgeJoinCode.TryApply(handoff.sessionJoinCode, true, out applyError, out failureCode);
             if (!applied)
             {
                 settings.AuthenticationToken = previousPersistentAuthenticationToken;
                 previousPersistentAuthenticationToken = string.Empty;
-                Fail(applyError);
+                if (failureCode == "scene_baseline_mismatch" && TeamForgeVerifiedGuestReconnect.MatchesBaseline(handoff, out _))
+                    Fail(SavedInAnEarlierSession, string.Empty);
+                else
+                    Fail(applyError);
                 return;
             }
             previousPersistentAuthenticationToken = string.Empty;
@@ -601,19 +604,25 @@ namespace EunSung.TeamForge
                 : StringComparison.Ordinal;
         }
 
-        private static void Fail(string detail)
+        private const string UseInvitationAgain = " Return to the Guest Launcher and use the invitation again.";
+        // The same invitation would end here again. A new version goes through the Launcher's review of saved work.
+        private const string SavedInAnEarlierSession =
+            "This Scene holds work you saved in an earlier Session, and the Host has started a new one from the files before it. " +
+            "Your work is kept. Ask the Host to save a change and start again: with the new invitation, the Launcher reviews your saved work and receives the Host's version in a folder of its own.";
+
+        private static void Fail(string detail, string next = UseInvitationAgain)
         {
             _pending = null;
             ClearSensitiveState();
             EditorApplication.update -= ApplyWhenEditorReady;
-            Refuse("guest_handoff_mismatch", detail);
+            Refuse("guest_handoff_mismatch", detail, next);
         }
 
-        private static void Refuse(string code, string detail)
+        private static void Refuse(string code, string detail, string next = UseInvitationAgain)
         {
             TeamForgeDiagnostics.Warning($"Guest bootstrap was rejected [{code}]. {detail}");
             // The Console alone would leave a TeamForge window that says nothing went wrong.
-            TeamForgeConnectionService.ReportJoinRefused(detail + " Return to the Guest Launcher and use the invitation again.");
+            TeamForgeConnectionService.ReportJoinRefused(detail + next);
         }
 
 #if UNITY_EDITOR_WIN
