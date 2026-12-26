@@ -1,5 +1,9 @@
 # Trạng thái hiện tại của TeamForge
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Bản phát hành thử nghiệm cho Windows; chưa được xác minh trên hai máy Windows vật lý. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> Ghi chép trước đây (r11 trở về trước) ↓
+
 **2026-12-25 UTC:** Cập nhật mã nguồn (không phải bản phát hành mới): #1615 giữ tệp Scene đã chia sẻ cho người tham gia sau nếu chỉ xóa bản cục bộ và Scene vẫn còn trong Hierarchy chung. #1569 giữ các thay đổi nhận được trong Play Mode riêng tư đối với đối tượng được tạo và lưu sau khi tham gia. Không phải gói mới hay xác minh trên hai PC vật lý. Giới hạn và bằng chứng: [STATUS](STATUS.md). FIELD BLOCKED.
 
 **Mốc mã nguồn 2026-12-25 UTC (không phải bản phát hành mới):** phục hồi, chuyển đổi M5 và bàn giao Guest ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563), [#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) đã hợp nhất vào main; CI Unity và Windows liên quan đã đạt. Một số thao tác Prefab gốc, thêm/xóa Component và thay đổi bên trong phiên bản Prefab cũng đã được hợp nhất. Chưa xác minh tương thích mọi component/tài nguyên và chuyển đổi Unity đầy đủ trên hai PC vật lý. Các đoạn ghi ngày cũ là lịch sử; r11 không đổi, **FIELD BLOCKED**. [Bằng chứng](STATUS.md).
@@ -54,10 +58,10 @@ _Bản dịch xem trước này đã được đối chiếu với `STATUS.md` t
 
 - Dòng sản phẩm: `0.5.1`
 - Source lineage: `0.5.1-wp5.1-path-resilience`
-- Candidate mới nhất đã phát hành: `v0.5.1-prealpha-wp5.1-r11`
-- Source commit r11: `5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256: `28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- Candidate mới nhất đã phát hành: `v0.5.1-prealpha-wp5.1-r12`
+- Source commit r12: `a35100dda4658c1cda5e661834a64db4d7413629`
+- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256: `29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - Target: Windows x64
 - Trạng thái sẵn sàng phát hành: **FIELD BLOCKED**
 - Dòng Unity: `6000.3` (Editor thử nghiệm đã ghi nhận: `6000.3.21f1`)
@@ -98,6 +102,10 @@ Presence, Selection, đồng bộ Transform, lock/ownership cơ bản, các thao
 Đồng bộ Component/Inspector tổng quát, Prefab/Asset tổng quát và Internet NAT traversal/relay tự động vẫn chưa được hỗ trợ. M4 lưu Session bền vững tùy chọn đã có trong mã nguồn nhưng chưa được kiểm chứng trên hai Editor vật lý hay gói phát hành mới.
 
 ## Kiểm chứng vật lý còn lại
+
+1. Kiểm tra SHA-256 trên cả hai máy rồi dùng cùng tệp ZIP r12 để thực hiện danh sách kiểm tra. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### Ghi chép trước đây (r11 trở về trước)
 
 Nếu dùng r11, danh sách này chỉ dành cho việc kiểm chứng riêng r11.
 

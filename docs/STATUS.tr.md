@@ -1,5 +1,9 @@
 # TeamForge güncel durumu
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Windows test sürümüdür; iki fiziksel Windows bilgisayarda doğrulama henüz tamamlanmadı. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> Geçmiş kayıtlar (r11 ve öncesi) ↓
+
 **2026-12-25 UTC:** Kaynak kod güncellemesi (yeni sürüm değil): #1615 yalnızca yerel kopyası silinen ve ortak Hierarchy içinde kalan Scene dosyasını sonradan katılanlar için korur. #1569 katıldıktan sonra oluşturulan ve kaydedilen nesnelerde kişisel Play Mode sırasında alınan değişiklikleri korur. Yeni paket veya iki fiziksel PC doğrulaması değildir. Sınırlar ve kanıtlar: [STATUS](STATUS.md). FIELD BLOCKED.
 
 **2026-12-25 UTC kaynak kontrol noktası (yeni sürüm değil):** M5 kurtarma/geçiş ve Guest aktarımı ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563), [#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) main dalına alındı; ilgili Unity ve Windows kaynak CI testleri geçti. Bazı yerleşik Prefab işlemleri, Component ekleme/kaldırma ve örneklerdeki değişiklikler de birleştirildi. Tüm bileşen/varlık uyumluluğu ve iki fiziksel PC’de eksiksiz Unity geçişi doğrulanmadı. Aşağıdaki tarihler geçmiş kayıtlarıdır; r11 değişmedi, **FIELD BLOCKED**. [Kanıtlar](STATUS.md).
@@ -54,10 +58,10 @@ _Bu önizleme çevirisi, 2026-11-20 tarihli kanonik İngilizce `STATUS.md` ile k
 
 - Ürün hattı: `0.5.1`
 - Source lineage: `0.5.1-wp5.1-path-resilience`
-- En yeni yayımlanmış aday: `v0.5.1-prealpha-wp5.1-r11`
-- r11 Source commit: `5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256: `28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- En yeni yayımlanmış aday: `v0.5.1-prealpha-wp5.1-r12`
+- r12 Source commit: `a35100dda4658c1cda5e661834a64db4d7413629`
+- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256: `29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - Hedef: Windows x64
 - Release hazırlığı: **FIELD BLOCKED**
 - Unity hattı: `6000.3` (kayıtlı test Editor: `6000.3.21f1`)
@@ -98,6 +102,10 @@ Presence, Selection, Transform eşitleme, temel lock/ownership, desteklenen Same
 Genel Component/Inspector eşitleme, Prefab/genel Asset collaboration ve otomatik Internet NAT traversal/relay henüz desteklenmiyor. İsteğe bağlı kalıcı M4 Session kurtarma kaynak koda eklendi; iki fiziksel Editor ve yeni paket testi henüz yapılmadı.
 
 ## Kalan fiziksel doğrulama
+
+1. Her iki bilgisayarda SHA-256 değerini doğrulayın ve aynı r12 ZIP dosyasıyla saha kontrol listesini uygulayın. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### Geçmiş kayıtlar (r11 ve öncesi)
 
 r11 kullanılıyorsa bu liste yalnızca r11’e özgü doğrulama içindir.
 

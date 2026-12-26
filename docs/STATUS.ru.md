@@ -1,5 +1,9 @@
 # Текущее состояние TeamForge
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — Тестовая версия для Windows; проверка на двух физических ПК с Windows ещё не завершена. **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> Архив (r11 и более ранние версии) ↓
+
 **2026-12-25 UTC:** Обновление исходного кода (не новый релиз): #1615 сохраняет файл общей Scene для позже подключившихся участников, если удалена только локальная копия, а Scene остаётся в общей Hierarchy. #1569 сохраняет полученные в личном Play Mode правки объектов, созданных и сохранённых после подключения. Это не новый пакет и не проверка на двух физических ПК. Ограничения и доказательства: [STATUS](STATUS.md). FIELD BLOCKED.
 
 **Состояние кода 2026-12-25 UTC (не новый выпуск):** восстановление, переход M5 и передача Guest ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563), [#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) вошли в main; связанные CI Unity и Windows прошли. Также добавлены некоторые штатные операции Prefab, добавление/удаление Component и изменения внутри экземпляров. Произвольные компоненты/ресурсы и полный переход Unity на двух физических ПК не проверены. Ниже старые датированные записи; r11 без изменений, **FIELD BLOCKED**. [Доказательства](STATUS.md).
@@ -54,10 +58,10 @@ _Этот предварительный перевод сверён с кано
 
 - Линия продукта: `0.5.1`
 - Source lineage: `0.5.1-wp5.1-path-resilience`
-- Последний опубликованный кандидат: `v0.5.1-prealpha-wp5.1-r11`
-- Source commit r11: `5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256: `28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- Последний опубликованный кандидат: `v0.5.1-prealpha-wp5.1-r12`
+- Source commit r12: `a35100dda4658c1cda5e661834a64db4d7413629`
+- Windows ZIP: `Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256: `29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - Цель: Windows x64
 - Готовность релиза: **FIELD BLOCKED**
 - Линия Unity: `6000.3` (зафиксированный тестовый Editor: `6000.3.21f1`)
@@ -98,6 +102,10 @@ Presence, Selection, синхронизация Transform, базовые lock/o
 Общая синхронизация Component/Inspector, Prefab/общие Asset collaboration и автоматический Internet NAT traversal/relay пока не поддерживаются. Опциональное постоянное хранение Session M4 реализовано в исходном коде, но не подтверждено на двух физических Editor или новом пакете.
 
 ## Оставшаяся физическая проверка
+
+1. Сверьте SHA-256 на обоих ПК и пройдите полевую проверку с одним и тем же ZIP-архивом r12. [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### Архив (r11 и более ранние версии)
 
 При использовании r11 этот список относится только к проверке самого r11.
 
