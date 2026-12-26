@@ -376,6 +376,8 @@ namespace EunSung.TeamForge.Tests
             // By GUID: where the Coordinator has what was moved, and how many of those moves this Editor made.
             internal readonly Dictionary<string, string> Moves = new Dictionary<string, string>();
             internal int MovesHeard;
+            // By GUID: the path of each file that somebody deleted.
+            internal readonly Dictionary<string, string> Deletes = new Dictionary<string, string>(StringComparer.Ordinal);
             // Prefab assets by GUID, as "file" and "instance" of them came.
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
@@ -564,6 +566,14 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(JsonUtility.ToJson(message));
             }
 
+            internal void DeleteAssets(params (string Guid, string Path)[] deletes)
+            {
+                var message = new AssetDeletesMessage { type = "asset_deletes", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
+                    userId = _userId, deletes = Array.ConvertAll(deletes, file => new TeamForgeAssetDeleteDto { asset = file.Guid, path = file.Path }) };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
             internal void MakeMedia(string guid, string path, byte[] bytes, string meta, string changedFrom = null)
             {
                 var message = new AssetMediaMessage { type = "asset_media", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"),
@@ -693,6 +703,13 @@ namespace EunSung.TeamForge.Tests
                         if (_unanswered.Remove(made.requestId)) break;
                         Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
                         if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
+                        break;
+                    case "asset_deletes_applied":
+                        var gone = JsonUtility.FromJson<AssetDeletesAppliedMessage>(json);
+                        _unanswered.Remove(gone.requestId);
+                        foreach (var file in gone.deletes)
+                            if (file.path.Length != 0) Deletes[file.asset] = file.path;
+                            else Deletes.Remove(file.asset);
                         break;
                     case "asset_moves_applied":
                         var places = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);

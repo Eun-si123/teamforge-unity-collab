@@ -1,0 +1,88 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        [UnityTest]
+        public IEnumerator RealServer_AFileATeammateDeletedStaysUntilTheUserDecides()
+        {
+            string folder = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Shared"));
+                AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), folder + "/Paint.mat");
+                foreach (var name in new[] { "Notes.txt", "Mine.txt", "Used.txt" }) File.WriteAllText(folder + "/" + name, name);
+                AssetDatabase.Refresh();
+                new GameObject("Wall");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-deletes");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                (string Guid, string Path) FileOf(string name) => (AssetDatabase.AssetPathToGUID(folder + "/" + name), folder + "/" + name);
+                var (paint, notes, mine, used) = (FileOf("Paint.mat"), FileOf("Notes.txt"), FileOf("Mine.txt"), FileOf("Used.txt"));
+
+                // Mine: teammates are told, and told again when it is back.
+                var (text, meta) = (File.ReadAllText(mine.Path), File.ReadAllText(mine.Path + ".meta"));
+                Assert.That(AssetDatabase.DeleteAsset(mine.Path), Is.True);
+                yield return Until(() => teammate.Deletes.TryGetValue(mine.Guid, out var path) && path == mine.Path, "the teammate to hear of it");
+                Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty, "It is not here any more.");
+                File.WriteAllText(mine.Path, text);
+                File.WriteAllText(mine.Path + ".meta", meta);
+                AssetDatabase.Refresh();
+                yield return Until(() => !teammate.Deletes.ContainsKey(mine.Guid), "the teammate to hear that it is back");
+
+                // Theirs: nothing happens to the files here.
+                teammate.DeleteAssets(paint, notes, used);
+                yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 3, "the list");
+                foreach (var offer in TeamForgeSharedDeletes.Offers) Assert.That(offer.By, Is.Not.Empty);
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                foreach (var file in new[] { paint, notes, used }) Assert.That(File.Exists(file.Path), Is.True);
+
+                TeamForgeSharedDeletes.KeepHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers).FindAll(offer => offer.Asset == used.Guid));
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
+
+                // The list and the choice come back after a reconnect.
+                yield return live.Drop();
+                yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 0, "the list to go with the connection");
+                yield return live.Connect("ci-deletes");
+                yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 2, "the list to be back");
+
+                TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
+                Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);
+                Assert.That(File.Exists(paint.Path) || File.Exists(notes.Path), Is.False);
+                Assert.That(File.Exists(used.Path), Is.True);
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
+        public void ADeletedFileIsOneThatEveryComputerCanHave()
+        {
+            foreach (var path in new[] { "Assets/a.cs", "Assets/a.asmdef", "Assets/a.fbx", "Assets/a.json", "Assets/a.prefab" })
+                Assert.That(TeamForgeSharedDeletes.IsDeletedPath(path), Is.True, path);
+            foreach (var path in new[] { "Assets/a.unity", "Assets/a.dll", "Assets/../a.cs", "Packages/a.cs", "Assets/a.cs.meta" })
+                Assert.That(TeamForgeSharedDeletes.IsDeletedPath(path), Is.False, path);
+        }
+
+        [Test]
+        public void WhoDeletedWhatIsSaidOnce()
+        {
+            var offers = new List<TeamForgeSharedDeletes.Offer> { new TeamForgeSharedDeletes.Offer { Asset = "a", Path = "Assets/A.mat", By = "Mina" },
+                new TeamForgeSharedDeletes.Offer { Asset = "b", Path = "Assets/B.mat", By = "Mina" } };
+            Assert.That(TeamForgeSharedDeletes.Summary(offers, true), Does.StartWith("Mina: 파일 2개"));
+            Assert.That(TeamForgeSharedDeletes.Summary(offers, false), Does.StartWith("Mina deleted 2 files."));
+            Assert.That(TeamForgeSharedDeletes.Describe(offers[0]), Is.EqualTo("Assets/A.mat · Mina"));
+        }
+    }
+}
