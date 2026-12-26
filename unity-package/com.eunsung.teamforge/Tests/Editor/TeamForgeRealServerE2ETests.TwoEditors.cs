@@ -141,6 +141,41 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Longer than the lease of a lock, and shorter than a disconnect.
+        [UnityTest]
+        public IEnumerator RealServer_ADragGoesOnAfterThePauseOfAWeakConnection()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Lamp");
+                new GameObject("Shelf");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-pause-a");
+                var lamp = GameObject.Find("Lamp");
+                var shelf = GameObject.Find("Shelf");
+                yield return Until(() => SharedRow(lamp) != null && SharedRow(shelf) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                var (lampId, shelfId) = (SharedRow(lamp).ObjectId, SharedRow(shelf).ObjectId);
+                Selection.objects = new UnityEngine.Object[] { lamp, shelf };
+                yield return Until(() => IsLocked(lamp) && IsLocked(shelf), "the locks on what is selected");
+
+                live.Paused = true;
+                for (var start = EditorApplication.timeSinceStartup; EditorApplication.timeSinceStartup < start + 17.0;)
+                {
+                    lamp.transform.localPosition = new Vector3((float)(EditorApplication.timeSinceStartup - start), 0f, 0f);
+                    yield return null;
+                }
+                live.Paused = false;
+                yield return Until(() => teammate.Rows[lampId].localPosition.x == lamp.transform.localPosition.x, "where the drag ended");
+                shelf.transform.localPosition = new Vector3(0f, 2f, 0f);
+                yield return Until(() => teammate.Rows[shelfId].localPosition.y == 2f, "what was only selected to be moved");
+                Assert.That(lamp.transform.localPosition.x, Is.GreaterThan(16f));
+                Assert.That(TeamForgeConnectionService.State, Is.EqualTo(TeamForgeConnectionState.Connected));
+            }
+        }
+
         // The same thing changed by both: the last one at the Server counts, and
         // what someone deleted or removed stays gone.
         [UnityTest]
@@ -717,6 +752,18 @@ namespace EunSung.TeamForge.Tests
             private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
             private readonly List<TcpClient> _ends = new List<TcpClient>();
             private readonly int _delay;
+            private volatile TaskCompletionSource<bool> _paused;
+
+            // As a weak Wi-Fi does: nothing comes through, and nothing is lost.
+            internal bool Paused
+            {
+                set
+                {
+                    var before = _paused;
+                    _paused = value ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                    before?.SetResult(true);
+                }
+            }
 
             internal string Address => "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
 
@@ -754,10 +801,11 @@ namespace EunSung.TeamForge.Tests
                 to.Close();
             }
 
-            private static async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes)
+            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes)
             {
                 await before;
                 await delay;
+                while (_paused is { } paused) await paused.Task;
                 await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, bytes.Count);
             }
 

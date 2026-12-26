@@ -1989,7 +1989,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.Box.transform.localPosition.x, Is.EqualTo(11));
                 scenario.UpdateTransform();
                 Assert.That(messages, Is.Empty, "Never send or reacquire while the new grant is pending.");
-                if (timing == "wrong-request" || timing == "lease-expired")
+                if (timing == "wrong-request")
                 {
                     Assert.That(scenario.HasProtectedSelectedConflict(), Is.True);
                     return;
@@ -2011,6 +2011,52 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(scenario.Other, out var otherId), Is.True);
                     Assert.That(sent[otherId], Is.EqualTo(21));
                 }
+            }
+        }
+
+        // The renewal did not come through in time, and nobody else took the object.
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ALeaseThatRanOutDoesNotStrandAMove(bool refusedPose)
+        {
+            using (var scenario = new ReadinessScenario())
+            {
+                scenario.KnownSource();
+                scenario.ColliderField("_ready", true);
+                scenario.ColliderField("_joinedConnection", TeamForgeConnectionService.ConnectionId);
+                scenario.ConnectionField("<RealtimeBatchAvailable>k__BackingField", false);
+                var messages = scenario.Transport.Messages;
+                Assert.That(scenario.SendLock(), Is.True);
+                scenario.GrantSelectedLock(TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]).requestId);
+                messages.Clear();
+                scenario.Box.transform.localPosition = new Vector3(1f, 0f, 0f);
+                if (refusedPose)
+                {
+                    Assert.That(scenario.SendTransform(), Is.True);
+                    scenario.RejectTransformRequest(new ProtocolErrorMessage
+                    {
+                        type = "error", protocolVersion = TeamForgeProtocol.Version, code = "lock_required", message = "The lock is required.",
+                        requestId = TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]).requestId,
+                    });
+                    messages.Clear();
+                }
+                else scenario.TransformField("_selectedLockExpiresAt", 0.001d);
+
+                scenario.Box.transform.localPosition = new Vector3(2f, 0f, 0f);
+                scenario.UpdateTransform();
+                scenario.UpdateTransform();
+                Assert.That(scenario.HasProtectedSelectedConflict(), Is.False);
+                Assert.That(messages, Has.Count.EqualTo(1), "asks for the lock once");
+                var request = TeamForgeProtocol.Deserialize<LockRequestMessage>(messages[0]);
+                Assert.That(request.type, Is.EqualTo("lock_request"));
+                Assert.That(scenario.Box.transform.localPosition.x, Is.EqualTo(2f));
+                messages.Clear();
+
+                scenario.GrantSelectedLock(request.requestId);
+                scenario.TransformField("_nextTransformSendAt", 0d);
+                scenario.UpdateTransform();
+                Assert.That(messages, Has.Count.EqualTo(1));
+                Assert.That(TeamForgeProtocol.Deserialize<TransformUpdateMessage>(messages[0]).localPosition.x, Is.EqualTo(2f));
             }
         }
 
@@ -2075,9 +2121,11 @@ namespace EunSung.TeamForge.Tests
                     previousOwnerConnectionId = TeamForgeConnectionService.ConnectionId,
                     reason = releaseReason,
                 });
-                Assert.That(scenario.HasProtectedSelectedConflict(), Is.EqualTo(!matchingRequest));
+                // A lease that ran out took nothing from anybody.
+                var goesOn = matchingRequest || releaseReason == "lease_expired";
+                Assert.That(scenario.HasProtectedSelectedConflict(), Is.EqualTo(!goesOn));
                 Assert.That(scenario.Box.transform.localPosition, Is.EqualTo(movedX));
-                if (!matchingRequest)
+                if (!goesOn)
                 {
                     Assert.That(scenario.ReadTransform<bool>("_syncBlocked"), Is.True);
                     return;

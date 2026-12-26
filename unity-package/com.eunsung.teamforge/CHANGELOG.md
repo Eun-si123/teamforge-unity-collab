@@ -9,6 +9,8 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- When you move, rename, reorder, hide or change the Layer of many objects at once, all of it is shared even while a teammate adds, deletes or moves something above them. Before, what was still waiting for its turn went back in your Scene without a word. Changing an object that a teammate deletes at that moment no longer stops sharing. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
+- After a pause of the connection of 15 seconds or more, or of a busy Editor, you can go on moving what you had selected. Before, it was not shared any more until you disconnected and connected again. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Unity's Hierarchy window shows what your teammates are editing: a dot in their color and their name on each object they have selected, and a ring on the objects it is in, so you also see it when they are folded. Unity EditMode CI only; how it looks was not checked in a real Editor, and physical two-PC checks NOT RUN. (#1143)
 - A Host starts again after a long Session. Before, about 5 minutes of dragging 20 objects, or 150 deletions among 2,000 objects side by side, left so much stored history that the Host could not be started any more. What earlier versions stored is cleared at the next start. Checked with the real server on Linux; physical two-PC checks NOT RUN. (#1143)
 - An Editor that was busy for a while, as with a large import, while teammates went on connects again by itself. Before, it stayed disconnected with an error after about 20 seconds. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

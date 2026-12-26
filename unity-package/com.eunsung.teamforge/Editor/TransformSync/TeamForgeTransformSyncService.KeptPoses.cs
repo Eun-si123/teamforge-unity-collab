@@ -123,6 +123,22 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // The lock ended by itself, and nobody else has it: the move goes on
+        // once it is granted again. A teammate's move in between still counts.
+        private static bool KeepPoseWithoutLock(string status)
+        {
+            if (_selectedObject == null || _lastConfirmedState == null || SelectedHasProtectedConflict() ||
+                IsLockedByOther(ObjectKey(_selectedSceneId, _selectedObjectId)) ||
+                _lastConfirmedState.ApproximatelyEquals(OwnPose())) return false;
+            _focus.KeptPose = true;
+            _lastObservedState = _lastConfirmedState.Clone();
+            // A renewal that is still on its way asks for it already.
+            var requested = _pendingLockRequestId;
+            HoldKeptPose(status);
+            _pendingLockRequestId = requested;
+            return true;
+        }
+
         // The pose to compare with when this object starts being tracked.
         private static TeamForgeTransformState TakeKeptPose(GameObject target)
         {
