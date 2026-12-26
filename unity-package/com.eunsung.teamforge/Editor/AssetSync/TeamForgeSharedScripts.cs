@@ -22,6 +22,8 @@ namespace EunSung.TeamForge
             internal bool IsNew;
             // Then the user's own is kept as a copy.
             internal bool IsChangedHere;
+            // Another file has its place, so it cannot come yet.
+            internal bool IsBlocked;
         }
 
         private const string ToldKey = "TeamForge.SharedScripts.Told";
@@ -40,7 +42,7 @@ namespace EunSung.TeamForge
         // Exactly what was shown to the user.
         internal static void Take(IEnumerable<Offer> offers)
         {
-            foreach (var offer in offers) Taken.Add(offer.Version);
+            foreach (var offer in offers) if (!offer.IsBlocked) Taken.Add(offer.Version);
             _nextCheck = 0;
             Update();
         }
@@ -75,7 +77,8 @@ namespace EunSung.TeamForge
         // One line for the list the user takes them from.
         internal static string Describe(Offer offer, bool isKorean)
         {
-            var what = offer.IsNew ? (isKorean ? "새 파일" : "new")
+            var what = offer.IsBlocked ? (isKorean ? "같은 이름의 파일이 이미 있어요. 그 파일의 이름을 바꾸면 받을 수 있어요" : "another file has this name here; rename that one to get it")
+                : offer.IsNew ? (isKorean ? "새 파일" : "new")
                 : offer.IsChangedHere ? (isKorean ? "내가 바꾼 것은 (mine) 사본으로 남아요" : "yours is kept as a (mine) copy") : (isKorean ? "바뀜" : "changed");
             return offer.By.Length == 0 ? $"{offer.Path} · {what}" : $"{offer.Path} · {offer.By} · {what}";
         }
@@ -84,7 +87,7 @@ namespace EunSung.TeamForge
         {
             if (offers.Count != Offers.Count) return false;
             for (var index = 0; index < offers.Count; index++)
-                if (offers[index].Version != Offers[index].Version || offers[index].IsChangedHere != Offers[index].IsChangedHere) return false;
+                if (offers[index].Version != Offers[index].Version || Describe(offers[index], false) != Describe(Offers[index], false)) return false;
             return true;
         }
     }

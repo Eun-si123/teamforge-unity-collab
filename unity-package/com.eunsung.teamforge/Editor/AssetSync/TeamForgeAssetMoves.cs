@@ -109,11 +109,7 @@ namespace EunSung.TeamForge
         internal static string MoveHere(string guid, string from, string to)
         {
             Placing.Add(guid);
-            try
-            {
-                TeamForgeNewAssets.EnsureFolder(FolderOf(to));
-                return AssetDatabase.MoveAsset(from, to);
-            }
+            try { return AssetDatabase.MoveAsset(from, to); }
             finally { Placing.Remove(guid); }
         }
 

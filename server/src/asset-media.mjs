@@ -130,7 +130,7 @@ function mediaError(file) {
   if (!isMediaPath(file.path)) return "path must be an image, sound, model, font, text, shader, script or .asset file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
-  if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined }) > MAXIMUM_FILE_BYTES)
+  if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined, by: undefined }) > MAXIMUM_FILE_BYTES)
     return `The import settings of a file must be at most ${MAXIMUM_FILE_BYTES} bytes.`;
   if (!isMeta(metaTextOf(file.meta), file.asset, file.path)) return "meta must be the compressed .meta file of this asset, with Unity's own importer for it.";
   if (file.by !== undefined && validateText(file.by, "by", 64)) return "by must be the name of whoever sent a script.";

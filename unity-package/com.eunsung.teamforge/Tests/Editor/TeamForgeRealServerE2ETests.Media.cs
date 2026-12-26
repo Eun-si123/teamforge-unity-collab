@@ -307,51 +307,65 @@ namespace EunSung.TeamForge.Tests
                 {
                     for (var end = EditorApplication.timeSinceStartup + seconds; EditorApplication.timeSinceStartup < end;) yield return null;
                 }
-                teammate.MakeMedia(guid, path, Version(1), meta);
-                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the script to be offered");
-                var first = TeamForgeSharedScripts.Offers;
-                Assert.That(first[0].IsNew, Is.True);
-                Assert.That(first[0].By, Is.Not.Empty);
-                yield return Wait(1.5);
-                Assert.That(AssetDatabase.IsValidFolder(folder), Is.False);
-                var part = "Library/TeamForge/Media/" + TeamForgeMediaFiles.Sha256Of(new MemoryStream(Version(1)));
-                Assert.That(File.Exists(part), Is.False, "Nor a download.");
+                try
+                {
+                    teammate.MakeMedia(guid, path, Version(1), meta);
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the script to be offered");
+                    var first = TeamForgeSharedScripts.Offers;
+                    Assert.That(first[0].IsNew, Is.True);
+                    Assert.That(first[0].By, Is.Not.Empty);
+                    yield return Wait(1.5);
+                    Assert.That(AssetDatabase.IsValidFolder(folder), Is.False);
+                    var part = "Library/TeamForge/Media/" + TeamForgeMediaFiles.Sha256Of(new MemoryStream(Version(1)));
+                    Assert.That(File.Exists(part), Is.False, "Nor a download.");
 
-                // What the user took is what they saw, and no later one.
-                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
-                teammate.MakeMedia(guid, path, Version(2), meta, HashOf(Version(1)));
-                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].Version != first[0].Version, "the next version");
-                TeamForgeSharedScripts.Take(first);
-                yield return Wait(1.5);
-                Assert.That(File.Exists(path), Is.False);
-                TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
-                yield return Until(() => AssetDatabase.AssetPathToGUID(path) == guid && File.Exists(path), "the script");
-                Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(2)));
-                Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
+                    // What the user took is what they saw, and no later one.
+                    yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+                    teammate.MakeMedia(guid, path, Version(2), meta, HashOf(Version(1)));
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].Version != first[0].Version, "the next version");
+                    TeamForgeSharedScripts.Take(first);
+                    yield return Wait(1.5);
+                    Assert.That(File.Exists(path), Is.False);
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                    yield return Until(() => AssetDatabase.AssetPathToGUID(path) == guid && File.Exists(path), "the script");
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(2)));
+                    Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
 
-                // Changed by both, and renamed by the teammate: mine is kept as text, which does not compile.
-                var renamed = folder + "/Hero.cs";
-                teammate.MakeMedia(guid, renamed, Version(3), meta, HashOf(Version(2)));
-                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the third version");
-                Assert.That(TeamForgeSharedScripts.Offers[0].IsNew || TeamForgeSharedScripts.Offers[0].IsChangedHere, Is.False);
-                File.WriteAllBytes(path, Version(9));
-                AssetDatabase.ImportAsset(path);
-                yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].IsChangedHere, "my change to be noticed");
-                Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(9)));
-                TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
-                yield return Until(() => AssetDatabase.AssetPathToGUID(renamed) == guid && File.Exists(renamed), "the renamed script");
-                Assert.That(File.ReadAllBytes(renamed), Is.EqualTo(Version(3)));
-                Assert.That(File.Exists(path), Is.False);
-                Assert.That(File.ReadAllBytes(renamed + " (mine).txt"), Is.EqualTo(Version(9)));
+                    // Changed by both, and renamed by the teammate: mine is kept as text, which does not compile.
+                    var renamed = folder + "/Hero.cs";
+                    teammate.MakeMedia(guid, renamed, Version(3), meta, HashOf(Version(2)));
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the third version");
+                    Assert.That(TeamForgeSharedScripts.Offers[0].IsNew || TeamForgeSharedScripts.Offers[0].IsChangedHere, Is.False);
+                    File.WriteAllBytes(path, Version(9));
+                    AssetDatabase.ImportAsset(path);
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].IsChangedHere, "my change to be noticed");
+                    Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(9)));
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                    yield return Until(() => AssetDatabase.AssetPathToGUID(renamed) == guid && File.Exists(renamed), "the renamed script");
+                    Assert.That(File.ReadAllBytes(renamed), Is.EqualTo(Version(3)));
+                    Assert.That(File.Exists(path), Is.False);
+                    Assert.That(File.ReadAllBytes(renamed + " (mine).txt"), Is.EqualTo(Version(9)));
 
-                // Mine go out by themselves.
-                var ownPath = folder + "/Mine.cs";
-                File.WriteAllBytes(ownPath, Version(5));
-                AssetDatabase.ImportAsset(ownPath);
-                yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(ownPath)) != null, "my script to be shared");
-                Assert.That(teammate.ContentsOf(AssetDatabase.AssetPathToGUID(ownPath)), Is.EqualTo(Version(5)));
-                Assert.That(teammate.Refusals, Is.Empty);
-                AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets");
+                    // Mine go out by themselves.
+                    var ownPath = folder + "/Mine.cs";
+                    File.WriteAllBytes(ownPath, Version(5));
+                    AssetDatabase.ImportAsset(ownPath);
+                    yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(ownPath)) != null, "my script to be shared");
+                    Assert.That(teammate.ContentsOf(AssetDatabase.AssetPathToGUID(ownPath)), Is.EqualTo(Version(5)));
+
+                    // Two files with one name would be the same class twice.
+                    var other = Guid.NewGuid().ToString("N");
+                    teammate.MakeMedia(other, ownPath, Version(6), meta.Replace(guid, other));
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].IsBlocked, "the name to be taken");
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                    Assert.That(TeamForgeSharedScripts.Offers.Count, Is.EqualTo(1));
+                    AssetDatabase.RenameAsset(ownPath, "Ours");
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && !TeamForgeSharedScripts.Offers[0].IsBlocked, "the name to be free");
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                    yield return Until(() => AssetDatabase.AssetPathToGUID(ownPath) == other && File.Exists(ownPath), "the other script");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+                finally { AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets"); }
             }
         }
 

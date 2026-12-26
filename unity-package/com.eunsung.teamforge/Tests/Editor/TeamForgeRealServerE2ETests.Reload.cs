@@ -184,7 +184,8 @@ namespace EunSung.TeamForge.Tests
             }
 
             // Unity compiles it and loads everything here again.
-            yield return new RecompileScripts();
+            yield return new RecompileScripts(false);
+            if (Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp") == null && Kept("cleaned").Length == 0) yield return new WaitForDomainReload();
             var taken = Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp");
             Assert.That(taken, Is.Not.Null, "It runs here now.");
             if (Kept("cleaned").Length == 0)
@@ -198,7 +199,7 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.DeleteAsset(Kept("script"));
                 Keep("cleaned", "yes");
             }
-            yield return new RecompileScripts();
+            yield return new RecompileScripts(false);
         }
 
         private static IEnumerator ConnectAsPrepared()

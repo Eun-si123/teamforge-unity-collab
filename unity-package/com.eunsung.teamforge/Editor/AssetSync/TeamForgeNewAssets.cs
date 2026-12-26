@@ -182,7 +182,11 @@ namespace EunSung.TeamForge
 
         internal static void Start()
         {
-            if (_known != null) return;
+            if (_known != null)
+            {
+                TeamForgeMediaAssets.Resume();
+                return;
+            }
             _known = new HashSet<string>(StringComparer.Ordinal);
             _startedUtc = DateTime.UtcNow;
             TeamForgeMediaAssets.Start();

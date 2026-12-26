@@ -114,6 +114,22 @@ test("a script goes with its sender's name, and only to Editors that ask before 
   assert.deepEqual(await files(await connect("old and late")), [[guid(3), undefined]]);
 });
 
+test("a Session with a script comes back whatever its sender is called", () => {
+  const name = "가".repeat(64);
+  const session = createSessionState();
+  session.mediaStore = { has: () => true, uploadingBytes: () => 0 };
+  session.members.set("a", { presence: { displayName: name } });
+  const bytes = Buffer.from("class A {}");
+  // As large as import settings can be. Random text does not get smaller when it is packed.
+  let message;
+  for (let size = 38_000; !message || validateAssetMedia(message); size -= 20)
+    message = media(1, bytes, { path: "Assets/A.cs", meta: packed(metaText(1, `  text: ${randomBytes(size).toString("base64")}\n`, "MonoImporter")) });
+  assert.equal(assetMediaOutcome(session, message, DEFAULTS, true), "added");
+  const { mediaStore, ...stored } = session;
+  const restored = restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(stored))), DEFAULTS);
+  assert.equal(restored.assetMedia.get(guid(1)).by, name);
+});
+
 test("what a file begins with has to fit its extension", () => {
   const head = (text, size = 64) => Buffer.concat([Buffer.from(text, "latin1"), Buffer.alloc(size)]);
   const tga = Buffer.alloc(64);

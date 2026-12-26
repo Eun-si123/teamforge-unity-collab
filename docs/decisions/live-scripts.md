@@ -14,7 +14,7 @@ Writing them without asking was rejected. So was leaving them to the Baseline, b
 | Threat | What stops it | What is left |
 | --- | --- | --- |
 | A member, or someone with a member's access code, sends harmful code | Nothing is downloaded or written before the user presses **Get scripts**. The list names each file and its sender. | The window does not show the code. A user who trusts the wrong person runs it. |
-| Harmless code is taken, then replaced | Taking counts for the exact SHA-256 and `.meta` on the list. A later version is offered again. | None known. |
+| Harmless code is taken, then replaced | Taking counts for the exact SHA-256, `.meta` and path on the list. A later version is offered again. | None known. |
 | Code travels as another kind of file | The Coordinator and the receiving Editor both decide by the extension. A media file cannot become code by a move, an importer of the Project's own is refused, and `.inputactions` that writes a script is refused. | Any file that Unity later learns to compile. |
 | A member uses another name | `by` is the name of the sending connection, never of the message. | Names are chosen by users, as everywhere in a Session. |
 | An older Editor would write it without asking | Scripts go only to connections that negotiated `supportsAssetScripts`. | None known. |
@@ -24,6 +24,7 @@ Writing them without asking was rejected. So was leaving them to the Baseline, b
 
 ## Limits
 
+- A new script whose place another file has here waits until that file has another name, because the same class twice does not compile.
 - Deleting or only moving a script is not shared. Teammates get that with the next Baseline.
 - A script is sent once the sender's Project compiles. It can still need a package or `.dll` that a teammate lacks.
 - Unity and two-PC evidence: see the changelog entry.
