@@ -8,5 +8,10 @@
   ],
   "includePlatforms": ["Editor"],
   "optionalUnityReferences": ["TestAssemblies"],
-  "autoReferenced": false
+  "autoReferenced": false,
+  "defineConstraints": ["TEAMFORGE_URP_INSTALLED", "TEAMFORGE_HDRP_INSTALLED"],
+  "versionDefines": [
+    { "name": "com.unity.render-pipelines.universal", "expression": "17.0.0", "define": "TEAMFORGE_URP_INSTALLED" },
+    { "name": "com.unity.render-pipelines.high-definition", "expression": "17.0.0", "define": "TEAMFORGE_HDRP_INSTALLED" }
+  ]
 }

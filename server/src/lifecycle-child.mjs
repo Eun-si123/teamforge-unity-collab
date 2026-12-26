@@ -28,6 +28,7 @@ if (!instanceId || token.length < 32 || typeof process.send !== "function") {
 
 const config = configFromEnv(process.env);
 const ownedProjectId = process.env.TEAMFORGE_LIFECYCLE_OWNED_PROJECT_ID ?? "";
+const ownedSessionId = process.env.TEAMFORGE_LIFECYCLE_OWNED_SESSION_ID ?? "";
 const ownedProjectUuid=process.env.TEAMFORGE_LIFECYCLE_OWNED_PROJECT_UUID??"";
 const resumeOwnedStore=process.env.TEAMFORGE_LIFECYCLE_RESUME_OWNED_STORE==="1";
 const generationDescriptorHash = process.env.TEAMFORGE_LIFECYCLE_GENERATION_DESCRIPTOR_HASH ?? "";
@@ -39,7 +40,7 @@ const windowsReviewBinding=successorText&&process.platform==="win32"
 let previousLease=null, generationFence=null, successorCut=null, successorRoot=null, commitPromise=null, commitAttempted=false;
 const server = createTeamForgeServer({
   ...config, lifecycleInstanceId: instanceId, logger: console,
-  ownedProjectId, generationDescriptorHash, enablePrivateOfflinePause, privateSuccessorCut:Boolean(successorText),
+  ownedProjectId, ownedSessionId, generationDescriptorHash, enablePrivateOfflinePause, privateSuccessorCut:Boolean(successorText),
   resumeOwnedStore,
   ownedLegacyStore: process.env.TEAMFORGE_LIFECYCLE_OWNED_LEGACY === "1",
 });
@@ -51,7 +52,7 @@ async function stop(reason, requestId = "") {
   stoppingPromise = (async () => {
     // A received explicit commit must finish while this child still owns A.
     await commitPromise?.catch(()=>{});
-    try { await server.stop(); } finally { previousLease?.close(); previousLease=null; }
+    try { await server.stop({ closeReason: "host_stopped" }); } finally { previousLease?.close(); previousLease=null; }
     // Release only after SQLite and the previous-generation lease stopped.
     // On a failed stop the OS owns fence release when the child exits.
     await generationFence?.close();generationFence=null;

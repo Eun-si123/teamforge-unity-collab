@@ -44,11 +44,36 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
         }
 
+        [TestCase("host_stopped", "The Host ended", "호스트가 협업을 끝냈습니다")]
+        [TestCase("Remote close: EndpointUnavailable host_stopped", "The Host ended", "호스트가 협업을 끝냈습니다")]
+        [TestCase("Server error session_replaced: The Host started a new Session.", "new invitation", "새 초대")]
+        public void SaysWhatTheHostDid(string error, string english, string korean)
+        {
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain(english));
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error, true), Does.Contain(korean));
+        }
+
+        [TestCase("Could not open Assets/host_stopped.unity.")]
+        [TestCase("Remote close: EndpointUnavailable")]
+        public void DoesNotTurnOtherDetailsIntoAStoppedHost(string error) =>
+            Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
+
         [Test]
         public void BaselineErrorStillRecommendsTheHostProjectWhenTheObjectIdContains401()
         {
             var error = "Saved baseline object GlobalObjectId_V1-2-a401bc-0-0 is missing locally";
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain("same saved Scene baseline"));
+        }
+
+        [TestCase("Unable to connect to the remote server", false)]
+        [TestCase("Remote close: 1001 host_stopped", false)]
+        [TestCase("The server returned status code '401' when status code '101' was expected.", true)]
+        [TestCase("The server returned status code '503' when status code '101' was expected.", true)]
+        [TestCase("Remote close: 1013 session_full", true)]
+        [TestCase("Server error session_replaced: The Host started a new Session.", true)]
+        public void AHostThatRunsAgainIsHeardAfterItSaidGoodbye(string reason, bool answers)
+        {
+            Assert.That(TeamForgeQuickStartUtility.IsAnswerOfAHost(reason), Is.EqualTo(answers));
         }
     }
 }

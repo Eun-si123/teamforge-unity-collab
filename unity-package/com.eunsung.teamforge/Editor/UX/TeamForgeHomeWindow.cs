@@ -823,7 +823,7 @@ namespace EunSung.TeamForge
                 ? (korean ? "◐ 재연결 대기 중…" : "◐ Waiting to reconnect…")
                 : (korean ? "◐ 연결 중…" : "◐ Connecting…");
             if (!string.IsNullOrWhiteSpace(lastError))
-                return (headline, TeamForgeQuickStartUtility.FriendlyConnectionError(lastError));
+                return (headline, TeamForgeQuickStartUtility.FriendlyConnectionError(lastError, korean));
 
             return (headline, reconnecting
                 ? (korean ? "TeamForge가 협업 세션에 다시 연결할 때까지 기다리고 있습니다." : "TeamForge is waiting to retry the connection to the collaboration session.")
@@ -885,7 +885,7 @@ namespace EunSung.TeamForge
             else if (!string.IsNullOrWhiteSpace(TeamForgeConnectionService.LastError))
             {
                 _headline.text = T("⚠ Needs attention", "⚠ 확인 필요");
-                _detail.text = TeamForgeQuickStartUtility.FriendlyConnectionError(TeamForgeConnectionService.LastError);
+                _detail.text = TeamForgeQuickStartUtility.FriendlyConnectionError(TeamForgeConnectionService.LastError, UseKorean());
             }
             else if (descriptor == null)
             {

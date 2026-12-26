@@ -97,6 +97,29 @@ namespace EunSung.TeamForge
                         "Project paths conflict on Windows",
                         "Check for file or folder names that differ only by case. Rename one and review the project again.",
                         "Copy Diagnostics");
+                case "external_local_package":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "A package is outside this Project",
+                        "Packages/manifest.json adds a package from a folder on this PC that Guests do not have. It can be TeamForge itself. Technical Details names it. " +
+                        "Move that package into the Packages folder of this Project, or install it from a registry or Git URL, then start again.",
+                        "Copy Diagnostics");
+                case "non_nfc_path":
+                case "non_portable_path":
+                case "windows_reserved_path":
+                case "invalid_path_control":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "A file name does not work on every PC",
+                        "Technical Details names the file. Rename it in the Project window, then start again. " +
+                        "This happens with some names made on a Mac, such as Korean ones, and with names that Windows does not allow.",
+                        "Copy Diagnostics");
+                case "symlink_rejected":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "The Project contains a link to another folder",
+                        "TeamForge shares only real files and folders. Technical Details names the link. Replace it with the files themselves, then start again.",
+                        "Copy Diagnostics");
                 case "metadata_too_large":
                     return new TeamForgeRecoveryPresentation(
                         code,

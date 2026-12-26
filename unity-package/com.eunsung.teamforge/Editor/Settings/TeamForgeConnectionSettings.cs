@@ -42,8 +42,14 @@ namespace EunSung.TeamForge
         public string UserName = string.Empty;
         public string UserId = string.Empty;
         public string UserColorHtml = string.Empty;
+        // Where the user above was made. A Project folder copied to a teammate brings these settings along.
+        public string UserMachine = string.Empty;
         public string ProjectId = "default-project";
         public string SessionId = "default-session";
+        // The last Session that this Editor was the Host of.
+        public string HostedSessionId = string.Empty;
+        // A Host address that is none of this PC's and is meant so, as behind a second router.
+        public string KeptHostAddress = string.Empty;
         public string AuthenticationToken = string.Empty;
         public int ConnectionTimeoutSeconds = 10;
         public bool AutoReconnect = true;
@@ -134,14 +140,44 @@ namespace EunSung.TeamForge
             return retired;
         }
 
-        // A memory-only code is dropped before an Assembly Reload by design, so a Guest
-        // session held only by one must not be advertised as resumable: it re-joins with
-        // a fresh code instead of attempting a reconnect that has no credential left.
-        // A persisted manual/Host credential keeps the existing resume behaviour.
+        // Compiling a script and Play Mode reload this class. The connection comes back after
+        // them, so a Guest's code goes along (#733 keeps it to one exact target): in the memory
+        // of this Editor alone, never in a file, and read once. The Test Lab makes a new one.
         internal static bool CanResumeAfterAssemblyReload(bool connectionDesired, bool autoReconnect)
         {
-            return connectionDesired && autoReconnect &&
-                   !_testLabGuestOverrideActive && !HasGuestTransientAuthenticationToken;
+            return connectionDesired && autoReconnect && !_testLabGuestOverrideActive;
+        }
+
+        private const string KeptGuestCodeKey = "EunSung.TeamForge.GuestCode.v1";
+
+        [Serializable]
+        private sealed class KeptGuestCode
+        {
+            public string code, serverAddress, realtimePath, projectId, sessionId;
+        }
+
+        internal static void KeepGuestCodeForReload()
+        {
+            SessionState.EraseString(KeptGuestCodeKey);
+            if (_testLabGuestOverrideActive || !HasGuestTransientAuthenticationToken || !instance.MatchesTransientTarget()) return;
+            SessionState.SetString(KeptGuestCodeKey, JsonUtility.ToJson(new KeptGuestCode
+            {
+                code = _guestTransientAuthenticationToken, serverAddress = _guestTransientServerAddress, realtimePath = _guestTransientRealtimePath,
+                projectId = _guestTransientProjectId, sessionId = _guestTransientSessionId,
+            }));
+        }
+
+        internal static void TakeGuestCodeKeptForReload(bool resumes)
+        {
+            var json = SessionState.GetString(KeptGuestCodeKey, string.Empty);
+            SessionState.EraseString(KeptGuestCodeKey);
+            if (!resumes || string.IsNullOrEmpty(json)) return;
+            var kept = JsonUtility.FromJson<KeptGuestCode>(json);
+            _guestTransientAuthenticationToken = kept.code;
+            _guestTransientServerAddress = kept.serverAddress;
+            _guestTransientRealtimePath = kept.realtimePath;
+            _guestTransientProjectId = kept.projectId;
+            _guestTransientSessionId = kept.sessionId;
         }
 
         private bool MatchesTransientTarget()
@@ -247,6 +283,13 @@ namespace EunSung.TeamForge
                 RealtimePath = "ws";
             }
 
+            // Two people with one User ID would push each other out of the Session.
+            if (!string.IsNullOrEmpty(UserMachine) && UserMachine != ThisMachine)
+            {
+                UserId = UserName = UserColorHtml = HostedSessionId = string.Empty;
+            }
+            UserMachine = ThisMachine;
+
             if (string.IsNullOrWhiteSpace(UserName))
             {
                 UserName = GetLocalUserName();
@@ -298,6 +341,20 @@ namespace EunSung.TeamForge
         {
             EnsureDefaults();
             Save(true);
+        }
+
+        private static string _thisMachine;
+
+        // Only tells two PCs apart. The device's own ID cannot be read from it.
+        private static string ThisMachine
+        {
+            get
+            {
+                if (_thisMachine != null) return _thisMachine;
+                using (var sha = SHA256.Create())
+                    return _thisMachine = BitConverter.ToString(sha.ComputeHash(
+                        System.Text.Encoding.UTF8.GetBytes("TeamForge user\n" + SystemInfo.deviceUniqueIdentifier)), 0, 8).Replace("-", string.Empty);
+            }
         }
 
         private static string GetLocalUserName()

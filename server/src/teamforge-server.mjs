@@ -71,6 +71,7 @@ const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 // complete message that may reach it as several frames (#1143).
 const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
+const GOODBYE_MILLISECONDS = 300;
 const MAX_STORED_RESULT_BYTES = 4096;
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves"]);
 // Requests that would change shared realtime state, acquire edit authority or
@@ -300,7 +301,10 @@ export function createTeamForgeServer(options = {}) {
   if (enableComponentLedgerRetirement && !enableComponentPropertySync)
     throw new Error("Collider ledger retirement requires explicit Collider property synchronization and its managed root.");
   const ownedProjectId = typeof options.ownedProjectId === "string" ? options.ownedProjectId.trim() : "";
+  // The Host of an Editor serves the one Session it was started for.
+  const ownedSessionId = ownedProjectId && typeof options.ownedSessionId === "string" ? options.ownedSessionId.trim() : "";
   delete config.ownedProjectId;
+  delete config.ownedSessionId;
   delete config.ownedLegacyStore;
   delete config.resumeOwnedStore;
   delete config.generationDescriptorHash;
@@ -1415,6 +1419,11 @@ export function createTeamForgeServer(options = {}) {
         "This Host serves a different Project. Check the invitation and reconnect.", message.requestId);
       return;
     }
+    if (ownedSessionId && message.sessionId.trim() !== ownedSessionId) {
+      closeWithProtocolError(socket, "session_replaced",
+        "The Host started a new Session. Ask the Host for a new invitation.", message.requestId);
+      return;
+    }
 
     const session = wants.supportsHierarchySync
       ? authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim())) : null;
@@ -2113,16 +2122,27 @@ export function createTeamForgeServer(options = {}) {
     };
   }
 
-  function stop() {
+  function stop({ closeReason = "" } = {}) {
     if (stopPromise) return stopPromise;
     flushDeferredGroup();
     stopping = true;
     privatePauses.clear();
-    stopPromise = stopListening();
+    stopPromise = stopListening(closeReason);
     return stopPromise;
   }
 
-  async function stopListening() {
+  // What an Editor reads when the Host ends, instead of a lost connection.
+  async function sayGoodbye(closeReason) {
+    const open = Array.from(clients).filter((client) => client.readyState === WebSocket.OPEN);
+    if (!closeReason || open.length === 0) return;
+    let timer;
+    const closed = Promise.all(open.map((client) => new Promise((resolve) => client.once("close", resolve))));
+    for (const client of open) client.close(1001, closeReason);
+    await Promise.race([closed, new Promise((resolve) => { timer = setTimeout(resolve, GOODBYE_MILLISECONDS); })]);
+    clearTimeout(timer);
+  }
+
+  async function stopListening(closeReason) {
     // Startup never waits for stop: it rejects if shutdown has begun. Waiting
     // here therefore cannot cycle, and preserves ownership of a late listener.
     await startPromise?.catch(() => {});
@@ -2134,6 +2154,7 @@ export function createTeamForgeServer(options = {}) {
       clearInterval(connectionSweepTimer);
       connectionSweepTimer = null;
     }
+    await sayGoodbye(closeReason);
     for (const client of clients) {
       client.terminate();
     }

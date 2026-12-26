@@ -64,6 +64,8 @@ namespace EunSung.TeamForge
             }
         }
 
+        internal static bool IsMoveRequest(string requestId) => !string.IsNullOrEmpty(requestId) && PendingOperationByRequestId.ContainsKey(requestId);
+
         private static void OnProtocolErrorReceived(ProtocolErrorMessage message)
         {
             if (message == null || string.IsNullOrWhiteSpace(message.requestId))
@@ -84,6 +86,13 @@ namespace EunSung.TeamForge
         {
             if (PendingOperationByRequestId.TryGetValue(message.requestId, out var pending))
             {
+                var lockRequired = string.Equals(message.code, "lock_required", StringComparison.Ordinal);
+                if (lockRequired && KeepsRefusedPose(pending))
+                {
+                    if (pending.RecoveryKey != null && !_transformRecovery.Remove(pending.RecoveryKey, out var error)) TeamForgeDiagnostics.Warning(error);
+                    RemovePendingOperation(pending.OperationId, message.requestId);
+                    return;
+                }
                 MarkRejectedRecovery(pending);
                 RemovePendingOperation(pending.OperationId, message.requestId);
                 if (IsComponentReadinessRefusal(message, pending.SceneId))
@@ -106,7 +115,6 @@ namespace EunSung.TeamForge
                 }
                 var objectKey = ObjectKey(pending.SceneId, pending.ObjectId);
                 ProtectedConflictKeys.Add(objectKey);
-                var lockRequired = string.Equals(message.code, "lock_required", StringComparison.Ordinal);
                 if (lockRequired)
                 {
                     RecoverableTransformConflicts.MarkLockRequired(pending.SceneId, pending.ObjectId);

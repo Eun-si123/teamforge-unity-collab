@@ -19,6 +19,8 @@ namespace EunSung.TeamForge
         private static readonly SavedAliasFile AliasFile = new SavedAliasFile(PersistencePath);
         private static readonly Dictionary<string, string> GlobalByLogical;
         private static readonly Dictionary<string, string> LogicalByGlobal;
+        // Since the file was read or written.
+        private static bool _aliasesChanged;
         private static readonly HashSet<string> SessionCanonicalLogicalIds = new HashSet<string>(StringComparer.Ordinal);
         private static string _connectionIdentityEpoch = string.Empty;
         private static bool _preserveDurableIdentities;
@@ -263,6 +265,7 @@ namespace EunSung.TeamForge
             ForgetLiveObject(logicalId);
             if (!GlobalByLogical.TryGetValue(logicalId, out var globalObjectId)) return;
             GlobalByLogical.Remove(logicalId);
+            _aliasesChanged = true;
             if (LogicalByGlobal.TryGetValue(globalObjectId, out var current) && current == logicalId)
                 LogicalByGlobal.Remove(globalObjectId);
         }
@@ -362,12 +365,15 @@ namespace EunSung.TeamForge
             }
             GlobalByLogical[logicalId] = globalObjectId;
             LogicalByGlobal[globalObjectId] = logicalId;
+            _aliasesChanged = true;
             return sessionIdentityChanged;
         }
 
         private static void Persist()
         {
-            if (AliasFile.CanPersist && !AliasFile.TryPersist())
+            if (!_aliasesChanged || !AliasFile.CanPersist) return;
+            _aliasesChanged = !AliasFile.TryPersist();
+            if (_aliasesChanged)
             {
                 TeamForgeDiagnostics.Warning(AliasFile.SizeLimitExceeded
                     ? "Hierarchy identity cache was not saved because the new snapshot exceeds the 16 MiB limit. The existing file was left untouched."
