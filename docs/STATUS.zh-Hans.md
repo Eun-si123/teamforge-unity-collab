@@ -1,5 +1,9 @@
 # TeamForge 当前状态
 
+**[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — 这是 Windows 测试预发行版，尚未在两台真实 Windows 电脑上完成协作验证。 **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
+
+> 历史记录（r11 及更早版本） ↓
+
 **2026-12-25 UTC:** 源码更新（不是新发行版）：#1615 已合并，本地删除但仍在共享 Hierarchy 中的 Scene 源文件可供后续加入者获取。 #1569 保留加入后创建并保存的对象在私有 Play Mode 期间收到的队友编辑，退出后应用到正确对象。 并非新安装包或两台实体 PC 的验证。详情及限制见 [STATUS](STATUS.md)。FIELD BLOCKED。
 
 **2026-12-25 UTC 源码检查点（不是新发行版）：** M5 恢复与版本切换实现、Guest 交接 ([#1563](https://github.com/Eun-si123/teamforge-unity-collab/pull/1563)、[#1566](https://github.com/Eun-si123/teamforge-unity-collab/pull/1566)) 已合入 main，相关 Unity 和 Windows 源码 CI 通过。原生 Prefab 放置、Component 增删及 Prefab 实例内部改动也已有合并实现。任意组件与资源兼容性、两台实体 PC 上的完整 Unity 切换仍未验证。下方旧日期为历史检查点；r11 未改变，发布仍为 **FIELD BLOCKED**。最新证据见 [STATUS.md](STATUS.md)。
@@ -12,7 +16,7 @@
 
 2026-12-25 UTC 源码更新：以下 PR 已合并，main 的 Unity CI 八项全部通过。扩展了 Tilemap、Play Mode 后重新连接、删除共享组时保留剩余对象，以及保存时共享受支持的 Unity 数据资源。不代表新安装包或两台实体 PC 的验证。参见 [STATUS](STATUS.md)。 [#1609](https://github.com/Eun-si123/teamforge-unity-collab/pull/1609) · [#1610](https://github.com/Eun-si123/teamforge-unity-collab/pull/1610) · [Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51829849791)
 
-**发布前的实地验证：** r11 ZIP 已通过自动验证，只能验证该版本内的 M1–M4。它不包含之后的源码修复或新的 [Test Lab 编辑对比](TEST_LAB.md#compare-selected-edits-between-editors)。如需一次完成包含编辑对比的实地验证，请待包含该功能且通过 ZIP 核验的新 Windows 候选版本发布后，在两台电脑上使用同一版本。核对两端 ZIP 的 SHA-256，并按[实地检查清单](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)实际检查常规编辑、保存后重新打开、重新连接、Coordinator 重启及保留原有 Active 副本。不要合并不同候选版本的观察结果。发布仍处于 **FIELD BLOCKED**。
+**历史记录（r11 及更早版本）:** **发布前的实地验证：** r11 ZIP 已通过自动验证，只能验证该版本内的 M1–M4。它不包含之后的源码修复或新的 [Test Lab 编辑对比](TEST_LAB.md#compare-selected-edits-between-editors)。如需一次完成包含编辑对比的实地验证，请待包含该功能且通过 ZIP 核验的新 Windows 候选版本发布后，在两台电脑上使用同一版本。核对两端 ZIP 的 SHA-256，并按[实地检查清单](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)实际检查常规编辑、保存后重新打开、重新连接、Coordinator 重启及保留原有 Active 副本。不要合并不同候选版本的观察结果。发布仍处于 **FIELD BLOCKED**。
 
 **2026-12-11 后续源码检查点（不是发布版本）:** [#1143](https://github.com/Eun-si123/teamforge-unity-collab/issues/1143) 仍处于开放状态。当前源码与测试证据涵盖以下不同的工作流程：
 
@@ -49,16 +53,16 @@ _这是与 2026-11-20 源码状态的英文权威文档 `STATUS.md` 对照后的
 - **M3：** [#1151](https://github.com/Eun-si123/teamforge-unity-collab/pull/1151) 新增通过 Unity 原生操作创建 Capsule 和 Cylinder，并支持相应的 Collider 类型。三个 Unity Editor 版本验证了原生创建、沿用原有 CapsuleCollider，以及通过 TeamForge 共享删除；尚未证明两种形状各自编辑后保存再打开的完整流程。不支持该类型的旧版插件不会收到不兼容的状态。尚未验证所有原生删除操作、实际 URP/HDRP 项目或两台物理电脑。
 - [#1218](https://github.com/Eun-si123/teamforge-unity-collab/pull/1218) · [#1219](https://github.com/Eun-si123/teamforge-unity-collab/pull/1219): 仅限 main 源码（不含在 r11 中）：三个 Unity 版本的测试确认，复制四种原生基本形状时可以保留停用状态、受支持的内置 Tag 和 Layer、Static 设置及 Collider。不涵盖项目自定义设置，也未在两台物理电脑上验证。 服务端端到端测试使用了调整过设置的 Cube 副本，并对四种形状分别检查了准入条件。
 - **M5 仍为部分实现：** [#1149](https://github.com/Eun-si123/teamforge-unity-collab/pull/1149) 在 Host 预览中显示可能发生移动的资源。[#1150](https://github.com/Eun-si123/teamforge-unity-collab/pull/1150) 比对成功时，在更新前向 Guest 显示本地已保存改动的数量；若激活前复查发现文件发生变化，则保留原项目并要求重新审查。它不会自动合并两个项目，运行中的持久化 M4 会话仍不能原地切换基准版本。
-- 原生创建普通 Prefab 实例并实时共享仍未实现。r11 仍为最新已发布 ZIP，发布准备状态仍为 **FIELD BLOCKED**。
+- **历史记录（r11 及更早版本）:** 原生创建普通 Prefab 实例并实时共享仍未实现。r11 仍为最新已发布 ZIP，发布准备状态仍为 **FIELD BLOCKED**。
 
 **2026-11-20 源码状态更新：**M1/M2/M3 和需要显式启用的 M4 Session 持久恢复已经合并至 `main`。**r9/r10 在两台真实 Windows 电脑上的基础协作、重连测试已执行并报告 PASS**；这些历史结果不代表后来 M1–M4 的新功能已在两台物理 Editor 上测试。截至 2026-11-20，r10 是当时的发行候选；它后来已由 r11 取代。发布准备状态仍为 **FIELD BLOCKED**。
 
 - 产品线：`0.5.1`
 - Source lineage：`0.5.1-wp5.1-path-resilience`
-- 最新已发布候选：`v0.5.1-prealpha-wp5.1-r11`
-- r11 Source commit：`5868efe02975aa94b2acd79f5dec39a7b830aa26`
-- Windows ZIP：`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r11-win-x64.zip`
-- SHA-256：`28774bccb9fb20da0d72fce38d9bab7645dac1b876de182fbd33ee421170a989`
+- 最新已发布候选：`v0.5.1-prealpha-wp5.1-r12`
+- r12 Source commit：`a35100dda4658c1cda5e661834a64db4d7413629`
+- Windows ZIP：`Unity-TeamForge-0.5.1-WP5.1-path-resilience-candidate-r12-win-x64.zip`
+- SHA-256：`29e31f1400686a4007df0e70999cbb4e221be6ebaab5388e4df370ed35421063`
 - 目标：Windows x64
 - 发布准备状态：**FIELD BLOCKED**
 - Unity 系列：`6000.3`（已记录测试 Editor：`6000.3.21f1`）
@@ -103,6 +107,10 @@ Presence、Selection、Transform 同步、基础 lock/ownership、受支持的 S
 [PR #209](https://github.com/Eun-si123/teamforge-unity-collab/pull/209) 已于 2026-10-08 合并到 `main`，修复**已包含在发布的 r8 ZIP 中**。r8 的 Windows Exact Release Validation（运行 38019297086）已通过，但仍需在两台真实 Windows PC 上重新测试：Direct Seed 丢失时撤销 Ready、通过短路径重新打开 Existing-Active，以及拒绝将 Project UUID 目录选为 Projects root。最初 Seed 丢失的原因尚未确认。先前 mixed r6/r7 PASS 仅对原测试范围有效，状态仍为 **FIELD BLOCKED**。
 
 ## 剩余现场验证
+
+1. 在两台电脑上分别核对 SHA-256，然后使用同一份 r12 ZIP 按清单进行实地验证。 [Test Lab](TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate)
+
+### 历史记录（r11 及更早版本）
 
 1. 在两台 Windows PC 上全新解压**精确 r11**，验证 Firewall onboarding/UAC，以及限定为 Private + `LocalSubnet` 的窄 rule 与其 lifecycle。
 2. 人为占用或禁用首选 Seed port，确认 fallback 后实际公布的 endpoint 可从另一台机器访问，并测试 Host Stop/Start 与 Fresh Guest transfer。
