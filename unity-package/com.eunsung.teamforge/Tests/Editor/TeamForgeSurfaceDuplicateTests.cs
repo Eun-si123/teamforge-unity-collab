@@ -220,33 +220,6 @@ namespace EunSung.TeamForge.Tests
                 filter.sharedMesh == collider.sharedMesh && renderer.sharedMaterial != null;
         }
 
-        [Test]
-        public void SurfaceReadinessWaitsForMissingUnityComponentsAndMesh()
-        {
-            var bare = new GameObject("Pending surface");
-            var surface = GameObject.CreatePrimitive(PrimitiveType.Plane);
-            try
-            {
-                Assert.That(SurfaceComponentsReady(bare), Is.False);
-                var filter = bare.AddComponent<MeshFilter>();
-                var collider = bare.AddComponent<MeshCollider>();
-                var renderer = bare.AddComponent<MeshRenderer>();
-                Assert.That(SurfaceComponentsReady(bare), Is.False);
-                filter.sharedMesh = surface.GetComponent<MeshFilter>().sharedMesh;
-                renderer.sharedMaterial = surface.GetComponent<MeshRenderer>().sharedMaterial;
-                Assert.That(SurfaceComponentsReady(bare), Is.False);
-                collider.sharedMesh = filter.sharedMesh;
-                Assert.That(SurfaceComponentsReady(bare), Is.True);
-                UnityEngine.Object.DestroyImmediate(bare);
-                Assert.That(SurfaceComponentsReady(bare), Is.False);
-            }
-            finally
-            {
-                if (bare != null) UnityEngine.Object.DestroyImmediate(bare);
-                if (surface != null) UnityEngine.Object.DestroyImmediate(surface);
-            }
-        }
-
         internal static bool SurfaceShared(GameObject target) =>
             Hierarchy.TryFindSharedRow(target, out var row) && HasSurfaceComponents(row.ComponentEdits);
 
@@ -334,6 +307,7 @@ namespace EunSung.TeamForge.Tests
                     _peer.StandardInput.Close();
                     if (!_peer.WaitForExit(5000)) _peer.Kill();
                     _peer.Dispose();
+                    _peer = null;
                 }
                 EditorJsonUtility.FromJsonOverwrite(_originalSettings, Connection.Settings);
                 Connection.Settings.SaveSettings();
@@ -342,6 +316,7 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeProjectService.ReloadDescriptor();
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(_scenePath);
+                _originalSettings = null;
             }
         }
 
@@ -360,6 +335,38 @@ namespace EunSung.TeamForge.Tests
             public string objectId, parentObjectId, name, primitiveTemplate;
             public int siblingIndex;
             public TeamForgeComponentEditDto[] componentEdits;
+        }
+    }
+
+    // This pure readiness test owns no network process or saved project state.
+    // Keep it separate from the Unity coroutine fixture and its teardown.
+    public sealed class TeamForgeSurfaceReadinessTests
+    {
+        [Test]
+        public void SurfaceReadinessWaitsForMissingUnityComponentsAndMesh()
+        {
+            var bare = new GameObject("Pending surface");
+            var surface = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            try
+            {
+                Assert.That(TeamForgeSurfaceDuplicateTests.SurfaceComponentsReady(bare), Is.False);
+                var filter = bare.AddComponent<MeshFilter>();
+                var collider = bare.AddComponent<MeshCollider>();
+                var renderer = bare.AddComponent<MeshRenderer>();
+                Assert.That(TeamForgeSurfaceDuplicateTests.SurfaceComponentsReady(bare), Is.False);
+                filter.sharedMesh = surface.GetComponent<MeshFilter>().sharedMesh;
+                renderer.sharedMaterial = surface.GetComponent<MeshRenderer>().sharedMaterial;
+                Assert.That(TeamForgeSurfaceDuplicateTests.SurfaceComponentsReady(bare), Is.False);
+                collider.sharedMesh = filter.sharedMesh;
+                Assert.That(TeamForgeSurfaceDuplicateTests.SurfaceComponentsReady(bare), Is.True);
+                UnityEngine.Object.DestroyImmediate(bare);
+                Assert.That(TeamForgeSurfaceDuplicateTests.SurfaceComponentsReady(bare), Is.False);
+            }
+            finally
+            {
+                if (bare != null) UnityEngine.Object.DestroyImmediate(bare);
+                if (surface != null) UnityEngine.Object.DestroyImmediate(surface);
+            }
         }
     }
 }
