@@ -50,6 +50,31 @@ function effectMessages(result) {
   return result.effects.map((effect) => effect.message?.type ?? effect.type);
 }
 
+test("one Editor keeps building while another pastes many objects elsewhere (#1143)", () => {
+  const authority = createSessionAuthority({ ...config, maxHierarchyObjects: 200 });
+  const [paster, builder] = ["paster", "builder"].map(name => connection({ connectionId: name, userId: name }));
+  for (const editor of [paster, builder]) register(authority, editor);
+  let made = 0;
+  const send = (editor, type, fields) => authority.dispatch({ type, connection: editor, nowUnixMs: 2_000,
+    message: { requestId: `request-${++made}`, userId: editor.userId, sceneId: "scene", ...fields } })
+    .effects.map(effect => effect.message).find(message => message?.type.startsWith("hierarchy_"));
+  send(paster, "hierarchy_seed", { baseRevision: 0, objects: ["pasted", "built"].map((objectId, siblingIndex) =>
+    ({ objectId, name: objectId, parentObjectId: "", siblingIndex, ...transformState() })) });
+  const create = (editor, parentObjectId, siblingIndex, baseRevision) => send(editor, "hierarchy_operation", {
+    operationId: `operation-${made}`, kind: "create_object", objectId: `tf:${String(made).padStart(32, "0")}`,
+    name: "Object", parentObjectId, siblingIndex, baseRevision, ...transformState() });
+  // The builder is always three of the paste's objects behind.
+  for (let round = 0; round < 20; round++) {
+    const seen = authority.sessions.get(paster.sessionKey).revision;
+    for (let index = 0; index < 3; index++)
+      assert.equal(create(paster, "pasted", round * 3 + index, seen + index).type, "hierarchy_applied");
+    const answer = create(builder, "built", round, seen);
+    assert.deepEqual([answer.type, answer.reason, answer.baseRevision], ["hierarchy_applied", undefined, seen + 3]);
+  }
+  const behind = authority.sessions.get(paster.sessionKey).revision - 1;
+  assert.equal(create(builder, "pasted", 0, behind - 1).reason, "stale_revision");
+});
+
 test("an edit that renumbers more siblings than one message can name is refused, not sent (#1143)", () => {
   const limited = { ...config, maxMessageBytes: 20_000, maxHierarchySnapshotBytes: 1_000_000, maxHierarchyAssembledBytes: 1_000_000 };
   const authority = createSessionAuthority(limited), editor = connection({ supportsMessageParts: true });

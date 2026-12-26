@@ -206,6 +206,75 @@ class LiveStatusTests(unittest.TestCase):
             self.assertEqual(module.report(shallow3), module.report(source))
             self.assertEqual(module.report(shallow3)["sourceCommits"], 1)
 
+    def test_shallow_earlier_ancestor_visible_only_through_other_merge_parent(self):
+        with tempfile.TemporaryDirectory(prefix="tf-live-status-asymmetric-") as tmp:
+            parent = Path(tmp)
+            source = parent / "source"
+            source.mkdir()
+            git(source, "init", "-q", "-b", "main")
+            git(source, "config", "user.name", "Fixture Agent")
+            git(source, "config", "user.email", "fixture@example.invalid")
+            (source / "README.md").write_text("initial")
+            commit(source, "root")
+            (source / "server").mkdir()
+            (source / "server/parent.mjs").write_text("parent before STATUS")
+            commit(source, "P")
+            git(source, "branch", "side")
+            (source / "server/b.mjs").write_text("before STATUS")
+            commit(source, "B")
+            (source / "docs").mkdir()
+            (source / "docs/STATUS.md").write_text("reviewed source")
+            commit(source, "S")
+            git(source, "branch", "before-merge")
+            git(source, "switch", "-q", "side")
+            (source / "server/x.mjs").write_text("other parent")
+            commit(source, "X")
+            git(source, "switch", "-q", "main")
+            git(source, "merge", "--no-ff", "side", "-m", "H")
+            expected = module.report(source)
+            shallow = parent / "shallow"
+            git(parent, "clone", "-q", "--depth=2", "--branch", "before-merge", source.as_uri(), str(shallow))
+            git(shallow, "fetch", "--no-tags", "origin", "side:refs/heads/side")
+            git(shallow, "fetch", "--no-tags", "origin", "main:refs/heads/merged")
+            git(shallow, "switch", "-q", "merged")
+            self.assertEqual(module.git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+            # The old guard accepted B even though P was reachable through X,
+            # inflating the real source-commit count (2 -> 3).
+            with self.assertRaisesRegex(ValueError, "source freshness is UNKNOWN"):
+                module.report(shallow)
+            git(shallow, "fetch", "--unshallow", "origin", "main")
+            self.assertEqual(module.report(shallow), expected)
+
+    def test_sufficient_shallow_history_with_merge_after_status(self):
+        with tempfile.TemporaryDirectory(prefix="tf-live-status-merge-known-") as tmp:
+            parent = Path(tmp)
+            source = parent / "source"
+            source.mkdir()
+            git(source, "init", "-q", "-b", "main")
+            git(source, "config", "user.name", "Fixture Agent")
+            git(source, "config", "user.email", "fixture@example.invalid")
+            (source / "README.md").write_text("root")
+            commit(source, "root")
+            (source / "README.md").write_text("earlier")
+            commit(source, "boundary")
+            (source / "docs").mkdir()
+            (source / "docs/STATUS.md").write_text("reviewed")
+            (source / "server").mkdir()
+            (source / "server/initial.mjs").write_text("initial")
+            commit(source, "STATUS")
+            git(source, "branch", "side")
+            (source / "server/main.mjs").write_text("main")
+            commit(source, "main work")
+            git(source, "switch", "-q", "side")
+            (source / "server/side.mjs").write_text("side")
+            commit(source, "side work")
+            git(source, "switch", "-q", "main")
+            git(source, "merge", "--no-ff", "side", "-m", "merge")
+            shallow = parent / "shallow"
+            git(parent, "clone", "-q", "--depth=4", source.as_uri(), str(shallow))
+            self.assertEqual(module.git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+            self.assertEqual(module.report(shallow), module.report(source))
+
     def test_shallow_side_branch_can_hide_later_source_changes(self):
         with tempfile.TemporaryDirectory(prefix="tf-live-status-shallow-merge-") as tmp:
             parent = Path(tmp)

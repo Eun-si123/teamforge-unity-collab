@@ -107,6 +107,8 @@ namespace EunSung.TeamForge
         public bool supportsAssetFiles = true;
         // Get an image, sound, model or font a teammate put into the Project (#1143).
         public bool supportsAssetMedia = true;
+        // Offer the user a teammate's script, and write it only once they take it (#1143).
+        public bool supportsAssetScripts = true;
         // Rename and move assets in the Project window for everyone (#1143).
         public bool supportsAssetMoves = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
@@ -184,6 +186,7 @@ namespace EunSung.TeamForge
         public bool assetMediaEnabled;
         public long maxAssetMediaFileBytes;
         public int maxAssetMediaChunkBytes;
+        public bool assetScriptsEnabled;
         public string authorityEpoch;
         public string durableSessionId;
         public string connectionId;
@@ -926,7 +929,7 @@ namespace EunSung.TeamForge
         public TeamForgeAssetMoveDto[] moves;
     }
 
-    // An image, sound, model or font: what it is, without its contents. An
+    // An image, sound, model, font or script: what it is, without its contents. An
     // empty sha256 takes the file back.
     [Serializable]
     public class TeamForgeAssetMediaDto
@@ -940,6 +943,8 @@ namespace EunSung.TeamForge
         public string meta;
         // The versions it took the place of, by hash.
         public string[] replaces;
+        // The name of whoever sent a script. Empty for any other file.
+        public string by;
     }
 
     [Serializable]
@@ -961,6 +966,7 @@ namespace EunSung.TeamForge
         public string connectionId;
         public string outcome;
         public string[] replaces;
+        public string by;
     }
 
     [Serializable]

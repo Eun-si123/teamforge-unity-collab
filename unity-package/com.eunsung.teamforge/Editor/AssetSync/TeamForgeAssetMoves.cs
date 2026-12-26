@@ -105,12 +105,20 @@ namespace EunSung.TeamForge
         internal static string PathOf(string guid, string path) =>
             Paths.TryGetValue(guid, out var moved) && IsSameKind(moved, path) ? moved : path;
 
+        // One that nobody else is told of. Empty when it is at `to` now.
+        internal static string MoveHere(string guid, string from, string to)
+        {
+            Placing.Add(guid);
+            try { return AssetDatabase.MoveAsset(from, to); }
+            finally { Placing.Remove(guid); }
+        }
+
         internal static void PlaceLater(string guid) => ToPlace.Add(guid);
 
         // Below Assets, at a place every computer has, and no code. The Project Baseline names
         // its Scene by path, so Scenes stay where they are.
         internal static bool IsMovedPath(string path) => TeamForgeNewAssets.IsAssetPath(path) && TeamForgeMediaFiles.IsPortablePath(path) &&
-            !TeamForgeNewAssets.IsScene(path) && (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
+            !TeamForgeNewAssets.IsScene(path) && !TeamForgeMediaFiles.IsCode(path) && (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
 
         private static bool IsSameKind(string path, string other) =>
             string.Equals(Path.GetExtension(path), Path.GetExtension(other), StringComparison.OrdinalIgnoreCase);

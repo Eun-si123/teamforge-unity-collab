@@ -51,12 +51,30 @@ def require_known_status_history(root: Path, status_commit: str, head: str) -> N
     boundaries = shallow_path.read_text(encoding="ascii").splitlines()
     if not boundaries or any(not re.fullmatch(r"[0-9a-f]{40}", commit) for commit in boundaries):
         raise ValueError("Shallow Git history has unknown boundaries; source freshness is UNKNOWN.")
+    reachable_boundary = False
     for boundary in boundaries:
         if not is_ancestor(root, boundary, head):
             continue
+        reachable_boundary = True
         if boundary == status_commit or not is_ancestor(root, boundary, status_commit):
             raise ValueError(
                 "Shallow Git history does not prove the last STATUS edit or all later source commits; "
+                "source freshness is UNKNOWN. Deepen the current branch history "
+                "(git fetch --deepen=100 origin) and retry; do not mark source as current."
+            )
+
+    # A shallow boundary before STATUS can still hide an ancestor of STATUS
+    # that is visible from a later merge's other parent. Such a commit appears
+    # in STATUS..HEAD even though it was already in the full STATUS history.
+    # Only trust a shallow graph if the entire observed range is descended
+    # from STATUS. Unrelated shallow boundaries were ignored above.
+    if reachable_boundary:
+        interval = status_commit + ".." + head
+        all_commits = git(root, "rev-list", "--count", interval)
+        descendants = git(root, "rev-list", "--ancestry-path", "--count", interval)
+        if all_commits != descendants:
+            raise ValueError(
+                "Shallow Git merge history does not prove all ancestors of the last STATUS edit; "
                 "source freshness is UNKNOWN. Deepen the current branch history "
                 "(git fetch --deepen=100 origin) and retry; do not mark source as current."
             )

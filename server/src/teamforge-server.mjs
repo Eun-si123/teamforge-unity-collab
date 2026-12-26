@@ -1579,6 +1579,7 @@ export function createTeamForgeServer(options = {}) {
     state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
     state.mediaChunkBytes = mediaChunkBytes(inboundMessageBudget(config), socket[MAX_OUTBOUND_BYTES]);
     state.supportsAssetMedia = state.supportsAssetFiles && wants.supportsAssetMedia && config.maxAssetMediaFileBytes > 0 && state.mediaChunkBytes > 0;
+    state.supportsAssetScripts = state.supportsAssetMedia && wants.supportsAssetScripts;
     state.supportsAssetMoves = state.supportsAssetFiles && wants.supportsAssetMoves;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
@@ -1691,6 +1692,7 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsAssetMoves ? { assetMovesEnabled: true } : {}),
       ...(state.supportsAssetMedia ? { assetMediaEnabled: true, maxAssetMediaFileBytes: config.maxAssetMediaFileBytes,
         maxAssetMediaChunkBytes: state.mediaChunkBytes } : {}),
+      ...(state.supportsAssetScripts ? { assetScriptsEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1835,6 +1837,7 @@ export function createTeamForgeServer(options = {}) {
       supportsAssetEdits: false,
       supportsAssetFiles: false,
       supportsAssetMedia: false,
+      supportsAssetScripts: false,
       supportsAssetMoves: false,
       mediaChunkBytes: 0,
       mediaUpload: null,

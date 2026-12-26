@@ -35,6 +35,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsAssetEdits",
   "supportsAssetFiles",
   "supportsAssetMedia",
+  "supportsAssetScripts",
   "supportsAssetMoves",
   "supportsMessageParts",
   "supportsRealtimeBatch",

@@ -310,6 +310,7 @@ namespace EunSung.TeamForge
             _hasPlayed |= IsPlaying;
             if (_ready && !IsPlaying) TeamForgeNewAssets.Update();
             if (_connection.Length != 0) TeamForgeMediaAssets.Update();
+            TeamForgeSharedScripts.Update();
             if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;

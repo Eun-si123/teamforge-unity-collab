@@ -115,7 +115,7 @@ namespace EunSung.TeamForge.Tests
                 Connection.Settings.SaveSettings();
                 Connection.Connect();
                 yield return Wait(() => Connection.State == TeamForgeConnectionState.Connected &&
-                    Hierarchy.SnapshotReady, 25, "Connect " + role);
+                    TeamForgeProjectService.RegistrySnapshotReceived && Hierarchy.SnapshotReady, 25, "Connect " + role);
                 Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out error), Is.True, error);
                 yield return Wait(() => TeamForgeColliderSyncService.Ready, 25, "Signed Scene admission " + role);
                 Assert.That(Connection.PrefabInstanceCreateAvailable, Is.True);

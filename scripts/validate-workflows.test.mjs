@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { assertCacheAccessPolicy, assertReviewedGitleaksWorkflow, assertReviewedUnityRetryWorkflow, assertVerifiedNodeCaseSelection } from "./validate-workflows.mjs";
 
@@ -209,14 +213,49 @@ test("Unity jobs of all branches take turns, and none that waits is canceled", (
     assert.ok(unityWorkflow.includes(`    concurrency:\n      group: unity-license-seat-${lane}\n      queue: max\n`), lane);
 });
 
-test("Unity tests main again unless a pull request run passed with the same files", () => {
+test("Unity tests main again unless a pull request run passed with the same files", async () => {
   const [, tested, rest] = unityWorkflow.split(/^  (?:tested|editmode):\n/mu);
-  // Only the same tree and a run that succeeded count.
+  // Only the same files and a run that succeeded count.
   assert.match(tested, /if: github\.event_name == 'push'/u);
-  assert.match(tested, /"\$\(tree_of "\$head"\)" = "\$\(tree_of "\$GITHUB_SHA"\)"/u);
-  assert.match(tested, /head_sha=\$head&event=pull_request&status=success/u);
+  assert.match(tested, /event=pull_request&status=success/u);
+  assert.match(tested, /bash scripts\/find-tested-unity-run\.sh "\$GITHUB_SHA" <<< "\$runs"/u);
+  // Every script that a skipped job would run is compared.
+  const skipped = rest.split(/^  [\w-]+:\n/mu).filter(job => job.includes("    needs: tested\n")).join("");
+  const finder = await readFile(new URL("./find-tested-unity-run.sh", import.meta.url), "utf8");
+  for (const [script] of skipped.matchAll(/(?<!server\/)scripts\/[\w./-]+/gu))
+    assert.ok(finder.includes(` ${script}`), script);
   assert.equal(rest.split("    needs: tested\n").length, 3);
   assert.equal(rest.split("    if: ${{ !cancelled() && !needs.tested.outputs.run }}\n").length, 3);
+});
+
+test("a tested run counts for main only when it was merged and Unity reads the same files", async (t) => {
+  const finder = fileURLToPath(new URL("./find-tested-unity-run.sh", import.meta.url));
+  const read = (await readFile(finder, "utf8")).match(/read_by_unity=\(([^)]*)\)/u)[1].trim().split(/\s+/u);
+  const directory = await mkdtemp(join(tmpdir(), "teamforge-tested-run-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid",
+    "-c", "commit.gpgsign=false", ...args], { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const commit = async (file, text) => {
+    await mkdir(dirname(join(directory, file)), { recursive: true });
+    await writeFile(join(directory, file), text);
+    git("add", "-A"); git("commit", "-qm", file);
+    return git("rev-parse", "HEAD");
+  };
+  const find = (target, ...heads) => execFileSync("bash", [finder, target],
+    { cwd: directory, encoding: "utf8", input: heads.map(head => `${head}\trun-${head}\n`).join(""), stdio: ["pipe", "pipe", "ignore"] }).trim();
+  git("init", "-q", "-b", "main");
+  for (const file of read) await commit(extname(file) ? file : `${file}/file.txt`, "first");
+  const tested = git("rev-parse", "HEAD");
+  const released = await commit("scripts/release.mjs", "a release script");
+  assert.equal(find(released, tested), `run-${tested}`);
+  const nodeTest = await commit("server/test/some.test.mjs", "a Node test");
+  assert.equal(find(nodeTest, "0".repeat(40), tested), `run-${tested}`);
+  assert.equal(find(await commit("project-peer/test/detached-saved-work-recovery.test.mjs", "a Unity test starts it"), tested), "");
+  git("checkout", "-qb", "other", tested);
+  const unmerged = await commit("docs/note.md", "not merged");
+  assert.equal(find(nodeTest, unmerged), "");
+  git("checkout", "-q", "main");
+  assert.equal(find(await commit("server/src/file.mjs", "a change of the server"), tested), "");
 });
 
 test("Unity matrices cannot collide artifact names or change baseline check names", () => {

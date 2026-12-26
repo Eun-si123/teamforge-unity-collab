@@ -1,5 +1,5 @@
 import { isAssetPath, isNewAssetPath, isScenePath } from "./asset-files.mjs";
-import { ASSET_GUID, isMediaPath, isPortablePath } from "./asset-media.mjs";
+import { ASSET_GUID, isCodePath, isMediaPath, isPortablePath } from "./asset-media.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
 // Where an asset is that someone renamed or moved in the Project window during
@@ -16,7 +16,7 @@ const OTHER_DATA = /\.(?:txt|json|xml|ya?ml|csv|md|bytes|html?|shadergraph|shade
 const bytesOf = move => Buffer.byteLength(JSON.stringify(move));
 
 // The Project Baseline names its Scene by path, so Scenes stay where they are.
-export const isMovedPath = path => isAssetPath(path) && isPortablePath(path) && !isScenePath(path) &&
+export const isMovedPath = path => isAssetPath(path) && isPortablePath(path) && !isScenePath(path) && !isCodePath(path) &&
   (isNewAssetPath(path) || isMediaPath(path) || OTHER_DATA.test(path));
 
 const isMove = move => move !== null && typeof move === "object" && typeof move.asset === "string" && ASSET_GUID.test(move.asset) && isMovedPath(move.path);
