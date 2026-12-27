@@ -798,11 +798,14 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        internal static bool IsDirtyPrefabStage(string guid) =>
+            PrefabStageUtility.GetCurrentPrefabStage() is { } stage && stage.scene.isDirty &&
+            AssetDatabase.AssetPathToGUID(stage.assetPath) == guid;
+
         // Unity would ask what to do with the unsaved changes.
         internal static bool IsBeingEdited(string guid, string path)
         {
-            if (PrefabStageUtility.GetCurrentPrefabStage() is { } stage && stage.scene.isDirty &&
-                AssetDatabase.AssetPathToGUID(stage.assetPath) == guid) return true;
+            if (IsDirtyPrefabStage(guid)) return true;
             var here = AssetDatabase.GUIDToAssetPath(guid);
             return IsWhole(path) && !IsPrefab(path) && !string.IsNullOrEmpty(here) &&
                 Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part));
