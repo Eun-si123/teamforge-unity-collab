@@ -384,6 +384,7 @@ namespace EunSung.TeamForge.Tests
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
+            internal bool LogsChanges;
             internal string SceneId;
             internal long Revision;
             internal bool HasSnapshot;
@@ -720,6 +721,9 @@ namespace EunSung.TeamForge.Tests
                         }
                         Revision = applied.serverRevision;
                         _unanswered.Remove(applied.requestId ?? string.Empty);
+                        if (LogsChanges)
+                            Debug.Log($"~ {applied.kind}: {string.Join(", ", Array.ConvertAll(applied.changedObjects, row => $"'{row.name}' {row.objectId}"))}; " +
+                                $"deleted {string.Join(", ", applied.deletedObjectIds)}");
                         break;
                     case "asset_file_applied":
                         var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);

@@ -918,7 +918,7 @@ namespace EunSung.TeamForge
         // different in this Scene is sent again from there (#1143).
         private static bool SendsAgain(TeamForgePendingHierarchyOperation rejected, HierarchyConflictMessage message)
         {
-            if (WasDeletedByTeammate(rejected, message.reason))
+            if (WasDeletedByTeammate(rejected))
             {
                 SetStatus($"A teammate deleted this object before the {rejected.Kind} reached the Coordinator.");
                 _scanScheduled = true;
@@ -941,7 +941,8 @@ namespace EunSung.TeamForge
             // What was sent again from Session Recovery is asked for there.
             if (IsReviewed(rejected)) return false;
             // What still has its shared parent goes back to its place there.
-            if (taken && (rejected.Kind == "reorder_sibling" || (rejected.Kind == "reparent_object" && !Held.Moves.Contains(key)))) return false;
+            if (taken && (rejected.Kind == "reorder_sibling" || rejected.Kind == "reparent_object") && CanGoBack(rejected.SceneId, rejected.ObjectId) &&
+                (rejected.Kind == "reorder_sibling" || !Held.Moves.Contains(key))) return false;
             switch (rejected.Kind)
             {
                 case "create_object" when rejected.AuthorityBeforeLocalMutation:
@@ -970,14 +971,22 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // Not when its shared parent was deleted here, or is in it by now.
+        private static bool CanGoBack(string sceneId, string objectId)
+        {
+            if (!Authoritative.TryPeekByKey(Key(sceneId, objectId), out var row) || string.IsNullOrEmpty(row.ParentObjectId)) return true;
+            var parent = ResolveParent(row);
+            return parent != null && (!TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) || target == null ||
+                !parent.IsChildOf(target.transform));
+        }
+
         private static bool IsReviewed(TeamForgePendingHierarchyOperation sent) =>
             _renamePending?.OperationId == sent.OperationId || _reparentPending?.OperationId == sent.OperationId ||
             _siblingPending?.OperationId == sent.OperationId;
 
         // The deletion is applied here already, so nothing is left to share or to restore.
-        private static bool WasDeletedByTeammate(TeamForgePendingHierarchyOperation rejected, string reason) =>
-            (reason == "object_deleted" || reason == "missing_object") && !_recoveryBlocked && !IsReviewed(rejected) &&
-            rejected.Kind != "create_object" && !rejected.AuthorityBeforeLocalMutation &&
+        private static bool WasDeletedByTeammate(TeamForgePendingHierarchyOperation rejected) =>
+            !_recoveryBlocked && !IsReviewed(rejected) && rejected.Kind != "create_object" && !rejected.AuthorityBeforeLocalMutation &&
             !Authoritative.Contains(rejected.SceneId, rejected.ObjectId);
 
         // Its row is as it was, and the deletion is what is left to share.
@@ -1380,11 +1389,14 @@ namespace EunSung.TeamForge
                    lockState.ownerConnectionId != Authority.ConnectionId;
         }
 
+        // With the `kind` of the edit when that is known. What else differs, as
+        // a new place that waits for a teammate, is not taken back with it.
         private static void RevertUnsafeLocalChange(
             string reason,
             string sceneId,
             string objectId,
-            bool isPlacement = false)
+            bool isPlacement = false,
+            string kind = null)
         {
             _conflictCount += 1;
             try
@@ -1401,7 +1413,7 @@ namespace EunSung.TeamForge
                         PauseHierarchyRecovery(reason);
                         return;
                     }
-                    var kind = (!string.IsNullOrEmpty(state.ParentObjectId) && ResolveParent(state) == null) ||
+                    kind ??= (!string.IsNullOrEmpty(state.ParentObjectId) && ResolveParent(state) == null) ||
                                target.transform.parent != ResolveParent(state)
                         ? "reparent_object"
                         : isPlacement ? "reorder_sibling"
@@ -1434,6 +1446,7 @@ namespace EunSung.TeamForge
 
         private static void PauseHierarchyRecovery(string detail)
         {
+            if (!_recoveryBlocked) TeamForgeDiagnostics.Warning($"Hierarchy is paused: {detail}");
             _recoveryBlocked = true;
             _scanScheduled = false;
             SetStatus(detail + " Hierarchy is paused. Preserve/review local changes, use manual Undo if appropriate, then disconnect/reconnect.");
