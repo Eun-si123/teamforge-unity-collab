@@ -563,6 +563,33 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As a tool does, which selects nothing before.
+        [UnityTest]
+        public IEnumerator RealServer_AComponentRemovedFromATeammatesNewInstanceIsRemovedForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-removed-at-once");
+                yield return Until(() => SharedRow(GameObject.Find("Rock")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
+                teammate.Place("Theirs", asset);
+                yield return Until(() => SharedRow(Inside("Theirs", "Middle")) != null, "the teammate's instance");
+                var middle = Inside("Theirs", "Middle");
+                Undo.DestroyObjectImmediate(middle.GetComponent<TeamForgeComponentEditProbe>());
+                yield return Until(() => SharedRow(middle).ComponentEdits is { } edits && Array.Exists(edits, edit => TeamForgeComponentEdits.IsRemoval(edit) &&
+                    edit.type.Contains(nameof(TeamForgeComponentEditProbe))), "the removal");
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
         // Applying it makes the Rope another object for everyone. The file of the Scene has it as it was before.
         [UnityTest]
         public IEnumerator RealServer_ASceneOpenedAgainWithoutSavingHasWhatWasAppliedToAPrefabOnce()
