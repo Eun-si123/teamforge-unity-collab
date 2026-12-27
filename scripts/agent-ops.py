@@ -124,7 +124,7 @@ def open_prs(repo):
     raise RuntimeError('Open PR list truncated; fail closed')
 
 
-def pr_areas(repo, prs, cfg):
+def pr_areas(repo, prs, cfg, *, detail_area=None):
     """Classify both sides of open PR changes, refusing incomplete metadata."""
     occupied = {area: [] for area in cfg['areas']}
     for pr in prs:
@@ -151,8 +151,17 @@ def pr_areas(repo, prs, cfg):
         if not files:
             raise RuntimeError(f'PR #{pr["number"]} file list is empty; fail closed')
         for area, paths in cfg['areas'].items():
-            if any(belongs(name, paths) for name in files):
-                occupied[area].append({'number': pr['number'], 'branch': pr['head']['ref']})
+            if not any(belongs(name, paths) for name in files):
+                continue
+            head = pr['head']
+            row = {'number': pr['number'], 'branch': head['ref']}
+            # Keep the scheduled overview small. Only an explicit preflight needs
+            # the revision and paths to reconcile with another contributor.
+            if area == detail_area:
+                row.update(head_repository=(head.get('repo') or {}).get('full_name'),
+                           head_sha=head.get('sha'),
+                           paths=sorted({name for name in files if belongs(name, paths)}))
+            occupied[area].append(row)
     return occupied
 
 def scan(remote=False):
@@ -201,8 +210,13 @@ def preflight(area, branch, issue):
     if remote_main != local_base:
         raise RuntimeError('Local base is stale; fetch/reconcile before claiming')
     prs = open_prs(repo)
-    occupied = pr_areas(repo, prs, cfg)[area]
-    foreign = [pr for pr in occupied if pr['branch'] != branch]
+    occupied = pr_areas(repo, prs, cfg, detail_area=area)[area]
+    # A name alone is not evidence that this checkout has the observed head.
+    # A missing or moved ref needs reconciliation, not an automatic self-skip.
+    local_head = git('show-ref', '--verify', '--hash', f'refs/heads/{branch}', check=False)
+    foreign = [pr for pr in occupied if pr['branch'] != branch or
+               (pr.get('head_repository') or '').casefold() != repo.casefold() or
+               not local_head or pr.get('head_sha') != local_head]
     if foreign:
         return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, 'active_prs': foreign}
     if issue:

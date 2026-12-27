@@ -138,13 +138,46 @@ class AgentOpsTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r'PR #42 file'):
                     ops.pr_areas('example/repo', [pr], ops.config())
 
-    def test_own_branch_is_not_foreign_lease(self):
+    def preflight_for_source(self, source, *, remote_sha="b" * 40, local_branch=False):
+        branch = 'agent/main-code/my-task'
         old = ops.git('rev-parse', 'origin/main')
-        with patch.object(ops, 'api', return_value={'commit': {'sha': old}}), \
-             patch.object(ops, 'open_prs', return_value=[{'number': 12, 'head': {'ref': 'agent/main-code/my-task'}}]), \
-             patch.object(ops, 'pr_areas', return_value={'main-code': [{'number': 12, 'branch': 'agent/main-code/my-task'}]}):
-            result = ops.preflight('main-code', 'agent/main-code/my-task', None)
+        if local_branch:
+            ops.git('branch', branch, old)
+        pr = {'number': 12, 'head': {'ref': branch, 'repo': source, 'sha': remote_sha}}
+        files = [{'filename': 'docs/guide.md'},
+                 {'filename': 'dst/moved.py', 'status': 'renamed', 'previous_filename': 'src/old.py'},
+                 {'filename': 'src/main.py'}]
+        with patch.object(ops, 'api', side_effect=[{'commit': {'sha': old}}, [pr], files]) as api:
+            result = ops.preflight('main-code', branch, None)
+        self.assertEqual(api.call_count, 3)
+        return result
+
+    def test_own_branch_is_not_foreign_lease(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'}, remote_sha=ops.git('rev-parse', 'HEAD'), local_branch=True)
         self.assertEqual(result['result'], 'NO_CONFLICT_OBSERVED_NOT_A_LOCK')
+
+    def test_same_repo_and_branch_without_local_ref_still_overlaps(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'})
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+
+    def test_same_repo_and_branch_at_different_head_still_overlaps(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'}, local_branch=True)
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+
+    def test_missing_remote_head_still_overlaps(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'}, remote_sha=None, local_branch=True)
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+
+    def test_same_branch_name_in_another_repo_or_unknown_source_still_overlaps(self):
+        for source in ({'full_name': 'another/repo'}, None):
+            with self.subTest(source=source):
+                result = self.preflight_for_source(source)
+                self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+                self.assertEqual(result['active_prs'], [{
+                    'number': 12, 'branch': 'agent/main-code/my-task',
+                    'head_repository': source['full_name'] if source else None,
+                    'head_sha': 'b' * 40, 'paths': ['src/main.py', 'src/old.py'],
+                }])
 
     def test_test_file_names_are_recognized(self):
         self.assertIsNotNone(ops.TEST_NAME.search('scripts/test_agent_ops.py'))

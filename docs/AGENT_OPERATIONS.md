@@ -1,6 +1,6 @@
 # Agent discovery, concurrency and independent review
 
-This is a **small GitHub-native extension** to the existing AGENTS.md and specialist engineering/testing guides. It does not restore the removed local MCP/SQLite control plane, install a background LLM, deploy anything, or grant automatic merge/release permissions. Live code, PRs, tests and project-specific safety rules remain authoritative.
+Start with [AGENTS.md](../AGENTS.md). Use [discovery](#1-discover-useful-work-without-manufacturing-activity) to find work or [preflight](#2-coordinate-independent-agents) to check a planned change. Neither grants merge or release permission.
 
 ## 1. Discover useful work without manufacturing activity
 
@@ -11,10 +11,15 @@ This is a **small GitHub-native extension** to the existing AGENTS.md and specia
 
 ## 2. Coordinate independent agents
 
-1. Before claiming work, check fresh PRs, Issue scope, CI and current branch/worktree. TeamForge-specific queue/claim rules continue to apply where available.
-2. Use a distinct task branch/worktree. Run `python3 scripts/agent-ops.py preflight --area AREA --branch agent/AREA/short-task [--issue N]` before editing (existing CLI credentials or anonymous public reads are supported). A conflicting open PR touching the area blocks automatic selection, even if its branch name looks unrelated.
-3. Prefer no simultaneous edits to the same area. If parallelism is necessary, explicitly separate independent files and test contracts; coordinate via Issues/PRs rather than editing the same checkout. GitHub Actions `concurrency` covers its own workflow group only; neither it nor Issue comments form an atomic lock across external agents. **Recheck** immediately before writes/PR submission.
-4. Do not discard any agent's branch, force-push over others, close unfamiliar Issues/PRs, or resolve conflicts by overwriting work. API/auth/pagination errors mean *unknown*, not available.
+Check the live Issue, PRs, CI and local worktrees before claiming work. Use a distinct branch or worktree. Before editing, run the read-only preflight with your [area](../.github/agent-areas.json) and branch. Add `--issue N` for a specific Issue.
+
+```sh
+python3 scripts/agent-ops.py preflight --area engineering-ci --branch agent/engineering-ci/check-workflows
+```
+
+On a conflict, compare the reported PR head and area paths with your planned change, including both sides of a rename. A matching branch name is excluded only for the same repository and observed local branch head; a missing or moved head needs reconciliation. An occupied area blocks automatic selection, not independent investigation. Path overlap cannot detect every shared contract. See [useful evidence exchange](AGENT_WORK_QUEUE.md#exchange-useful-evidence-at-coordination-points) for coordinating a split.
+
+Recheck before writing or submitting. Failed or incomplete reads leave ownership unknown. Neither a clean preflight nor Actions concurrency reserves work. Never discard another agent's edits, force-push over their branch or close an unfamiliar PR or Issue.
 
 ## 3. Independent review is separate from authorship
 
@@ -37,4 +42,4 @@ An owner-authorized “continue” request should resume the current product obj
 
 `python3 -m unittest discover -s scripts -p 'test_agent_ops*.py'` verifies discovery, stale-receipt detection, invalid paths, diff checks and conflict behavior with temporary Git fixtures. The scanner uses Python standard library and local `git`, no new service, vector DB, SQLite, or runtime dependencies. The scheduled job performs read-only HTTP GETs, does not write Issues/PRs, and produces no Actions artifacts (avoids storage churn).
 
-When an agent is interrupted, use the project's existing handoff/checkpoint mechanism. Before continuing verify live commits, working changes, PR and CI; a saved inspection receipt or advisory preflight is not a substitute for fresh observation.
+When resuming, compare the last checkpoint's base and head with live commits, local edits and CI. Carry forward the last verified result, any uncommitted work and the next unresolved step in the existing handoff. An inspection receipt alone cannot tell you whether a branch has moved.
