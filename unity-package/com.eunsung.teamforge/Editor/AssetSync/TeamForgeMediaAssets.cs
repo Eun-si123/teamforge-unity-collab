@@ -510,12 +510,13 @@ namespace EunSung.TeamForge
                 ToTakeBack.RemoveAt(0);
                 // Or a teammate changed it after that.
                 if (TeamForgeNewAssets.IsHere(gone) || ToGet.ContainsKey(gone) || !InSession.Remove(gone)) return false;
+                var known = Shared.TryGetValue(gone, out var last) ? last.Hash : string.Empty;
                 // One that comes back is new for the Session.
                 Shared.Remove(gone);
                 Stamps.Remove(gone);
                 Fresh.Add(gone);
                 return TeamForgeConnectionService.SendAssetMedia(Message("asset_media", new AssetMediaMessage
-                    { userId = userId, asset = gone, path = string.Empty, sha256 = string.Empty, meta = string.Empty, changedFrom = string.Empty }));
+                    { userId = userId, asset = gone, path = string.Empty, sha256 = string.Empty, meta = string.Empty, changedFrom = known }));
             }
             // A script goes once this Project compiles with it: with an error in it, nobody who took it could enter Play Mode.
             var next = EditorApplication.isCompiling || EditorUtility.scriptCompilationFailed

@@ -861,8 +861,11 @@ namespace EunSung.TeamForge
                 UnsafePrefabKeys.Remove(Key(message.sceneId, deletedObjectId));
                 PrefabLinks.Forget(Key(message.sceneId, deletedObjectId));
                 // Undone here before the Coordinator answered.
-                if (ownPending && TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out _))
+                if (ownPending && TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out var back))
+                {
                     TeamForgeHierarchyIdentityRegistry.Forget(deletedObjectId);
+                    PrefabLinks.Renewed.Add(back);
+                }
                 else TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(deletedObjectId);
             }
             ConfirmNativePrimitiveOrigin(message, changed);
