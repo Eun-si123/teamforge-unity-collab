@@ -58,14 +58,18 @@ test("text and shaders have the importer that Unity itself has for them, and nev
   const input = "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n";
   for (const [path, importer, settings] of [["Assets/a.json", "TextScriptImporter"], ["Assets/a.shader", "ShaderImporter"], ["Assets/a.hlsl", "ShaderIncludeImporter"],
     ["Assets/a.compute", "ComputeShaderImporter"], ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
-    ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`]]) {
+    ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`],
+    ...["", " ", " Assets/Editor/a.cs", " Scripts/\uC785\uB825 a.cs", " ./a.cs"].map(place =>
+      ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`])]) {
     assert.equal(errorOf(path, importer, settings), null, path);
     assert.equal(isMediaContent(path, bytes), !path.endsWith(".png"), path);
   }
   for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
     ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
     ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
-    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath: Assets/Editor/a.cs\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 2\n`],
+    ...[" ../a.cs", " Assets/../../a.cs", " /a.cs", " C:/a.cs", " \"../a.cs\"", " Assets/a.dll", "  a.cs"].map(place =>
+      ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`]),
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  "generateWrapperCode": 1\n`],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n generateWrapperCode: 1\n`],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\u2028  generateWrapperCode: 1\n`]])
@@ -108,14 +112,23 @@ test("a script goes with its sender's name, and only to Editors that ask before 
   assert.deepEqual(await b.fetch(told), bytes);
   older.send(script(2));
   assert.equal((await older.next(message => message.type === "error")).code, "asset_scripts_not_negotiated");
+  // Unity writes a script from this one.
+  const actions = (index, value) => media(index, bytes, { path: `Assets/Input${index}.inputactions`, meta: packed(metaText(index,
+    `  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n  generateWrapperCode: ${value}\n  wrapperCodePath: \n`, "ScriptedImporter")) });
+  await a.share(actions(4, 1), bytes);
+  assert.equal((await b.heard(guid(4))).by, "Mina");
+  older.send(actions(5, 1));
+  assert.equal((await older.next(message => message.type === "error")).code, "asset_scripts_not_negotiated");
   // Anything else still goes to everyone, without a name.
+  await a.share(actions(6, 0), bytes);
+  assert.equal((await older.heard(guid(6))).by, undefined);
   const picture = png(100);
   await a.share(media(3, picture), picture);
   assert.equal((await older.heard(guid(3))).by, undefined);
   assert.ok(older.received.every(message => !message.type.startsWith("asset_media")));
   const files = client => client.next(message => message.type === "asset_media_snapshot").then(({ files }) => files.map(file => [file.asset, file.by]));
-  assert.deepEqual(await files(await connect("late", scripts)), [[guid(1), "Mina"], [guid(3), undefined]]);
-  assert.deepEqual(await files(await connect("old and late")), [[guid(3), undefined]]);
+  assert.deepEqual(await files(await connect("late", scripts)), [[guid(1), "Mina"], [guid(4), "Mina"], [guid(6), undefined], [guid(3), undefined]]);
+  assert.deepEqual(await files(await connect("old and late")), [[guid(6), undefined], [guid(3), undefined]]);
 });
 
 test("a Session with a script comes back whatever its sender is called", () => {
