@@ -30,6 +30,7 @@ namespace EunSung.TeamForge
         internal static Dictionary<string, TeamForgePropertyValue> Read(Object asset) =>
             asset is Material material ? TeamForgeMaterialValues.Read(material)
             : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Read()
+            : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Read(asset)
             : asset is RenderSettings ? TeamForgeSceneEnvironment.Read(asset) : TeamForgeComponentProperties.ReadAsset(asset);
 
         // What cannot be written here stays as it is and is returned by path with the reason.
@@ -37,7 +38,8 @@ namespace EunSung.TeamForge
         {
             var refused = asset is Material material
                 ? TeamForgeMaterialValues.Write(material, values)
-                : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Write(asset, values) : TeamForgeComponentProperties.Write(asset, values, null);
+                : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Write(asset, values)
+                : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Write(asset, values) : TeamForgeComponentProperties.Write(asset, values, null);
             if (refused.Count == values.Count) return refused;
             if (asset is RenderSettings) TeamForgeSceneEnvironment.AfterWrite();
             else EditorUtility.SetDirty(asset);

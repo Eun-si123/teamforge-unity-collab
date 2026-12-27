@@ -96,9 +96,6 @@ namespace EunSung.TeamForge
             return refused;
         }
 
-        // Null before the Session gave one.
-        internal static string LastOfSession(string path) => FromSession.TryGetValue(path, out var value) ? value : null;
-
         internal static void NoteShared(IEnumerable<TeamForgeComponentValueDto> values)
         {
             foreach (var value in values) FromSession[value.path] = value.value;

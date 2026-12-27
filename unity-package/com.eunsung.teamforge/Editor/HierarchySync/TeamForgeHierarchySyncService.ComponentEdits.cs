@@ -476,7 +476,14 @@ namespace EunSung.TeamForge
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
             // Of a placed Prefab, only what this instance overrides is sent.
             if (state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid))
-                foreach (var component in target.GetComponents<Component>()) ComponentEdits.Tracker.NoteChanged(component);
+                foreach (var component in target.GetComponents<Component>())
+                {
+                    // Its script is not in this Project.
+                    if (component == null) continue;
+                    // Whatever teammates knew of it was of the object it was before.
+                    ComponentEdits.Tracker.ForgetAll(component);
+                    ComponentEdits.Tracker.NoteChanged(component);
+                }
             ComponentEdits.Tracker.RetryLocalValues();
         }
 

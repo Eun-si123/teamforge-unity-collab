@@ -87,6 +87,14 @@ namespace EunSung.TeamForge
             if (!_isChanged.Contains(component)) _baselines.Remove(component);
         }
 
+        // It is another Component for teammates now.
+        internal void ForgetAll(Component component)
+        {
+            ForgetChange(component);
+            _baselines.Remove(component);
+            _refused.Remove(component);
+        }
+
         private void Trim()
         {
             foreach (var component in new List<Component>(_baselines.Keys))
