@@ -168,6 +168,47 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_WhatTheLightsOfASceneWereBakedToIsShared()
+        {
+            LightingSettings fast = null, fine = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                fast = NewAsset(new LightingSettings { lightmapResolution = 1f }, "Fast.lighting");
+                fine = NewAsset(new LightingSettings { lightmapResolution = 2f }, "Fine.lighting");
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-baked");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                var id = AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path) + ":3";
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                Lightmapping.lightingSettings = fast;
+                yield return Until(() => teammate.AssetValue(id, "m_LightingSettings") == "asset:" + TeamForgeAssetReference.Of(fast), "the settings");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingSettings", TeamForgeComponentEdits.Reference, "asset:" + TeamForgeAssetReference.Of(fine)));
+                yield return Until(() => Lightmapping.TryGetLightingSettings(out var used) && used == fine, "the teammate's settings");
+
+                Assert.That(Lightmapping.Bake(), Is.True);
+                var baked = Lightmapping.lightingDataAsset;
+                Assert.That(baked != null, Is.True, "the baked data");
+                var reference = TeamForgeAssetReference.Of(baked);
+                yield return Until(() => teammate.AssetValue(id, "m_LightingDataAsset") == "asset:" + reference &&
+                    teammate.ContentsOf(reference.Substring(0, 32)) != null, "what was baked");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingDataAsset", TeamForgeComponentEdits.Reference, string.Empty));
+                yield return Until(() => Lightmapping.lightingDataAsset == null, "the teammate to clear it");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingDataAsset", TeamForgeComponentEdits.Reference, "asset:" + reference));
+                yield return Until(() => Lightmapping.lightingDataAsset == baked, "the teammate to bring it back");
+                Assert.That(teammate.Refusals, Is.Empty);
+                var folder = AssetDatabase.GetAssetPath(baked);
+                AssetDatabase.DeleteAsset(folder.Substring(0, folder.LastIndexOf('/')));
+                foreach (var made in new[] { fast, fine }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(made));
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_TheNameOfANewLayerIsShared()
         {
             using (var layers = new EmptyLayers())
