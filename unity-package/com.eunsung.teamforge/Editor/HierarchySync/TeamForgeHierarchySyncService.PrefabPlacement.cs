@@ -988,6 +988,7 @@ namespace EunSung.TeamForge
                     return false;
                 }
                 foreach (var built in target.GetComponentsInChildren<Transform>(true)) PrefabParts.Built.Add(built.gameObject);
+                NotePrefabLink(state, target);
             }
             else
             {
