@@ -362,6 +362,7 @@ namespace EunSung.TeamForge.Tests
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
             private readonly Dictionary<string, Action> _unanswered = new Dictionary<string, Action>();
             private readonly Dictionary<string, Vector3> _moves = new Dictionary<string, Vector3>();
+            private readonly Dictionary<string, string> _lockRequests = new Dictionary<string, string>();
             private readonly string _userId;
             private Task _sending = Task.CompletedTask;
 
@@ -386,6 +387,9 @@ namespace EunSung.TeamForge.Tests
             internal string SceneId;
             internal long Revision;
             internal bool HasSnapshot;
+
+            // For a test that selects more than it moves.
+            internal readonly List<string> Selected = new List<string>();
 
             internal bool IsAnswered => _unanswered.Count == 0;
 
@@ -503,6 +507,7 @@ namespace EunSung.TeamForge.Tests
                 var request = new LockRequestMessage { type = "lock_request", protocolVersion = TeamForgeProtocol.Version,
                     requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id };
                 _unanswered[id] = () => { };
+                _lockRequests[request.requestId] = id;
                 _ = SendText(JsonUtility.ToJson(request));
             }
 
@@ -625,7 +630,10 @@ namespace EunSung.TeamForge.Tests
                     baseRevision = Revision, name = string.Empty, parentObjectId = string.Empty,
                 };
                 fill(message);
-                _unanswered[message.requestId] = () => Operate(kind, objectId, fill);
+                _unanswered[message.requestId] = () =>
+                {
+                    if (kind == "create_object" || Rows.ContainsKey(objectId)) Operate(kind, objectId, fill);
+                };
                 Send(message);
             }
 
@@ -694,11 +702,17 @@ namespace EunSung.TeamForge.Tests
                         else _unanswered.Remove(granted.objectId);
                         break;
                     case "lock_denied":
+                        ForgetLockRequest(envelope.requestId);
                         Refusals.Add("lock_denied");
                         break;
                     case "hierarchy_applied":
                         var applied = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
-                        foreach (var id in applied.deletedObjectIds) Rows.Remove(id);
+                        foreach (var id in applied.deletedObjectIds)
+                        {
+                            Rows.Remove(id);
+                            _moves.Remove(id);
+                            _unanswered.Remove(id);
+                        }
                         foreach (var row in applied.changedObjects)
                         {
                             if (!Rows.ContainsKey(row.objectId) && !string.IsNullOrEmpty(row.prefabAssetGuid)) Prefabs.Add("instance " + row.prefabAssetGuid);
@@ -773,9 +787,17 @@ namespace EunSung.TeamForge.Tests
                     case "error":
                         var error = TeamForgeProtocol.Deserialize<ProtocolErrorMessage>(json);
                         _unanswered.Remove(error.requestId ?? string.Empty);
+                        ForgetLockRequest(error.requestId);
                         Refusals.Add(error.code + ": " + error.message);
                         break;
                 }
+            }
+
+            private void ForgetLockRequest(string requestId)
+            {
+                if (requestId == null || !_lockRequests.TryGetValue(requestId, out var id)) return;
+                _moves.Remove(id);
+                _unanswered.Remove(id);
             }
 
             public void Dispose()

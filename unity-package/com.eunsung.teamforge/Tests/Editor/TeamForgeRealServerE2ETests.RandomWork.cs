@@ -1,0 +1,214 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace EunSung.TeamForge.Tests
+{
+    // What nobody thought of (#1143): this Editor and a teammate do one thing
+    // after another at random, faster than either hears of the other, with the
+    // connection gone now and then. In the end both, someone who joins then and
+    // this Editor with the Scene opened again have to show the same.
+    // The log has each step, and a seed does the same steps again, though not
+    // at the same moments.
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        [UnityTest]
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([NUnit.Framework.Range(1, 16)] int seed)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var index = 0; index < 3; index++)
+                {
+                    var group = new GameObject("Group " + index).transform;
+                    new GameObject("Child " + index).transform.SetParent(group, false);
+                    new GameObject("Lamp " + index, typeof(TeamForgeComponentEditProbe));
+                }
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-random");
+                var scene = GameObject.Find("Lamp 0").scene;
+                yield return Until(() => SharedRow(GameObject.Find("Lamp 0")) != null && teammate.Rows.Count == 9, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Lamp 0")).SceneId;
+                var lamps = Enumerable.Range(0, 3).Select(index => SharedRow(GameObject.Find("Lamp " + index)).ObjectId).ToArray();
+
+                Undo.ClearAll();
+                var random = new System.Random(seed);
+                var steps = new List<string>();
+                var (done, away) = (0, 0);
+                for (var step = 0; step < 60; step++)
+                {
+                    if (away == 0 && random.Next(25) == 0)
+                    {
+                        steps.Add("connection lost");
+                        yield return live.Drop();
+                        away = 1 + random.Next(6);
+                    }
+                    else if (away > 0 && --away == 0)
+                    {
+                        steps.Add("connected again");
+                        yield return live.Connect("ci-random");
+                    }
+                    Undo.IncrementCurrentGroup();
+                    steps.Add("I " + WorkHere(scene, random, step, ref done));
+                    Undo.FlushUndoRecordObjects();
+                    steps.Add("they " + WorkThere(teammate, lamps, random, step));
+                    for (var end = EditorApplication.timeSinceStartup + random.Next(4) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
+                }
+                Selection.activeObject = null;
+                if (away > 0) yield return live.Connect("ci-random");
+                foreach (var id in teammate.Selected) teammate.Deselect(id);
+                Debug.Log($"Random work {seed}:\n{string.Join("\n", steps)}\nRefused to the teammate: {string.Join("; ", teammate.Refusals)}");
+
+                yield return live.UntilSameAsServer(scene);
+                // The file has none of it, as for someone who only joins now.
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-random");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
+                yield return live.UntilSameAsServer(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
+            }
+        }
+
+        private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, ref int done)
+        {
+            var all = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
+                .Where(transform => transform.gameObject.hideFlags != HideFlags.DontSave).Select(transform => transform.gameObject).ToArray();
+            var kind = all.Length == 0 ? 0 : random.Next(20);
+            var target = all.Length == 0 ? null : all[random.Next(all.Length)];
+            var other = all.Length == 0 ? null : all[random.Next(all.Length)];
+            done++;
+            switch (kind)
+            {
+                case 0:
+                case 1:
+                case 2:
+                    var made = new GameObject("Mine " + step);
+                    if (target != null && random.Next(2) == 0) made.transform.SetParent(target.transform, false);
+                    if (random.Next(3) == 0) made.AddComponent<TeamForgeComponentEditProbe>().speed = step;
+                    Undo.RegisterCreatedObjectUndo(made, "Create");
+                    return $"create '{made.name}' in '{made.transform.parent?.name}'";
+                case 3:
+                    var copy = UnityEngine.Object.Instantiate(target, target.transform.parent);
+                    copy.name = target.name + " copy";
+                    Undo.RegisterCreatedObjectUndo(copy, "Duplicate");
+                    return $"copy '{target.name}'";
+                case 4:
+                case 5:
+                    var gone = target.name;
+                    Undo.DestroyObjectImmediate(target);
+                    return $"delete '{gone}'";
+                case 6:
+                case 7:
+                    if (other.transform.IsChildOf(target.transform)) other = null;
+                    Undo.SetTransformParent(target.transform, other == null ? null : other.transform, "Move");
+                    return $"put '{target.name}' in '{other?.name}'";
+                case 8:
+                    Undo.SetSiblingIndex(target.transform, random.Next(4), "Order");
+                    return $"put '{target.name}' at {target.transform.GetSiblingIndex()}";
+                case 9:
+                case 10:
+                    var before = target.name;
+                    Undo.RecordObject(target, "Rename");
+                    target.name = "Named " + step;
+                    return $"rename '{before}' to '{target.name}'";
+                case 11:
+                    Undo.RecordObject(target, "Switch");
+                    target.SetActive(!target.activeSelf);
+                    return $"switch '{target.name}' to {target.activeSelf}";
+                case 12:
+                case 13:
+                    Undo.RecordObject(target.transform, "Move");
+                    target.transform.localPosition = new Vector3(step, random.Next(9), 0f);
+                    return $"move '{target.name}' to {target.transform.localPosition}";
+                case 14:
+                    if (target.TryGetComponent<TeamForgeComponentEditProbe>(out var old)) Undo.DestroyObjectImmediate(old);
+                    else Undo.AddComponent<TeamForgeComponentEditProbe>(target);
+                    return $"{(old is null ? "add to" : "take from")} '{target.name}' a Component";
+                case 15:
+                    var lamp = all.FirstOrDefault(item => item.GetComponent<TeamForgeComponentEditProbe>() != null);
+                    if (lamp == null) return "nothing";
+                    Edit(lamp.GetComponent<TeamForgeComponentEditProbe>(), "speed", property => property.floatValue = 1000f + step);
+                    return $"set '{lamp.name}' to {1000 + step}";
+                case 16:
+                case 17:
+                    done--;
+                    Selection.activeGameObject = random.Next(3) == 0 ? null : target;
+                    return $"select '{Selection.activeGameObject?.name}'";
+                default:
+                    done--;
+                    if (done == 0) return "nothing";
+                    if (kind == 19) Undo.PerformRedo();
+                    else
+                    {
+                        done--;
+                        Undo.PerformUndo();
+                    }
+                    return kind == 19 ? "redo" : "undo";
+            }
+        }
+
+        private static string WorkThere(ProtocolTeammate teammate, string[] lamps, System.Random random, int step)
+        {
+            var kind = random.Next(16);
+            if (teammate.Rows.Count == 0) kind = 0;
+            var ids = teammate.Rows.Keys.OrderBy(key => teammate.Rows[key].name, StringComparer.Ordinal).ThenBy(key => key, StringComparer.Ordinal).ToArray();
+            var target = ids.Length == 0 ? string.Empty : ids[random.Next(ids.Length)];
+            var other = ids.Length == 0 || random.Next(3) == 0 ? string.Empty : ids[random.Next(ids.Length)];
+            string NameOf(string id) => teammate.Rows.TryGetValue(id, out var row) ? row.name : string.Empty;
+            switch (kind)
+            {
+                case 0:
+                case 1:
+                case 2:
+                    teammate.Create("Theirs " + step, other);
+                    return $"create 'Theirs {step}' in '{NameOf(other)}'";
+                case 3:
+                case 4:
+                    teammate.Delete(target);
+                    return $"delete '{NameOf(target)}'";
+                case 5:
+                case 6:
+                    for (var above = other; above.Length != 0 && teammate.Rows.TryGetValue(above, out var row); above = row.parentObjectId)
+                        if (above == target) other = string.Empty;
+                    teammate.Reparent(target, other);
+                    return $"put '{NameOf(target)}' in '{NameOf(other)}'";
+                case 7:
+                case 8:
+                    teammate.Rename(target, "Renamed " + step);
+                    return $"rename '{NameOf(target)}' to 'Renamed {step}'";
+                case 9:
+                    var state = teammate.Rows[target].activeState == TeamForgeHierarchyState.Active ? TeamForgeHierarchyState.Inactive : TeamForgeHierarchyState.Active;
+                    teammate.SetActive(target, state);
+                    return $"switch '{NameOf(target)}' to {state}";
+                case 10:
+                case 11:
+                    if (teammate.Selected.Contains(target)) return "nothing";
+                    teammate.Move(target, new Vector3(-step, random.Next(9), 0f));
+                    return $"move '{NameOf(target)}' to {-step}";
+                case 12:
+                case 13:
+                    target = lamps[random.Next(lamps.Length)];
+                    if (!teammate.Rows.ContainsKey(target)) return "nothing";
+                    teammate.SetText(target, typeof(TeamForgeComponentEditProbe), "title", "step " + step);
+                    return $"write 'step {step}' in '{NameOf(target)}'";
+                default:
+                    if (teammate.Selected.Count != 0)
+                    {
+                        target = teammate.Selected[0];
+                        teammate.Selected.RemoveAt(0);
+                        teammate.Deselect(target);
+                        return $"deselect '{NameOf(target)}'";
+                    }
+                    teammate.Selected.Add(target);
+                    teammate.Select(target);
+                    return $"select '{NameOf(target)}'";
+            }
+        }
+    }
+}
