@@ -264,7 +264,7 @@ namespace EunSung.TeamForge
                 if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var shared) || !(PrefabLinkOf(target) is { } link)) continue;
                 if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = link;
                 if (NeedsRenewal(pair.Key, shared, link) ||
-                    (PrefabLinks.Settled.Contains(target) && PrefabUtility.IsOutermostPrefabInstanceRoot(target)))
+                    (PrefabLinks.Settled.Contains(target) && PrefabUtility.IsPartOfPrefabInstance(target)))
                 {
                     var root = PrefabUtility.GetOutermostPrefabInstanceRoot(target);
                     (converted ??= new List<GameObject>()).Add(root != null ? root : target);

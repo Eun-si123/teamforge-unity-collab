@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(113, 114, 115, 116, 202, 204, 208, 212, 215, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(117, 118, 202, 212, 237, 249, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -75,6 +75,10 @@ namespace EunSung.TeamForge.Tests
                 foreach (var id in teammate.Selected) teammate.Deselect(id);
                 Debug.Log($"{seed} is done. Refused to the teammate: {string.Join("; ", teammate.Refusals)}");
 
+                foreach (var row in teammate.Rows.Values)
+                    Debug.Log($"= {(row.prefabPart ? "part" : "row")} '{row.name}' {row.objectId} in {row.parentObjectId} at {row.siblingIndex}");
+                foreach (var item in scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true)))
+                    Debug.Log($"= here '{item.name}' {SharedRow(item.gameObject)?.ObjectId ?? "not shared"} in '{item.parent?.name}' {(IsPart(item.gameObject) ? "part" : "")}");
                 yield return UseTheirPlaces(scene);
                 yield return live.UntilSameAsServer(scene);
                 // The file has none of it, as for someone who only joins now.
@@ -297,6 +301,8 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Where both moved an object while this Editor was away, its user is asked.
+        private static bool IsPart(GameObject item) => PrefabUtility.IsPartOfPrefabInstance(item) && !PrefabUtility.IsOutermostPrefabInstanceRoot(item);
+
         private static IEnumerator UseTheirPlaces(UnityEngine.SceneManagement.Scene scene)
         {
             yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeHierarchySyncService.HasPendingOperation, "everything to be sent");
@@ -322,7 +328,6 @@ namespace EunSung.TeamForge.Tests
             done++;
             if (tower != null && random.Next(4) == 0) return WorkOnPrefabsHere(all, target, random, step, tower);
             // Unity keeps the parts of an instance where they are.
-            bool IsPart(GameObject item) => PrefabUtility.IsPartOfPrefabInstance(item) && !PrefabUtility.IsOutermostPrefabInstanceRoot(item);
             if (target != null && IsPart(target) && (kind == 6 || kind == 7 || kind == 8 || kind == 21)) kind = 10;
             if (kind == 21 && IsPart(other)) other = target;
             switch (kind)

@@ -1325,6 +1325,7 @@ namespace EunSung.TeamForge
                 message.objectId,
                 message.kind,
                 baseRevision: message.baseRevision);
+            if (message.prefabParts != null) pending.PartIds = Array.ConvertAll(message.prefabParts, part => part.objectId);
             TrySendOperation(message, pending);
         }
 

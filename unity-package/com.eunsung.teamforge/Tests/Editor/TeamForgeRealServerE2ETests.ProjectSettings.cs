@@ -191,5 +191,50 @@ namespace EunSung.TeamForge.Tests
             }
             finally { GraphicsSettings.transparencySortAxis = before; }
         }
+
+        // In another Color Space, the same Scene looks different.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_ColorSpaceNameAndSoundOfTheGameAreTheSameForEveryone()
+        {
+            const string space = "m_ActiveColorSpace", doppler = "Doppler Factor";
+            var (player, sound) = (SettingsNamed(space), SettingsNamed(doppler));
+            var (name, colors) = (PlayerSettings.productName, PlayerSettings.colorSpace);
+            var factor = float.Parse(TeamForgeAssetEdits.Read(TeamForgeProjectSettings.Of(sound))[doppler].Text, System.Globalization.CultureInfo.InvariantCulture);
+            var other = colors == ColorSpace.Linear ? ColorSpace.Gamma : ColorSpace.Linear;
+            try
+            {
+                var shown = TeamForgeAssetEdits.Read(TeamForgeProjectSettings.Of(player)).Keys;
+                Assert.That(shown, Is.SupersetOf(new[] { "companyName", "productName", "bundleVersion", "runInBackground", "defaultScreenWidth", "fullscreenMode" }));
+                Assert.That(shown.Where(path => path.IndexOf("Key", StringComparison.OrdinalIgnoreCase) >= 0 || path.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0), Is.Empty);
+                Assert.That(TeamForgeAssetEdits.Read(TeamForgeProjectSettings.Of(sound)).Keys, Has.None.EqualTo("m_DSPBufferSize"));
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-player");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                    PlayerSettings.productName = "Our game";
+                    SetNumber(TeamForgeProjectSettings.Of(sound), doppler, 0.5f);
+                    yield return Until(() => teammate.AssetValue(player, "productName") == "Our game" && teammate.AssetValue(sound, doppler) == "0.5", "both to be shared");
+                    Assert.That(teammate.Assets[player].Keys, Is.EqualTo(new[] { "productName" }), "Only what changed goes out.");
+                    Assert.That(teammate.Assets[sound].Keys, Is.EqualTo(new[] { doppler }));
+
+                    teammate.EditAsset(player, TeamForgeProjectSettings.Of(player).GetType(), (space, TeamForgeComponentEdits.Integer, ((int)other).ToString()));
+                    yield return Until(() => PlayerSettings.colorSpace == other, "the teammate's Color Space");
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.AssetValue(player, space), Is.EqualTo(((int)other).ToString()), "It is not sent back.");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                PlayerSettings.productName = name;
+                PlayerSettings.colorSpace = colors;
+                SetNumber(TeamForgeProjectSettings.Of(sound), doppler, factor);
+            }
+        }
     }
 }

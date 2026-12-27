@@ -317,9 +317,24 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => Mathf.Approximately(PositionOf(teammate.Rows[rockId]).x, 4f), "my own move to be shared again");
                 Selection.activeObject = null;
 
+                // It waits outside while the teammate moves it, and then the user takes that back.
+                teammate.Select(instanceId);
+                yield return Until(() => IsLocked(instance) && teammate.IsAnswered, "the instance to be selected");
+                Undo.IncrementCurrentGroup();
+                Undo.SetTransformParent(flag.transform, null, "Move");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                teammate.Move(flagId, new Vector3(0f, 7f, 0f));
+                yield return Until(() => teammate.IsAnswered && SharedRow(flag).Transform.LocalPosition.y == 7f, "the teammate's move");
+                Assert.That(flag.transform.parent == null, Is.True);
+                Undo.PerformUndo();
+                yield return Until(() => flag.transform.parent == instance.transform && flag.transform.localPosition.y == 7f, "the place that the teammate gave it");
+                yield return live.UntilSameAsServer(rock.scene);
+                teammate.Deselect(instanceId);
+                yield return Until(() => !IsLocked(instance), "the instance to be free");
+
                 teammate.Select(instanceId);
                 Undo.SetTransformParent(flag.transform, null, "Move");
-                yield return Until(() => teammate.IsAnswered && TeamForgeTransformSyncService.Locks.Count == 1 &&
+                yield return Until(() => teammate.IsAnswered && IsLocked(instance) &&
                     !TeamForgeHierarchySyncService.HasPendingOperation, "the teammate's selection");
                 for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
                 teammate.Deselect(instanceId);
@@ -327,6 +342,49 @@ namespace EunSung.TeamForge.Tests
                 if (flag.transform.parent != null) Undo.SetTransformParent(flag.transform, null, "Move");
                 yield return Until(() => teammate.Rows[flagId].parentObjectId == string.Empty, "the move to be shared");
                 yield return live.UntilSameAsServer(rock.scene);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
+            }
+        }
+
+        // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
+        {
+            GameObject tower = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                tower = SaveTower();
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-own-creation");
+                var rock = GameObject.Find("Rock");
+                yield return Until(() => SharedRow(rock) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                IEnumerator LoseTheAnswer(GameObject made)
+                {
+                    yield return Until(() => TeamForgeHierarchySyncService.HasPendingOperation, made.name + " to be sent");
+                    // On its way there, but not back yet.
+                    for (var end = EditorApplication.timeSinceStartup + 0.08; EditorApplication.timeSinceStartup < end;) yield return null;
+                    yield return live.Drop();
+                }
+
+                var pebble = new GameObject("Pebble");
+                yield return LoseTheAnswer(pebble);
+                UnityEngine.Object.DestroyImmediate(pebble);
+                yield return live.Connect("ci-own-creation");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(teammate.Rows.Values, Has.None.Matches<TeamForgeHierarchyObjectRecord>(row => row.name == "Pebble"));
+
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                yield return LoseTheAnswer(instance);
+                Undo.DestroyObjectImmediate(instance.transform.Find("Middle").gameObject);
+                yield return live.Connect("ci-own-creation");
+                yield return live.UntilSameAsServer(rock.scene);
+                // Rock, the instance, Base and Top.
+                Assert.That(teammate.Rows.Count, Is.EqualTo(4));
+                Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(instance), Is.True);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
             }
         }

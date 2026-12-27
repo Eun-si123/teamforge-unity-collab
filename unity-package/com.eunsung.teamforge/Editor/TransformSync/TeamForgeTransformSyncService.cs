@@ -211,6 +211,7 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
+                    if (!Baseline.MatchesParent(state.SceneId, state.ObjectId, state.ParentObjectId)) MissedPoses.Remove(ObjectKey(state.SceneId, state.ObjectId));
                     Baseline.Upsert(state.SceneId, state.ObjectId, state.ParentObjectId);
                     ObserveRecoveryHierarchy(state);
                     HierarchyBlockedKeys.Remove(ObjectKey(state.SceneId, state.ObjectId));
@@ -1191,6 +1192,7 @@ namespace EunSung.TeamForge
             // The visibility lease is Editor-wide. Refresh once even when no
             // Transform target remains, before visiting per-object state.
             RefreshNativeHandleVisibility();
+            TakeMissedPoses();
             if (!_wasConnected || (TrackedSelectionCount == 0 && KeptPoses.IsIdle))
             {
                 return;
