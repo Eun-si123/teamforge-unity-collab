@@ -13,6 +13,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- Your teammates also hear of a file that you delete while it, or your last change of it, is on its way to them. Before, they kept it, and nobody was told. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Renaming a Prefab, animation or another such file while a teammate changes it is no conflict any more. Before, you kept a needless copy with "(mine)" in its name, because Unity writes the new name into the file. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When a teammate's version of a file took the place of yours, your copy with "(mine)" in its name goes to your teammates as soon as you change or rename it. Before, it was never shared, and TeamForge gave the wrong reason. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Creating an object no longer shares all Components of the objects next to it again. That could undo what a teammate was just changing there, and a Component removed at that moment came back for teammates. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

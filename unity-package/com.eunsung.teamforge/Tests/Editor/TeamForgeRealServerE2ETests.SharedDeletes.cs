@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -66,6 +67,23 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 2, "the list to be back");
                 yield return Until(() => teammate.Deletes.ContainsKey(clipGuid), "the teammate to hear of the clip");
                 Assert.That(TeamForgeNewAssets.IsHere(clipGuid), Is.False);
+
+                // A new one that is still on its way, and one with a change that is.
+                int OnTheirWay() => ((IDictionary)typeof(TeamForgeNewAssets).GetField("SentByRequest", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null)).Count;
+                var run = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Run.anim")));
+                foreach (var isNew in new[] { true, false })
+                {
+                    var clipPath = AssetDatabase.GUIDToAssetPath(run);
+                    if (!isNew)
+                    {
+                        run = AssetDatabase.AssetPathToGUID(clipPath = AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Jump.anim")));
+                        yield return Until(() => teammate.Files.Exists(file => file.path == clipPath) && !TeamForgeNewAssets.HasUnsent, "the other clip");
+                        SetRate(run, 24f);
+                    }
+                    yield return Until(() => OnTheirWay() == 1, "it to be on its way");
+                    Assert.That(AssetDatabase.DeleteAsset(clipPath), Is.True);
+                    yield return Until(() => teammate.Deletes.TryGetValue(run, out var gone) && gone == clipPath && !TeamForgeNewAssets.HasUnsent, "the teammate to hear of it");
+                }
 
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);
