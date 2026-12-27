@@ -206,6 +206,91 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // An override that someone applies is none any more, for teammates either:
+        // theirs would hide whatever changes in the Prefab later.
+        [UnityTest]
+        public IEnumerator RealServer_OverridesThatAreAppliedOrRevertedAreGoneForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                var path = AssetDatabase.GetAssetPath(asset);
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-apply-prefab");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null && teammate.Rows.Count == 7, "the saved Scene");
+                var saved = GameObject.Find("Saved");
+                var scene = saved.scene;
+                var middle = Inside("Saved", "Middle");
+                var probe = middle.GetComponent<TeamForgeComponentEditProbe>();
+                TeamForgeComponentEditProbe InAsset() => AssetDatabase.LoadAssetAtPath<GameObject>(path).transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>();
+                string EditsOf(GameObject target) => string.Join(" ", Array.ConvertAll(SharedRow(target)?.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(),
+                    edit => $"{edit.type.Split(',')[0].Split('.')[^1]}:{string.Join(",", Array.ConvertAll(edit.values, value => value.path + "=" + value.value))}"));
+                // What it was for teammates, until it is another one.
+                var before = string.Empty;
+                void Remember() => before = SharedRow(saved).ObjectId;
+                bool IsNew() => SharedRow(saved) is { } row && row.ObjectId != before && SharedRow(middle) != null && teammate.IsAnswered;
+                bool TeammateHasThis() => teammate.Files.Count != 0 && TeamForgeNewAssets.Unpack(teammate.Files[^1].data) == File.ReadAllText(path).Replace("\r\n", "\n");
+                // It reads what the Prefabs are like now, and an Inspector shows the object.
+                Selection.activeGameObject = middle;
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                Edit(probe, "title", property => property.stringValue = "applied");
+                Edit(probe, "speed", property => property.floatValue = 9f);
+                yield return Until(() => EditsOf(middle).Contains("title=applied") && EditsOf(middle).Contains("speed=9"), "both overrides");
+
+                // One of the two.
+                Remember();
+                using (var serialized = new SerializedObject(probe))
+                    PrefabUtility.ApplyPropertyOverride(serialized.FindProperty("title"), path, InteractionMode.UserAction);
+                Assert.That(InAsset().title, Is.EqualTo("applied"));
+                yield return Until(() => IsNew() && EditsOf(middle).Contains("speed=9"), "the instance with the override that stays");
+                Assert.That(EditsOf(middle), Does.Not.Contain("title"));
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(TeammateHasThis(), Is.True);
+
+                // All of them, also a Component and an object that only this instance had.
+                Undo.AddComponent<TeamForgeComponentEditProbe>(Inside("Saved", "Top")).title = "added";
+                var hat = new GameObject("Hat");
+                Undo.RegisterCreatedObjectUndo(hat, "Create Hat");
+                Undo.SetTransformParent(hat.transform, middle.transform, "Move");
+                yield return Until(() => EditsOf(Inside("Saved", "Top")).Contains("title=added") && SharedRow(hat) != null, "what was added");
+                yield return live.UntilSameAsServer(scene);
+                Remember();
+                Undo.IncrementCurrentGroup();
+                PrefabUtility.ApplyPrefabInstance(saved, InteractionMode.UserAction);
+                Assert.That(InAsset().speed, Is.EqualTo(9f));
+                yield return Until(() => IsNew() && SharedRow(Inside("Saved", "Middle/Hat"))?.PrefabPart == true, "the instance that is as its Prefab");
+                yield return live.UntilSameAsServer(scene);
+                foreach (var part in saved.GetComponentsInChildren<Transform>(true)) Assert.That(EditsOf(part.gameObject), Is.Empty, part.name);
+                Assert.That(TeammateHasThis(), Is.True);
+
+                // Undone, they are overrides again.
+                Remember();
+                Undo.PerformUndo();
+                Assert.That(InAsset().speed, Is.EqualTo(1f));
+                Assert.That(probe.speed, Is.EqualTo(9f));
+                yield return Until(() => IsNew() && EditsOf(middle).Contains("speed=9") && EditsOf(Inside("Saved", "Top")).Contains("title=added") &&
+                    SharedRow(Inside("Saved", "Middle/Hat"))?.PrefabPart == false, "the overrides again");
+                yield return live.UntilSameAsServer(scene);
+
+                Remember();
+                PrefabUtility.RevertObjectOverride(probe, InteractionMode.UserAction);
+                Assert.That(probe.speed, Is.EqualTo(1f));
+                yield return Until(IsNew, "the instance without that override");
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(EditsOf(middle), Is.Empty);
+                Assert.That(EditsOf(Inside("Saved", "Top")), Does.Contain("title=added"));
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         private static GameObject Inside(string instance, string path) => GameObject.Find(instance).transform.Find(path)?.gameObject;
 
         [UnityTest]

@@ -13,11 +13,13 @@ namespace EunSung.TeamForge
     // which a shared row cannot change. It is shared as a new object in place
     // of the old one, so teammates get an instance, or plain objects, too.
     // The same goes for an instance whose Prefab someone changed so that its
-    // rows no longer say what it has.
+    // rows no longer say what it has, and for one whose overrides someone
+    // applied to the Prefab or reverted: teammates still have them.
     public static partial class TeamForgeHierarchySyncService
     {
         private const double ConversionRetrySeconds = 1.0;
         private const double RenewalSeconds = 5.0;
+        private const double UndoSeconds = 1.0;
 
         private static class PrefabLinks
         {
@@ -29,6 +31,12 @@ namespace EunSung.TeamForge
             // By asset path: what of a Prefab the rows of an instance repeat.
             internal static readonly Dictionary<string, (string Shape, string Order)> Shapes =
                 new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+            // Instances with overrides that are none any more. As overrides of
+            // teammates, they would hide what changes in the Prefab later.
+            internal static readonly HashSet<GameObject> Settled = new HashSet<GameObject>();
+            // Those applied, with the version of the Prefab that made: an undo takes it back.
+            internal static readonly Dictionary<GameObject, string> Applied = new Dictionary<GameObject, string>();
+            internal static double UndoneAt = double.NegativeInfinity;
             // A teammate has one of the objects selected, or it is not their turn yet.
             internal static bool Waiting;
             // Gone for teammates until it is shared again. One at a time, so
@@ -51,6 +59,8 @@ namespace EunSung.TeamForge
                 ByKey.Clear();
                 Retired.Clear();
                 Shapes.Clear();
+                Settled.Clear();
+                Applied.Clear();
                 Renewing = null;
                 LeftToTeammateSince = double.NegativeInfinity;
             }
@@ -61,7 +71,60 @@ namespace EunSung.TeamForge
             PrefabLinks.Shapes.Clear();
             _newSceneSaved |= _newSceneWaits;
             _newSceneWaits = false;
+            CompareApplied();
             if (_wasConnected) _scanScheduled = true;
+        }
+
+        private static void InitializePrefabConversion()
+        {
+            PrefabUtility.prefabInstanceApplied += instance =>
+            {
+                if (NoteSettled(instance) is { } root) PrefabLinks.Applied[root] = VersionOfPrefab(root);
+            };
+            PrefabUtility.prefabInstanceReverted += instance => NoteSettled(instance);
+        }
+
+        // Its outermost instance, when that is one that teammates have.
+        private static GameObject NoteSettled(GameObject instance)
+        {
+            if (!TracksComponentEdits || TeamForgeRemoteApplyScope.IsActive || instance == null || IsPrefabModeObject(instance)) return null;
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(instance);
+            if (root == null || !TryFindSharedRow(root, out _)) return null;
+            PrefabLinks.Settled.Add(root);
+            _scanScheduled = true;
+            return root;
+        }
+
+        private static string VersionOfPrefab(GameObject root)
+        {
+            var path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root);
+            return string.IsNullOrEmpty(path) ? null : TeamForgeNewAssets.VersionOf(AssetDatabase.AssetPathToGUID(path), path);
+        }
+
+        private static void NoteUndoneApply()
+        {
+            PrefabLinks.UndoneAt = EditorApplication.timeSinceStartup;
+            CompareApplied();
+        }
+
+        // Undoing it gives the overrides back without another word of Unity's,
+        // before or after the file of the Prefab is as it was.
+        private static void CompareApplied()
+        {
+            if (PrefabLinks.Applied.Count == 0) return;
+            var isUndone = EditorApplication.timeSinceStartup < PrefabLinks.UndoneAt + UndoSeconds;
+            foreach (var root in new List<GameObject>(PrefabLinks.Applied.Keys))
+            {
+                if (root == null)
+                {
+                    PrefabLinks.Applied.Remove(root);
+                    continue;
+                }
+                var version = VersionOfPrefab(root);
+                if (version == PrefabLinks.Applied[root]) continue;
+                PrefabLinks.Applied[root] = version;
+                if (isUndone) PrefabLinks.Settled.Add(root);
+            }
         }
 
         // Still at it.
@@ -158,13 +221,14 @@ namespace EunSung.TeamForge
         private static void RenewConvertedObjects(Scene scene, string sceneId, HashSet<GameObject> renewed)
         {
             if (!_wasConnected || !_receivedSnapshot || !TeamForgeConnectionService.PrefabInstanceCreateAvailable) return;
+            PrefabLinks.Settled.RemoveWhere(root => root == null);
             List<GameObject> converted = null;
             foreach (var pair in LocalObjectByKey)
             {
                 var target = pair.Value;
                 if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var shared) || !(PrefabLinkOf(target) is { } link)) continue;
                 if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = link;
-                if (NeedsRenewal(pair.Key, shared, link))
+                if (NeedsRenewal(pair.Key, shared, link) || PrefabLinks.Settled.Contains(target))
                 {
                     var root = PrefabUtility.GetOutermostPrefabInstanceRoot(target);
                     (converted ??= new List<GameObject>()).Add(root != null ? root : target);
@@ -207,6 +271,7 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
                     renewed.Add(target);
                 }
+                PrefabLinks.Settled.Remove(root);
                 PrefabLinks.Renewing = root;
                 PrefabLinks.RenewingSince = EditorApplication.timeSinceStartup;
                 PrefabLinks.Waiting = true;

@@ -72,6 +72,7 @@ namespace EunSung.TeamForge
             InitializePrimitiveDeleteRecovery();
             InitializeComponentValues();
             InitializeComponentEdits();
+            InitializePrefabConversion();
             InitializeKeptScenes();
         }
 
@@ -296,6 +297,7 @@ namespace EunSung.TeamForge
             {
                 _scanScheduled = true;
                 LastLook.NextAt = 0.0;
+                NoteUndoneApply();
             }
         }
 
@@ -2892,7 +2894,7 @@ namespace EunSung.TeamForge
                    (PrefabStageUtility.GetPrefabStage(target) != null || PrefabUtility.IsPartOfPrefabInstance(target));
         }
 
-        // Prefab Mode edits the Prefab asset itself, which is not shared yet.
+        // Prefab Mode edits the Prefab asset itself, which is shared as a file.
         internal static bool IsPrefabModeObject(GameObject target)
         {
             return target != null && PrefabStageUtility.GetPrefabStage(target) != null;
@@ -2911,7 +2913,7 @@ namespace EunSung.TeamForge
         }
 
         private const string PrefabModeRefusal =
-            "Edits in Prefab Mode change the Prefab asset, which TeamForge does not share yet. Edit the instance in the Scene instead.";
+            "Edits in Prefab Mode change the Prefab asset, not an object of a Scene. Teammates get them when you save the Prefab.";
         private const string PrefabPlacementRefusal =
             "This object's place comes from its Prefab asset. Move, reorder or delete the whole Prefab instance from its root instead.";
 
