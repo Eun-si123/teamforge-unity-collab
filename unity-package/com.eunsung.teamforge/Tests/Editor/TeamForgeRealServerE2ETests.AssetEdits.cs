@@ -240,7 +240,11 @@ namespace EunSung.TeamForge.Tests
                 // A teammate saves another version, and once more while this one is being painted.
                 var meta = TeamForgeMediaFiles.ReadMeta(path);
                 teammate.MakeMedia(guid, path, first, meta, TeamForgeMediaFiles.Read(path).Hash);
-                yield return Until(() => WidthAt(path) == 100f, "the teammate's Terrain");
+                // One that Unity takes for changed here would wait.
+                string WhatIsUnsaved() => string.Join(", ", AssetDatabase.LoadAllAssetsAtPath(path).Where(EditorUtility.IsDirty).Select(part => $"{part.GetType().Name} {EditorUtility.GetDirtyCount(part)}"));
+                var unsaved = WhatIsUnsaved();
+                for (var end = EditorApplication.timeSinceStartup + 10; WidthAt(path) != 100f && EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(WidthAt(path), Is.EqualTo(100f), $"The teammate's Terrain. Unsaved: '{unsaved}', now '{WhatIsUnsaved()}', in use: {GUIUtility.hotControl}.");
                 Assert.That(File.ReadAllBytes(path), Is.EqualTo(first));
                 Paint(300f);
                 teammate.MakeMedia(guid, path, second, meta, firstHash);

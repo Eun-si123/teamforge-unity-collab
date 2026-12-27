@@ -268,9 +268,12 @@ namespace EunSung.TeamForge
                 if (!TeamForgeAssetEdits.IsShareable(asset)) NoteBaseline(AssetDatabase.GetAssetPath(asset), DateTime.MinValue);
                 if (!TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) continue;
                 var entry = EntryOf(reference, asset);
-                // Without a connection, only a change to what this Editor saw
-                // before can be told from what teammates did meanwhile.
+                // Without a connection, only a change to what this Editor saw before can be told from what
+                // teammates did meanwhile. A tool changes one that nobody selected, and its file has what it was.
+                if (_connection.Length == 0) entry.Shared ??= TeamForgeAssetEdits.ReadSaved(asset);
                 if (entry.Shared != null || _connection.Length != 0) MarkChanged(reference);
+                else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
+                    "Teammates get it with the next Project Baseline.");
             }
         }
 

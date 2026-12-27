@@ -81,7 +81,7 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.Media.Keys, Is.EqualTo(new[] { freshGuid }), "What a teammate made is not sent back, and the copy stays here.");
                 AssetDatabase.RenameAsset(copyPath, "Kept");
-                copyPath = copyPath.Substring(0, copyPath.LastIndexOf('/')) + "/Kept.png";
+                copyPath = copyPath.Substring(0, copyPath.LastIndexOf('/')) + "/Kept" + Path.GetExtension(copyPath);
                 yield return Until(() => teammate.Media.ContainsKey(AssetDatabase.AssetPathToGUID(copyPath)), "the copy under a name of its own");
 
                 // Someone else joins later, without any of them.

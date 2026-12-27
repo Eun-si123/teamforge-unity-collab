@@ -64,6 +64,9 @@ namespace EunSung.TeamForge.Tests
                     steps.Add("they " + theirs.Work(random, step));
                     Debug.Log($"{seed}.{step}: {string.Join(", ", steps.Skip(shown))}");
                     shown = steps.Count;
+                    // Unity tells of a change at the end of the frame.
+                    yield return null;
+                    yield return null;
                     for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.1; EditorApplication.timeSinceStartup < end;) yield return null;
                 }
                 if (away > 0) yield return live.Connect("ci-random-assets");
