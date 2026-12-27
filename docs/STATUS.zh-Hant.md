@@ -2,6 +2,8 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — 這是 Windows 測試預發行版，尚未在兩台實體 Windows 電腦上完成協作驗證。 **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+**2026-12-27 UTC 原始碼更新（未包含在 r12 內）：** 後續合併擴大明確接受後的指令碼移動、資源套件提議與已安裝套件通知，以及符合條件的影片、Sprite Atlas 和 .dae 模型共享。部分專案設定（建置 Scene、輸入、品質、時間、渲染管線和排序）、Prefab 覆寫的套用與還原、子資源和長清單也擴大支援範圍。最近兩項改動通過兩個 Unity 6.3 LTS 與實驗 Editor 的自動化檢查。這不代表所有資源或工具相容、即時影片播放、自動安裝套件、新 ZIP 或兩台實體 PC 驗證。 **FIELD BLOCKED**. [#1632](https://github.com/Eun-si123/teamforge-unity-collab/pull/1632) [#1633](https://github.com/Eun-si123/teamforge-unity-collab/pull/1633) [#1634](https://github.com/Eun-si123/teamforge-unity-collab/pull/1634) [#1640](https://github.com/Eun-si123/teamforge-unity-collab/pull/1640) [#1641](https://github.com/Eun-si123/teamforge-unity-collab/pull/1641) · [#1640 CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/52071309096) · [#1641 CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/52076774718)
+
 2026-12-26 UTC 原始碼更新（未包含在 r12）：#1626 減少獨立同層物件群組並行編輯時不必要的 Hierarchy 修訂衝突，真正的衝突仍須協調。#1629 新增即時指令碼分享邀請，可預覽程式碼並明確接受所提供的確切版本；新版本需要重新確認。不含 DLL、套件、刪除及僅移動。兩個 PR 各六項即時與鎖定 Editor 檢查通過，測試合併樹與 main 相符；兩個 6.3 LTS 與實驗 Editor 的接受和重新編譯後編輯復原測試通過。不是新 ZIP 或兩台實體 PC 的驗證。 [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) · [#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) · [CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) · [STATUS](STATUS.md). **FIELD BLOCKED**.
 
 > 歷史紀錄（r11 及更早版本） ↓
