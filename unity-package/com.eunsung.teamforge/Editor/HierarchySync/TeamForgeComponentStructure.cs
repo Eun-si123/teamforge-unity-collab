@@ -17,15 +17,8 @@ namespace EunSung.TeamForge
         // they had are not here to be compared with.
         private readonly Dictionary<string, Dictionary<string, int>> _differing = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
 
-        internal static void Note(string what, string key, GameObject target)
-        {
-            if (key != null && (target == null || !(target.name.StartsWith("Lamp") || target.name.StartsWith("Renamed")))) return;
-            UnityEngine.Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[TeamForge] DIAG {0} {1} {2}", what, target == null ? "" : target.name + " " + string.Join(",", Array.ConvertAll(target.GetComponents<Component>(), one => one == null ? "null" : one.GetType().Name)), key == null ? "" : key.Substring(Math.Max(0, key.Length - 16)));
-        }
-
         internal void Clear()
         {
-            Note("CLEAR", null, null);
             _shared.Clear();
             _differing.Clear();
         }
@@ -69,7 +62,6 @@ namespace EunSung.TeamForge
         // `removed` has Components that others still show on this object.
         internal void Record(string key, GameObject target, Predicate<Component> isShared = null, IEnumerable<Component> removed = null)
         {
-            Note("record", key, target);
             var components = new List<Component>(Array.FindAll(KnownOn(target), isShared ?? (_ => true)));
             if (removed != null) components.AddRange(removed);
             _shared[key] = (target, components.ToArray(), MissingOn(target));
@@ -102,7 +94,6 @@ namespace EunSung.TeamForge
         // for Restore.
         internal Component[] Accept(string key, GameObject target, ICollection<string> types)
         {
-            Note("accept " + string.Join(",", types), key, target);
             var before = IsRecorded(key, target) ? _shared[key].Components : Array.Empty<Component>();
             var next = new List<Component>(Array.FindAll(before, component => !types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));
             next.AddRange(Array.FindAll(KnownOn(target), component => types.Contains(TeamForgeComponentProperties.TypeNameOf(component))));

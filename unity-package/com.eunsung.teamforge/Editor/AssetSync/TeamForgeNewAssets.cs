@@ -63,6 +63,8 @@ namespace EunSung.TeamForge
         private static DateTime _startedUtc;
         // One that is made here right now for this user alone.
         private static string _copy;
+        // By GUID: such copies, as they were made. One that its user changes or renames is a new asset like any other.
+        private static readonly Dictionary<string, string> Copies = new Dictionary<string, string>(StringComparer.Ordinal);
         // New assets, and Prefabs changed since, that teammates do not have like this.
         private static readonly HashSet<string> OnlyHere = new HashSet<string>(StringComparer.Ordinal);
         // By GUID, in the order they were made.
@@ -97,6 +99,7 @@ namespace EunSung.TeamForge
         private static void Forget()
         {
             _known = null;
+            Copies.Clear();
             OnlyHere.Clear();
             ToSend.Clear();
             ToMake.Clear();
@@ -133,6 +136,8 @@ namespace EunSung.TeamForge
             public long startedUtcTicks;
             public List<string> known = new List<string>();
             public List<string> onlyHere = new List<string>();
+            public List<string> copies = new List<string>();
+            public List<string> copiesAsMade = new List<string>();
             public List<string> toSend = new List<string>();
             public List<string> toRead = new List<string>();
             public List<string> shared = new List<string>();
@@ -156,6 +161,8 @@ namespace EunSung.TeamForge
             kept.startedUtcTicks = _startedUtc.Ticks;
             kept.known.AddRange(_known);
             kept.onlyHere.AddRange(OnlyHere);
+            kept.copies.AddRange(Copies.Keys);
+            kept.copiesAsMade.AddRange(Copies.Values);
             foreach (var sent in SentByRequest.Values) kept.toSend.Add(sent.Guid);
             kept.toSend.AddRange(ToSend);
             kept.toSend.AddRange(AfterMedia);
@@ -186,6 +193,7 @@ namespace EunSung.TeamForge
             _known = new HashSet<string>(kept.known, StringComparer.Ordinal);
             _startedUtc = new DateTime(kept.startedUtcTicks, DateTimeKind.Utc);
             OnlyHere.UnionWith(kept.onlyHere);
+            for (var index = 0; index < kept.copies.Count; index++) Copies[kept.copies[index]] = kept.copiesAsMade[index];
             ToSend.AddRange(kept.toSend);
             foreach (var guid in kept.toRead) ToRead.Enqueue(guid);
             for (var index = 0; index < kept.shared.Count; index++) Shared[kept.shared[index]] = kept.hashes[index];
@@ -268,6 +276,11 @@ namespace EunSung.TeamForge
         internal static bool IsFollowing => _known != null;
 
         internal static bool IsOnlyHere(string guid) => OnlyHere.Contains(guid);
+
+        // What this user had, next to a teammate's version of it.
+        internal static bool IsCopy(string guid) => Copies.ContainsKey(guid);
+
+        private static string AsMade(string path) => Path.GetFileName(path) + ":" + TeamForgeMediaFiles.StampOf(path);
 
         private static string SceneReference(string guid) => guid + ":" + SceneFileId;
 
@@ -363,7 +376,14 @@ namespace EunSung.TeamForge
                 {
                     _known.Add(guid);
                     OnlyHere.Add(guid);
+                    Copies[guid] = AsMade(path);
                     continue;
+                }
+                if (Copies.TryGetValue(guid, out var copy))
+                {
+                    if (copy == AsMade(path)) continue;
+                    Copies.Remove(guid);
+                    _known.Remove(guid);
                 }
                 var isNew = _known.Add(guid);
                 TeamForgeSharedParts.NoteImported(guid, path);
@@ -728,7 +748,7 @@ namespace EunSung.TeamForge
             _copy = copy;
             try { make(copy); }
             finally { _copy = null; }
-            TeamForgeDiagnostics.Warning($"A teammate changed '{path}', which you changed too. It has their version now, and yours is in '{copy}'.");
+            TeamForgeDiagnostics.Warning($"A teammate changed '{path}', which you changed too. It has their version now, and yours is in '{copy}'. Teammates get that copy when you change or rename it.");
         }
 
         // A shared instance was made from a version that waits for unsaved

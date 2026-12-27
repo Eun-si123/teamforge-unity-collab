@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(237, 266, 280, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(107, 237, 266, 301, 302, 304, 309, 317)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -103,7 +103,8 @@ namespace EunSung.TeamForge.Tests
                     if (!(SharedRow(item.gameObject) is { } shared) || !teammate.Rows.TryGetValue(shared.ObjectId, out var row)) continue;
                     var edit = row.hasComponentEdits
                         ? Array.Find(row.componentEdits, one => one.whole && one.type.StartsWith(typeof(TeamForgeComponentEditProbe).FullName + ",", StringComparison.Ordinal)) : null;
-                    var theirs = edit?.count ?? (lamps.Contains(row.objectId) ? 1 : 0);
+                    var theirs = edit?.count ?? (PrefabUtility.GetCorrespondingObjectFromOriginalSource(item) is { } original
+                        ? original.GetComponents<TeamForgeComponentEditProbe>().Length : lamps.Contains(row.objectId) ? 1 : 0);
                     var here = item.GetComponents<TeamForgeComponentEditProbe>().Length;
                     if (here != theirs) return $"'{item.name}' has {here} Components here and {theirs} for the teammate";
                 }

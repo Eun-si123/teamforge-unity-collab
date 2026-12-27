@@ -245,7 +245,7 @@ namespace EunSung.TeamForge.Tests
                 if (TeamForgeAssetEditService.HasUnsent || TeamForgeNewAssets.HasUnsent || !_teammate.IsAnswered) return "something is on its way";
                 var guids = Guids();
                 foreach (var path in WorkFiles(folder))
-                    if (!guids.Contains(AssetDatabase.AssetPathToGUID(path))) return $"'{path}' is only here";
+                    if (AssetDatabase.AssetPathToGUID(path) is var guid && !guids.Contains(guid) && !TeamForgeNewAssets.IsCopy(guid)) return $"'{path}' is only here";
                 foreach (var guid in guids)
                 {
                     var (here, there) = (AssetDatabase.GUIDToAssetPath(guid), PathOf(guid));

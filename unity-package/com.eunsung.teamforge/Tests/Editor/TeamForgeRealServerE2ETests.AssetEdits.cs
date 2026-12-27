@@ -198,8 +198,8 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest]
-        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved([NUnit.Framework.Range(1, 3)] int time)
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
@@ -240,6 +240,18 @@ namespace EunSung.TeamForge.Tests
                 // A teammate saves another version, and once more while this one is being painted.
                 var meta = TeamForgeMediaFiles.ReadMeta(path);
                 teammate.MakeMedia(guid, path, first, meta, TeamForgeMediaFiles.Read(path).Hash);
+                for (var end = EditorApplication.timeSinceStartup + 15; WidthAt(path) != 100f && EditorApplication.timeSinceStartup < end;) yield return null;
+                if (WidthAt(path) != 100f)
+                {
+                    var state = "DIAG " + string.Join(", ", Array.ConvertAll(AssetDatabase.LoadAllAssetsAtPath(path), part => part.GetType().Name + " " + EditorUtility.IsDirty(part))) +
+                        " importer " + EditorUtility.IsDirty(AssetImporter.GetAtPath(path)) + " now " + TeamForgeMediaFiles.Read(path)?.Hash + " first " + firstHash;
+                    foreach (var field in typeof(TeamForgeAssetEditService).Assembly.GetType("EunSung.TeamForge.TeamForgeMediaAssets").GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic))
+                    {
+                        var value = field.GetValue(null);
+                        state += "\n  " + field.Name + " = " + (value is ICollection many ? many.Count.ToString() : value);
+                    }
+                    Debug.Log(state);
+                }
                 yield return Until(() => WidthAt(path) == 100f, "the teammate's Terrain");
                 Assert.That(File.ReadAllBytes(path), Is.EqualTo(first));
                 Paint(300f);
@@ -518,6 +530,12 @@ namespace EunSung.TeamForge.Tests
                 var copyPath = clipPath.Insert(clipPath.LastIndexOf('.'), " (mine)");
                 Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath).frameRate, Is.EqualTo(24f), "Nothing is lost.");
                 Assert.That(teammate.Files.Exists(file => file.path == copyPath), Is.False);
+                // One that this user goes on with is an asset like any other.
+                var goesOn = AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath);
+                goesOn.frameRate = 25f;
+                EditorUtility.SetDirty(goesOn);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => teammate.Files.Exists(file => file.path == copyPath), "the copy that was changed since");
                 Assert.That(TeammatesText(clipId), Is.EqualTo(shared), "What the teammate did is not replaced unseen.");
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var path in new[] { controllerPath, clipPath, copyPath }) AssetDatabase.DeleteAsset(path);
