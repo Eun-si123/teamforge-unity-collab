@@ -244,7 +244,12 @@ namespace EunSung.TeamForge.Tests
         private static string PictureOf(Scene scene, Round round)
         {
             // Each is asked before a file goes that a teammate deleted. Here both agree.
-            if (TeamForgeSharedDeletes.Offers.Count != 0) TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
+            if (TeamForgeSharedDeletes.Offers.Count != 0)
+            {
+                // One with unsaved changes stays.
+                AssetDatabase.SaveAssets();
+                TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
+            }
             var text = new StringBuilder();
             void Add(Transform item, string indent)
             {

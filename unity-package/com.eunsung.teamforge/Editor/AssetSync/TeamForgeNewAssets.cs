@@ -508,16 +508,30 @@ namespace EunSung.TeamForge
         }
 
         [MenuItem(ShareSelectedMenu, true)]
-        private static bool CanShareSelected() => _known != null && Array.Exists(Selection.assetGUIDs, guid =>
+        private static bool CanShareSelected() => _known != null && Deferred(Selection.assetGUIDs).Exists(guid =>
             OnlyHere.Contains(guid) && ((TeamForgeConnectionService.AssetFilesAvailable && DeferredText.Contains(guid)) ||
             (TeamForgeConnectionService.AssetMediaAvailable && DeferredMedia.Contains(guid))));
+
+        // Of what is selected and what is in a selected folder, as a whole asset pack is.
+        private static List<string> Deferred(string[] selected)
+        {
+            var deferred = new List<string>();
+            var folders = new List<string>();
+            foreach (var guid in selected)
+                if (AssetDatabase.GUIDToAssetPath(guid) is var path && AssetDatabase.IsValidFolder(path)) folders.Add(path + "/");
+            foreach (var held in new[] { DeferredText, DeferredMedia })
+                foreach (var guid in held)
+                    if (Array.IndexOf(selected, guid) >= 0 || (folders.Count != 0 && AssetDatabase.GUIDToAssetPath(guid) is var path &&
+                        folders.Exists(folder => path.StartsWith(folder, StringComparison.Ordinal)))) deferred.Add(guid);
+            return deferred;
+        }
 
         [MenuItem(ShareSelectedMenu)]
         private static void ShareSelected()
         {
             var count = QueueSelectedImports(Selection.assetGUIDs);
             if (count != 0) TeamForgeDiagnostics.Info($"Queued {count} selected bulk import(s) for sharing. Other imports stay local.");
-            else TeamForgeDiagnostics.Warning("No selected bulk import is ready to share. Select eligible files, not a folder, in the Project window.");
+            else TeamForgeDiagnostics.Warning("No selected bulk import is ready to share. Select the files or their folder in the Project window.");
         }
 
         private static void ForgetDeferred(string guid)
@@ -541,10 +555,9 @@ namespace EunSung.TeamForge
             foreach (var sent in SentByRequest.Values) queued.Add(sent.Guid);
             TeamForgeMediaAssets.CollectPendingGuids(queued);
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var guid in selected)
+            foreach (var guid in Deferred(selected))
             {
-                if (!seen.Add(guid) || queued.Contains(guid)) continue;
-                if ((!DeferredText.Contains(guid) && !DeferredMedia.Contains(guid)) || !OnlyHere.Contains(guid) || !IsHere(guid)) continue;
+                if (!seen.Add(guid) || queued.Contains(guid) || !OnlyHere.Contains(guid) || !IsHere(guid)) continue;
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 if (TeamForgeConnectionService.AssetFilesAvailable && DeferredText.Contains(guid) && !incoming.Contains(guid) &&
                     IsNewAssetPath(path) && !IsScene(path)) text.Add(guid);
@@ -704,8 +717,8 @@ namespace EunSung.TeamForge
         internal static void NoteTooMany(int count) => TeamForgeTeammateNews.Tell(TooMany(count, TeamForgeEditorLanguage.UseKorean()), true);
 
         internal static string TooMany(int count, bool korean) => korean
-            ? $"파일 {count}개를 한꺼번에 가져와 팀원에게 보내지 않았습니다. {MaximumAtOnce}개 이하로 나누어 가져오거나 Project 창에서 공유할 파일을 선택한 뒤 Assets > TeamForge > Share Selected Bulk Imports를 실행하세요. Host가 Project를 다시 올릴 수도 있습니다."
-            : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or select files in the Project window and choose Assets > TeamForge > Share Selected Bulk Imports. The Host can also upload the Project again.";
+            ? $"파일 {count}개를 한꺼번에 가져와 팀원에게 보내지 않았습니다. {MaximumAtOnce}개 이하로 나누어 가져오거나 Project 창에서 공유할 파일이나 폴더를 선택한 뒤 Assets > TeamForge > Share Selected Bulk Imports를 실행하세요. Host가 Project를 다시 올릴 수도 있습니다."
+            : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or select the files or their folder in the Project window and choose Assets > TeamForge > Share Selected Bulk Imports. The Host can also upload the Project again.";
 
         // Such as a library or a file that only another program can open. Once for each kind.
         private static void NoteOtherKind(string path)

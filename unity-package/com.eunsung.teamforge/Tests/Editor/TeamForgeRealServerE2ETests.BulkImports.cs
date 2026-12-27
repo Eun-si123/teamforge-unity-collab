@@ -78,6 +78,7 @@ namespace EunSung.TeamForge.Tests
                             Is.EqualTo(2));
                         Assert.That(late.Refusals, Is.Empty);
                     }
+                    Assert.That(TeamForgeNewAssets.QueueSelectedImports(new[] { AssetDatabase.AssetPathToGUID(folder) }), Is.EqualTo(count - 2), "all others, by their folder");
                 }
             }
             finally
