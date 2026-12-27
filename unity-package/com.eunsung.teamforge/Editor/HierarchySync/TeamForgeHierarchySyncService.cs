@@ -303,8 +303,16 @@ namespace EunSung.TeamForge
 
         private static void OnSceneOpened(Scene scene, OpenSceneMode mode)
         {
-            if (!_receivedSnapshot && TryGetSceneId(scene, out var openedId)) ForgetLastShared(openedId);
-            if (ComponentEdits.Kept != null && TryGetSceneId(scene, out var reopenedId)) ComponentEdits.Kept.Forget(reopenedId);
+            if (TryGetSceneId(scene, out var openedId))
+            {
+                ComponentEdits.Kept?.Forget(openedId);
+                if (_receivedSnapshot) NoteOpenScenesJoined();
+                else
+                {
+                    ForgetLastShared(openedId);
+                    NoteOpenedFromFile(openedId);
+                }
+            }
             if (_wasConnected)
             {
                 _scanScheduled = true;
@@ -338,6 +346,7 @@ namespace EunSung.TeamForge
             LeaveSceneSavedAsAnother(scene);
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
+            KeepSavedScene(scene);
             // Unity can publish final saved file IDs after the save callback.
             EditorApplication.delayCall += () =>
             {
@@ -368,6 +377,7 @@ namespace EunSung.TeamForge
             TeamForgeAnimationPreview.Follow();
             // Play Mode was called off before it began.
             if (!IsPlayScene) RejoinAfterPlay();
+            if (_looksForSavedScenes && !IsPlayScene) TakeSavedScenes();
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
@@ -546,6 +556,7 @@ namespace EunSung.TeamForge
             }
 
             var firstSnapshot = !_receivedSnapshot;
+            if (firstSnapshot) ForgetSavedScenesOfAnotherSession(states, snapshot.tombstones, snapshot.serverRevision);
             var deleted = WithoutBroughtBack(firstSnapshot ? WithoutUndoneDeletion(snapshot.tombstones) : snapshot.tombstones, states);
             if (firstSnapshot && (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || TeamForgeConnectionService.HierarchyReparentRecoveryAvailable ||
                 TeamForgeConnectionService.HierarchySiblingRecoveryAvailable) &&
@@ -592,6 +603,7 @@ namespace EunSung.TeamForge
             ClosedInspectorFlags.Clear();
             ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
+            NoteOpenScenesJoined();
             _appliedHierarchyRevision = snapshot.serverRevision;
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);

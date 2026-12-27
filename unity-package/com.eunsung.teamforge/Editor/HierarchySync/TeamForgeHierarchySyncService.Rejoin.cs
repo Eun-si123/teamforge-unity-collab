@@ -23,6 +23,8 @@ namespace EunSung.TeamForge
             internal static readonly Dictionary<string, TeamForgeHierarchyState> Rows =
                 new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             internal static readonly HashSet<string> SceneIds = new HashSet<string>(StringComparer.Ordinal);
+            // Those of them that were read with their file, perhaps days later.
+            internal static readonly HashSet<string> FromFile = new HashSet<string>(StringComparer.Ordinal);
             // The Session of the current or last connection.
             internal static string Session = string.Empty;
             internal static RejoinPlan Plan;
@@ -37,6 +39,7 @@ namespace EunSung.TeamForge
             {
                 Rows.Clear();
                 SceneIds.Clear();
+                FromFile.Clear();
                 MovedOut.Clear();
                 Plan = null;
                 OwnDeletion = null;
@@ -85,6 +88,7 @@ namespace EunSung.TeamForge
                     Held.Clear();
                 }
                 LastShared.Session = session;
+                TakeSavedScenes();
                 return;
             }
             // A connection that ended before its snapshot agreed on nothing.
@@ -144,6 +148,7 @@ namespace EunSung.TeamForge
         {
             KeptScenes.Kept?.scenes.RemoveAll(scene => scene.sceneId == sceneId);
             Held.ForgetScene(sceneId);
+            LastShared.FromFile.Remove(sceneId);
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);

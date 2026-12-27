@@ -52,7 +52,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_AVolumeProfileAndARendererOfTheRealPipelineAreTheSameForEveryone()
         {
             var (bloomType, vignetteType) = (Urp("Universal.Bloom"), Urp("Universal.Vignette"));
@@ -110,7 +110,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_ATeammateWhoSwitchesToTheRealPipelineSwitchesEveryone()
         {
             const string pipeline = "m_CustomRenderPipeline";
