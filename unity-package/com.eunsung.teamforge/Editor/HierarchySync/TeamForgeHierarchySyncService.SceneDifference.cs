@@ -169,9 +169,11 @@ namespace EunSung.TeamForge
                         added.Transform = OwnPose(here, null);
                     }
                 // An unmodified instance of a Project Prefab is placed for everyone.
-                _prefabPlacements = _current.Count > _previous.Count
+                // As many objects can be gone meanwhile, such as parts that a Prefab lost.
+                var isAnyNew = _current.Count > _previous.Count || _current.Exists(row => !_previousById.ContainsKey(row.ObjectId));
+                _prefabPlacements = isAnyNew
                     ? FindPrefabPlacements(_sceneId, _current, _previousById, _currentById, _objects) : null;
-                if (_current.Count > _previous.Count &&
+                if (isAnyNew &&
                     !TryFindNewPrefabSlots(_sceneId, _current, _previousById, _currentById, _objects, _prefabPlacements, out _prefabSlots))
                 {
                     PauseHierarchyRecovery("The local Prefab instance could not be distinguished from a shared object.");

@@ -476,7 +476,10 @@ namespace EunSung.TeamForge.Tests
         private static string WorkOnThePrefab(GameObject[] all, System.Random random, int step, GameObject tower)
         {
             var path = AssetDatabase.GetAssetPath(tower);
-            var instance = all.Where(PrefabUtility.IsOutermostPrefabInstanceRoot).OrderBy(_ => random.Next()).FirstOrDefault();
+            // Unity puts no Prefab into itself.
+            bool HoldsAnother(GameObject root) => root.GetComponentsInChildren<Transform>(true).Any(item => item.gameObject != root &&
+                PrefabUtility.IsAnyPrefabInstanceRoot(item.gameObject) && PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(item.gameObject) == path);
+            var instance = all.Where(item => PrefabUtility.IsOutermostPrefabInstanceRoot(item) && !HoldsAnother(item)).OrderBy(_ => random.Next()).FirstOrDefault();
             if (instance != null && random.Next(3) == 0)
             {
                 PrefabUtility.ApplyPrefabInstance(instance, InteractionMode.UserAction);
