@@ -439,7 +439,7 @@ namespace EunSung.TeamForge
                     {
                         if (!ValidateEditableTarget(_objects, currentState, false, out var editError))
                         {
-                            RevertUnsafeLocalChange(editError, currentState.SceneId, currentState.ObjectId, kind: "rename_object");
+                            RevertRefusedEdit("rename_object", editError, currentState.SceneId, currentState.ObjectId);
                             return true;
                         }
                         SendOperation(CreateOperation("rename_object", currentState, previousState));
@@ -463,7 +463,7 @@ namespace EunSung.TeamForge
                     }
                     if (!ValidateEditableTarget(_objects, currentState, false, out var activeEditError))
                     {
-                        RevertUnsafeLocalChange(activeEditError, currentState.SceneId, currentState.ObjectId, kind: "set_active_state");
+                        RevertRefusedEdit("set_active_state", activeEditError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
                     SendOperation(CreateOperation("set_active_state", currentState, previousState));
@@ -486,7 +486,7 @@ namespace EunSung.TeamForge
                     }
                     if (!ValidateEditableTarget(_objects, currentState, false, out var settingsEditError))
                     {
-                        RevertUnsafeLocalChange(settingsEditError, currentState.SceneId, currentState.ObjectId, kind: "set_object_settings");
+                        RevertRefusedEdit("set_object_settings", settingsEditError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
                     SendOperation(CreateOperation("set_object_settings", currentState, previousState));
