@@ -38,6 +38,24 @@ test("a Session keeps the last value of each property and comes back from disk w
   assert.equal("assetEdits" in captureRealtimeCheckpoint(createSessionState()), false);
 });
 
+test("what is meant for a list as it was before a teammate's change is not taken (#1143)", () => {
+  const session = createSessionState();
+  const size = (count, path = "items.Array.size") => value(path, String(count), "integer");
+  const add = (from, price) => ({ ...edit(1, size(from + 1), value(`items.Array.data[${from}].price`, price)), listSizes: [size(from)] });
+  assert.equal(validateAssetEdit(add(2, "5")), null);
+  assert.equal(commitAssetEdit(session, add(2, "5")), null, "nobody changed the list in this Session");
+  assert.equal(commitAssetEdit(session, add(2, "7")), "asset_list_outdated");
+  assert.equal(commitAssetEdit(session, { ...edit(1, value("items.Array.data[2].price", "7")), listSizes: [size(2)] }), "asset_list_outdated");
+  assert.equal(commitAssetEdit(session, add(3, "7")), null);
+  assert.deepEqual(session.assetEdits.get(asset(1)).values, [size(4), value("items.Array.data[2].price", "5"), value("items.Array.data[3].price", "7")]);
+  assert.equal(commitAssetEdit(session, { ...edit(1, value("name", "1")), listSizes: [size(9, "others.Array.size")] }), null);
+  assert.equal(commitAssetEdit(session, edit(1, size(1))), null, "from an Editor that does not say");
+  assert.equal(validateAssetEdit({ ...add(2, "5"), listSizes: [] }), null);
+  for (const listSizes of [null, {}, [null], [value("items.Array.data[0]", "1", "integer")], [value("items.Array.size", "1", "text")], [size(1), size(1)],
+    Array.from({ length: 8_193 }, (_, at) => size(1, `l${at}.Array.size`))])
+    assert.match(validateAssetEdit({ ...add(2, "5"), listSizes }), /listSizes/);
+});
+
 test("a joining Editor gets everything in lists that fit a message, and a Session has a limit", () => {
   const session = createSessionState();
   const long = value("text", "x".repeat(16_000), "text");

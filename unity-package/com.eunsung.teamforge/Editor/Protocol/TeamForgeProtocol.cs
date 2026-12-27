@@ -851,6 +851,8 @@ namespace EunSung.TeamForge
         public string asset;
         public string assetType;
         public TeamForgeComponentValueDto[] values;
+        // How long the lists that this changes were for its sender.
+        public TeamForgeComponentValueDto[] listSizes;
     }
 
     [Serializable]

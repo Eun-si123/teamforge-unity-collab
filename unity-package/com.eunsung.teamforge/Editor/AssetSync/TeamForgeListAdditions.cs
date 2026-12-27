@@ -5,11 +5,12 @@ using Values = System.Collections.Generic.Dictionary<string, EunSung.TeamForge.T
 
 namespace EunSung.TeamForge
 {
-    // Two people who each added to the end of one list, in a Session where the
-    // last value of each property counts (#1143): one item would take the place
-    // of the other. It happens while one of them is in Play Mode, compiles a
-    // script or has no connection. Whoever still has to send theirs puts it
-    // behind the teammate's.
+    // Two people who changed one list, in a Session where the last value of
+    // each property counts (#1143): what one of them added to its end would
+    // take the place of the other's. It happens while one of them is in Play
+    // Mode, compiles a script or has no connection, or both change it at the
+    // same moment. Whoever still has to send theirs puts what was added behind
+    // the other list.
     internal sealed class TeamForgeListAdditions
     {
         private const string ArraySize = ".Array.size";
@@ -18,66 +19,105 @@ namespace EunSung.TeamForge
         // What this Project needs to have both, and what teammates have until that is sent.
         internal readonly List<TeamForgeComponentValueDto> Write = new List<TeamForgeComponentValueDto>();
         private readonly List<TeamForgeComponentValueDto> _shared = new List<TeamForgeComponentValueDto>();
-        // With how many elements both had.
-        private readonly Dictionary<string, int> _lists = new Dictionary<string, int>(StringComparer.Ordinal);
+        // With whether the teammate's elements are at the same place here.
+        private readonly Dictionary<string, bool> _lists = new Dictionary<string, bool>(StringComparer.Ordinal);
 
         internal bool Any => _lists.Count != 0;
 
-        internal bool Has(string path)
+        internal bool Has(string path) => ListOf(path) != null;
+
+        private string ListOf(string path)
         {
             foreach (var list in _lists.Keys)
-                if (path == list + ArraySize || path.StartsWith(list + Element, StringComparison.Ordinal)) return true;
-            return false;
+                if (path == list + ArraySize || path.StartsWith(list + Element, StringComparison.Ordinal)) return list;
+            return null;
         }
 
         // `shared` is what both had, `mine` has what was not sent yet.
         internal static TeamForgeListAdditions Of(IReadOnlyList<TeamForgeComponentValueDto> theirs, Values mine, Values shared)
         {
             var both = new TeamForgeListAdditions();
-            if (shared != null) foreach (var value in theirs)
-                if (value.path.EndsWith(ArraySize, StringComparison.Ordinal) && !both.Has(value.path))
-                    both.Add(value.path.Substring(0, value.path.Length - ArraySize.Length), value, theirs, mine, shared);
+            if (shared == null) return both;
+            var sizes = new List<TeamForgeComponentValueDto>();
+            foreach (var value in theirs) if (value.path.EndsWith(ArraySize, StringComparison.Ordinal)) sizes.Add(value);
+            // A list before the ones in its elements.
+            sizes.Sort((one, other) => one.path.Length.CompareTo(other.path.Length));
+            foreach (var size in sizes)
+                if (!both.Has(size.path)) both.Add(size.path.Substring(0, size.path.Length - ArraySize.Length), size, theirs, mine, shared);
             return both;
         }
 
         private void Add(string list, TeamForgeComponentValueDto size, IReadOnlyList<TeamForgeComponentValueDto> theirs, Values mine, Values shared)
         {
             if (!shared.TryGetValue(size.path, out var was) || !mine.TryGetValue(size.path, out var here) ||
-                !TryCount(was.Text, out var before) || !TryCount(here.Text, out var count) || !TryCount(size.value, out var theirCount) ||
-                count <= before || theirCount <= before) return;
-            // By place, what is in each element.
-            var (my, their) = (new SortedDictionary<int, Values>(), new SortedDictionary<int, Values>());
-            foreach (var pair in mine) if (!TryPut(my, list, pair.Key, pair.Value)) return;
-            foreach (var value in theirs) if (!TryPut(their, list, value.path, new TeamForgePropertyValue(value.kind, value.value))) return;
-            // Somewhere else than at the end, nothing says what belongs together.
-            foreach (var elements in new[] { my, their })
-                foreach (var element in elements)
-                    if (element.Key < before) foreach (var pair in element.Value)
-                        if (!shared.TryGetValue(PathOf(list, element.Key, pair.Key), out var known) || !known.Equals(pair.Value)) return;
-            for (var index = before; index < count; index++) if (!my.ContainsKey(index)) return;
-            for (var index = before; index < theirCount; index++) if (!their.ContainsKey(index)) return;
-            // What arrived before the connection was lost is no other item.
-            var first = before;
-            while (first < count && first < theirCount && AreSame(my[first], their[first])) first++;
-            if (first == count || first == theirCount) return;
+                !TryCount(was.Text, out var before) || !TryCount(here.Text, out var count) || !TryCount(size.value, out var theirCount)) return;
+            // Only what differs comes from a teammate.
+            var after = new Values(StringComparer.Ordinal);
+            foreach (var pair in shared) if (IndexIn(list, pair.Key, out _) >= 0) after[pair.Key] = pair.Value;
+            foreach (var value in theirs) ForgetPastEnd(after, value);
+            foreach (var value in theirs) if (IndexIn(list, value.path, out _) >= 0) after[value.path] = new TeamForgePropertyValue(value.kind, value.value);
+            if (!TryRead(list, shared, before, out var both) || !TryRead(list, mine, count, out var my) || !TryRead(list, after, theirCount, out var their)) return;
 
-            _lists.Add(list, before);
-            Put(Write, list, before, theirCount, their, 0);
-            Put(_shared, list, before, theirCount, their, 0);
-            Put(Write, list, first, count, my, theirCount - first);
-            Write.Add(new TeamForgeComponentValueDto { path = size.path, kind = size.kind, value = (theirCount + count - first).ToString(CultureInfo.InvariantCulture) });
+            // Where neither only added to the end, nothing says what belongs together.
+            var (myStart, theirStart) = (StartsWith(my, both), StartsWith(their, both));
+            var result = new List<Values>();
+            if (myStart && count > before && !(theirStart && theirCount == before))
+            {
+                result.AddRange(their);
+                result.AddRange(my.GetRange(before, count - before));
+                _lists.Add(list, true);
+            }
+            else if (theirStart && theirCount > before && !myStart)
+            {
+                result.AddRange(my);
+                result.AddRange(their.GetRange(before, theirCount - before));
+                _lists.Add(list, false);
+            }
+            else return;
+
+            for (var index = 0; index < result.Count; index++)
+                foreach (var pair in result[index])
+                {
+                    var path = PathOf(list, index, pair.Key);
+                    if (index >= count || !mine.TryGetValue(path, out var own) || !own.Equals(pair.Value)) Write.Add(ValueOf(path, pair.Value));
+                }
+            if (result.Count != count) Write.Add(ValueOf(size.path, new TeamForgePropertyValue(size.kind, result.Count.ToString(CultureInfo.InvariantCulture))));
+            foreach (var pair in after) _shared.Add(ValueOf(pair.Key, pair.Value));
             _shared.Add(size);
         }
 
-        // Then what is left to send is what this user added. What could not be written here
+        // Then what is left to send is what this user did. What could not be written here
         // is as it is in `now`, and no edit of this user.
         internal void SetShared(Values shared, Values now)
         {
-            foreach (var list in _lists) ForgetFrom(shared, list.Key, list.Value);
+            foreach (var list in _lists.Keys) ForgetFrom(shared, list, 0);
             foreach (var value in _shared)
-                shared[value.path] = !value.path.EndsWith(ArraySize, StringComparison.Ordinal) && now.TryGetValue(value.path, out var here)
+                shared[value.path] = !value.path.EndsWith(ArraySize, StringComparison.Ordinal) && _lists[ListOf(value.path)] && now.TryGetValue(value.path, out var here)
                     ? here : new TeamForgePropertyValue(value.kind, value.value);
         }
+
+        // How long each list that `values` change was in `shared`, except where it is as in `outdated`.
+        internal static TeamForgeComponentValueDto[] SizesOf(IEnumerable<TeamForgeComponentValueDto> values, Values shared, Values outdated)
+        {
+            var sizes = new Dictionary<string, TeamForgeComponentValueDto>(StringComparer.Ordinal);
+            foreach (var value in values)
+            {
+                if (value.path.EndsWith(ArraySize, StringComparison.Ordinal)) Note(value.path);
+                for (var at = value.path.IndexOf(Element, StringComparison.Ordinal); at > 0; at = value.path.IndexOf(Element, at + 1, StringComparison.Ordinal))
+                    Note(value.path.Substring(0, at) + ArraySize);
+            }
+            void Note(string path)
+            {
+                if (!sizes.ContainsKey(path) && shared.TryGetValue(path, out var size) && !(outdated != null && outdated.TryGetValue(path, out var last) && last.Equals(size)))
+                    sizes.Add(path, ValueOf(path, size));
+            }
+            var all = new TeamForgeComponentValueDto[sizes.Count];
+            sizes.Values.CopyTo(all, 0);
+            return all;
+        }
+
+        internal static bool IsLonger(TeamForgeComponentValueDto size, TeamForgeComponentValueDto than) =>
+            size.path.EndsWith(ArraySize, StringComparison.Ordinal) && TryCount(size.value, out var count) && TryCount(than.value, out var other) && count > other;
 
         // The Coordinator forgets what is past the end of a list that got shorter.
         internal static void ForgetPastEnd(Values values, TeamForgeComponentValueDto size)
@@ -92,21 +132,35 @@ namespace EunSung.TeamForge
                 if (IndexIn(list, path, out _) >= first) values.Remove(path);
         }
 
-        private static void Put(List<TeamForgeComponentValueDto> into, string list, int from, int to, SortedDictionary<int, Values> elements, int further)
+        private static TeamForgeComponentValueDto ValueOf(string path, TeamForgePropertyValue value) =>
+            new TeamForgeComponentValueDto { path = path, kind = value.Kind, value = value.Text };
+
+        // By place, what is in each element. False when that is not known, or something in it cannot go to another place.
+        private static bool TryRead(string list, Values values, int count, out List<Values> elements)
         {
-            foreach (var element in elements)
-                if (element.Key >= from && element.Key < to) foreach (var pair in element.Value)
-                    into.Add(new TeamForgeComponentValueDto { path = PathOf(list, element.Key + further, pair.Key), kind = pair.Value.Kind, value = pair.Value.Text });
+            elements = new List<Values>();
+            var found = new Dictionary<int, Values>();
+            foreach (var pair in values)
+            {
+                var index = IndexIn(list, pair.Key, out var rest);
+                if (index < 0) continue;
+                if (pair.Value.IsLocal || TeamForgeManagedReferences.IsType(pair.Key)) return false;
+                if (!found.TryGetValue(index, out var element)) found[index] = element = new Values(StringComparer.Ordinal);
+                element[rest] = pair.Value;
+            }
+            if (found.Count != count) return false;
+            for (var index = 0; index < count; index++)
+            {
+                if (!found.TryGetValue(index, out var element)) return false;
+                elements.Add(element);
+            }
+            return true;
         }
 
-        // False for what cannot go to another place in the list.
-        private static bool TryPut(SortedDictionary<int, Values> elements, string list, string path, TeamForgePropertyValue value)
+        private static bool StartsWith(List<Values> list, List<Values> start)
         {
-            var index = IndexIn(list, path, out var rest);
-            if (index < 0) return true;
-            if (value.IsLocal || TeamForgeManagedReferences.IsType(path)) return false;
-            if (!elements.TryGetValue(index, out var element)) elements[index] = element = new Values(StringComparer.Ordinal);
-            element[rest] = value;
+            if (list.Count < start.Count) return false;
+            for (var index = 0; index < start.Count; index++) if (!AreSame(list[index], start[index])) return false;
             return true;
         }
 
