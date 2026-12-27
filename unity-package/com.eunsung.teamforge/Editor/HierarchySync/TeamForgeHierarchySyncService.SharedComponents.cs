@@ -201,12 +201,15 @@ namespace EunSung.TeamForge
         }
 
         private static Dictionary<string, string> WriteSharedComponentEdits(Component component, TeamForgeComponentEditDto shared) =>
-            ApplyRemotely(() => ComponentEdits.Tracker.Apply(component, shared, BeforeSharedWrite));
+            ApplyRemotely(() => ComponentEdits.Tracker.Apply(component, shared, AfterSharedWrite));
 
-        private static void BeforeSharedWrite(Component component)
+        private static void AfterSharedWrite(Component component)
         {
+            // A serialized write can invoke OnValidate, which may remove its target.
+            if (component == null) return;
             Undo.ClearUndo(component);
-            EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
+            var scene = component.gameObject.scene;
+            if (scene.IsValid() && scene.isLoaded) EditorSceneManager.MarkSceneDirty(scene);
         }
 
         private static void MergeWhileSent(string key, TeamForgeHierarchyState shared)
@@ -217,7 +220,7 @@ namespace EunSung.TeamForge
                         if (Array.Find(shared.ComponentEdits, other => other.type == edit.Values.type && other.index == edit.Values.index) is { } theirs)
                             ApplyRemotely(() =>
                             {
-                                ComponentEdits.Tracker.MergeWhileSent(edit, theirs, BeforeSharedWrite);
+                                ComponentEdits.Tracker.MergeWhileSent(edit, theirs, AfterSharedWrite);
                                 return true;
                             });
         }

@@ -78,6 +78,33 @@ namespace EunSung.TeamForge.Tests
         private static string[] Sent(HierarchyOperationMessage message) =>
             message.componentEdits.Single().values.Select(value => value.path + "=" + value.value).ToArray();
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ComponentRemovedDuringSharedWriteIsNotReadAgain(bool mixed)
+        {
+            var owner = new GameObject("Owner");
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+                tracker.Observe(probe);
+                var valid = Value("speed", "number", "7");
+                var row = mixed ? ProbeEdit(valid, Value("removedField", "number", "2")).Single() : ProbeEdit(valid).Single();
+                var callbacks = 0;
+                var refused = tracker.Apply(probe, row, component =>
+                {
+                    Assert.That(probe.speed, Is.EqualTo(7f));
+                    callbacks++;
+                    Object.DestroyImmediate(component);
+                });
+                Assert.That(callbacks, Is.EqualTo(1));
+                Assert.That(probe == null, Is.True);
+                if (mixed) Assert.That(refused.Keys, Is.EquivalentTo(new[] { "removedField" }));
+                else Assert.That(refused, Is.Null);
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
         [Test]
         public void EveryKindOfSerializedValueTravelsToAnotherComponent()
         {
@@ -754,6 +781,79 @@ namespace EunSung.TeamForge.Tests
                 InvokeHierarchy("TickComponentEdits");
                 Assert.That(Sent(scenario.SentOperations.Single()), Is.EqualTo(new[] { "speed=8" }));
                 Assert.That(probe.target, Is.Not.Null);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RefusedOrUnchangedTeammateValueKeepsSavedSceneAndNativeUndo(bool refused)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(probe, "Change local title");
+                probe.title = "mine";
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                Assert.That(probe.gameObject.scene.isDirty, Is.False);
+                EditTracker.Observe(probe);
+
+                var result = (Dictionary<string, string>)InvokeHierarchy("WriteSharedComponentEdits", probe,
+                    ProbeEdit(refused ? Value("removedField", "number", "4") : Value("speed", "number", "1")).Single());
+                if (refused) Assert.That(result.Keys, Is.EquivalentTo(new[] { "removedField" }));
+                else Assert.That(result, Is.Null);
+                Assert.That(probe.gameObject.scene.isDirty, Is.False);
+                Undo.PerformUndo();
+                Assert.That(probe.title, Is.Empty, "The local edit must still be undoable.");
+            }
+        }
+
+        [Test]
+        public void MixedTeammateValuesApplyValidFieldAndRetryDoesNotDirtySavedScene()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                EditTracker.Observe(probe);
+                var batch = ProbeEdit(Value("removedField", "number", "2"), Value("speed", "number", "7")).Single();
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var result = (Dictionary<string, string>)InvokeHierarchy("WriteSharedComponentEdits", probe, batch);
+                    Assert.That(result.Keys, Is.EquivalentTo(new[] { "removedField" }));
+                    Assert.That(probe.speed, Is.EqualTo(7f));
+                    Assert.That(probe.gameObject.scene.isDirty, Is.EqualTo(attempt == 0));
+                    if (attempt == 0) Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                }
+            }
+        }
+
+        [Test]
+        public void ACommittedTeammateValueKeepsUnrelatedNativeUndo()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                var other = scenario.FirstRoot.transform.GetChild(0).gameObject.AddComponent<TeamForgeComponentEditProbe>();
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(other, "Unrelated local title");
+                other.title = "mine";
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                EditTracker.Observe(probe);
+                Assert.That(InvokeHierarchy("WriteSharedComponentEdits", probe,
+                    ProbeEdit(Value("speed", "number", "7")).Single()), Is.Null);
+                Assert.That(probe.speed, Is.EqualTo(7f));
+                Assert.That(probe.gameObject.scene.isDirty, Is.True);
+                Undo.PerformUndo();
+                Assert.That(other.title, Is.Empty);
+                Assert.That(probe.speed, Is.EqualTo(7f));
             }
         }
 
