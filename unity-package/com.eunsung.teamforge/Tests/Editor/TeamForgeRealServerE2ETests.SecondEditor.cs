@@ -69,6 +69,8 @@ namespace EunSung.TeamForge.Tests
                 var round = new Round { scene = scene.path, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), folder = folder, project = live.ProjectId, session = live.SessionId, seed = seed };
                 // Unity says so when a Component cannot be added or gets a value it does not take.
                 LogAssert.ignoreFailingMessages = round.HasComponents;
+                // One that a failed test left in the middle of its round never gets to this one.
+                if (_second?.IsWaiting == false) CloseSecondEditor();
                 _second ??= new SecondEditor();
                 _second.Begin(round);
                 yield return live.JoinTeammate();
@@ -453,6 +455,8 @@ namespace EunSung.TeamForge.Tests
             private Process _process;
             private int _round;
 
+            internal bool IsWaiting => File.Exists(Path.Combine(_folder, $"{_round}-left"));
+
             private string LogPath => Path.Combine(_folder, "Editor.log");
 
             internal void Begin(Round round)
@@ -473,6 +477,7 @@ namespace EunSung.TeamForge.Tests
             {
                 var watch = Stopwatch.StartNew();
                 Directory.CreateDirectory(_folder);
+                if (Directory.Exists(_project)) Directory.Delete(_project, true);
                 Directory.CreateDirectory(_project);
                 // What this Editor knows of its own Sessions stays here.
                 Run("bash", "-c \"tar --exclude=./Temp --exclude=./Logs --exclude=./UserSettings --exclude='./Library/TeamForge*' -cf - . | tar -xf - -C '" + _project + "'\"");
@@ -519,7 +524,11 @@ namespace EunSung.TeamForge.Tests
 
             public void Dispose()
             {
-                if (_process != null && !_process.HasExited) _process.Kill();
+                if (_process != null && !_process.HasExited)
+                {
+                    _process.Kill();
+                    _process.WaitForExit(10000);
+                }
                 _process?.Dispose();
             }
         }
