@@ -140,7 +140,7 @@ namespace EunSung.TeamForge
         {
             var kinds = new List<string>();
             foreach (var type in ComponentValueTypes.All)
-                if ((type.AnyRow || type.OnRow(row) != null || type.EditAvailable()) && ExpectedValues(type, row, target) is { } expected &&
+                if ((type.OnRow(row) != null || (type.AnyRow && type.Absent == null) || type.IsFor(row)) && ExpectedValues(type, row, target) is { } expected &&
                     type.Read(target) is { } current && !expected.SameAs(current)) kinds.Add(type.Kind);
             return kinds;
         }

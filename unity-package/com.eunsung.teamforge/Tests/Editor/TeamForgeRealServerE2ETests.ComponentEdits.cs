@@ -17,12 +17,13 @@ namespace EunSung.TeamForge.Tests
         // an Editor that joins later with the Scene as it was saved. Joining
         // later is this same Editor again; it is not a check on two PCs.
         [UnityTest]
-        public IEnumerator RealServer_InspectorEditsOfASavedObjectReachAnEditorThatJoinsLater()
+        [Category("Trial")] public IEnumerator RealServer_InspectorEditsOfASavedObjectReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() =>
             {
                 new GameObject("Lamp", typeof(Light), typeof(TeamForgeComponentEditProbe));
                 new GameObject("Door", typeof(MeshRenderer));
+                new GameObject("Fence", typeof(TeamForgeComponentEditProbe));
             }))
             {
                 var lamp = GameObject.Find("Lamp");
@@ -85,12 +86,20 @@ namespace EunSung.TeamForge.Tests
 
                 // The connection goes and comes back: what was changed meanwhile
                 // follows, and what a teammate changed is not undone by it.
+                // Also for one that nobody looked at before.
+                var fence = GameObject.Find("Fence").GetComponent<TeamForgeComponentEditProbe>();
+                var (fenceScene, fenceId) = (SharedRow(fence.gameObject).SceneId, SharedRow(fence.gameObject).ObjectId);
+                var onTheFence = TeammateEdit(fence.gameObject, fence, "title", TeamForgeComponentEdits.Text, "while away");
                 yield return live.Leave();
                 Edit(probe, "precise", property => property.doubleValue = 0.25);
+                Edit(fence, "speed", property => property.floatValue = 2.5f);
                 live.SendAsTeammate(whileAway);
+                live.SendAsTeammate(onTheFence);
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 yield return live.Connect("ci-inspector-a");
                 yield return Until(() => probe.large == 42UL && HasShared(sceneId, lampId, "precise", "0.25"), "both changes after the reconnect");
+                yield return Until(() => fence.title == "while away" && HasShared(fenceScene, fenceId, "speed", "2.5"), "both changes to the Fence");
+                Assert.That(HasShared(fenceScene, fenceId, "title", "while away") && fence.speed == 2.5f, Is.True);
 
                 yield return live.LeaveAndReopen();
                 lamp = GameObject.Find("Lamp");
@@ -108,7 +117,7 @@ namespace EunSung.TeamForge.Tests
 
         // The same for new objects, and for Components added and removed.
         [UnityTest]
-        public IEnumerator RealServer_NewObjectsAndComponentsReachAnEditorThatJoinsLater()
+        [Category("Trial")] public IEnumerator RealServer_NewObjectsAndComponentsReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(TeamForgeComponentEditProbe), typeof(TeamForgeComponentEditOther), typeof(Light))))
             {
@@ -198,7 +207,7 @@ namespace EunSung.TeamForge.Tests
 
         // As a duplicate of an adjusted instance is.
         [UnityTest]
-        public IEnumerator RealServer_AnAdjustedPrefabInstanceReachesAnEditorThatJoinsLater()
+        [Category("Trial")] public IEnumerator RealServer_AnAdjustedPrefabInstanceReachesAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() => new GameObject("World")))
             {
@@ -216,7 +225,7 @@ namespace EunSung.TeamForge.Tests
                 crate.AddComponent<TeamForgeComponentEditOther>();
                 Undo.RegisterCreatedObjectUndo(crate, "Duplicate");
                 // What was added goes first, and values that changed after it.
-                yield return Until(() => SharedRow(crate) is { Rigidbody: { }, ComponentEdits: { Length: 2 } }, "the instance and its changes");
+                yield return Until(() => SharedRow(crate) is { Rigidbody: null, ComponentEdits: { Length: 3 } }, "the instance and its changes");
                 Assert.That(Array.Find(SharedRow(crate).ComponentEdits, edit => !edit.whole).values.Length, Is.EqualTo(1), "only the override");
 
                 yield return live.LeaveAndReopen();

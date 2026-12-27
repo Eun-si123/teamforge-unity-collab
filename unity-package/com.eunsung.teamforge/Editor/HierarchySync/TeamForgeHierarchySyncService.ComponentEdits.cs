@@ -115,9 +115,8 @@ namespace EunSung.TeamForge
         }
 
         // Without a connection, only a change to what this Editor saw before it
-        // can be told from what teammates did meanwhile.
-        private static bool CanTellChange(Component component) => _wasConnected || ComponentEdits.Tracker.IsKnown(component);
-
+        // can be told from what teammates did meanwhile. The values of a Component
+        // need no such record: those that teammates changed win when it is sent.
         private static bool CanTellStructure(GameObject target) => _wasConnected ||
             (TryFindSharedRow(target, out var state) && ComponentEdits.Structure.IsRecorded(Key(state.SceneId, state.ObjectId), target));
 
@@ -144,7 +143,7 @@ namespace EunSung.TeamForge
                 {
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-                        if (ObjectOf(change) is Component component && CanTellChange(component)) ComponentEdits.Tracker.NoteChanged(component);
+                        if (ObjectOf(change) is Component component) ComponentEdits.Tracker.NoteChanged(component);
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         stream.GetChangeGameObjectStructureEvent(index, out var structure);
@@ -216,7 +215,7 @@ namespace EunSung.TeamForge
             ObserveSelectedComponents();
         }
 
-        // True for a Light or Camera whose values are in the row's own field, and
+        // True for a Component whose values are in the row's own field, and
         // for Colliders of Collider collaboration, which gives each its own
         // identity: those of a shared primitive, and Box, Sphere and Capsule
         // Colliders saved in the one Scene that a Session can have it for. Every
@@ -224,8 +223,10 @@ namespace EunSung.TeamForge
         internal static bool IsSharedApart(GameObject target, Type type)
         {
             var isCollider = typeof(Collider).IsAssignableFrom(type);
-            if ((!isCollider && type != typeof(Light) && type != typeof(Camera)) || !TryFindSharedRow(target, out var row)) return false;
-            if (!isCollider) return type == typeof(Light) ? row.Light != null : row.Camera != null;
+            var hasField = type == typeof(Light) || type == typeof(Camera) || type == typeof(Rigidbody) || type == typeof(AudioSource);
+            if ((!isCollider && !hasField) || !TryFindSharedRow(target, out var row)) return false;
+            if (hasField)
+                return (type == typeof(Light) ? row.Light : type == typeof(Camera) ? row.Camera : type == typeof(Rigidbody) ? row.Rigidbody : (object)row.AudioSource) != null;
             if (!string.IsNullOrEmpty(row.PrimitiveTemplate)) return true;
             return TeamForgeConnectionService.ComponentPropertySyncAvailable && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) &&
                 TeamForgeConnectionService.RequiredComponentSceneId == row.SceneId &&

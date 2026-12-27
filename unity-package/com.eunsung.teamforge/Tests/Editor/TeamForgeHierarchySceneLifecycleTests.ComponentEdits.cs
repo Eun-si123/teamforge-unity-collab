@@ -920,13 +920,13 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void TypedAndBuiltInComponentsAreNotSharedTwice()
+        [Category("Trial")] public void TypedAndBuiltInComponentsAreNotSharedTwice()
         {
             var target = new GameObject("Target", typeof(MeshRenderer), typeof(Light), typeof(BoxCollider), typeof(Rigidbody));
             try
             {
                 foreach (var component in target.GetComponents<Component>())
-                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(!(component is Transform) && !(component is Rigidbody)), component.GetType().Name);
+                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(!(component is Transform)), component.GetType().Name);
                 var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null, materials: false);
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
                 Assert.That(TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null).Keys,
@@ -1025,7 +1025,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AScriptThisProjectDoesNotHaveIsNamedAndNothingElseIsHeldBack()
+        [Category("Trial")] public void AScriptThisProjectDoesNotHaveIsNamedAndNothingElseIsHeldBack()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -1035,7 +1035,7 @@ namespace EunSung.TeamForge.Tests
                 var physics = Whole(typeof(Rigidbody), 0, 1);
                 ReceiveComponentEdits(scenario, new[] { unknown, physics, Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
                 Assert.That(scenario.FirstRoot.GetComponent<TeamForgeComponentEditOther>(), Is.Not.Null);
-                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Null, "shared another way");
+                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Not.Null);
                 var notices = (HashSet<string>)Field(EditState, "Notices").GetValue(null);
                 Assert.That(notices, Has.Some.Contain("Game.NotHere"));
             }
