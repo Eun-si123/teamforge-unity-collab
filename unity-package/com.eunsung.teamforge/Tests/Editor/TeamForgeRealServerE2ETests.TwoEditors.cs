@@ -317,9 +317,24 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => Mathf.Approximately(PositionOf(teammate.Rows[rockId]).x, 4f), "my own move to be shared again");
                 Selection.activeObject = null;
 
+                // It waits outside while the teammate moves it, and then the user takes that back.
+                teammate.Select(instanceId);
+                yield return Until(() => IsLocked(instance) && teammate.IsAnswered, "the instance to be selected");
+                Undo.IncrementCurrentGroup();
+                Undo.SetTransformParent(flag.transform, null, "Move");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                teammate.Move(flagId, new Vector3(0f, 7f, 0f));
+                yield return Until(() => teammate.IsAnswered && SharedRow(flag).Transform.LocalPosition.y == 7f, "the teammate's move");
+                Assert.That(flag.transform.parent == null, Is.True);
+                Undo.PerformUndo();
+                yield return Until(() => flag.transform.parent == instance.transform && flag.transform.localPosition.y == 7f, "the place that the teammate gave it");
+                yield return live.UntilSameAsServer(rock.scene);
+                teammate.Deselect(instanceId);
+                yield return Until(() => !IsLocked(instance), "the instance to be free");
+
                 teammate.Select(instanceId);
                 Undo.SetTransformParent(flag.transform, null, "Move");
-                yield return Until(() => teammate.IsAnswered && TeamForgeTransformSyncService.Locks.Count == 1 &&
+                yield return Until(() => teammate.IsAnswered && IsLocked(instance) &&
                     !TeamForgeHierarchySyncService.HasPendingOperation, "the teammate's selection");
                 for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
                 teammate.Deselect(instanceId);
