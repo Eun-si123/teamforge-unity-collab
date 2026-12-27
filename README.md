@@ -1,20 +1,20 @@
 # TeamForge — Real-time Collaboration for the Unity Editor
 
-**Build together. Stay in sync.**
-
-*Zero-config first, never zero-control.*
+**English** · [한국어](README.ko.md) · [Status](docs/STATUS.md) · [How it works](docs/HOW_IT_WORKS.md) · [Contributing](.github/CONTRIBUTING.md) · [Security](.github/SECURITY.md)
 
 ![Status: Early Public Preview](https://img.shields.io/badge/status-early%20public%20preview-orange)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-**English** | [한국어](README.ko.md) | **[How it works](docs/HOW_IT_WORKS.md)** | **[Current status](docs/STATUS.md)** | [Changelog](CHANGELOG.md) | [Roadmap](docs/ROADMAP.md) | [Discussions](https://github.com/Eun-si123/teamforge-unity-collab/discussions) | [Contributing](.github/CONTRIBUTING.md) | [Security](.github/SECURITY.md)
-
-**TeamForge** *(working name)* is an open-source real-time collaboration project for the Unity Editor. It explores **live Scene synchronization, connected-user presence, same-Scene Hierarchy collaboration, locking and ownership, and direct P2P project bootstrap and transfer** so small teams can work together with less project-copy friction.
+**TeamForge** (working name) is an open-source tool that lets teammates edit the same Scene in Unity. Move a Cube, rename it in the Hierarchy or change a supported Inspector field and check the result in another Editor. Keep using Git, Git LFS or Unity Version Control for project history.
 
 > [!WARNING]
-> **Early Public Preview — source is available, but general installation is not recommended yet.**
->
-> Do not rely on TeamForge as the only copy or recovery method for an important Unity project. Keep a backup and try it on a disposable project first. See **[Current status](docs/STATUS.md)** for the release candidate and remaining hands-on checks.
+> **Windows x64 test preview.** General installation is not recommended. [Validation on two physical PCs is still open](docs/STATUS.md). Start with a disposable copy, keep a separate backup and only join projects you trust.
+
+## Where to start
+
+- **Try it with a teammate.** Get the [Windows release ZIP and SHA-256](builds/README.md#current-published-candidate). Open the release’s one-minute guide and known limitations. GitHub’s source ZIP lacks the Launcher. Follow the [Host and Guest steps](docs/deployment.md#normal-packaged-windows-deployment). Install the same exact Unity 6.3 LTS patch on both PCs. Start on a LAN. From separate homes, both the session server and file sender must be reachable, for example over an authorized VPN. There is no automatic relay.
+- **Explore on your own.** Watch the [demo](#demo) or read [how an invitation becomes a shared Scene](docs/HOW_IT_WORKS.md). You can [check the source locally](#fresh-clone-validation) without a second PC.
+- **Contribute.** Check [open issues](https://github.com/Eun-si123/teamforge-unity-collab/issues) and [work in progress](https://github.com/Eun-si123/teamforge-unity-collab/pulls), then use the [code map](CODEMAP.md) to find the implementation and its tests.
 
 ## Demo
 
@@ -22,9 +22,14 @@
 
 A development capture showing two Unity Editor instances connected through TeamForge and sharing Editor changes in real time. It demonstrates prototype behavior, not production readiness.
 
-Want to understand what happens behind the UI when a Host starts, a fresh Guest joins, a project transfers, or a Scene edit is synchronized? Start with **[How TeamForge works](docs/HOW_IT_WORKS.md)**, then continue to the architecture or code map when you want deeper implementation detail.
+[Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/Eun-si123/teamforge-unity-collab/discussions)
 
 ## At a glance
+
+The source supports selected Scene, Component, Prefab and asset edits. A change on `main` does not update a ZIP you already downloaded. Check [compatibility](docs/compatibility.md) before choosing a project.
+
+<details>
+<summary>See the feature list and current limits</summary>
 
 | Area | Current state |
 | --- | --- |
@@ -42,12 +47,14 @@ Want to understand what happens behind the UI when a Host starts, a fresh Guest 
 | Shared Unity primitives (M3) | 🟡 Create and share Cube, Sphere, Capsule and Cylinder at the Scene root or under a shared non-Prefab parent. The source also shares stock Plane and Quad in Built-in, URP with package Lit and HDRP with package DefaultHDMaterial. All Hierarchy Editors must support stock surfaces. Custom materials and meshes stay local. Physical two-PC verification remains open. |
 | Durable confirmed Session recovery (M4) | 🟡 SQLite-backed recovery implemented, on by default in the Unity Host flow; a changed Baseline started by the bundled Host gets its own store, leaving the previous Session in place; see STATUS for evidence |
 | Project checkpoint / refresh (M5) | 🟡 Partial implementation; see STATUS for integration boundaries |
-| General Component / Inspector / Prefab / Asset collaboration | ⏳ Arbitrary Components, Inspector, Prefabs and Assets not supported outside M1–M3 |
+| Inspector, Prefab and asset edits | Selected fields, instance overrides and asset types are shared. Check [current coverage](docs/STATUS.md) for your workflow. |
 | General-user packaged alpha | ⏳ Not ready yet |
 
 Current source product version: **`0.5.1`** · Packaged target: **Windows x64** · Current candidate state: **FIELD BLOCKED**
 
 For exact release ID, candidate tag, runtime/protocol identity, field evidence, and remaining release gates, use **[STATUS.md](docs/STATUS.md)** and **[release-contract.json](release-contract.json)**. For packaged artifact and SHA-256 identity rules, see **[builds/README.md](builds/README.md)**.
+
+</details>
 
 ## Why TeamForge?
 
@@ -68,23 +75,13 @@ The experiment is to combine **live Editor collaboration** with **project bootst
 
 ## Intended workflow
 
-The long-term common path should feel closer to:
-
-1. Open a Unity project.
-2. Start Collaboration.
-3. Invite another developer.
-4. The other developer gets what they need to join.
-5. Both Editors connect.
-6. Useful project and Scene changes can be seen collaboratively instead of constantly being passed back and forth manually.
-
-There are difficult synchronization, identity, networking, security, and recovery problems hidden inside those six steps. TeamForge exists to explore them seriously.
+In **Window → TeamForge → Collaboration**, the Host reviews and publishes a project snapshot and sends a signed invite. The Guest verifies the publisher and project, receives a separate copy and opens the same saved Scene. Start with an existing shared Cube, move it in each direction without simultaneous edits, then save and reopen. If a change stays pending or is refused, keep both copies and [collect diagnostics](.github/CONTRIBUTING.md#good-bug-and-test-reports) before trying to recover.
 
 ## Important current boundaries
 
 TeamForge is still an experimental collaboration layer, not a finished production platform. In particular:
 
-- Same-Scene Hierarchy operations are narrower than general Scene / Prefab / Asset collaboration.
-- General Component / Inspector / Prefab / Asset synchronization is not a supported current workflow.
+- Only supported edits are shared live. Test the fields and asset types you rely on, especially when scripts recompile or imports affect many files. A connected Editor alone does not confirm that an edit was accepted.
 - Optional M4 durable Session recovery restores confirmed supported edits under a new authority epoch. It does not restore old connections/locks or arbitrary offline edits; see STATUS for scope and evidence.
 - `P2P` currently means **direct Project Peer payload transfer**. The same PC, LAN, or a managed VPN can provide direct reachability, but TeamForge does not currently provide automatic peer discovery, WebRTC/ICE/STUN/TURN, relay, or automatic Internet NAT traversal.
 - The normal end-user path expects packaged runtime/launcher artifacts that are intentionally not committed as canonical source, so the source Git URL is **not a complete end-user installation path**.
@@ -96,18 +93,7 @@ See **[STATUS.md](docs/STATUS.md)** for the full current validation, limitation,
 
 ## Source and validation
 
-The current source is available for **testing, review, security feedback, and contribution**. Start with **[docs/SOURCE.md](docs/SOURCE.md)** for the source-tree and contributor workflow.
-
-Major areas are:
-
-- `unity-package/com.eunsung.teamforge/` — Unity Editor package source and Editor tests
-- `server/` — coordination/session server source and tests
-- `project-peer/` — project bootstrap / direct-transfer tooling and tests
-- `launcher/` — Windows Launcher source and tests; packaged `win-x64/` output is generated separately
-- `scripts/` — development, source-validation, release-validation, and packaging helpers
-- `docs/` — current architecture/status plus historical test, release, and engineering records
-
-Generated runtimes, packaged executables, release ZIPs/manifests, local credentials, private keys, and machine-specific state are intentionally **not** committed as canonical source.
+See the [source guide](docs/SOURCE.md) for prerequisites, the [directory map](docs/SOURCE.md#source-tree) for module ownership and [Unity tests](docs/SOURCE.md#unity-tests) for Editor checks. The public checkout excludes generated runtime and Launcher binaries, personal settings and credentials.
 
 ### Fresh-clone validation
 
@@ -130,11 +116,11 @@ npm run testlab -- run source core --keep-going
 
 `doctor` only checks readiness. `run` executes the batch and writes a `summary.json` with the observed checkout and each result. A local batch does not replace required PR checks, Unity, or field validation. Use `npm run testlab -- plan all-local` to preview broader local checks.
 
-To check edits in the Editor, open **Window → TeamForge → Test Lab → Compare edits between Editors** in both Editors using a package built from the same source. Select the same 1–16 shared objects in one saved Scene, then copy an observation from one Editor into the other. The [four-step batch guide](docs/TEST_LAB.md#compare-selected-edits-between-editors) covers edits, save/reopen and reconnect. This comparison is available in the current source, not the published r11 ZIP. It records observations, not a complete [two-PC field result](docs/TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate).
+To check edits in the Editor, open **Window → TeamForge → Test Lab → Compare edits between Editors** in both Editors using a package built from the same source. Select the same 1–16 shared objects in one saved Scene, then copy an observation from one Editor into the other. The [four-step batch guide](docs/TEST_LAB.md#compare-selected-edits-between-editors) covers edits, save/reopen and reconnect. This source tool records observations. It cannot establish a complete [two-PC field result](docs/TEST_LAB.md#suggested-one-batch-physical-validation-for-the-next-exact-windows-candidate).
 
 ### Automated checks
 
-GitHub Actions checks the Server, Project Peer, launcher runtime-loader, and .NET Windows launcher paths. Relevant pull requests and `main` pushes also run Unity `6000.3.21f1` EditMode / real-server E2E automation, deterministic authority/recovery chaos testing, and repository security automation.
+[GitHub Actions](https://github.com/Eun-si123/teamforge-unity-collab/actions) covers the Server, Project Peer, Windows Launcher and repository checks. The [Unity workflow](.github/workflows/unity-tests.yml) includes 6.3 LTS and an experimental Editor. Check the actual jobs and results for the revision you are testing.
 
 Green CI and automated scanning are useful evidence, but they are not substitutes for independent review or exact physical field validation. The current evidence and remaining two-PC Windows gates are tracked in **[STATUS.md](docs/STATUS.md)**.
 
