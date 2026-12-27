@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([NUnit.Framework.Range(1, 28)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 101, 102, 103, 104, 105, 106, 107, 108)] int seed)
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -31,6 +31,7 @@ namespace EunSung.TeamForge.Tests
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
+                teammate.LogsChanges = true;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-random");
                 var scene = GameObject.Find("Lamp 0").scene;
@@ -56,7 +57,7 @@ namespace EunSung.TeamForge.Tests
                         yield return live.Connect("ci-random");
                     }
                     Undo.IncrementCurrentGroup();
-                    steps.Add("I " + WorkHere(scene, random, step, ref done));
+                    steps.Add("I " + WorkHere(scene, random, step, seed > 100, ref done));
                     Undo.FlushUndoRecordObjects();
                     steps.Add("they " + WorkThere(teammate, lamps, random, step));
                     Debug.Log($"{seed}.{step}: {string.Join(", ", steps.Skip(shown))}");
@@ -72,6 +73,8 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(scene);
                 // The file has none of it, as for someone who only joins now.
                 yield return live.LeaveAndReopen();
+                Debug.Log("~ in the file: " + string.Join(", ", Resources.FindObjectsOfTypeAll<Transform>().Where(item => item.gameObject.scene.IsValid())
+                    .Select(item => $"{item.name} {(TeamForgeObjectIdentity.TryGetGlobalObjectId(item.gameObject, out var saved) ? saved : "")} {(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(item.gameObject, out var made) ? made : "")}")));
                 yield return live.Connect("ci-random");
                 yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
                 yield return live.UntilSameAsServer(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
@@ -106,6 +109,80 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(rock.scene);
                 Assert.That(box == null && inside == null, Is.True);
                 Assert.That(GameObject.Find("Mine"), Is.Not.Null);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Its new place waits for the teammate. Its new name was refused, and took that place with it.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_RenamingWhatWasMovedOutOfADeletedGroupLeavesItThereWhileATeammateHasIt()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                new GameObject("Lamp").transform.SetParent(new GameObject("Group").transform, false);
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moved-and-renamed");
+                var (rock, lamp) = (GameObject.Find("Rock"), GameObject.Find("Lamp"));
+                yield return Until(() => SharedRow(rock) != null && SharedRow(lamp) != null && teammate.Rows.Count == 3, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(rock).SceneId;
+                var lampId = SharedRow(lamp).ObjectId;
+                teammate.Select(lampId);
+                yield return Until(() => teammate.IsAnswered, "the teammate's selection");
+
+                Undo.SetTransformParent(lamp.transform, null, "Move out");
+                Undo.DestroyObjectImmediate(GameObject.Find("Group"));
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Undo.RecordObject(lamp, "Rename");
+                lamp.name = "Lantern";
+                Undo.FlushUndoRecordObjects();
+                yield return Until(() => lamp.name == "Lamp", "the name to go back");
+                Assert.That(lamp.transform.parent == null, Is.True);
+                Undo.RecordObject(rock, "Rename");
+                rock.name = "Stone";
+                Undo.FlushUndoRecordObjects();
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Stone"), "the next change to be shared");
+                teammate.Deselect(lampId);
+                yield return Until(() => teammate.Rows.Count == 2, "the deletion to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // It cannot go back into what is in it by now.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_AnObjectAndItsParentCanChangePlacesWhileATeammateHasOneSelected()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                new GameObject("Lamp").transform.SetParent(new GameObject("Group").transform, false);
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-change-places");
+                var (rock, lamp, group) = (GameObject.Find("Rock"), GameObject.Find("Lamp"), GameObject.Find("Group"));
+                yield return Until(() => SharedRow(rock) != null && SharedRow(lamp) != null && teammate.Rows.Count == 3, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(rock).SceneId;
+                var (lampId, groupId) = (SharedRow(lamp).ObjectId, SharedRow(group).ObjectId);
+                teammate.Select(lampId);
+                yield return Until(() => teammate.IsAnswered, "the teammate's selection");
+
+                Undo.SetTransformParent(lamp.transform, null, "Move out");
+                Undo.SetTransformParent(group.transform, lamp.transform, "Move in");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Undo.RecordObject(rock, "Rename");
+                rock.name = "Stone";
+                Undo.FlushUndoRecordObjects();
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Stone"), "the next change to be shared");
+                Assert.That(group.transform.parent, Is.EqualTo(lamp.transform), TeamForgeHierarchySyncService.Status);
+                teammate.Deselect(lampId);
+                yield return Until(() => teammate.Rows[groupId].parentObjectId == lampId, "the new places to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
@@ -228,11 +305,11 @@ namespace EunSung.TeamForge.Tests
             Selection.activeObject = null;
         }
 
-        private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, ref int done)
+        private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, bool saves, ref int done)
         {
             var all = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
                 .Where(transform => transform.gameObject.hideFlags != HideFlags.DontSave).Select(transform => transform.gameObject).ToArray();
-            var kind = all.Length == 0 ? 0 : random.Next(25);
+            var kind = all.Length == 0 ? 0 : random.Next(saves ? 25 : 24);
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
             done++;
@@ -294,16 +371,11 @@ namespace EunSung.TeamForge.Tests
                     Selection.activeGameObject = random.Next(3) == 0 ? null : target;
                     return $"select '{Selection.activeGameObject?.name}'";
                 case 20:
-                    // What is new gets the identity it has in the file.
-                    done--;
-                    Assert.That(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene), Is.True);
-                    return "save";
-                case 21:
                     var cube = ObjectFactory.CreatePrimitive(PrimitiveType.Cube);
                     cube.name = "Cube " + step;
                     if (random.Next(2) == 0) Undo.SetTransformParent(cube.transform, target.transform, "Create");
                     return $"create '{cube.name}' in '{cube.transform.parent?.name}'";
-                case 22:
+                case 21:
                     // As Create Empty Parent does.
                     if (other.transform.IsChildOf(target.transform) || target.transform.IsChildOf(other.transform)) other = null;
                     var group = new GameObject("Group " + step);
@@ -313,18 +385,23 @@ namespace EunSung.TeamForge.Tests
                     Undo.SetTransformParent(target.transform, group.transform, "Group");
                     if (other != null) Undo.SetTransformParent(other.transform, group.transform, "Group");
                     return $"put '{target.name}' and '{other?.name}' in a new '{group.name}'";
-                case 23:
+                case 22:
                     var some = Enumerable.Range(0, 3).Select(_ => all[random.Next(all.Length)]).Distinct().ToArray();
                     var names = string.Join("', '", some.Select(item => item.name));
                     foreach (var item in some) if (item != null) Undo.DestroyObjectImmediate(item);
                     return $"delete '{names}' together";
-                case 24:
+                case 23:
                     foreach (var item in all.OrderBy(_ => random.Next()).Take(4).ToArray())
                     {
                         Undo.RecordObject(item.transform, "Move together");
                         item.transform.localPosition += new Vector3(0f, 0f, step);
                     }
                     return "move four together";
+                case 24:
+                    // What is new gets the identity it has in the file.
+                    done--;
+                    Assert.That(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene), Is.True);
+                    return "save";
                 default:
                     done--;
                     if (done == 0) return "nothing";

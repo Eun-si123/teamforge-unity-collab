@@ -22,7 +22,8 @@ namespace EunSung.TeamForge
             // As of the last scan of each Scene:
             // Deleted here, not for teammates.
             internal static readonly HashSet<string> Gone = new HashSet<string>(StringComparer.Ordinal);
-            // Moved out of a parent deleted here, or into a parent only here.
+            // Moved out of a parent deleted here or into a parent only here, or
+            // the shared parent is in it by now.
             internal static readonly HashSet<string> Moves = new HashSet<string>(StringComparer.Ordinal);
             // Parents with other children here than for teammates.
             internal static readonly HashSet<string> Groups = new HashSet<string>(StringComparer.Ordinal);
@@ -197,12 +198,27 @@ namespace EunSung.TeamForge
                     missing.Add(row);
                     continue;
                 }
-                if (live.ParentObjectId == row.ParentObjectId || (IsHere(row.ParentObjectId) && !absent.Contains(live.ParentObjectId))) continue;
+                if (live.ParentObjectId == row.ParentObjectId ||
+                    (IsHere(row.ParentObjectId) && !absent.Contains(live.ParentObjectId) && !IsIn(row.ParentObjectId, row.ObjectId, currentById))) continue;
                 Held.Moves.Add(Key(sceneId, row.ObjectId));
                 if (!IsHere(row.ParentObjectId)) Keep(row.ParentObjectId);
                 var by = absent.Contains(live.ParentObjectId) ? null : FirstTaken(sceneId, row.ObjectId, row.ParentObjectId, live.ParentObjectId);
                 if (by != null) waiting.Add((live, by, false));
                 if (by != null || absent.Contains(live.ParentObjectId)) placed.Add(row.ObjectId, row);
+            }
+            // None can go back into what is in it now, so that goes back too.
+            for (var again = placed.Count != 0; again;)
+            {
+                again = false;
+                foreach (var row in previous)
+                {
+                    if (placed.ContainsKey(row.ObjectId) || !currentById.TryGetValue(row.ObjectId, out var live) ||
+                        live.ParentObjectId == row.ParentObjectId || !IsIn(row.ObjectId, row.ObjectId, placed, currentById, previousById)) continue;
+                    placed.Add(row.ObjectId, row);
+                    Held.Moves.Add(Key(sceneId, row.ObjectId));
+                    if (!IsHere(row.ParentObjectId)) Keep(row.ParentObjectId);
+                    again = true;
+                }
             }
             if (missing.Count != 0)
             {
@@ -269,6 +285,19 @@ namespace EunSung.TeamForge
             rows.Sort(CompareHierarchyStates);
             current = rows;
             return true;
+        }
+
+        // Somewhere below it, by the first of the rows that has each parent.
+        private static bool IsIn(string objectId, string aboveId, params Dictionary<string, TeamForgeHierarchyState>[] rows)
+        {
+            var steps = 0;
+            foreach (var known in rows) steps += known.Count;
+            for (; steps > 0 && !string.IsNullOrEmpty(objectId); steps--)
+            {
+                objectId = Array.Find(rows, known => known.ContainsKey(objectId))?[objectId].ParentObjectId;
+                if (objectId == aboveId) return true;
+            }
+            return false;
         }
 
         // Once for each change, for as long as it waits.
