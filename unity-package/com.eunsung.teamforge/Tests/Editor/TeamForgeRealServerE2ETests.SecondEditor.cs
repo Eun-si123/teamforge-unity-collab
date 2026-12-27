@@ -19,7 +19,7 @@ namespace EunSung.TeamForge.Tests
     // The other tests play the teammate. Here the teammate is a second Unity with its
     // own copy of the Project, so what one of them sends has to work in the other. Both do
     // one thing after another at random, and in the end every value of every
-    // Component has to be the same in both.
+    // Component has to be the same in both. Above 2000 they change files too.
     public sealed partial class TeamForgeRealServerE2ETests
     {
         private const string SecondArgument = "-teamforgeSecondEditor";
@@ -30,8 +30,9 @@ namespace EunSung.TeamForge.Tests
         [Serializable]
         private sealed class Round
         {
-            public string scene, prefab, project, session;
+            public string scene, prefab, folder, project, session;
             public int seed;
+            internal int Work => seed % 2000;
         }
 
         [OneTimeTearDown]
@@ -42,19 +43,27 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 103, 202, 1001)] int seed)
+        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 103, 202, 1001, 2005)] int seed)
         {
             GameObject tower = null;
+            var folder = string.Empty;
             using (var live = new SavedSceneSession(() =>
             {
                 BuildSceneOfTwo();
-                if (seed <= 200) return;
+                if (seed > 2000)
+                {
+                    folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Work"));
+                    for (var index = 0; index < 2; index++)
+                        foreach (var kind in new[] { ".mat", ".asset", ".txt", ".anim" }) NewWorkFile($"{folder}/First {index}{kind}", index);
+                    AssetDatabase.SaveAssets();
+                }
+                if (seed % 2000 <= 200) return;
                 tower = SaveTower();
                 PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
             }, delayMilliseconds: 60))
             {
                 var scene = SceneManager.GetActiveScene();
-                var round = new Round { scene = scene.path, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), project = live.ProjectId, session = live.SessionId, seed = seed };
+                var round = new Round { scene = scene.path, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), folder = folder, project = live.ProjectId, session = live.SessionId, seed = seed };
                 _second ??= new SecondEditor();
                 _second.Begin(round);
                 yield return live.JoinTeammate();
@@ -67,13 +76,14 @@ namespace EunSung.TeamForge.Tests
                 yield return _second.Reach("worked", 120);
                 _second.Say("settle");
                 yield return UseTheirPlaces(scene);
+                Debug.Log($"~ {seed}: both are done.");
 
                 var (mine, theirs) = (string.Empty, string.Empty);
                 var since = EditorApplication.timeSinceStartup;
                 for (var end = since + 60; EditorApplication.timeSinceStartup < end && EditorApplication.timeSinceStartup < since + 2;)
                 {
                     for (var next = EditorApplication.timeSinceStartup + 0.25; EditorApplication.timeSinceStartup < next;) yield return null;
-                    (mine, theirs) = (PictureOf(scene, round.prefab), _second.Read("picture"));
+                    (mine, theirs) = (PictureOf(scene, round), _second.Read("picture"));
                     if (mine != theirs) since = EditorApplication.timeSinceStartup;
                 }
                 if (mine != theirs) Debug.Log($"DIFFERENT\n{mine}\nTHEIRS\n{theirs}\n{_second.Log()}");
@@ -82,6 +92,7 @@ namespace EunSung.TeamForge.Tests
                 _second.Say("end");
                 yield return _second.Reach("left", 60);
                 if (tower != null) AssetDatabase.DeleteAsset(round.prefab);
+                if (folder.Length != 0) AssetDatabase.DeleteAsset(folder);
             }
         }
 
@@ -116,8 +127,14 @@ namespace EunSung.TeamForge.Tests
                 }
                 Undo.IncrementCurrentGroup();
                 // Names tell who made what.
-                var what = WorkHere(scene, random, _isSecondEditor ? 1000 + step : step, round.seed, tower, ref done);
+                var number = _isSecondEditor ? 1000 + step : step;
+                var isFile = round.folder.Length != 0 && random.Next(2) == 0;
+                // What Undo takes back can be either kind of work, so neither counts on it.
+                if (isFile) done = 0;
+                var what = isFile ? WorkOnAssetsHere(round.folder, random, number) : WorkHere(scene, random, number, round.Work, tower, ref done);
                 Undo.FlushUndoRecordObjects();
+                // Unity tells of a changed file at the end of the frame.
+                if (isFile) yield return null;
                 Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} {what}");
                 for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
             }
@@ -196,7 +213,7 @@ namespace EunSung.TeamForge.Tests
                     yield return UseTheirPlaces(scene);
                     while (!Heard("end"))
                     {
-                        Say("picture", PictureOf(scene, round.prefab));
+                        Say("picture", PictureOf(scene, round));
                         for (var next = EditorApplication.timeSinceStartup + 0.25; EditorApplication.timeSinceStartup < next;) yield return null;
                     }
                     TeamForgeConnectionService.Disconnect();
@@ -224,8 +241,10 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Everything that the Inspector or the file of the Scene would show, one Component to a line.
-        private static string PictureOf(Scene scene, string prefab)
+        private static string PictureOf(Scene scene, Round round)
         {
+            // Each is asked before a file goes that a teammate deleted. Here both agree.
+            if (TeamForgeSharedDeletes.Offers.Count != 0) TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
             var text = new StringBuilder();
             void Add(Transform item, string indent)
             {
@@ -239,11 +258,18 @@ namespace EunSung.TeamForge.Tests
             }
 
             foreach (var root in scene.GetRootGameObjects()) Add(root.transform, string.Empty);
-            if (prefab.Length != 0 && AssetDatabase.LoadAssetAtPath<GameObject>(prefab) is { } asset)
+            if (round.prefab.Length != 0 && AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab) is { } asset)
             {
                 text.Append("Prefab\n");
                 Add(asset.transform, "    ");
             }
+            if (round.folder.Length != 0 && AssetDatabase.IsValidFolder(round.folder))
+                foreach (var path in WorkFiles(round.folder))
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    // One that was set aside for whoever changed the same file.
+                    if (!TeamForgeNewAssets.IsCopy(guid)) text.Append($"{path} {guid} {(path.EndsWith(".txt") ? File.ReadAllText(path) : ValuesOf(AssetDatabase.LoadMainAssetAtPath(path)))}\n");
+                }
             return text.ToString();
         }
 
@@ -253,7 +279,7 @@ namespace EunSung.TeamForge.Tests
             "m_LocalEulerAnglesHint", "m_EditorHideFlags", "m_EditorClassIdentifier",
         };
 
-        private static string ValuesOf(Component component)
+        private static string ValuesOf(UnityEngine.Object component)
         {
             if (component == null) return "missing";
             var text = new StringBuilder(component.GetType().Name);
