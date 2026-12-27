@@ -922,6 +922,14 @@ namespace EunSung.TeamForge
                 RaiseChanged();
                 return true;
             }
+            // Or this user deleted it, or undid its creation, while the answer was on its way.
+            if (WasDeletedHereSince(rejected))
+            {
+                SetStatus($"This object was deleted here before the {rejected.Kind} reached the Coordinator.");
+                _scanScheduled = true;
+                RaiseChanged();
+                return true;
+            }
             // Or a teammate selected something just before, and it waits for that.
             var taken = IsSelectedByTeammate(message.reason);
             // Only when there was something newer to see, or it would go on forever.
@@ -968,6 +976,11 @@ namespace EunSung.TeamForge
             (reason == "object_deleted" || reason == "missing_object") && !_recoveryBlocked && !IsReviewed(rejected) &&
             rejected.Kind != "create_object" && !rejected.AuthorityBeforeLocalMutation &&
             !Authoritative.Contains(rejected.SceneId, rejected.ObjectId);
+
+        // Its row is as it was, and the deletion is what is left to share.
+        private static bool WasDeletedHereSince(TeamForgePendingHierarchyOperation rejected) =>
+            !_recoveryBlocked && !IsReviewed(rejected) && rejected.Kind != "create_object" && rejected.Kind != "delete_object" &&
+            !rejected.AuthorityBeforeLocalMutation && IsGoneHere(rejected.SceneId, rejected.ObjectId);
 
         private static bool StillDiffersFromNewerRow(TeamForgePendingHierarchyOperation rejected)
         {
