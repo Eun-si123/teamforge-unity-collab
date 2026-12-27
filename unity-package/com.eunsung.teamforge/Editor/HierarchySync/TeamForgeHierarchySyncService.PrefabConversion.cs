@@ -364,12 +364,14 @@ namespace EunSung.TeamForge
                 foreach (var root in scene.GetRootGameObjects())
                     foreach (var component in root.GetComponentsInChildren<Component>(true))
                         if (component != null && !(component is Transform) && !targets.Contains(component.gameObject) &&
-                            RefersTo(component, targets)) ComponentEdits.Tracker.NoteChanged(component);
+                            ReferencesTo(targets, component) is { } paths) ComponentEdits.Tracker.NoteRenamed(component, paths);
             }
         }
 
-        private static bool RefersTo(Component component, HashSet<GameObject> targets)
+        // Null when it has none.
+        private static List<string> ReferencesTo(HashSet<GameObject> targets, Component component)
         {
+            List<string> paths = null;
             using (var serialized = new SerializedObject(component))
             {
                 var property = serialized.GetIterator();
@@ -379,10 +381,10 @@ namespace EunSung.TeamForge
                     if (property.propertyType != SerializedPropertyType.ObjectReference || property.propertyPath == "m_GameObject") continue;
                     var value = property.objectReferenceValue;
                     var owner = value is Component other ? other.gameObject : value as GameObject;
-                    if (owner != null && targets.Contains(owner)) return true;
+                    if (owner != null && targets.Contains(owner)) (paths ??= new List<string>()).Add(property.propertyPath);
                 }
             }
-            return false;
+            return paths;
         }
     }
 }

@@ -22,6 +22,7 @@ namespace EunSung.TeamForge
             internal Dictionary<string, TeamForgePropertyValue?> Before;
             // False when nothing said which of the values changed here.
             internal bool HadBaseline;
+            internal HashSet<string> Renamed;
         }
 
         private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue>> _baselines =
@@ -36,6 +37,9 @@ namespace EunSung.TeamForge
         // stay here, and are not sent again, until someone changes them again.
         private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>> _refused =
             new Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>>();
+        // By path: values that refer to an object teammates know by another name now. They
+        // are the same here, also when the baseline was read only after that.
+        private readonly Dictionary<Component, HashSet<string>> _renamed = new Dictionary<Component, HashSet<string>>();
         private readonly Func<GameObject, string> _sharedIdOf;
         private readonly Func<string, GameObject> _objectOf;
         private readonly Predicate<Component> _sharesMaterialsApart;
@@ -57,6 +61,7 @@ namespace EunSung.TeamForge
             _isChanged.Clear();
             _withLocalValues.Clear();
             _refused.Clear();
+            _renamed.Clear();
         }
 
         internal bool IsChanged(Component component) => _isChanged.Contains(component);
@@ -66,6 +71,16 @@ namespace EunSung.TeamForge
         internal void NoteChanged(Component component)
         {
             if (TeamForgeComponentProperties.IsShareable(component) && _isChanged.Add(component)) _changed.Add(component);
+        }
+
+        internal void NoteRenamed(Component component, IEnumerable<string> paths)
+        {
+            if (!TeamForgeComponentProperties.IsShareable(component)) return;
+            // Nothing else of it changed here.
+            Observe(component);
+            if (!_renamed.TryGetValue(component, out var renamed)) _renamed[component] = renamed = new HashSet<string>(StringComparer.Ordinal);
+            renamed.UnionWith(paths);
+            NoteChanged(component);
         }
 
         internal void ForgetChange(Component component)
@@ -93,6 +108,7 @@ namespace EunSung.TeamForge
             ForgetChange(component);
             _baselines.Remove(component);
             _refused.Remove(component);
+            _renamed.Remove(component);
         }
 
         private void Trim()
@@ -131,6 +147,7 @@ namespace EunSung.TeamForge
             local = null;
             tooLarge = false;
             ForgetChange(component);
+            _renamed.Remove(component, out var renamed);
             var current = Read(component, shared: shared);
             if (current == null)
             {
@@ -148,13 +165,13 @@ namespace EunSung.TeamForge
                     if (current.TryGetValue(value.path, out var shown)) baseline[value.path] = shown;
             if (known) TeamForgeManagedReferences.ForgetReplaced(baseline, current);
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
-            var edit = new Edit { Component = component, HadBaseline = known, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
+            var edit = new Edit { Component = component, HadBaseline = known, Renamed = renamed, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
             var values = new List<TeamForgeComponentValueDto>();
             var defaults = whole ? TeamForgeComponentDefaults.Of(component.GetType()) : null;
             foreach (var pair in candidates)
             {
                 if (defaults != null && defaults.TryGetValue(pair.Key, out var usual) && usual.Equals(pair.Value)) continue;
-                var wasKnown = baseline.TryGetValue(pair.Key, out var before);
+                var wasKnown = baseline.TryGetValue(pair.Key, out var before) && renamed?.Contains(pair.Key) != true;
                 if (wasKnown && before.Equals(pair.Value)) continue;
                 if (pair.Value.IsLocal)
                 {
@@ -184,6 +201,7 @@ namespace EunSung.TeamForge
         internal void PutBack(Edit edit)
         {
             if (edit.Component == null || !_baselines.TryGetValue(edit.Component, out var baseline)) return;
+            if (edit.Renamed != null) NoteRenamed(edit.Component, edit.Renamed);
             if (!edit.HadBaseline)
             {
                 // Else all of them would count as changed here, and replace
@@ -223,6 +241,8 @@ namespace EunSung.TeamForge
             foreach (var pair in current)
                 if (!baseline.TryGetValue(pair.Key, out var before)) differences[pair.Key] = null;
                 else if (!before.Equals(pair.Value)) differences[pair.Key] = before;
+            if (_renamed.TryGetValue(component, out var renamed))
+                foreach (var path in renamed) if (current.ContainsKey(path)) differences[path] = null;
             return differences;
         }
 

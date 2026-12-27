@@ -244,8 +244,19 @@ namespace EunSung.TeamForge.Tests
                 // One that Unity takes for changed here would wait.
                 string WhatIsUnsaved() => string.Join(", ", AssetDatabase.LoadAllAssetsAtPath(path).Where(EditorUtility.IsDirty).Select(part => $"{part.GetType().Name} {EditorUtility.GetDirtyCount(part)}"));
                 var unsaved = WhatIsUnsaved();
-                for (var end = EditorApplication.timeSinceStartup + 10; WidthAt(path) != 100f && EditorApplication.timeSinceStartup < end;) yield return null;
-                Assert.That(WidthAt(path), Is.EqualTo(100f), $"The teammate's Terrain. Unsaved: '{unsaved}', now '{WhatIsUnsaved()}', in use: {GUIUtility.hotControl}.");
+                // Nothing is written while Unity compiles, as it can after another render pipeline.
+                var (busy, last, started) = (0.0, EditorApplication.timeSinceStartup, EditorApplication.timeSinceStartup);
+                while (WidthAt(path) != 100f && last < started + 15 + busy && busy < 60)
+                {
+                    yield return null;
+                    if (EditorApplication.isCompiling || EditorApplication.isUpdating) busy += EditorApplication.timeSinceStartup - last;
+                    last = EditorApplication.timeSinceStartup;
+                }
+                Assert.That(WidthAt(path), Is.EqualTo(100f), $"The teammate's Terrain. Unsaved: '{unsaved}', now '{WhatIsUnsaved()}', in use: {GUIUtility.hotControl}, " +
+                    $"importer {EditorUtility.IsDirty(AssetImporter.GetAtPath(path))}, busy for {busy:0.0} s, refused: '{string.Join("; ", teammate.Refusals)}', " +
+                    string.Join(", ", typeof(TeamForgeAssetEditService).Assembly.GetType("EunSung.TeamForge.TeamForgeMediaAssets")
+                        .GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                        .Select(field => $"{field.Name} {(field.GetValue(null) is ICollection many ? many.Count : field.GetValue(null))}")));
                 Assert.That(File.ReadAllBytes(path), Is.EqualTo(first));
                 Paint(300f);
                 teammate.MakeMedia(guid, path, second, meta, firstHash);

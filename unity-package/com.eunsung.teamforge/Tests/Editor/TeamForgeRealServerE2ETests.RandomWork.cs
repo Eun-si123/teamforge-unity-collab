@@ -331,6 +331,35 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The Session deleted it and this Editor has not heard of that yet, so it comes back as another object.
+        [UnityTest]
+        public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                var rock = new GameObject("Rock");
+                new GameObject("Manager", typeof(TeamForgeComponentEditProbe)).GetComponent<TeamForgeComponentEditProbe>().target = rock;
+            }, delayMilliseconds: 150))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-undone-deletion");
+                yield return Until(() => SharedRow(GameObject.Find("Manager")) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                var manager = SharedRow(GameObject.Find("Manager"));
+                Undo.ClearAll();
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(GameObject.Find("Rock"));
+                yield return Until(() => teammate.Rows.Count == 1, "the teammate to hear of the deletion");
+                Undo.PerformUndo();
+                yield return live.Drop();
+                yield return live.Connect("ci-undone-deletion");
+                yield return Until(() => teammate.Rows.Count == 2, "the Rock to be back");
+                yield return Until(() => HasShared(manager.SceneId, manager.ObjectId, "target", "object:" + SharedRow(GameObject.Find("Rock"))?.ObjectId), "the reference to it");
+                yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // Where both moved an object while this Editor was away, its user is asked.
         private static bool IsPart(GameObject item) => PrefabUtility.IsPartOfPrefabInstance(item) && !PrefabUtility.IsOutermostPrefabInstanceRoot(item);
 
