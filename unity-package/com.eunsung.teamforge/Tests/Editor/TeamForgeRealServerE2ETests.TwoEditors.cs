@@ -363,6 +363,7 @@ namespace EunSung.TeamForge.Tests
             private readonly Dictionary<string, Action> _unanswered = new Dictionary<string, Action>();
             private readonly Dictionary<string, Vector3> _moves = new Dictionary<string, Vector3>();
             private readonly string _userId;
+            private readonly bool _readAssetSnapshots;
             private Task _sending = Task.CompletedTask;
 
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
@@ -389,7 +390,11 @@ namespace EunSung.TeamForge.Tests
 
             internal bool IsAnswered => _unanswered.Count == 0;
 
-            internal ProtocolTeammate(string userId) => _userId = userId;
+            internal ProtocolTeammate(string userId, bool readAssetSnapshots = false)
+            {
+                _userId = userId;
+                _readAssetSnapshots = readAssetSnapshots;
+            }
 
             internal IEnumerator Join(string projectId, string sessionId)
             {
@@ -707,6 +712,10 @@ namespace EunSung.TeamForge.Tests
                         Revision = applied.serverRevision;
                         _unanswered.Remove(applied.requestId ?? string.Empty);
                         break;
+                    case "asset_files_snapshot":
+                        if (_readAssetSnapshots)
+                            Files.AddRange(TeamForgeProtocol.Deserialize<AssetFilesSnapshotMessage>(json)?.files ?? Array.Empty<TeamForgeAssetFileDto>());
+                        break;
                     case "asset_file_applied":
                         var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
                         if (_unanswered.Remove(made.requestId)) break;
@@ -729,6 +738,10 @@ namespace EunSung.TeamForge.Tests
                         var places = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);
                         if (!_unanswered.Remove(places.requestId)) MovesHeard += places.moves.Length;
                         foreach (var move in places.moves) Moves[move.asset] = move.path;
+                        break;
+                    case "asset_media_snapshot":
+                        if (_readAssetSnapshots)
+                            foreach (var file in TeamForgeProtocol.Deserialize<AssetMediaSnapshotMessage>(json)?.files ?? Array.Empty<TeamForgeAssetMediaDto>()) Fetch(file);
                         break;
                     case "asset_media_applied":
                         var added = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
