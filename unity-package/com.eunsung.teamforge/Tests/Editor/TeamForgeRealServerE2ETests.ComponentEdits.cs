@@ -353,7 +353,7 @@ namespace EunSung.TeamForge.Tests
 
             internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 
-            internal IEnumerator Connect(string userId) => ConnectTo(_link?.Address ?? "http://127.0.0.1:" + EditorPort, ProjectId, _sessionId, userId);
+            internal IEnumerator Connect(string userId, string serverAddress = null) => ConnectTo(serverAddress ?? _link?.Address ?? "http://127.0.0.1:" + EditorPort, ProjectId, _sessionId, userId);
 
             internal static IEnumerator ConnectTo(string address, string projectId, string sessionId, string userId)
             {
