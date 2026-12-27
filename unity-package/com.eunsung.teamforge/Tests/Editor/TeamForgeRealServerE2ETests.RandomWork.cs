@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([NUnit.Framework.Range(1, 16)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([NUnit.Framework.Range(1, 28)] int seed)
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -41,7 +41,7 @@ namespace EunSung.TeamForge.Tests
                 Undo.ClearAll();
                 var random = new System.Random(seed);
                 var steps = new List<string>();
-                var (done, away) = (0, 0);
+                var (done, away, shown) = (0, 0, 0);
                 for (var step = 0; step < 60; step++)
                 {
                     if (away == 0 && random.Next(25) == 0)
@@ -59,13 +59,16 @@ namespace EunSung.TeamForge.Tests
                     steps.Add("I " + WorkHere(scene, random, step, ref done));
                     Undo.FlushUndoRecordObjects();
                     steps.Add("they " + WorkThere(teammate, lamps, random, step));
+                    Debug.Log($"{seed}.{step}: {string.Join(", ", steps.Skip(shown))}");
+                    shown = steps.Count;
                     for (var end = EditorApplication.timeSinceStartup + random.Next(4) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
                 }
                 Selection.activeObject = null;
                 if (away > 0) yield return live.Connect("ci-random");
                 foreach (var id in teammate.Selected) teammate.Deselect(id);
-                Debug.Log($"Random work {seed}:\n{string.Join("\n", steps)}\nRefused to the teammate: {string.Join("; ", teammate.Refusals)}");
+                Debug.Log($"{seed} is done. Refused to the teammate: {string.Join("; ", teammate.Refusals)}");
 
+                yield return UseTheirPlaces(scene);
                 yield return live.UntilSameAsServer(scene);
                 // The file has none of it, as for someone who only joins now.
                 yield return live.LeaveAndReopen();
@@ -73,6 +76,94 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
                 yield return live.UntilSameAsServer(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
             }
+        }
+
+        // Found that way: nothing made since the Scene was opened could be deleted by a
+        // teammate while this Editor was away, or it did not come back to the Session.
+        [UnityTest]
+        public IEnumerator RealServer_WhatWasMadeInTheSessionIsGoneWhenATeammateDeletedItMeanwhile()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-made-and-deleted");
+                var rock = GameObject.Find("Rock");
+                yield return Until(() => SharedRow(rock) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(rock).SceneId;
+                var box = new GameObject("Box");
+                var inside = new GameObject("Inside");
+                inside.transform.SetParent(box.transform, false);
+                yield return Until(() => teammate.Rows.Count == 3 && SharedRow(inside) != null, "what I made to be shared");
+                var boxId = SharedRow(box).ObjectId;
+
+                yield return live.Drop();
+                new GameObject("Mine").transform.SetParent(inside.transform, false);
+                teammate.Delete(boxId);
+                yield return Until(() => teammate.Rows.Count == 1, "the teammate to delete it");
+                yield return live.Connect("ci-made-and-deleted");
+                yield return Until(() => teammate.Rows.Count == 2, "what I made meanwhile to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(box == null && inside == null, Is.True);
+                Assert.That(GameObject.Find("Mine"), Is.Not.Null);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // And a change that is refused after its object was deleted here stopped the whole Hierarchy.
+        [UnityTest]
+        public IEnumerator RealServer_DeletingWhatWasJustRenamedGoesOnWhenTheNameIsRefused()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                new GameObject("Lamp");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-renamed-and-deleted");
+                var (rock, lamp) = (GameObject.Find("Rock"), GameObject.Find("Lamp"));
+                yield return Until(() => SharedRow(rock) != null && SharedRow(lamp) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(rock).SceneId;
+                var lampId = SharedRow(lamp).ObjectId;
+
+                live.Paused = true;
+                teammate.Select(lampId);
+                yield return Until(() => teammate.IsAnswered, "the teammate's selection");
+                Undo.RecordObject(lamp, "Rename");
+                lamp.name = "Lantern";
+                Undo.FlushUndoRecordObjects();
+                yield return Until(() => TeamForgeHierarchySyncService.HasPendingOperation, "the new name to be sent");
+                Undo.DestroyObjectImmediate(lamp);
+                live.Paused = false;
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Undo.RecordObject(rock, "Rename");
+                rock.name = "Stone";
+                Undo.FlushUndoRecordObjects();
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Stone"), "the next change to be shared");
+                Assert.That(teammate.Rows.ContainsKey(lampId), Is.True, "The teammate still has it selected.");
+                teammate.Deselect(lampId);
+                yield return Until(() => teammate.Rows.Count == 1, "the deletion to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Where both moved an object while this Editor was away, its user is asked.
+        private static IEnumerator UseTheirPlaces(UnityEngine.SceneManagement.Scene scene)
+        {
+            yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeHierarchySyncService.HasPendingOperation, "everything to be sent");
+            foreach (var transform in scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true)).ToArray())
+            {
+                if (transform == null) continue;
+                Selection.activeGameObject = transform.gameObject;
+                if (!TeamForgeTransformSyncService.ActiveSelectionCanUseSharedTransform) continue;
+                Debug.Log($"Both moved '{transform.name}'.");
+                var isSettled = false;
+                yield return Until(() => isSettled |= TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out _), "the teammate's place");
+            }
+            Selection.activeObject = null;
         }
 
         private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, ref int done)
