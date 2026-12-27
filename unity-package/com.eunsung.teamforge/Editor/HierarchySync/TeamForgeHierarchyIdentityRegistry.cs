@@ -239,6 +239,12 @@ namespace EunSung.TeamForge
             }
 
             if (!TeamForgeObjectIdentity.TryResolveSaved(parsed, globalObjectId, out target)) return false;
+            // Its Scene was opened from its file again, where this is still the one before.
+            if (LogicalByEntityId.TryGetValue(target.GetEntityId(), out var current) && current != logicalId)
+            {
+                target = null;
+                return false;
+            }
             BindLogicalCore(logicalId, target, false);
             return true;
         }

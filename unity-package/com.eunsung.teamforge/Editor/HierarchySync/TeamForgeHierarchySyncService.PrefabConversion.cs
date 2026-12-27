@@ -334,6 +334,11 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
                     renewed.Add(target);
                 }
+                // So is a part that was not shared yet. A file of the Scene may have it in the instance before this one.
+                foreach (var part in root.GetComponentsInChildren<Transform>(true))
+                    if (HasPrefabDefinedPlacement(part.gameObject) && !renewed.Contains(part.gameObject) &&
+                        TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(part.gameObject, out var unshared) && !Authoritative.Contains(sceneId, unshared))
+                        TeamForgeHierarchyIdentityRegistry.Retire(unshared);
                 PrefabLinks.Settled.RemoveWhere(other => other.transform.IsChildOf(root.transform));
                 PrefabLinks.Renewing.Add(root);
             }

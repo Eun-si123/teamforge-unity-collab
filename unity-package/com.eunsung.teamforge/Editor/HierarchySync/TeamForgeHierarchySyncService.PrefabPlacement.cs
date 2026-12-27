@@ -705,7 +705,13 @@ namespace EunSung.TeamForge
                     // from placement, so a same-GUID reorder still fails closed.
                     if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
                     var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
-                    if (existingAsset != null && PrefabSourceOrderHash(existingAsset) == root.PrefabSourceOrderHash) continue;
+                    if (existingAsset != null && PrefabSourceOrderHash(existingAsset) == root.PrefabSourceOrderHash)
+                    {
+                        // The file of the Scene may not know yet which of its parts is which.
+                        partsByParent ??= PartsByParent(rows);
+                        PrefabShapeMatches(existingAsset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty);
+                        continue;
+                    }
                     // One changed during this Session is about to be renewed.
                     if (existingAsset == null || !TeamForgeNewAssets.IsChangedInSession(existingPath))
                     {

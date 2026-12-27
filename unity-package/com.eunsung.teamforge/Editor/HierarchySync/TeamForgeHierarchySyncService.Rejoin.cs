@@ -375,6 +375,8 @@ namespace EunSung.TeamForge
         private static void KeepPlaceUntilArranged(TeamForgeHierarchyState row)
         {
             var parent = ResolveParent(row);
+            // A part is found by its place in the instance.
+            if (row.PrefabPart && !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _)) return;
             row.SiblingIndex = TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) && target.transform.parent == parent
                 ? SiblingIndexOf(target.transform)
                 : LocalObjectByKey.Count + LastShared.Plan.Rows.Count;
