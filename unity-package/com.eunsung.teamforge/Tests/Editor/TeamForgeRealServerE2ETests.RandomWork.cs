@@ -81,6 +81,7 @@ namespace EunSung.TeamForge.Tests
                     Debug.Log($"= here '{item.name}' {SharedRow(item.gameObject)?.ObjectId ?? "not shared"} in '{item.parent?.name}' {(IsPart(item.gameObject) ? "part" : "")}");
                 yield return UseTheirPlaces(scene);
                 yield return live.UntilSameAsServer(scene);
+                yield return UntilSameProbes(teammate, lamps, scene);
                 // The file has none of it, as for someone who only joins now.
                 yield return live.LeaveAndReopen();
                 Debug.Log("~ in the file: " + string.Join(", ", Resources.FindObjectsOfTypeAll<Transform>().Where(item => item.gameObject.scene.IsValid())
@@ -90,6 +91,26 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
                 if (tower != null) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
             }
+        }
+
+        // A row says which Components were added or removed since the file of the Scene.
+        private static IEnumerator UntilSameProbes(ProtocolTeammate teammate, string[] lamps, UnityEngine.SceneManagement.Scene scene)
+        {
+            string Difference()
+            {
+                foreach (var item in scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true)))
+                {
+                    if (!(SharedRow(item.gameObject) is { } shared) || !teammate.Rows.TryGetValue(shared.ObjectId, out var row)) continue;
+                    var edit = row.hasComponentEdits
+                        ? Array.Find(row.componentEdits, one => one.whole && one.type.StartsWith(typeof(TeamForgeComponentEditProbe).FullName + ",", StringComparison.Ordinal)) : null;
+                    var theirs = edit?.count ?? (lamps.Contains(row.objectId) ? 1 : 0);
+                    var here = item.GetComponents<TeamForgeComponentEditProbe>().Length;
+                    if (here != theirs) return $"'{item.name}' has {here} Components here and {theirs} for the teammate";
+                }
+                return null;
+            }
+            for (var end = EditorApplication.timeSinceStartup + 15; Difference() != null && EditorApplication.timeSinceStartup < end;) yield return null;
+            Assert.That(Difference(), Is.Null);
         }
 
         // Found that way: nothing made since the Scene was opened could be deleted by a
