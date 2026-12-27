@@ -540,7 +540,7 @@ namespace EunSung.TeamForge.Tests
                 var isChanged = false;
                 void Change()
                 {
-                    if (isChanged || SharedRow(Inside("Theirs", "Base")) == null) return;
+                    if (isChanged || GameObject.Find("Theirs") == null || SharedRow(Inside("Theirs", "Base")) == null) return;
                     isChanged = true;
                     var root = PrefabUtility.LoadPrefabContents(path);
                     try
@@ -580,7 +580,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => SharedRow(GameObject.Find("Rock")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
                 teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
                 teammate.Place("Theirs", asset);
-                yield return Until(() => SharedRow(Inside("Theirs", "Middle")) != null, "the teammate's instance");
+                yield return Until(() => GameObject.Find("Theirs") != null && SharedRow(Inside("Theirs", "Middle")) != null, "the teammate's instance");
                 var middle = Inside("Theirs", "Middle");
                 Undo.DestroyObjectImmediate(middle.GetComponent<TeamForgeComponentEditProbe>());
                 yield return Until(() => SharedRow(middle).ComponentEdits is { } edits && Array.Exists(edits, edit => TeamForgeComponentEdits.IsRemoval(edit) &&
