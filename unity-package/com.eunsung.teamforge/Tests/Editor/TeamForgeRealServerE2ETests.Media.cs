@@ -80,7 +80,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(AssetDatabase.AssetPathToGUID(copyPath), Is.Not.EqualTo(oldGuid));
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.Media.Keys, Is.EqualTo(new[] { freshGuid }), "What a teammate made is not sent back, and the copy stays here.");
-                AssetDatabase.RenameAsset(copyPath, "Kept.png");
+                AssetDatabase.RenameAsset(copyPath, "Kept");
                 copyPath = copyPath.Substring(0, copyPath.LastIndexOf('/')) + "/Kept.png";
                 yield return Until(() => teammate.Media.ContainsKey(AssetDatabase.AssetPathToGUID(copyPath)), "the copy under a name of its own");
 
