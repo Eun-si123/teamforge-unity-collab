@@ -19,8 +19,9 @@ test("an edit names a Project asset and values that no Scene is needed for (#114
   for (const [changes, expected] of [[{ asset: "Assets/Red.mat" }, /GUID/], [{ assetType: "Material" }, /assetType/], [{ values: [] }, /empty/],
     [{ values: [value("a", "1"), value("a", "2")] }, /twice/], [{ values: [value("a", "object:tf:1", "reference")] }, /other assets/],
     [{ values: [value("a", "x", "gone")] }, /other assets/], [{ values: [value("a", "x", "code")] }, /kind/],
-    [{ values: ["a", "b", "c", "d"].map(name => value(name, "x".repeat(16_000), "text")) }, /49152/]])
+    [{ values: Array.from({ length: 33 }, (_, index) => value(`v${index}`, "x".repeat(16_000), "text")) }, /524288/]])
     assert.match(errorOf(changes), expected);
+  assert.equal(errorOf({ values: Array.from({ length: 5_000 }, (_, index) => value(`items.Array.data[${index}].price`, "12.5")) }), null, "a large list");
 });
 
 test("a Session keeps the last value of each property and comes back from disk with them", () => {
@@ -46,6 +47,9 @@ test("a joining Editor gets everything in lists that fit a message, and a Sessio
   const lists = assetEditLists(session);
   assert.deepEqual(lists.flat(), [...session.assetEdits.values()]);
   assert.ok(lists.every(list => Buffer.byteLength(JSON.stringify(list)) < 50_000));
+  const large = createSessionState();
+  for (const index of [1, 2, 3]) commitAssetEdit(large, edit(index, ...(index === 2 ? Array.from({ length: 5_000 }, (_, at) => value(`v${at}`, "1")) : [value("a", "1")])));
+  assert.deepEqual(assetEditLists(large).map(list => list.length), [1, 1, 1], "a large asset travels by itself");
   assert.equal(commitAssetEdit(session, edit(1, value("text", "", "text"))), null, "a value that shrinks makes room");
   assert.equal(commitAssetEdit(session, edit(count + 1, long)), null);
 });

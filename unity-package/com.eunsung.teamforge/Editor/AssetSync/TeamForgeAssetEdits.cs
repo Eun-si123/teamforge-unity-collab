@@ -12,7 +12,7 @@ namespace EunSung.TeamForge
     {
         // A property that is there no more, such as an override a Material Variant dropped.
         internal const string Gone = "gone";
-        internal const int MaximumAssetBytes = 49152;
+        internal const int MaximumAssetBytes = 524288;
 
         private static readonly HashSet<string> OtherTypes = new HashSet<string>(StringComparer.Ordinal)
             { "UnityEngine.PhysicsMaterial", "UnityEngine.PhysicsMaterial2D", "UnityEngine.TerrainLayer", "UnityEngine.LightingSettings" };

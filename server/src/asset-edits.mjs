@@ -10,7 +10,9 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // Editor took out again, such as an override of a Material Variant, is "gone".
 
 const MAXIMUM_ASSETS = 1_024;
-const MAXIMUM_ASSET_BYTES = 49_152;
+// A list of a thousand items has some thousand values, and one put in front changes them all.
+const MAXIMUM_ASSET_BYTES = 524_288;
+const LIST_BYTES = 49_152;
 export const MAXIMUM_ASSET_EDIT_BYTES = 4_194_304;
 const KIND_IS_FINE = value => value.kind === "gone" ? value.value === ""
   : value.kind !== "reference" || value.value === "" || value.value.startsWith("asset:");
@@ -50,7 +52,7 @@ export function commitAssetEdit(session, { asset, assetType, values }) {
 /** What a joining Editor needs, in lists that each fit a message. */
 export const assetEditLists = session => listsOf(session.assetEdits.values());
 
-/** Splits entries into lists that each fit a message. */
+/** Splits entries into lists that each fit a message. A large one has a list of its own. */
 export function listsOf(entries) {
   const lists = [];
   let room = 0;
@@ -58,7 +60,7 @@ export function listsOf(entries) {
     const bytes = bytesOf(entry);
     if (lists.length === 0 || bytes > room) {
       lists.push([]);
-      room = MAXIMUM_ASSET_BYTES;
+      room = LIST_BYTES;
     }
     lists.at(-1).push(entry);
     room -= bytes;
