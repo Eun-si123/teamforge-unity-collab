@@ -19,7 +19,8 @@ namespace EunSung.TeamForge.Tests
     // The other tests play the teammate. Here the teammate is a second Unity with its
     // own copy of the Project, so what one of them sends has to work in the other. Both do
     // one thing after another at random, and in the end every value of every
-    // Component has to be the same in both. Above 2000 they change files too.
+    // Component has to be the same in both. Above 2000 they change files too,
+    // and above 4000 whatever Components have to set.
     public sealed partial class TeamForgeRealServerE2ETests
     {
         private const string SecondArgument = "-teamforgeSecondEditor";
@@ -33,6 +34,8 @@ namespace EunSung.TeamForge.Tests
             public string scene, prefab, folder, project, session;
             public int seed;
             internal int Work => seed % 2000;
+            internal bool HasFiles => seed / 2000 % 2 != 0;
+            internal bool HasComponents => seed >= 4000;
         }
 
         [OneTimeTearDown]
@@ -43,14 +46,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 103, 202, 1001, 2005)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 103, 104, 202, 203, 1001, 1002, 1003, 2005, 2006, 2203, 3001, 4005, 4006, 4007, 4103, 4202, 4203, 5001, 6005, 6202, 7001)] int seed)
         {
             GameObject tower = null;
             var folder = string.Empty;
             using (var live = new SavedSceneSession(() =>
             {
                 BuildSceneOfTwo();
-                if (seed > 2000)
+                if (new Round { seed = seed }.HasFiles)
                 {
                     folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Work"));
                     for (var index = 0; index < 2; index++)
@@ -64,6 +67,8 @@ namespace EunSung.TeamForge.Tests
             {
                 var scene = SceneManager.GetActiveScene();
                 var round = new Round { scene = scene.path, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), folder = folder, project = live.ProjectId, session = live.SessionId, seed = seed };
+                // Unity says so when a Component cannot be added or gets a value it does not take.
+                LogAssert.ignoreFailingMessages = round.HasComponents;
                 _second ??= new SecondEditor();
                 _second.Begin(round);
                 yield return live.JoinTeammate();
@@ -131,7 +136,9 @@ namespace EunSung.TeamForge.Tests
                 var isFile = round.folder.Length != 0 && random.Next(2) == 0;
                 // What Undo takes back can be either kind of work, so neither counts on it.
                 if (isFile) done = 0;
-                var what = isFile ? WorkOnAssetsHere(round.folder, random, number) : WorkHere(scene, random, number, round.Work, tower, ref done);
+                var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
+                    : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(scene, random, number, round, ref done)
+                    : WorkHere(scene, random, number, round.Work, tower, ref done);
                 Undo.FlushUndoRecordObjects();
                 // Unity tells of a changed file at the end of the frame.
                 if (isFile) yield return null;
@@ -141,6 +148,114 @@ namespace EunSung.TeamForge.Tests
             Selection.activeObject = null;
             if (away > 0) yield return connect();
         }
+
+        private static readonly string[] AddedTypes =
+        {
+            "UnityEngine.BoxCollider, UnityEngine.PhysicsModule", "UnityEngine.CapsuleCollider, UnityEngine.PhysicsModule", "UnityEngine.Rigidbody, UnityEngine.PhysicsModule",
+            "UnityEngine.HingeJoint, UnityEngine.PhysicsModule", "UnityEngine.Light, UnityEngine.CoreModule", "UnityEngine.Camera, UnityEngine.CoreModule",
+            "UnityEngine.LineRenderer, UnityEngine.CoreModule", "UnityEngine.MeshRenderer, UnityEngine.CoreModule", "UnityEngine.LODGroup, UnityEngine.CoreModule",
+            "UnityEngine.ReflectionProbe, UnityEngine.CoreModule", "UnityEngine.AudioSource, UnityEngine.AudioModule", "UnityEngine.AudioReverbZone, UnityEngine.AudioModule",
+            "UnityEngine.Animator, UnityEngine.AnimationModule", "UnityEngine.ParticleSystem, UnityEngine.ParticleSystemModule", "UnityEngine.Canvas, UnityEngine.UIModule",
+            "UnityEngine.CanvasGroup, UnityEngine.UIModule", "UnityEngine.UI.Image, UnityEngine.UI", "UnityEngine.UI.Button, UnityEngine.UI", "UnityEngine.UI.VerticalLayoutGroup, UnityEngine.UI",
+        };
+
+        // As in the Inspector: any Component, and any value that it shows.
+        private static string WorkOnComponentsHere(Scene scene, System.Random random, int number, Round round, ref int done)
+        {
+            var all = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true)).Select(item => item.gameObject).ToArray();
+            if (all.Length == 0) return "nothing";
+            var target = all[random.Next(all.Length)];
+            var components = target.GetComponents<Component>().Where(one => one != null).ToArray();
+            done++;
+            switch (random.Next(8))
+            {
+                case 0:
+                case 1:
+                    // A module that this Project is without has none of its types.
+                    var type = Type.GetType(AddedTypes[random.Next(AddedTypes.Length)]);
+                    if (type == null || target.GetComponent(type) != null) break;
+                    return $"add {type.Name} to '{target.name}'{(Undo.AddComponent(target, type) == null ? ", which Unity refuses" : "")}";
+                case 2:
+                    var last = components[components.Length - 1];
+                    if (last is Transform || components.Any(one => one != last && RequiredBy(one).Any(required => required.IsInstanceOfType(last)))) break;
+                    var removed = last.GetType().Name;
+                    Undo.DestroyObjectImmediate(last);
+                    return $"take {removed} from '{target.name}'";
+                case 3:
+                    Undo.RecordObject(target.transform, "Turn");
+                    target.transform.localRotation = Quaternion.Euler(random.Next(360), random.Next(360), 0f);
+                    target.transform.localScale = new Vector3(1f + random.Next(5), 1f, 0.5f);
+                    return $"turn '{target.name}'";
+            }
+            var component = components[random.Next(components.Length)];
+            if (component is Transform && !(component is RectTransform))
+            {
+                done--;
+                return "nothing";
+            }
+            using (var serialized = new SerializedObject(component))
+            {
+                var paths = new List<string>();
+                var value = serialized.GetIterator();
+                for (var enter = true; value.NextVisible(enter) && paths.Count < 400; enter = value.propertyType == SerializedPropertyType.Generic)
+                    if (value.name != "m_Script" && value.editable) paths.Add(value.propertyPath);
+                if (paths.Count == 0) return $"nothing on {component.GetType().Name}";
+                var chosen = serialized.FindProperty(paths[random.Next(paths.Count)]);
+                switch (chosen.propertyType)
+                {
+                    case SerializedPropertyType.Float:
+                        chosen.floatValue = random.Next(1, 40) / 8f;
+                        break;
+                    case SerializedPropertyType.Integer:
+                    case SerializedPropertyType.LayerMask:
+                        chosen.intValue = random.Next(4);
+                        break;
+                    case SerializedPropertyType.Boolean:
+                        chosen.boolValue = !chosen.boolValue;
+                        break;
+                    case SerializedPropertyType.String:
+                        chosen.stringValue = "text " + number;
+                        break;
+                    case SerializedPropertyType.Color:
+                        chosen.colorValue = new Color(random.Next(5) / 4f, random.Next(5) / 4f, random.Next(5) / 4f, 1f);
+                        break;
+                    case SerializedPropertyType.Vector2:
+                        chosen.vector2Value = new Vector2(random.Next(9), random.Next(9));
+                        break;
+                    case SerializedPropertyType.Vector3:
+                        chosen.vector3Value = new Vector3(random.Next(9), random.Next(9), random.Next(9));
+                        break;
+                    case SerializedPropertyType.Enum when chosen.enumNames.Length != 0:
+                        chosen.enumValueIndex = random.Next(chosen.enumNames.Length);
+                        break;
+                    case SerializedPropertyType.ArraySize:
+                        chosen.intValue = random.Next(4);
+                        break;
+                    case SerializedPropertyType.AnimationCurve:
+                        chosen.animationCurveValue = AnimationCurve.Linear(0f, 0f, 1f, 1f + random.Next(4));
+                        break;
+                    case SerializedPropertyType.ObjectReference when chosen.type == "PPtr<$GameObject>" || chosen.type == "PPtr<GameObject>":
+                        chosen.objectReferenceValue = all[random.Next(all.Length)];
+                        break;
+                    case SerializedPropertyType.ObjectReference when chosen.type == "PPtr<$Transform>" || chosen.type == "PPtr<Transform>":
+                        chosen.objectReferenceValue = all[random.Next(all.Length)].transform;
+                        break;
+                    case SerializedPropertyType.ObjectReference when round.folder.Length != 0 && chosen.type.Contains("Material"):
+                        chosen.objectReferenceValue = WorkFiles(round.folder).Where(path => path.EndsWith(".mat")).Select(AssetDatabase.LoadAssetAtPath<Material>).FirstOrDefault();
+                        break;
+                    default:
+                        done--;
+                        return $"nothing with {chosen.propertyPath} of {component.GetType().Name}";
+                }
+                var what = $"set {chosen.propertyPath} of the {component.GetType().Name} of '{target.name}'";
+                if (serialized.ApplyModifiedProperties()) return what;
+                done--;
+                return what + " to what it is";
+            }
+        }
+
+        private static IEnumerable<Type> RequiredBy(Component component) => component.GetType().GetCustomAttributes(typeof(RequireComponent), true).Cast<RequireComponent>()
+            .SelectMany(one => new[] { one.m_Type0, one.m_Type1, one.m_Type2 }).Where(type => type != null);
 
         // What -executeMethod starts in the second Unity.
         public static void RunSecondEditor()

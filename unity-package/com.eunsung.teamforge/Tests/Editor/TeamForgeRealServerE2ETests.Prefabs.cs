@@ -33,7 +33,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // The same object for Unity, with another origin.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
         {
             using (var live = new SavedSceneSession(() =>
@@ -98,7 +98,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_ChangingAPrefabChangesItInEveryProject()
         {
             GameObject asset = null;
@@ -209,7 +209,7 @@ namespace EunSung.TeamForge.Tests
 
         // An override that someone applies is none any more, for teammates either:
         // theirs would hide whatever changes in the Prefab later.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_OverridesThatAreAppliedOrRevertedAreGoneForEveryone()
         {
             GameObject asset = null;
@@ -294,7 +294,7 @@ namespace EunSung.TeamForge.Tests
 
         private static GameObject Inside(string instance, string path) => GameObject.Find(instance).transform.Find(path)?.gameObject;
 
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_PrefabInstancesWithoutSomeOfTheirPartsAreTheSameForEveryone()
         {
             GameObject asset = null;
@@ -357,7 +357,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_ObjectsPutInsidePrefabInstancesAreTheSameForEveryone()
         {
             GameObject asset = null;
@@ -426,7 +426,7 @@ namespace EunSung.TeamForge.Tests
 
         // What a teammate placed while the connection was gone is built with
         // its parts, and what was put inside an instance here is kept.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_PrefabInstancesSurviveADrop()
         {
             GameObject asset = null;
@@ -467,7 +467,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // The rows of a teammate's instance say how the Prefab was before it was changed here.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_APrefabChangedWhileATeammatePlacesItIsTheSameForEveryone([Values] bool isAway)
         {
             GameObject asset = null;
@@ -517,7 +517,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_APrefabChangedRightAfterItsInstanceArrivedIsTheSameForEveryone()
         {
             GameObject asset = null;
@@ -564,7 +564,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // As a tool does, which selects nothing before.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_AComponentRemovedFromATeammatesNewInstanceIsRemovedForEveryone()
         {
             GameObject asset = null;
@@ -591,7 +591,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Applying it makes the Rope another object for everyone. The file of the Scene has it as it was before.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_ASceneOpenedAgainWithoutSavingHasWhatWasAppliedToAPrefabOnce()
         {
             GameObject asset = null;
@@ -630,7 +630,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // What the teammate moves is a part of the Prefab here by then.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_AnObjectMovedOutOfAnInstanceWhileThatIsAppliedIsTheSameForEveryone()
         {
             GameObject asset = null;
@@ -667,8 +667,8 @@ namespace EunSung.TeamForge.Tests
         }
 
         // As many trees or enemies as a level has, and something new in their Prefab.
-        [UnityTest, Category("Trial")]
-        [Category("Trial")] public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
+        [UnityTest]
+        public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
         {
             const int Count = 60;
             GameObject asset = null;

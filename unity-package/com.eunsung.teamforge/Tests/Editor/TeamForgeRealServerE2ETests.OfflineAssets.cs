@@ -10,7 +10,7 @@ namespace EunSung.TeamForge.Tests
     // Assets changed without a connection, with Unity closed before or after (#1143).
     public sealed partial class TeamForgeRealServerE2ETests
     {
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_AssetsChangedWithoutAConnectionAreSharedAlsoAfterUnityWasClosed([Values] bool isClosed)
         {
             Material paint = null, floor = null;

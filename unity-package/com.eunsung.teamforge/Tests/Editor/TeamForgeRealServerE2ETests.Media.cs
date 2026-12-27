@@ -172,7 +172,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void TextAndShadersHaveUnitysOwnImporter()
+        public void TextAndShadersHaveUnitysOwnImporter()
         {
             const string start = "fileFormatVersion: 2\nguid: " + MediaGuid + "\n";
             const string graph = "ScriptedImporter:\n  userData: \n  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}\n";

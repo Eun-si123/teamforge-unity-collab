@@ -456,12 +456,7 @@ namespace EunSung.TeamForge
                     HandleSeedAccepted(TeamForgeProtocol.Deserialize<HierarchySeedAcceptedMessage>(json));
                     break;
                 case "hierarchy_applied":
-                    DiagWatch.Restart(); DiagMarks.Clear();
-                    var diagMessage = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
-                    DiagMark("read");
-                    HandleHierarchyApplied(diagMessage);
-                    DiagMark("end");
-                    if (diagMessage.changedObjects?.Length > 100) UnityEngine.Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] {0} {1} rows, {2} characters: {3}", diagMessage.kind, diagMessage.changedObjects.Length, json.Length, string.Join(", ", DiagMarks));
+                    HandleHierarchyApplied(TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json));
                     break;
                 case "hierarchy_conflict":
                     HandleHierarchyConflict(TeamForgeProtocol.Deserialize<HierarchyConflictMessage>(json));
@@ -662,10 +657,6 @@ namespace EunSung.TeamForge
             TrySeedMissingCleanScenes();
         }
 
-        private static readonly System.Diagnostics.Stopwatch DiagWatch = new System.Diagnostics.Stopwatch();
-        private static readonly List<string> DiagMarks = new List<string>();
-        private static void DiagMark(string what) => DiagMarks.Add(what + " " + DiagWatch.Elapsed.TotalMilliseconds.ToString("F1"));
-
         private static void HandleHierarchyApplied(HierarchyAppliedMessage message)
         {
             if (message == null ||
@@ -697,7 +688,6 @@ namespace EunSung.TeamForge
                 }
             }
 
-            DiagMark("shifts");
             var ownPending = _pendingOperation != null && _pendingOperation.OperationId == message.operationId;
             if (!ValidatePrimitiveReceipt(message, ownPending, out var receiptError))
             {
@@ -739,7 +729,6 @@ namespace EunSung.TeamForge
                 changed.Add(state);
             }
 
-            DiagMark("rows");
             var playEdit = !ownPending && DeferPlayEdit(message, changed);
             if (!playEdit && IsPlayScene && (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
             {
@@ -832,7 +821,6 @@ namespace EunSung.TeamForge
                 }
             }
 
-            DiagMark("scene");
             if (!duplicatePrimitive) AcceptApplied(message, changed, ownPending, playEdit, isWritten: !deferWrite);
         }
 
@@ -867,7 +855,6 @@ namespace EunSung.TeamForge
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
             }
-            DiagMark("accepted");
             if (!ownPending && isWritten) ArrangeHeldGroups(placed);
             // A shared value can refer to an object that is here only now.
             if (message.kind == "create_object") RetryWaitingComponentEdits();
@@ -891,9 +878,7 @@ namespace EunSung.TeamForge
             ConfirmSharedSiblingOrders();
 
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
-            DiagMark("confirmed");
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(changed, message.sceneId, message.deletedObjectIds);
-            DiagMark("transforms");
             // Moved since its creation was sent.
             if (ownPending && message.kind == "create_object")
                 foreach (var state in changed)
