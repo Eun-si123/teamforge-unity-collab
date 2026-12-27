@@ -790,7 +790,8 @@ namespace EunSung.TeamForge
                     if (asset == null || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
                         PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash) return false;
                     Transform local = null;
-                    if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
+                    // What was changed here without a connection is merged.
+                    if (!RejoinsScene(root.SceneId) && TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
                     {
                         if (existing == null || !PrefabUtility.IsOutermostPrefabInstanceRoot(existing) ||
                             PrefabUtility.GetCorrespondingObjectFromSource(existing) != asset) return false;
@@ -815,7 +816,7 @@ namespace EunSung.TeamForge
                     if (native != null && (native = PartFrom(native, source.gameObject)) == null) return false;
                 }
                 if (source is RectTransform || native is RectTransform) return false;
-                if (TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var bound) &&
+                if (!RejoinsScene(row.SceneId) && TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var bound) &&
                     (native == null || bound != native.gameObject)) return false;
             }
             error = string.Empty;
