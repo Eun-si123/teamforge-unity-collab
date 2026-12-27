@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -151,6 +152,119 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => items.numbers[count] == 1100000 + count - 1, "the teammate's numbers");
                 Assert.That(items.numbers[0], Is.EqualTo(1000007));
                 yield return UntilAssetsAgree(teammate, id, items);
+                Assert.That(teammate.Refusals, Is.Empty);
+                Selection.activeObject = null;
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(items));
+            }
+        }
+
+        [TestCase("1 2 3", "1 2 9", "1 2", ExpectedResult = "1 2 9 3")]
+        [TestCase("1 3 4", "1 9", "1", ExpectedResult = "1 9 3 4")]
+        [TestCase("3", "8 9", "", ExpectedResult = "8 9 3")]
+        // Both pressed + for an item that is like the last one.
+        [TestCase("1 1", "1 1", "1", ExpectedResult = "1 1 1")]
+        // One of them added to the end, and the other did something else.
+        [TestCase("1 2 3", "1", "1 2", ExpectedResult = "1 3")]
+        [TestCase("1 2 3", "9 1 2", "1 2", ExpectedResult = "9 1 2 3")]
+        [TestCase("1 2 3", "1 7", "1 2", ExpectedResult = "1 7 3")]
+        [TestCase("3 1 2", "1 2 9", "1 2", ExpectedResult = "3 1 2 9")]
+        [TestCase("2", "1 2 9", "1 2", ExpectedResult = "2 9")]
+        // Neither, or only one of them did something.
+        [TestCase("2 1", "9 1 2", "1 2", ExpectedResult = null)]
+        [TestCase("1 2 3", "1 2", "1 2", ExpectedResult = null)]
+        [TestCase("1 2", "1 2 9", "1 2", ExpectedResult = null)]
+        public string WhatTwoPeopleAddToAListIsThere(string mine, string theirs, string both)
+        {
+            var had = ListOf(both);
+            var additions = TeamForgeListAdditions.Of(ListOf(theirs).Select(pair => new TeamForgeComponentValueDto
+                { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text }).ToArray(), ListOf(mine), had);
+            if (!additions.Any) return null;
+            var now = ListOf(mine);
+            var size = additions.Write.Find(value => value.path == "items.Array.size");
+            if (size != null) TeamForgeListAdditions.ForgetPastEnd(now, size);
+            foreach (var value in additions.Write) now[value.path] = new TeamForgePropertyValue(value.kind, value.value);
+            additions.SetShared(had, now);
+            Assert.That(had, Is.EquivalentTo(ListOf(theirs)), "The rest is still to be sent.");
+            Assert.That(additions.Has("other.Array.size") || additions.Has("items2.Array.size"), Is.False);
+            return string.Join(" ", Enumerable.Range(0, int.Parse(now["items.Array.size"].Text)).Select(index => now[$"items.Array.data[{index}].price"].Text));
+        }
+
+        [Test]
+        public void AnEditSaysHowLongItsListsWere()
+        {
+            var had = ListOf("1 2");
+            had["items.Array.data[1].tags.Array.size"] = new TeamForgePropertyValue(Integer, "4");
+            string SizesFor(string path, Dictionary<string, TeamForgePropertyValue> outdated = null) => string.Join(" ", TeamForgeListAdditions.SizesOf(
+                new[] { new TeamForgeComponentValueDto { path = path, kind = Integer, value = "7" } }, had, outdated).Select(size => size.path + "=" + size.value));
+            Assert.That(SizesFor("items.Array.size"), Is.EqualTo("items.Array.size=2"));
+            Assert.That(SizesFor("items.Array.data[1].tags.Array.data[3]"), Is.EqualTo("items.Array.size=2 items.Array.data[1].tags.Array.size=4"));
+            Assert.That(SizesFor("items.Array.data[2].tags.Array.size"), Is.EqualTo("items.Array.size=2"), "A new element had none.");
+            Assert.That(SizesFor("price"), Is.Empty);
+            Assert.That(SizesFor("items.Array.size", ListOf("8 9")), Is.Empty, "It was not taken with that size.");
+            Assert.That(SizesFor("items.Array.size", ListOf("8")), Is.EqualTo("items.Array.size=2"));
+        }
+
+        private static Dictionary<string, TeamForgePropertyValue> ListOf(string prices)
+        {
+            var items = prices.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var values = new Dictionary<string, TeamForgePropertyValue> { ["items.Array.size"] = new TeamForgePropertyValue(Integer, items.Length.ToString()) };
+            for (var index = 0; index < items.Length; index++) values[$"items.Array.data[{index}].price"] = new TeamForgePropertyValue(Integer, items[index]);
+            return values;
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_WhatTwoPeopleAddToAListOfAnAssetIsInBoth()
+        {
+            TeamForgeAssetEditProbe items = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                items = NewAsset(ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(), "Items.asset");
+                items.numbers.AddRange(new[] { 1, 2 });
+                EditorUtility.SetDirty(items);
+                AssetDatabase.SaveAssets();
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-list-additions");
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the assets of the Session");
+                var id = TeamForgeAssetReference.Of(items);
+                void Add(int number) => Edit(items, "numbers", property =>
+                {
+                    property.arraySize++;
+                    property.GetArrayElementAtIndex(property.arraySize - 1).intValue = number;
+                });
+                void TeammateAdds(int index, int number) => teammate.EditAsset(id, typeof(TeamForgeAssetEditProbe),
+                    ("numbers.Array.size", Integer, (index + 1).ToString()), ($"numbers.Array.data[{index}]", Integer, number.ToString()));
+
+                // At the same moment, before either has the other's.
+                yield return Select(items);
+                TeammateAdds(2, 30);
+                Add(40);
+                yield return Until(() => items.numbers.Count == 4 && teammate.AssetValue(id, "numbers.Array.size") == "4", "both numbers");
+                yield return UntilAssetsAgree(teammate, id, items);
+                Assert.That(items.numbers, Is.EquivalentTo(new[] { 1, 2, 30, 40 }));
+
+                // While I am away.
+                yield return live.Drop();
+                Add(60);
+                TeammateAdds(4, 50);
+                yield return Until(() => teammate.IsAnswered, "the teammate's number");
+                yield return live.Connect("ci-list-additions");
+                yield return Until(() => items.numbers.Count == 6 && teammate.AssetValue(id, "numbers.Array.size") == "6", "both numbers again");
+                yield return UntilAssetsAgree(teammate, id, items);
+                Assert.That(items.numbers.Skip(4), Is.EqualTo(new[] { 50, 60 }));
+
+                // The connection is lost before I hear that mine arrived, and I go on.
+                Add(70);
+                yield return Until(() => teammate.AssetValue(id, "numbers.Array.size") == "7", "my number");
+                yield return live.Drop();
+                Add(80);
+                yield return live.Connect("ci-list-additions");
+                yield return Until(() => teammate.AssetValue(id, "numbers.Array.size") == "8", "the one I added meanwhile");
+                yield return UntilAssetsAgree(teammate, id, items);
+                Assert.That(items.numbers.Skip(4), Is.EqualTo(new[] { 50, 60, 70, 80 }));
                 Assert.That(teammate.Refusals, Is.Empty);
                 Selection.activeObject = null;
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(items));

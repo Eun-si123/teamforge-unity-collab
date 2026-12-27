@@ -1043,8 +1043,9 @@ export class SessionAuthority {
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
     const refused = commitAssetEdit(active.session, message);
-    if (refused) return refuse(refused, refused === "asset_edits_limit"
-      ? "This Session cannot hold more changed asset values." : "The asset is of another type for a teammate.");
+    if (refused) return refuse(refused, refused === "asset_edits_limit" ? "This Session cannot hold more changed asset values."
+      : refused === "asset_list_outdated" ? "A teammate changed the same list first. This Editor sends its change again, to what the list is now."
+      : "The asset is of another type for a teammate.");
     const { asset, assetType, values } = message;
     return { effects: [broadcast(active.session, "assets", { type: "asset_edit_applied", protocolVersion: PROTOCOL_VERSION,
       requestId: message.requestId, userId: connection.userId, connectionId: connection.connectionId, asset, assetType, values })] };

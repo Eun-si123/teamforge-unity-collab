@@ -1056,7 +1056,7 @@ namespace EunSung.TeamForge
                     "A stale edit targeted an object that was already deleted. " +
                     "The authoritative deletion was kept and the stale edit was discarded.");
             }
-            else if (protocolError != null && (protocolError.code == "asset_file_outdated" ||
+            else if (protocolError != null && (protocolError.code == "asset_file_outdated" || protocolError.code == "asset_list_outdated" ||
                 (protocolError.code != null && (protocolError.code.Contains("asset_media") || protocolError.code.Contains("asset_moves") ||
                     protocolError.code.Contains("asset_deletes") || protocolError.code.Contains("asset_packages")))))
             {
