@@ -66,6 +66,10 @@ namespace EunSung.TeamForge
             }
         }
 
+        // The saved ID of such a row still finds the object, which is to be shared
+        // anew and does not go with it.
+        private static bool IsRetired(string sceneId, string objectId) => PrefabLinks.Retired.Contains(Key(sceneId, objectId));
+
         internal static void NotePrefabsChanged()
         {
             PrefabLinks.Shapes.Clear();
@@ -154,8 +158,12 @@ namespace EunSung.TeamForge
             return false;
         }
 
+        // What it is here, by PrefabLinkOf, and what teammates have.
+        private static bool IsAnotherPrefab(TeamForgeHierarchyState row, string link) =>
+            !string.IsNullOrEmpty(row.PrefabAssetGuid) && !link.StartsWith(row.PrefabAssetGuid, StringComparison.Ordinal);
+
         private static bool NeedsRenewal(string key, TeamForgeHierarchyState row, string link) => link != null &&
-            ((PrefabLinks.ByKey.TryGetValue(key, out var before) && before != link) ||
+            (IsAnotherPrefab(row, link) || (PrefabLinks.ByKey.TryGetValue(key, out var before) && before != link) ||
              (link.Length != 0 && TeamForgeConnectionService.AssetFilesAvailable && !string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
               ShapeOf(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid)).Order != row.PrefabSourceOrderHash));
 
@@ -200,6 +208,29 @@ namespace EunSung.TeamForge
             }
             if (asset != null) Visit(asset.transform);
             return PrefabLinks.Shapes[path] = (TeamForgeNewAssets.HashOf(text.ToString()), PrefabSourceOrderHash(asset) ?? string.Empty);
+        }
+
+        // Something in an instance that teammates have without it, although its
+        // Prefab is the same for everyone: someone undid deleting it.
+        private static void NoteReturnedPart(GameObject target)
+        {
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(target);
+            if (root == null || !TryFindSharedRow(root, out var row)) return;
+            var isReturned = !string.IsNullOrEmpty(row.PrefabSourceOrderHash)
+                ? ShapeOf(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid)).Order == row.PrefabSourceOrderHash
+                : TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var id) && Authoritative.IsTombstoned(row.SceneId, id);
+            if (isReturned && PrefabLinks.Settled.Add(root)) _scanScheduled = true;
+        }
+
+        // Taken out of an unpacked instance since. Teammates have it as part of that.
+        private static bool IsPartOfRow(TeamForgeHierarchyState row, HashSet<string> rootIds)
+        {
+            for (var steps = Authoritative.Count; steps > 0 && row != null && row.PrefabPart; steps--)
+            {
+                if (rootIds.Contains(row.ParentObjectId)) return true;
+                Authoritative.TryPeekByKey(Key(row.SceneId, row.ParentObjectId), out row);
+            }
+            return false;
         }
 
         // Nothing is taken from teammates that could not be given back.
@@ -258,9 +289,14 @@ namespace EunSung.TeamForge
                 }
                 var members = new List<string>();
                 var locked = false;
+                var rootIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var pair in LocalObjectByKey)
+                    if (pair.Value != null && pair.Value.transform.IsChildOf(root.transform) && Authoritative.TryPeekByKey(pair.Key, out var row) &&
+                        PrefabLinkOf(pair.Value) is { } link && IsAnotherPrefab(row, link)) rootIds.Add(row.ObjectId);
                 foreach (var pair in LocalObjectByKey)
                 {
-                    if (pair.Value == null || !pair.Value.transform.IsChildOf(root.transform) || !Authoritative.TryPeekByKey(pair.Key, out var row)) continue;
+                    if (pair.Value == null || !Authoritative.TryPeekByKey(pair.Key, out var row) ||
+                        (!pair.Value.transform.IsChildOf(root.transform) && !IsPartOfRow(row, rootIds))) continue;
                     members.Add(pair.Key);
                     locked |= ParentLockedByOther(sceneId, row.ObjectId);
                 }

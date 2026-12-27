@@ -68,14 +68,34 @@ namespace EunSung.TeamForge
             }
         }
 
+        private static bool RejoinsScene(string sceneId) => !_receivedSnapshot &&
+            (LastShared.SceneIds.Contains(sceneId) || LastShared.Plan?.SceneIds.Contains(sceneId) == true);
+
         private static string SessionOfSettings()
         {
             var settings = TeamForgeConnectionService.Settings;
             return settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
         }
 
+        private const double SecondsBetweenMissedChanges = 10d;
+        private static bool _missesChange;
+        private static double _nextRejoinForMissedChangeAt;
+
+        // What a teammate did cannot be done here beside an edit that is still
+        // on its way, such as one object put into the other by each. Once that
+        // is answered, joining again merges both.
+        private static void RejoinForMissedChange()
+        {
+            if (!_missesChange || _pendingOperation != null || PendingSeeds.Count != 0 || _recoveryBlocked || IsPlayScene ||
+                EditorApplication.timeSinceStartup < _nextRejoinForMissedChangeAt) return;
+            _missesChange = false;
+            _nextRejoinForMissedChangeAt = EditorApplication.timeSinceStartup + SecondsBetweenMissedChanges;
+            TeamForgeConnectionService.Reconnect("A teammate's change could not be made here at once. The shared Scene is brought up to date.");
+        }
+
         private static void CarryLastShared(bool connected)
         {
+            _missesChange = false;
             if (connected)
             {
                 RestoreKeptScenes();
@@ -196,6 +216,7 @@ namespace EunSung.TeamForge
                 else if (before == null || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
+            var reviewed = LastShared.FromFile.Contains(sceneId) ? LeaveToSessionRecovery(sceneId, shared, rows) : null;
             KeepDeletions(sceneId, rows, gone, local, idOf);
             foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state);
 
@@ -206,7 +227,7 @@ namespace EunSung.TeamForge
             foreach (var order in SiblingOrders(shared.Values))
             {
                 // Nobody else changed this list, so it stays as it is here.
-                if (ordersBefore.TryGetValue(order.Key, out var ids) && string.Join("\n", ids) == string.Join("\n", order.Value)) continue;
+                if (reviewed?.Contains(order.Key) != true && ordersBefore.TryGetValue(order.Key, out var ids) && string.Join("\n", ids) == string.Join("\n", order.Value)) continue;
                 plan.Orders.Add((sceneId, order.Key, order.Value));
             }
             plan.Rows.AddRange(rows.Values);

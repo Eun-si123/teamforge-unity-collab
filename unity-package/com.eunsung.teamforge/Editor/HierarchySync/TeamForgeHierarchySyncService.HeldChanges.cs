@@ -592,7 +592,7 @@ namespace EunSung.TeamForge
         {
             var deleted = new HashSet<GameObject>();
             foreach (var row in tombstones)
-                if (TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null &&
+                if (!IsRetired(row.sceneId, row.objectId) && TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null &&
                     TryGetSceneId(target.scene, out var sceneId) && sceneId == row.sceneId) deleted.Add(target);
             if (deleted.Count == 0) return;
             var shared = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);

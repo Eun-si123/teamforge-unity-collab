@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 103, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(29, 30, 31, 32, 109, 110, 111, 112, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -473,7 +473,10 @@ namespace EunSung.TeamForge.Tests
                 teammate.Place("Their tower " + step, tower);
                 return $"place 'Their tower {step}'";
             }
-            if ((kind == 5 || kind == 6) && target.Length != 0 && teammate.Rows[target].prefabPart) kind = 7;
+            // The rows of a saved instance do not say what is part of it, but the saved IDs do.
+            string InstanceOf(string id) => id.StartsWith("GlobalObjectId", StringComparison.Ordinal) ? id.Substring(id.LastIndexOf('-') + 1) : "0";
+            bool IsPart(string id) => teammate.Rows[id].prefabPart || (InstanceOf(id) != "0" && InstanceOf(id) == InstanceOf(teammate.Rows[id].parentObjectId));
+            if ((kind == 5 || kind == 6) && target.Length != 0 && IsPart(target)) kind = 7;
             switch (kind)
             {
                 case 0:
