@@ -555,5 +555,41 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
         }
+
+        // As many trees or enemies as a level has, and something new in their Prefab.
+        [UnityTest]
+        public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
+        {
+            const int Count = 60;
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                for (var index = 0; index < Count; index++) PrefabUtility.InstantiatePrefab(asset).name = "Tower " + index;
+                for (var index = 0; index < 500; index++) new GameObject("Rock " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
+            }, delayMilliseconds: 10))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-many-instances");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 + 500, "the saved Scene to be shared");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                var path = AssetDatabase.GetAssetPath(asset);
+                var started = EditorApplication.timeSinceStartup;
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(path))
+                    new GameObject("Roof").transform.SetParent(edit.prefabContentsRoot.transform);
+                var (slowest, last, done) = (0.0, EditorApplication.timeSinceStartup, 0);
+                while ((done = teammate.Rows.Values.Count(row => row.name == "Roof")) != Count && EditorApplication.timeSinceStartup < started + 120.0)
+                {
+                    yield return null;
+                    slowest = Math.Max(slowest, EditorApplication.timeSinceStartup - last);
+                    last = EditorApplication.timeSinceStartup;
+                }
+                Debug.Log($"~ {done} of {Count} instances have the new part after {EditorApplication.timeSinceStartup - started:0.0} s, slowest frame {slowest * 1000:0} ms");
+                yield return live.UntilSameAsServer(GameObject.Find("Tower 0").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
     }
 }
