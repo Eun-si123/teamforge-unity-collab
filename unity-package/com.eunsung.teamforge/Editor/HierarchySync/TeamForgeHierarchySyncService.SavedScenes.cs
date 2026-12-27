@@ -201,6 +201,7 @@ namespace EunSung.TeamForge
         // A Host that keeps its Session has these names, places and orders in
         // Session Recovery since the connection ended. Once the Scene was closed
         // the user decides there about each, and it shows what the Session has.
+        // What was changed again since then is newer than that and is merged.
         // Returns the parents whose order that is about.
         private static HashSet<string> LeaveToSessionRecovery(string sceneId, Dictionary<string, TeamForgeHierarchyState> shared,
             Dictionary<string, TeamForgeHierarchyState> rows)
@@ -218,12 +219,13 @@ namespace EunSung.TeamForge
                 LastShared.Plan.Poses.RemoveAll(pose => pose.Shared.ObjectId == session.ObjectId);
             }
             foreach (var draft in RecoveryRenameRows())
-                if (IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row)) row.Name = session.Name;
+                if (IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row) && row.Name == draft.desiredName) row.Name = session.Name;
             foreach (var draft in TeamForgeTransformSyncService.RecoveryRows())
-                if (IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row) && row.ParentObjectId == session.ParentObjectId) ShowPlaceOf(session, row);
+                if (IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row) && row.ParentObjectId == session.ParentObjectId &&
+                    draft.desired.ApproximatelyEquals(row.Transform)) ShowPlaceOf(session, row);
             foreach (var draft in RecoveryReparentRows())
             {
-                if (!IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row)) continue;
+                if (!IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row) || row.ParentObjectId != draft.desired.parentObjectId) continue;
                 row.ParentObjectId = session.ParentObjectId;
                 ShowPlaceOf(session, row);
                 parents.Add(session.ParentObjectId);
