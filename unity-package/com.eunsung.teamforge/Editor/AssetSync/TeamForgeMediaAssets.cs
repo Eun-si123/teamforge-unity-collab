@@ -130,7 +130,7 @@ namespace EunSung.TeamForge
 
         // Those that change as a whole.
         private static readonly HashSet<string> DataTypes = new HashSet<string>(StringComparer.Ordinal)
-            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap" };
+            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap", "LightingDataAsset" };
 
         // By name: a Project can be without the modules of these.
         private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path)) &&

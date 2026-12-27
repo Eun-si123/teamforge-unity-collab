@@ -144,6 +144,7 @@ test("what a file begins with has to fit its extension", () => {
     ["a.fbx", head("Kaydara FBX Binary  ")], ["a.fbx", head("; FBX 7.4.0 project file")], ["a.obj", Buffer.from("# Blender\nv 0 0 0\n")],
     ["a.asset", head(`${"\0".repeat(48)}6000.3.21f1\0`)], ["a.asset", head(`${"\0".repeat(20)}2022.3.1f1\0`)],
     ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!156 &15600000\nTerrainData:\n")],
+    ["LightingData.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1120 &112000000\nLightingDataAsset:\n")],
     ["a.asset", head("%YAML 1.1\r\n%TAG !u! tag:unity3d.com,2011:\r\n--- !u!114 &11400000\r\nMonoBehaviour:\r\n")],
     ["a.mp4", head("\0\0\0\x18ftypmp42")], ["a.mov", head("\0\0\0\x08wide")], ["a.webm", head("\x1a\x45\xdf\xa3")], ["a.avi", head("RIFF\0\0\0\0AVI ")],
     ["a.dae", Buffer.from("<?xml version=\"1.0\"?>\n<COLLADA")], ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!612988286 &1\nSpriteAtlasAsset:\n")],
