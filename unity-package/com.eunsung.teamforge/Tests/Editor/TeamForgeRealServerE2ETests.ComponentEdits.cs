@@ -144,6 +144,14 @@ namespace EunSung.TeamForge.Tests
                 Undo.RegisterCreatedObjectUndo(enemy, "Create Enemy");
                 Selection.activeGameObject = enemy;
                 yield return Until(() => SharedRow(enemy)?.ComponentEdits != null && SharedRow(eye)?.ComponentEdits != null, "the new objects");
+                // One with a lot of values.
+                var path = new Vector3[800];
+                for (var index = 0; index < path.Length; index++) path[index] = new Vector3(index, 0.5f, -index);
+                var road = new GameObject("Road", typeof(LineRenderer));
+                road.GetComponent<LineRenderer>().positionCount = path.Length;
+                road.GetComponent<LineRenderer>().SetPositions(path);
+                Undo.RegisterCreatedObjectUndo(road, "Create Road");
+                yield return Until(() => SharedRow(road)?.ComponentEdits != null, "the long path");
 
                 yield return live.LeaveAndReopen();
                 Assert.That(GameObject.Find("Enemy"), Is.Null);
@@ -152,7 +160,9 @@ namespace EunSung.TeamForge.Tests
                     built.speed == 12f && built.target != null && GameObject.Find("Crate").GetComponents<MonoBehaviour>().Length == 2 &&
                     built.target.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh == mesh &&
                     built.target.TryGetComponent<MeshCollider>(out var collider) && collider.sharedMesh == mesh &&
-                    built.target.TryGetComponent<MeshRenderer>(out var renderer) && renderer.sharedMaterial == material, "everything to be built");
+                    built.target.TryGetComponent<MeshRenderer>(out var renderer) && renderer.sharedMaterial == material &&
+                    GameObject.Find("Road") is { } line && line.TryGetComponent<LineRenderer>(out var points) && points.positionCount == path.Length &&
+                    points.GetPosition(path.Length - 1) == path[path.Length - 1], "everything to be built");
                 enemy = GameObject.Find("Enemy");
                 eye = enemy.transform.GetChild(0).gameObject;
                 Assert.That(enemy.GetComponent<TeamForgeComponentEditProbe>().target, Is.EqualTo(eye));

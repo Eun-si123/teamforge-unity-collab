@@ -9,6 +9,7 @@ import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
 import { CAMERA } from "./camera-settings.mjs";
 import { LIGHT } from "./light-settings.mjs";
 import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
+import { withSiblingShifts } from "./sibling-shifts.mjs";
 import {
   PROTOCOL_VERSION,
   errorMessage,
@@ -27,6 +28,7 @@ import {
   hierarchySnapshotAdmissionByteLength,
   hierarchySnapshotMessage,
   SNAPSHOT_REQUEST_ID_HEADROOM_BYTES,
+  differOnlyInPlace,
   durableHierarchySnapshot,
   objectKeyForHierarchy,
   prepareHierarchyOperation,
@@ -364,6 +366,20 @@ function broadcast(session, channel, message, excludedConnectionId = "") {
     connectionIds,
     message,
   };
+}
+
+// Before the session has the new rows. An Editor that cannot count along gets them all.
+function broadcastApplied(session, applied) {
+  const everyone = broadcast(session, "hierarchy", applied);
+  const canShift = [...session.members.values()].filter(member => member.supportsSiblingShifts).map(member => member.connectionId);
+  const shifts = canShift.length === 0 ? null : withSiblingShifts(applied,
+    row => session.hierarchyObjects.get(objectKeyForHierarchy(row.sceneId, row.objectId)), differOnlyInPlace);
+  if (shifts === null) return [everyone];
+  const isShifted = new Set(canShift);
+  return [
+    { ...everyone, connectionIds: everyone.connectionIds.filter(id => isShifted.has(id)), message: shifts },
+    { ...everyone, connectionIds: everyone.connectionIds.filter(id => !isShifted.has(id)) },
+  ].filter(effect => effect.connectionIds.length > 0);
 }
 
 function boundedSend(connectionId, message, maximumBytes, code, detail) {
@@ -842,6 +858,7 @@ export class SessionAuthority {
       supportsPrefabChildScale: connection.supportsPrefabChildScale === true,
       supportsPrefabChildActive: connection.supportsPrefabChildActive === true,
       supportsPrefabOverrides: connection.supportsPrefabOverrides === true,
+      supportsSiblingShifts: connection.supportsSiblingShifts === true,
       supportsAssetEdits: connection.supportsAssetEdits === true,
       supportsAssetFiles: connection.supportsAssetFiles === true,
       supportsAssetMedia: connection.supportsAssetMedia === true,
@@ -1601,6 +1618,7 @@ export class SessionAuthority {
     if (primitivePlan) applied.componentTopologyChanged = true;
     const publicationEffects = [];
     const publishHierarchy = () => {
+      const appliedBroadcasts = broadcastApplied(session, applied);
       session.hierarchyObjects = prepared.nextObjects;
       if (message.prefabChildScaleIds !== undefined) session.prefabChildScaleUsed = true;
       if (message.prefabChildActiveIds !== undefined) {
@@ -1620,7 +1638,7 @@ export class SessionAuthority {
         session.transforms.set(objectKey, nextRetainedTransform);
       }
       registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations, appliedBytes);
-      publicationEffects.push(broadcast(session, "hierarchy", applied));
+      publicationEffects.push(...appliedBroadcasts);
       if (prepared.deletedObjectIds.length > 0) {
         this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, publicationEffects);
       }

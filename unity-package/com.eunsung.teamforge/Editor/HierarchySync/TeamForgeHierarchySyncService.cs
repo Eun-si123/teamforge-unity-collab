@@ -676,6 +676,17 @@ namespace EunSung.TeamForge
                 HandleComponentEditsApplied(message);
                 return;
             }
+            if (message.siblingShifts?.Length > 0)
+            {
+                // Before the Scene has arrived, that is the answer to all of it.
+                if (!_receivedSnapshot) return;
+                // With a revision that is here already, so are the places.
+                if (message.serverRevision > _appliedHierarchyRevision && !TryAddShiftedRows(message))
+                {
+                    _missesChange = true;
+                    return;
+                }
+            }
 
             var ownPending = _pendingOperation != null && _pendingOperation.OperationId == message.operationId;
             if (!ValidatePrimitiveReceipt(message, ownPending, out var receiptError))

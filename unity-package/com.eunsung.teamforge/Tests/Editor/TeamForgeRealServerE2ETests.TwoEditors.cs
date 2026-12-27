@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -856,6 +857,14 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "hierarchy_applied":
                         var applied = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
+                        foreach (var shift in applied.siblingShifts ?? Array.Empty<TeamForgeSiblingShiftDto>())
+                        {
+                            // Those of an earlier shift are where they belong already.
+                            var siblings = Rows.Values.Where(row => row.sceneId == applied.sceneId && (row.parentObjectId ?? "") == shift.parentObjectId &&
+                                row.siblingIndex >= shift.first && row.siblingIndex < shift.first + shift.count && row.hierarchyRevision < applied.serverRevision).ToArray();
+                            if (siblings.Length != shift.count) Refusals.Add($"{siblings.Length} of {shift.count} siblings to move");
+                            foreach (var row in siblings) (row.siblingIndex, row.hierarchyRevision) = (row.siblingIndex + shift.by, applied.serverRevision);
+                        }
                         foreach (var id in applied.deletedObjectIds)
                         {
                             Rows.Remove(id);

@@ -18,7 +18,8 @@ import { ASSET_REFERENCE, componentValueField } from "./component-value-field.mj
 // `whole` entry of count 0 when none is left. Every Editor can then build the
 // same from any earlier state.
 
-export const MAXIMUM_ROW_EDIT_BYTES = 65_536;
+// A path of 1,000 points, or a spline or list as long, fits.
+export const MAXIMUM_ROW_EDIT_BYTES = 262_144;
 const MAXIMUM_COMPONENTS = 64;
 const MAXIMUM_VALUE_LENGTH = 16_384;
 

@@ -64,8 +64,9 @@ namespace EunSung.TeamForge
         private static Sent _unanswered;
         private static double _notBefore;
         private static double _nextEnvironmentCheck;
-        private static Object _environment;
-        private static string _environmentReference;
+        // By local file id: the settings of the active Scene.
+        private static readonly Dictionary<string, (Object Asset, string Reference)> OfScene =
+            new Dictionary<string, (Object, string)>(StringComparer.Ordinal);
 
         static TeamForgeAssetEditService()
         {
@@ -241,7 +242,7 @@ namespace EunSung.TeamForge
             Notices.Clear();
             TeamForgeLayerNames.Clear();
             TeamForgeSharedList.Clear();
-            _environment = null;
+            OfScene.Clear();
             TeamForgeNewAssets.Clear();
             _anyChanged = false;
         }
@@ -330,12 +331,17 @@ namespace EunSung.TeamForge
         // Unity does not say that an Environment changed, so it is compared.
         private static void NoteEnvironment()
         {
+            foreach (var id in TeamForgeSceneEnvironment.LocalFileIds) NoteEnvironment(id);
+        }
+
+        private static void NoteEnvironment(string localFileId)
+        {
             string reference = null;
-            var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(out reference);
-            if (environment != _environment || reference != _environmentReference)
+            var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(localFileId, out reference);
+            OfScene.TryGetValue(localFileId, out var before);
+            if (environment != before.Asset || reference != before.Reference)
             {
-                _environment = environment;
-                _environmentReference = reference;
+                OfScene[localFileId] = (environment, reference);
                 if (environment == null) return;
                 // Before scripts were compiled, it was the same one.
                 if (Entries.TryGetValue(reference, out var known) && known.Asset is null) known.Asset = environment;
@@ -620,8 +626,8 @@ namespace EunSung.TeamForge
                 entry.OutdatedSizes = null;
                 foreach (var value in sent.Values.Values) TeamForgeListAdditions.ForgetPastEnd(entry.Shared, value);
                 foreach (var value in sent.Values.Values) Put(entry.Shared, value);
-                if (entry.Asset is RenderSettings)
-                    Merge(Environments, sent.Reference, TeamForgeComponentProperties.TypeNameOf(typeof(RenderSettings)), sent.Values.Values);
+                if (TeamForgeSceneEnvironment.Is(entry.Asset))
+                    Merge(Environments, sent.Reference, TeamForgeComponentProperties.TypeNameOf(entry.Asset.GetType()), sent.Values.Values);
             }
             if (sent.Reference == TeamForgeLayerNames.Reference) TeamForgeLayerNames.NoteShared(sent.Values.Values);
             TeamForgeSharedList.NoteShared(sent.Reference, sent.Values.Values);
@@ -695,8 +701,9 @@ namespace EunSung.TeamForge
                 // What was changed here since the last look is an edit as well.
                 NoteEnvironment();
                 // Applied once its Scene is the active one.
-                if (edit.asset != _environmentReference || _environment == null) return;
-                asset = _environment;
+                asset = null;
+                foreach (var one in OfScene.Values) if (one.Reference == edit.asset) asset = one.Asset;
+                if (asset == null) return;
             }
             else if (IsPlaying || !TryLoad(edit.asset, out asset) || asset == null)
             {
