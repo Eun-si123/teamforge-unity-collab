@@ -243,7 +243,7 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 15; WidthAt(path) != 100f && EditorApplication.timeSinceStartup < end;) yield return null;
                 if (WidthAt(path) != 100f)
                 {
-                    var state = "DIAG " + string.Join(", ", Array.ConvertAll(AssetDatabase.LoadAllAssetsAtPath(path), part => part.GetType().Name + " " + EditorUtility.IsDirty(part))) +
+                    var state = "DIAG hot " + GUIUtility.hotControl + " playing " + EditorApplication.isPlayingOrWillChangePlaymode + " compiling " + EditorApplication.isCompiling + " updating " + EditorApplication.isUpdating + " " + string.Join(", ", Array.ConvertAll(AssetDatabase.LoadAllAssetsAtPath(path), part => part.GetType().Name + " " + EditorUtility.IsDirty(part))) +
                         " importer " + EditorUtility.IsDirty(AssetImporter.GetAtPath(path)) + " now " + TeamForgeMediaFiles.Read(path)?.Hash + " first " + firstHash;
                     foreach (var field in typeof(TeamForgeAssetEditService).Assembly.GetType("EunSung.TeamForge.TeamForgeMediaAssets").GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic))
                     {

@@ -347,6 +347,7 @@ namespace EunSung.TeamForge
             {
                 if (_known == null) return;
                 TeamForgeAssetMoves.Note(moved, movedFrom);
+                for (var index = 0; index < moved.Length; index++) NoteOwnRename(moved[index], movedFrom[index]);
                 // Unity can write the new name into the file. One from outside Assets is new.
                 var changed = new HashSet<string>(imported, StringComparer.Ordinal);
                 changed.UnionWith(moved);
@@ -471,6 +472,23 @@ namespace EunSung.TeamForge
         internal static void NoteRenamed(string guid, string path, string version)
         {
             if (version != null && HashOfFile(path) is { } hash && hash != version) Renamed[guid] = (hash, version);
+        }
+
+        // The same for a move by this user, which Unity already made. The new name alone is no edit
+        // of the file: teammates get it with the move, and a teammate's edit of it is no conflict.
+        private static void NoteOwnRename(string path, string from)
+        {
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            var (name, before) = (Path.GetFileNameWithoutExtension(path), Path.GetFileNameWithoutExtension(from));
+            if (name == before || !IsWhole(path) || TeamForgeAssetMoves.IsPlacing(guid) || !Shared.TryGetValue(guid, out var shared)) return;
+            try
+            {
+                if (new FileInfo(path).Length > MaximumTextBytes) return;
+                var text = ReadText(path);
+                var old = HashOf(text.Replace($"m_Name: {name}\n", $"m_Name: {before}\n"));
+                if (old == shared || (Renamed.TryGetValue(guid, out var renamed) && renamed == (old, shared))) Renamed[guid] = (HashOf(text), shared);
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
         }
 
         internal static bool IsHere(string guid)
