@@ -146,10 +146,7 @@ namespace EunSung.TeamForge
         internal static void Update()
         {
             var end = EditorApplication.timeSinceStartup + TickBudgetSeconds;
-            while (ToRead.Count != 0 && EditorApplication.timeSinceStartup < end)
-            {
-                Learn(ToRead.Dequeue());
-            }
+            while (ToRead.Count != 0 && EditorApplication.timeSinceStartup < end) Learn(ToRead.Dequeue());
             if (ToCompare.Count == 0) return;
             foreach (var guid in new List<string>(ToCompare.Keys))
             {
@@ -197,7 +194,8 @@ namespace EunSung.TeamForge
         {
             try
             {
-                if (string.IsNullOrEmpty(path) || !typeof(ScriptableObject).IsAssignableFrom(AssetDatabase.GetMainAssetTypeAtPath(path)) || !File.Exists(path) || new FileInfo(path).Length > MaximumFileBytes) return null;
+                if (string.IsNullOrEmpty(path) || !typeof(ScriptableObject).IsAssignableFrom(AssetDatabase.GetMainAssetTypeAtPath(path)) ||
+                    !File.Exists(path) || new FileInfo(path).Length > MaximumFileBytes) return null;
                 using (var reader = new StreamReader(path))
                 {
                     var start = new char[5];

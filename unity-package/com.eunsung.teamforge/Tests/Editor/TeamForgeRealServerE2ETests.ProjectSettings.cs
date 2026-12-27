@@ -68,6 +68,7 @@ namespace EunSung.TeamForge.Tests
                     // Both add one before either has the other's. The files are not here, as when they are still on their way.
                     Edit((TeamForgeBuildScenes.Path, Text, Menu + " 1\n" + Boss + " 0"), (TeamForgeBuildScenes.Path + ".places", Text, Boss + " Assets/../Boss.unity"));
                     EditorBuildSettings.globalScenes = EditorBuildSettings.globalScenes.Append(new EditorBuildSettingsScene(open, true)).ToArray();
+                    yield return Until(() => Now().Contains(Boss + " 0"), "the Scene that nobody can say the place of");
                     yield return Until(() => Now() == Shared() && Now().Contains(level) && Now().Contains(Boss + " 0"), "both Scenes for both");
                     Assert.That(teammate.AssetValue(TeamForgeBuildScenes.Reference, TeamForgeBuildScenes.Path + ".places"), Does.Contain(" " + open).And.Contain(Menu + " Assets/Menu.unity"));
                     Assert.That(EditorBuildSettings.globalScenes.Select(scene => scene.path), Has.Member("Assets/Menu.unity").And.None.Contain(".."));

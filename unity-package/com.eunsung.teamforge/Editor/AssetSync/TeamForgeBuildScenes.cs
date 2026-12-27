@@ -59,6 +59,8 @@ namespace EunSung.TeamForge
                     var path = AssetDatabase.GUIDToAssetPath(guid);
                     if (path.Length == 0) path = Array.Find(now, scene => scene.guid == guid)?.path ?? string.Empty;
                     if (path.Length == 0 && places.Find(place => place.Key == line.Key) is { } known && IsPlace(known.Rest)) path = known.Rest;
+                    // Unity takes one without a path out of the list, and that would go to everyone.
+                    if (path.Length == 0) path = $"Assets/{line.Key}.unity";
                     scenes.Add(new EditorBuildSettingsScene { guid = guid, enabled = line.Rest == "1", path = path });
                 }
                 scenes.AddRange(Array.FindAll(now, scene => scene.guid.Empty()));
