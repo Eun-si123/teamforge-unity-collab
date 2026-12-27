@@ -809,8 +809,12 @@ namespace EunSung.TeamForge
                 }
             }
 
-            if (duplicatePrimitive) return;
+            if (!duplicatePrimitive) AcceptApplied(message, changed, ownPending, playEdit, isWritten: !deferWrite);
+        }
 
+        // The Scene has it, or gets it once it can be written. It is what everyone has now.
+        private static void AcceptApplied(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed, bool ownPending, bool playEdit, bool isWritten)
+        {
             var placed = changed.FindAll(row => !Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var known) ||
                 known.ParentObjectId != row.ParentObjectId || known.SiblingIndex != row.SiblingIndex);
             foreach (var state in changed)
@@ -834,7 +838,7 @@ namespace EunSung.TeamForge
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
             }
-            if (!ownPending && !deferWrite) ArrangeHeldGroups(placed);
+            if (!ownPending && isWritten) ArrangeHeldGroups(placed);
             // A shared value can refer to an object that is here only now.
             if (message.kind == "create_object") RetryWaitingComponentEdits();
             foreach (var deletedObjectId in message.deletedObjectIds)
