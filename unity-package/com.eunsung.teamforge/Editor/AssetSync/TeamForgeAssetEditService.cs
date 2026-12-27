@@ -85,6 +85,7 @@ namespace EunSung.TeamForge
             public string session;
             public List<KeptEntry> entries = new List<KeptEntry>();
             public List<string> notices = new List<string>();
+            public List<TeamForgeComponentValueDto> lists = new List<TeamForgeComponentValueDto>();
             public TeamForgeNewAssets.Kept files;
         }
 
@@ -103,7 +104,7 @@ namespace EunSung.TeamForge
         {
             if (_session.Length == 0) return;
             if (_inFlight != null) MarkChanged(_inFlight.Reference);
-            var kept = new Kept { session = _session, files = TeamForgeNewAssets.Keep() };
+            var kept = new Kept { session = _session, files = TeamForgeNewAssets.Keep(), lists = TeamForgeSharedList.Keep() };
             kept.notices.AddRange(Notices);
             foreach (var pair in Entries)
             {
@@ -123,6 +124,7 @@ namespace EunSung.TeamForge
             if (text.Length == 0 || !(JsonUtility.FromJson<Kept>(text) is { } kept) || string.IsNullOrEmpty(kept.session)) return;
             _session = kept.session;
             Notices.UnionWith(kept.notices);
+            TeamForgeSharedList.Restore(kept.lists);
             TeamForgeNewAssets.Restore(kept.files);
             foreach (var entry in kept.entries)
             {
@@ -339,7 +341,7 @@ namespace EunSung.TeamForge
             var now = TeamForgeAssetEdits.Read(entry.Asset);
             var values = now == null ? null : ChangedValues(entry, now);
             if (values != null && values.Count == 0) return false;
-            if (values != null) TeamForgeSharedList.AddBefore(reference, values, entry.Shared);
+            if (values != null) TeamForgeSharedList.AddBeside(reference, values, entry.Shared);
             var message = new AssetEditMessage
             {
                 type = "asset_edit",
@@ -524,7 +526,7 @@ namespace EunSung.TeamForge
             var objects = TeamForgeManagedReferences.Plan.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null, value => IsSent(value) || IsLater(value));
             foreach (var value in values)
             {
-                if (TeamForgeSharedList.IsBefore(edit.asset, value.path)) continue;
+                if (TeamForgeSharedList.IsBeside(edit.asset, value.path)) continue;
                 if (TeamForgeSharedList.Is(edit.asset, value.path))
                 {
                     if (!now.TryGetValue(value.path, out var mine))
@@ -534,8 +536,9 @@ namespace EunSung.TeamForge
                     }
                     // What each of two people did to the list counts, whoever was later.
                     if (IsSent(value) || (entry.Shared != null && entry.Shared.TryGetValue(value.path, out var had) && !had.Equals(mine))) unsentTo = value;
-                    var both = TeamForgeSharedList.Merge(edit, value, mine.Text);
+                    var both = TeamForgeSharedList.Merge(edit, value, mine.Text, entry.Shared != null && entry.Shared.TryGetValue(value.path, out var known) ? known.Text : null);
                     if (both != mine.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
+                    if (both != mine.Text && Array.Find(values, other => other.path == value.path + TeamForgeSharedList.Places) is { } places) write.Add(places);
                     continue;
                 }
                 if (IsSent(value) || objects.IsKept(value.path))

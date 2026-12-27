@@ -15,21 +15,27 @@ namespace EunSung.TeamForge.Tests
         private const string Boss = "0123456789abcdef0123456789abcdef";
         private const string Menu = "fedcba9876543210fedcba9876543210";
 
-        [TestCase("", null, "", ExpectedResult = "")]
+        [TestCase("", "", "", ExpectedResult = "")]
         // One ticks it off and another moves the Scene up.
-        [TestCase(Menu + " 1 Assets/Menu.unity\n" + Boss + " 1 Assets/Boss.unity", Menu + " 0 Assets/Menu.unity\n" + Boss + " 1 Assets/Boss.unity",
-            Boss + " 1 Assets/Boss.unity\n" + Menu + " 1 Assets/Menu.unity", ExpectedResult = Boss + " 1 Assets/Boss.unity\n" + Menu + " 0 Assets/Menu.unity")]
+        [TestCase(Menu + " 1\n" + Boss + " 1", Menu + " 0\n" + Boss + " 1", Boss + " 1\n" + Menu + " 1", ExpectedResult = Boss + " 1\n" + Menu + " 0")]
         // Both add the first one.
-        [TestCase("", Menu + " 1 Assets/Menu.unity", Boss + " 1 Assets/Boss.unity", ExpectedResult = Menu + " 1 Assets/Menu.unity\n" + Boss + " 1 Assets/Boss.unity")]
-        [TestCase(Menu + " 1 Assets/Menu.unity", Menu + " 1 Assets/Menu.unity", "", ExpectedResult = "")]
+        [TestCase("", Menu + " 1", Boss + " 1", ExpectedResult = Menu + " 1\n" + Boss + " 1")]
+        [TestCase(Menu + " 1", Menu + " 1", "", ExpectedResult = "")]
         public string ScenesOfABuildOfTwoPeopleAreMerged(string before, string mine, string theirs) =>
-            TeamForgeSharedList.Merge(before, mine ?? string.Empty, theirs, TeamForgeBuildScenes.Split);
+            TeamForgeSharedList.Merge(before, mine, theirs, TeamForgeBuildScenes.Split);
 
-        [TestCase("x 1 Assets/Menu.unity")]
-        [TestCase(Menu + " 2 Assets/Menu.unity")]
-        [TestCase(Menu + "1 Assets/Menu.unity")]
-        [TestCase(Menu + " 1 Assets/Menu.unity\n" + Menu + " 1 Assets/Menu.unity")]
-        [TestCase("00000000000000000000000000000000 1 Assets/Menu.unity")]
+        // The sender had both. Only what was here at some time can have been deleted here.
+        [TestCase(Menu + " 1", null, ExpectedResult = Menu + " 1")]
+        [TestCase(Menu + " 1", Menu + " 1\n" + Boss + " 1", ExpectedResult = Menu + " 1\n" + Boss + " 1")]
+        [TestCase("", "", ExpectedResult = "")]
+        public string WhatThisProjectNeverHadWasNotDeletedHere(string mine, string known) =>
+            TeamForgeSharedList.HadToo(Menu + " 1\n" + Boss + " 1", mine, known, TeamForgeBuildScenes.Split);
+
+        [TestCase("x 1")]
+        [TestCase(Menu + " 2")]
+        [TestCase(Menu + "1")]
+        [TestCase(Menu)]
+        [TestCase(Menu + " 1\n" + Menu + " 1")]
         public void SomethingElseIsNoListOfScenes(string text) => Assert.That(TeamForgeBuildScenes.Split(text), Is.Null);
 
         [UnityTest]
@@ -43,7 +49,7 @@ namespace EunSung.TeamForge.Tests
                     var teammate = live.Teammate;
                     var type = TeamForgeProjectSettings.Of(TeamForgeBuildScenes.Reference).GetType();
                     var open = EditorSceneManager.GetActiveScene().path;
-                    var level = AssetDatabase.AssetPathToGUID(open) + " 1 " + open;
+                    var level = AssetDatabase.AssetPathToGUID(open) + " 1";
                     EditorBuildSettings.globalScenes = new[] { new EditorBuildSettingsScene(open, true) };
                     yield return live.JoinTeammate();
                     yield return live.Connect("ci-build-scenes");
@@ -55,13 +61,16 @@ namespace EunSung.TeamForge.Tests
                     void Edit(params (string, string, string)[] values) => teammate.EditAsset(TeamForgeBuildScenes.Reference, type, values);
 
                     // The first change of a Session says what was there, so one taken out of it goes here too.
-                    Edit((TeamForgeBuildScenes.Path, Text, Menu + " 1 Assets/Menu.unity"), (TeamForgeBuildScenes.Path + ".before", Text, level));
-                    yield return Until(() => Now() == Menu + " 1 Assets/Menu.unity", "the teammate's list");
+                    Edit((TeamForgeBuildScenes.Path, Text, Menu + " 1"), (TeamForgeBuildScenes.Path + ".before", Text, level), (TeamForgeBuildScenes.Path + ".places", Text, Menu + " Assets/Menu.unity"));
+                    yield return Until(() => Now() == Menu + " 1", "the teammate's list");
+                    Assert.That(EditorBuildSettings.globalScenes[0].path, Is.EqualTo("Assets/Menu.unity"));
 
                     // Both add one before either has the other's. The files are not here, as when they are still on their way.
-                    Edit((TeamForgeBuildScenes.Path, Text, Menu + " 1 Assets/Menu.unity\n" + Boss + " 0 Assets/Boss.unity"));
+                    Edit((TeamForgeBuildScenes.Path, Text, Menu + " 1\n" + Boss + " 0"), (TeamForgeBuildScenes.Path + ".places", Text, Boss + " Assets/../Boss.unity"));
                     EditorBuildSettings.globalScenes = EditorBuildSettings.globalScenes.Append(new EditorBuildSettingsScene(open, true)).ToArray();
-                    yield return Until(() => Now() == Shared() && Now().Contains(level) && Now().Contains(Boss + " 0 Assets/Boss.unity"), "both Scenes for both");
+                    yield return Until(() => Now() == Shared() && Now().Contains(level) && Now().Contains(Boss + " 0"), "both Scenes for both");
+                    Assert.That(teammate.AssetValue(TeamForgeBuildScenes.Reference, TeamForgeBuildScenes.Path + ".places"), Does.Contain(" " + open).And.Contain(Menu + " Assets/Menu.unity"));
+                    Assert.That(EditorBuildSettings.globalScenes.Select(scene => scene.path), Has.Member("Assets/Menu.unity").And.None.Contain(".."));
                     Assert.That(EditorBuildSettings.globalScenes.Select(scene => scene.enabled), Is.EquivalentTo(new[] { true, true, false }));
                     Assert.That(teammate.Refusals, Is.Empty);
                 }
@@ -86,7 +95,7 @@ namespace EunSung.TeamForge.Tests
                     EditorBuildSettings.globalScenes = Array.Empty<EditorBuildSettingsScene>();
                     yield return Until(() => live.Teammate.AssetValue(TeamForgeBuildScenes.Reference, TeamForgeBuildScenes.Path) == string.Empty, "the empty list");
                     Assert.That(live.Teammate.AssetValue(TeamForgeBuildScenes.Reference, TeamForgeBuildScenes.Path + ".before"),
-                        Is.EqualTo(AssetDatabase.AssetPathToGUID(open) + " 1 " + open));
+                        Is.EqualTo(AssetDatabase.AssetPathToGUID(open) + " 1"));
                 }
             }
             finally { EditorBuildSettings.globalScenes = original; }

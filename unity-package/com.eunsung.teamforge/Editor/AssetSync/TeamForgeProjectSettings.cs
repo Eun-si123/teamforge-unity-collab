@@ -17,13 +17,17 @@ namespace EunSung.TeamForge
         // Which level is looked at is each person's own.
         private const string CurrentQuality = "m_CurrentQuality";
 
+        private const double SecondsBetweenLooks = 10.0;
+
         private sealed class Settings
         {
             internal string Name;
-            // With hundreds of values, it is read only after Unity counted a change.
+            // With hundreds of values, it is read when Unity counts a change, and
+            // else only now and then: saving, or a tool, can hide one from that.
             internal bool IsLarge;
             internal Object Asset;
             internal int Changes;
+            internal double NextLook;
         }
 
         private static readonly Dictionary<string, Settings> All = new Dictionary<string, Settings>(StringComparer.Ordinal)
@@ -65,8 +69,10 @@ namespace EunSung.TeamForge
             var settings = All[reference];
             if (!settings.IsLarge) return true;
             var changes = EditorUtility.GetDirtyCount(asset);
-            if (changes == settings.Changes) return false;
+            var now = EditorApplication.timeSinceStartup;
+            if (changes == settings.Changes && now < settings.NextLook) return false;
             settings.Changes = changes;
+            settings.NextLook = now + SecondsBetweenLooks;
             return true;
         }
 

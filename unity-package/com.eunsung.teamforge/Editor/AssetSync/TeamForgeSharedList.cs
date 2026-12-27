@@ -19,11 +19,26 @@ namespace EunSung.TeamForge
         // Beside the first change of a list in a Session, what it was until
         // then: without that, nobody could tell what was taken out of it.
         private const string Before = ".before";
+        // Beside a list of files, where each is: for those that are not here yet.
+        internal const string Places = ".places";
 
         // The last list the Session gave, by its path.
         private static readonly Dictionary<string, string> FromSession = new Dictionary<string, string>(StringComparer.Ordinal);
 
         internal static void Clear() => FromSession.Clear();
+
+        // For after scripts have compiled.
+        internal static List<TeamForgeComponentValueDto> Keep()
+        {
+            var kept = new List<TeamForgeComponentValueDto>();
+            foreach (var pair in FromSession) kept.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = TeamForgeComponentEdits.Text, value = pair.Value });
+            return kept;
+        }
+
+        internal static void Restore(List<TeamForgeComponentValueDto> kept)
+        {
+            foreach (var value in kept) FromSession[value.path] = value.value;
+        }
 
         // Null for a value that is not such a list. It gives null for a text that is not one.
         private static Func<string, List<Line>> SplitterOf(string reference, string path) =>
@@ -32,18 +47,24 @@ namespace EunSung.TeamForge
 
         internal static bool Is(string reference, string path) => SplitterOf(reference, path) != null;
 
-        internal static bool IsBefore(string reference, string path) =>
-            path.EndsWith(Before, StringComparison.Ordinal) && Is(reference, path.Substring(0, path.Length - Before.Length));
+        // It says something about a list, and is no value of its own.
+        internal static bool IsBeside(string reference, string path) => path.LastIndexOf('.') is > 0 and var end &&
+            path.Substring(end) is Before or Places && Is(reference, path.Substring(0, end));
 
         internal static string WhyNotShared(string path) => path == TeamForgeSortingLayers.Path
             ? "The Sorting Layers of your Project are not shared, because one has a name that cannot be, such as one that ends with a space. Your list was kept."
             : "The Scenes in your Build Settings are not shared, because there are too many of them. Your list was kept.";
 
-        internal static void AddBefore(string reference, List<TeamForgeComponentValueDto> values, Dictionary<string, TeamForgePropertyValue> shared)
+        internal static void AddBeside(string reference, List<TeamForgeComponentValueDto> values, Dictionary<string, TeamForgePropertyValue> shared)
         {
             foreach (var value in values.ToArray())
-                if (Is(reference, value.path) && !FromSession.ContainsKey(value.path) && shared.TryGetValue(value.path, out var was))
+            {
+                if (!Is(reference, value.path)) continue;
+                if (!FromSession.ContainsKey(value.path) && shared.TryGetValue(value.path, out var was))
                     values.Add(new TeamForgeComponentValueDto { path = value.path + Before, kind = was.Kind, value = was.Text });
+                if (reference == TeamForgeBuildScenes.Reference && TeamForgeBuildScenes.PlacesNow() is { Length: <= TeamForgeComponentEdits.MaximumValueLength } places)
+                    values.Add(new TeamForgeComponentValueDto { path = value.path + Places, kind = TeamForgeComponentEdits.Text, value = places });
+            }
         }
 
         internal static void NoteShared(string reference, IEnumerable<TeamForgeComponentValueDto> values)
@@ -52,12 +73,22 @@ namespace EunSung.TeamForge
                 if (Is(reference, value.path)) FromSession[value.path] = value.value;
         }
 
-        // Of the list in an edit and the one here.
-        internal static string Merge(TeamForgeAssetEditDto edit, TeamForgeComponentValueDto theirs, string mine)
+        // Of the list in an edit and the one here, which was `known` before the user changed it.
+        internal static string Merge(TeamForgeAssetEditDto edit, TeamForgeComponentValueDto theirs, string mine, string known)
         {
-            if (!FromSession.TryGetValue(theirs.path, out var before))
-                before = Array.Find(edit.values, value => value.path == theirs.path + Before)?.value;
-            return Merge(before, mine, theirs.value, SplitterOf(edit.asset, theirs.path));
+            var split = SplitterOf(edit.asset, theirs.path);
+            return Merge(FromSession.TryGetValue(theirs.path, out var before) ? before
+                : HadToo(Array.Find(edit.values, value => value.path == theirs.path + Before)?.value, mine, known, split), mine, theirs.value, split);
+        }
+
+        // What the sender had, without what this Project never did: nobody here deleted that.
+        internal static string HadToo(string before, string mine, string known, Func<string, List<Line>> split)
+        {
+            if (before == null || !(split(before) is { } was)) return null;
+            var here = split(mine) ?? new List<Line>();
+            var earlier = (known == null ? null : split(known)) ?? new List<Line>();
+            was.RemoveAll(line => Find(here, line.Key) == null && Find(earlier, line.Key) == null);
+            return Join(was);
         }
 
         // What two people made of the list that both had, `before`, or null when
