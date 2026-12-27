@@ -315,7 +315,7 @@ namespace EunSung.TeamForge.Tests
                 if (_process == null) Open();
                 else
                 {
-                    Run("rm", $"-rf \"{_project}/{TemporaryFolder}\"");
+                    if (Directory.Exists($"{_project}/{TemporaryFolder}")) Directory.Delete($"{_project}/{TemporaryFolder}", true);
                     Run("cp", $"-a \"{TemporaryFolder}\" \"{_project}/{TemporaryFolder}\"");
                     Run("cp", $"-a ProjectSettings/. \"{_project}/ProjectSettings/\"");
                 }
