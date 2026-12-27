@@ -320,6 +320,8 @@ namespace EunSung.TeamForge
 
             var refused = TeamForgeComponentProperties.Write(component, write, _objectOf, out var changed);
             if (changed) afterWrite(component);
+            // Applying serialized values may remove this Component during validation.
+            if (component == null) return refused.Count == 0 ? null : refused;
             // A script's OnValidate can change more than was written.
             var after = Read(component, shared: shared);
             if (after == null) return refused.Count == 0 ? null : refused;

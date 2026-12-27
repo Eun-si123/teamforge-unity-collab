@@ -78,6 +78,33 @@ namespace EunSung.TeamForge.Tests
         private static string[] Sent(HierarchyOperationMessage message) =>
             message.componentEdits.Single().values.Select(value => value.path + "=" + value.value).ToArray();
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ComponentRemovedDuringSharedWriteIsNotReadAgain(bool mixed)
+        {
+            var owner = new GameObject("Owner");
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+                tracker.Observe(probe);
+                var valid = Value("speed", "number", "7");
+                var row = mixed ? ProbeEdit(valid, Value("removedField", "number", "2")).Single() : ProbeEdit(valid).Single();
+                var callbacks = 0;
+                var refused = tracker.Apply(probe, row, component =>
+                {
+                    Assert.That(probe.speed, Is.EqualTo(7f));
+                    callbacks++;
+                    Object.DestroyImmediate(component);
+                });
+                Assert.That(callbacks, Is.EqualTo(1));
+                Assert.That(probe == null, Is.True);
+                if (mixed) Assert.That(refused.Keys, Is.EquivalentTo(new[] { "removedField" }));
+                else Assert.That(refused, Is.Null);
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
         [Test]
         public void EveryKindOfSerializedValueTravelsToAnotherComponent()
         {
