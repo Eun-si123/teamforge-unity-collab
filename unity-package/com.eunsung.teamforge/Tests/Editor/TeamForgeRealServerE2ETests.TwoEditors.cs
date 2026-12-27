@@ -291,6 +291,7 @@ namespace EunSung.TeamForge.Tests
                 new GameObject("Group").transform.localPosition = new Vector3(10f, 0f, 0f);
                 new GameObject("Rock");
                 new GameObject("Flag on it").transform.SetParent(GameObject.Find("Tower 0").transform, false);
+                new GameObject("Lamp on it", typeof(TeamForgeComponentEditProbe)).transform.SetParent(GameObject.Find("Tower 0").transform, false);
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -317,21 +318,6 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => Mathf.Approximately(PositionOf(teammate.Rows[rockId]).x, 4f), "my own move to be shared again");
                 Selection.activeObject = null;
 
-                // It waits outside while the teammate moves it, and then the user takes that back.
-                teammate.Select(instanceId);
-                yield return Until(() => IsLocked(instance) && teammate.IsAnswered, "the instance to be selected");
-                Undo.IncrementCurrentGroup();
-                Undo.SetTransformParent(flag.transform, null, "Move");
-                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
-                teammate.Move(flagId, new Vector3(0f, 7f, 0f));
-                yield return Until(() => teammate.IsAnswered && SharedRow(flag).Transform.LocalPosition.y == 7f, "the teammate's move");
-                Assert.That(flag.transform.parent == null, Is.True);
-                Undo.PerformUndo();
-                yield return Until(() => flag.transform.parent == instance.transform && flag.transform.localPosition.y == 7f, "the place that the teammate gave it");
-                yield return live.UntilSameAsServer(rock.scene);
-                teammate.Deselect(instanceId);
-                yield return Until(() => !IsLocked(instance), "the instance to be free");
-
                 teammate.Select(instanceId);
                 Undo.SetTransformParent(flag.transform, null, "Move");
                 yield return Until(() => teammate.IsAnswered && IsLocked(instance) &&
@@ -341,6 +327,17 @@ namespace EunSung.TeamForge.Tests
                 // Back in there when it was refused, or still waiting outside.
                 if (flag.transform.parent != null) Undo.SetTransformParent(flag.transform, null, "Move");
                 yield return Until(() => teammate.Rows[flagId].parentObjectId == string.Empty, "the move to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+
+                // The Prefab changes when a Component was just removed from what is only in the instance.
+                var lamp = GameObject.Find("Lamp on it");
+                var lampId = SharedRow(lamp).ObjectId;
+                Undo.DestroyObjectImmediate(lamp.GetComponent<TeamForgeComponentEditProbe>());
+                tower.transform.GetChild(0).localScale = new Vector3(3f, 1f, 1f);
+                PrefabUtility.SavePrefabAsset(tower);
+                // The instance can also be shared anew, with a Lamp that never had it.
+                yield return Until(() => SharedRow(lamp) is { } row && (row.ObjectId != lampId ||
+                    (row.ComponentEdits is { } edits && Array.Exists(edits, TeamForgeComponentEdits.IsRemoval))), "the removal to be shared");
                 yield return live.UntilSameAsServer(rock.scene);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
             }

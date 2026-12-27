@@ -204,9 +204,11 @@ namespace EunSung.TeamForge
                     if (TeamForgeTilemapValues.Is(component)) ComponentEdits.ToObserve.Enqueue(component.gameObject);
                 }
             // Every Editor's copy of the asset has what this one gained or lost.
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(instance);
             if (PrefabUtility.GetRemovedComponents(instance).Count == 0)
                 foreach (var transform in instance.GetComponentsInChildren<Transform>(true))
-                    if (TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
+                    // An object that was only put in there has nothing from the asset.
+                    if (PrefabUtility.GetOutermostPrefabInstanceRoot(transform.gameObject) == root && TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
                         ComponentEdits.Structure.IsRecorded(key, transform.gameObject))
                         ComponentEdits.Structure.Record(key, transform.gameObject, component =>
                             ComponentEdits.Structure.Contains(key, component) || !PrefabUtility.IsAddedComponentOverride(component));
