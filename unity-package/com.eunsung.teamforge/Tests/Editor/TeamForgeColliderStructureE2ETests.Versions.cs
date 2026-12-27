@@ -219,7 +219,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(FileHash(clone, seed.scenePath), Is.EqualTo(join.sceneBaseline.sha256));
                 // Ordinary Scene reopen: no handoff re-read, no settings write,
                 // no fresh Connect. Require the same live authority to refresh.
-                EditorSceneManager.OpenScene(seed.scenePath, OpenSceneMode.Single);
+                ReopenWithoutBase(seed.scenePath);
                 TestContext.Progress.WriteLine("Cold B: reopened the admitted signed Scene after EditMode isolation.");
             }
             yield return peer.Until(() => Connection.State == TeamForgeConnectionState.Connected &&
@@ -303,7 +303,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Connection.ConnectionDesired, Is.False);
 
             // Cold load from the original Project and Library before starting any server.
-            var scene = EditorSceneManager.OpenScene(seed.scenePath, OpenSceneMode.Single);
+            var scene = ReopenWithoutBase(seed.scenePath);
             yield return null;
             Assert.That(scene.isLoaded && !scene.isDirty, Is.True);
             Assert.That(AssetDatabase.AssetPathToGUID(scene.path), Is.EqualTo(seed.sceneId));
@@ -359,9 +359,9 @@ namespace EunSung.TeamForge.Tests
             Assert.That(followUp.desiredName, Is.EqualTo(FollowUpA));
             WriteAtomic(Path.Combine(root, "return-a-draft.json"), JsonUtility.ToJson(followUp));
             yield return peer.Until(() => File.Exists(Path.Combine(root, "return-a-uncommitted-armed.json")), "Arm control");
-            // Opened again from disk, as after an Editor restart. Without that
-            // the name would be shared like any other after a short drop.
-            scene = EditorSceneManager.OpenScene(scene.path, OpenSceneMode.Single);
+            // Opened again from disk. Without that the name would be shared
+            // like any other after a short drop.
+            scene = ReopenWithoutBase(scene.path);
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out owner), Is.True);
             Assert.That(owner.name, Is.EqualTo(FollowUpA));
             Connection.Connect();
