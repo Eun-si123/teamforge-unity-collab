@@ -7,7 +7,8 @@ namespace EunSung.TeamForge
 {
     // Settings of the Project that decide how what everyone edits works (#1143):
     // which Layers collide, gravity, the areas and agents of the NavMesh, the
-    // Scenes of a build, time steps, input axes, quality levels and the render pipeline.
+    // Scenes of a build, time steps, input axes, quality levels, the render pipeline,
+    // sound, and of the Player the Color Space and what the game is called.
     // They are shared like the values of an asset. As with the names of the
     // Layers, no Project has an asset with these references. ":2" is the
     // Environment of a Scene.
@@ -44,6 +45,14 @@ namespace EunSung.TeamForge
             // Unity and each pipeline write the rest themselves, as with the settings a pipeline has for every Project.
             { "7eaf0e9e1a9e4a3e8d10000000001143:10", new Settings { Name = "GraphicsSettings", IsLarge = true,
                 Only = new[] { "m_CustomRenderPipeline", "m_TransparencySortMode", "m_TransparencySortAxis" } } },
+            // The buffer that is in use is what the sound card of each PC makes of the one that was asked for.
+            { "7eaf0e9e1a9e4a3e8d10000000001143:11", new Settings { Name = "AudioManager",
+                Only = new[] { "m_Volume", "Rolloff Scale", "Doppler Factor", "Default Speaker Mode", "m_SampleRate", "m_RequestedDSPBufferSize",
+                    "m_VirtualVoiceCount", "m_RealVoiceCount", "m_VirtualizeEffects", "m_DisableAudio" } } },
+            // Not the rest: accounts, signing and SDKs are of one person or PC, and some of it compiles every script again or restarts Unity.
+            { "7eaf0e9e1a9e4a3e8d10000000001143:12", new Settings { Name = "PlayerSettings", IsLarge = true,
+                Only = new[] { "companyName", "productName", "bundleVersion", "m_ActiveColorSpace", "runInBackground", "defaultCursor", "cursorHotspot",
+                    "defaultScreenWidth", "defaultScreenHeight", "defaultIsNativeResolution", "fullscreenMode", "resizableWindow" } } },
         };
 
         internal static IEnumerable<string> References => All.Keys;
