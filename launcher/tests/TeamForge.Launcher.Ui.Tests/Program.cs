@@ -76,6 +76,7 @@ internal static class Program
             ("diagnostics save writes a redacted bundle to a new name", DiagnosticsSaveTests.NewDestinationWritesRedactedBundle),
             ("diagnostics save reports real Windows ACL denial and allows retry", DiagnosticsSaveTests.WindowsWriteDenialKeepsGuidanceAndAllowsRetry),
             ("diagnostics save reports fixed guidance for a refused destination", DiagnosticsSaveTests.RejectedDestinationKeepsFixedGuidance),
+            ("Guest chooses a different destination without treating a Git folder as too long", MainWindowDestinationRecovery),
             ("declined Publisher approval exposes explicit Launcher recovery without update approval", MainWindowDeclinedPublisherRecovery),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
@@ -335,6 +336,42 @@ internal static class Program
             Require(host.Input.Password.Length == 8192, "Rejected replacement must preserve valid prior input.");
             RequireMasked(host.Input);
         }
+    }
+
+    private static void MainWindowDestinationRecovery()
+    {
+        WithMainWindow(window =>
+        {
+            var button = (Button)window.FindName("ChooseShorterLocationButton");
+            foreach (var (code, label) in new[]
+            {
+                ("destination_contains_unmanaged_content", "Choose a Projects folder"),
+                ("project_destination_name_too_long", "Choose a shorter project location"),
+                ("destination_is_project_directory", "Choose a Projects folder"),
+                ("destination_invalid", "Choose a Projects folder"),
+                ("unsafe_guest_destination", "Choose a Projects folder"),
+                ("invalid_guest_destination", "Choose a Projects folder"),
+                ("destination_overlaps_runtime", "Choose a Projects folder"),
+                ("path_length_risk", "Choose a shorter project location"),
+            })
+            {
+                Invoke(window, "ShowFailure", "Project path is too long or unsafe.", code, "");
+                Require(button.Visibility == Visibility.Visible && Equals(button.Content, label),
+                    $"Expected folder picker recovery for {code}; path length is a separate problem.");
+                var status = ((TextBlock)window.FindName("StatusText")).Text;
+                var failureTitle = ((TextBlock)window.FindName("FailureTitleText")).Text;
+                Require(label == "Choose a Projects folder" ? status == failureTitle : status == "Project path is too long or unsafe.",
+                    $"Expected the stable folder guidance to replace the generic Runtime message for {code}.");
+                Require(((Button)window.FindName("RetryButton")).Visibility == Visibility.Collapsed,
+                    "Do not encourage retrying into the same refused folder.");
+            }
+            Invoke(window, "ShowFailure", "", "session_replaced", "");
+            Require(button.Visibility == Visibility.Collapsed, "Do not retain a previous folder action for a replaced session.");
+            Require(((Button)window.FindName("PasteNewInviteButton")).Visibility == Visibility.Visible,
+                "The independent first-session recovery must still request a new signed invite.");
+            Invoke(window, "ShowFailure", "", "access_code_incorrect", "");
+            Require(button.Visibility == Visibility.Collapsed, "Do not retain the previous folder action.");
+        });
     }
 
     private static void MainWindowDeclinedPublisherRecovery()

@@ -14,6 +14,7 @@ public enum RecoveryActionKind
     ChooseShorterProjectLocation,
     CopyDiagnostics,
     ReviewProjectUpdateAgain,
+    ChooseProjectsFolder,
 }
 
 public sealed record DiagnosticContext
@@ -202,17 +203,27 @@ public static class RecoveryUx
                 break;
             case "destination_contains_unmanaged_content":
                 title = "TeamForge cannot verify this Projects folder";
-                message = "Choose a separate empty folder. If this folder contains a TeamForge Project you want to recover, restore that Project from a verified backup before trying again. Do not delete existing files just to continue.";
+                message = "Choose a separate empty folder. If this folder contains a TeamForge Project you want to recover, restore that Project from a verified backup before trying again. Do not delete existing files just to continue. " +
+                    "If you already have a separate copy of the exact signed Project revision, choose the Projects folder first, then use Advanced > Choose an existing copy and receive. TeamForge checks matching files without changing that copy.";
+                actions.Add(RecoveryActionKind.ChooseProjectsFolder);
                 break;
             case "destination_is_project_directory":
                 title = "Select the TeamForge Projects folder";
                 message = "The selected folder is one individual TeamForge Project. Choose its parent TeamForge Projects folder instead.";
-                actions.Add(RecoveryActionKind.ChooseShorterProjectLocation);
+                actions.Add(RecoveryActionKind.ChooseProjectsFolder);
                 break;
             case "destination_invalid":
             case "unsafe_guest_destination":
             case "invalid_guest_destination":
+                title = "TeamForge cannot use this Projects folder";
+                message = "Choose an ordinary local folder on this PC, not a drive root, file, or link. Leave existing files untouched.";
+                actions.Add(RecoveryActionKind.ChooseProjectsFolder);
+                break;
             case "destination_overlaps_runtime":
+                title = "Projects folder overlaps the TeamForge Runtime";
+                message = "Choose a separate local Projects folder that neither contains nor is inside the TeamForge Runtime or Launcher folders. Leave the existing installation and files untouched.";
+                actions.Add(RecoveryActionKind.ChooseProjectsFolder);
+                break;
             case "path_length_risk":
                 title = "Project path is too long or unsafe";
                 message = "TeamForge could not establish a verified short Unity path on this PC. Choose another safe location or retry after checking Technical Details.";
