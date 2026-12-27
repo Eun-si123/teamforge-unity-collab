@@ -148,6 +148,16 @@ namespace EunSung.TeamForge
         internal static bool IsOnItsWay(string guid) => ToGet.ContainsKey(guid) || Changed.Contains(guid) || Noted.Contains(guid) ||
             _sent?.Guid == guid || ToSend.Exists(file => file.Guid == guid);
 
+        // A bulk selection checks many GUIDs; collect the current queue once.
+        internal static void CollectPendingGuids(HashSet<string> pending)
+        {
+            pending.UnionWith(ToGet.Keys);
+            pending.UnionWith(Changed);
+            pending.UnionWith(Noted);
+            if (_sent != null) pending.Add(_sent.Guid);
+            foreach (var file in ToSend) pending.Add(file.Guid);
+        }
+
         internal static bool IsAnyModelOnItsWay
         {
             get
@@ -341,18 +351,22 @@ namespace EunSung.TeamForge
 
         internal static void SendNoted()
         {
-            if (Noted.Count > TeamForgeNewAssets.MaximumAtOnce)
-            {
-                TeamForgeNewAssets.NoteTooMany(Noted.Count);
-                // What a teammate has in place of one is written only once it was read.
-                ToRead.InsertRange(0, Noted.FindAll(ToGet.ContainsKey));
-            }
-            else
-            {
-                Changed.UnionWith(Noted);
-                ToRead.InsertRange(0, Noted);
-            }
+            var admitted = TeamForgeNewAssets.AdmitMediaImports(Noted, TeamForgeNewAssets.MaximumAtOnce,
+                guid => Shared.ContainsKey(guid) || ToGet.ContainsKey(guid));
+            // Keep the ordinary path's Changed flag and inbound conflict handling:
+            // NoteRead stores a local version instead of sending it while ToGet owns the GUID.
+            QueueImports(admitted);
             Noted.Clear();
+        }
+
+        internal static bool CanQueueDeferred(string guid, string path) => _isOn && Fresh.Contains(guid) &&
+            !ToGet.ContainsKey(guid) && TeamForgeMediaFiles.IsMediaPath(path) && IsMedia(path);
+
+        internal static void QueueImports(List<string> files)
+        {
+            if (files.Count == 0) return;
+            Changed.UnionWith(files);
+            ToRead.InsertRange(0, files);
         }
 
         // Teammates keep theirs; who joins later does not get it any more. One
