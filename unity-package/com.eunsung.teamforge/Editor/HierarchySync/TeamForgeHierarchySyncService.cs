@@ -371,7 +371,10 @@ namespace EunSung.TeamForge
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
                 CheckSeedReplyDelay(EditorApplication.timeSinceStartup);
-            if (!_wasConnected) ObserveQueuedComponents(EditorApplication.timeSinceStartup + TickBudgetSeconds);
+            // Also while the Hierarchy is busy: what an object had can only be seen before someone changes it.
+            var looksAhead = _wasConnected && _receivedSnapshot && TracksComponentEdits && !TeamForgeAnimationPreview.IsOn;
+            if (looksAhead) RecordQueuedComponents(MinimumRecordsPerTick, 0);
+            if (looksAhead || !_wasConnected) ObserveQueuedComponents(EditorApplication.timeSinceStartup + TickBudgetSeconds);
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
             {
                 return;
@@ -2040,6 +2043,8 @@ namespace EunSung.TeamForge
                 // Or it was about to be shared under that identity when the
                 // connection ended: neither is there, and the next scan does it.
                 if (deleted.Contains(Key(row.sceneId, id)) || LastShared.Rows.ContainsKey(Key(row.sceneId, row.objectId))) return true;
+                // Its Scene was opened from its file since, which has neither the deletion nor what came after it.
+                if (!_receivedSnapshot && !LastShared.SceneIds.Contains(row.sceneId) && !target.scene.isDirty) return true;
                 LastShared.BroughtBack.Add(target);
                 return false;
             });

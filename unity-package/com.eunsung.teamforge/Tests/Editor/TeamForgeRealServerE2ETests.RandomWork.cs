@@ -150,6 +150,68 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A Component that is taken off right after joining, while something else is still
+        // being shared, was never known, and stayed there for everyone else.
+        [UnityTest]
+        public IEnumerator RealServer_AComponentRemovedRightAfterJoiningIsRemovedForEveryone()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                new GameObject("Lamp", typeof(TeamForgeComponentEditProbe));
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-removed-at-once");
+                var (rock, lamp) = (GameObject.Find("Rock"), GameObject.Find("Lamp"));
+                yield return Until(() => SharedRow(lamp) != null, "the saved Scene to be shared");
+                Undo.RecordObject(rock, "Rename");
+                rock.name = "Stone";
+                Undo.FlushUndoRecordObjects();
+                Undo.DestroyObjectImmediate(lamp.GetComponent<TeamForgeComponentEditProbe>());
+                yield return Until(() => SharedRow(lamp).ComponentEdits is { } edits && Array.Exists(edits, TeamForgeComponentEdits.IsRemoval), "the removal to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Deleted, brought back by Undo and deleted again before that was shared: the file of
+        // the Scene still has the first one, and opening it again ended the collaboration.
+        [UnityTest]
+        public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                new GameObject("Lamp");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-deleted-twice");
+                var rock = GameObject.Find("Rock");
+                yield return Until(() => SharedRow(rock) != null && SharedRow(GameObject.Find("Lamp")) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(GameObject.Find("Lamp"));
+                yield return Until(() => TeamForgeHierarchySyncService.HasPendingOperation, "the deletion to be sent");
+                Undo.PerformUndo();
+                yield return Until(() => TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(GameObject.Find("Lamp"), out _), "it to be a new object");
+                yield return live.Drop();
+                Undo.DestroyObjectImmediate(GameObject.Find("Lamp"));
+                yield return live.Connect("ci-deleted-twice");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(1));
+
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-deleted-twice");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
+                yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
+                Assert.That(GameObject.Find("Lamp") == null && teammate.Rows.Count == 1, Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // Where both moved an object while this Editor was away, its user is asked.
         private static IEnumerator UseTheirPlaces(UnityEngine.SceneManagement.Scene scene)
         {
