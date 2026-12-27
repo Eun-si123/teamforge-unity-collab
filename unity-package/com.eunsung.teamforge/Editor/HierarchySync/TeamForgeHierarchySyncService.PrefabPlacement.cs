@@ -496,7 +496,8 @@ namespace EunSung.TeamForge
             PrefabUtility.GetPrefabInstanceStatus(parent) == PrefabInstanceStatus.Connected;
 
         private static void NoticeChangedPrefab() => SetStatus("A Prefab asset has other parts here than for your teammates. " +
-            "Those parts stay local in every instance until you publish a saved Project baseline; everything else is shared.");
+            (TeamForgeConnectionService.AssetFilesAvailable ? "They come to every instance once the Prefab is shared; everything else is shared."
+                : "Those parts stay local in every instance until you publish a saved Project baseline; everything else is shared."));
 
         // Unity takes an object out of an instance as an override of its own.
         private static bool CanDeleteAlone(GameObject target) => !HasPrefabDefinedPlacement(target) ||
