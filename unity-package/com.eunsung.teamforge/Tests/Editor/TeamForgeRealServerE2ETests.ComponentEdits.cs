@@ -342,9 +342,9 @@ namespace EunSung.TeamForge.Tests
 
             internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 
-            internal IEnumerator Connect(string userId)
+            internal IEnumerator Connect(string userId, string serverAddress = null)
             {
-                _settings.ServerAddress = _link?.Address ?? "http://127.0.0.1:" + EditorPort;
+                _settings.ServerAddress = serverAddress ?? _link?.Address ?? "http://127.0.0.1:" + EditorPort;
                 _settings.RealtimePath = "ws";
                 _settings.UserName = userId;
                 _settings.UserId = userId;
