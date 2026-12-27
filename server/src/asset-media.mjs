@@ -169,6 +169,8 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
   const prior = session.assetMedia.get(message.asset);
   if (isRemoval(message)) {
     if (!prior) return "kept";
+    // Of what it was before a teammate changed it. Nobody deleted this one.
+    if (message.changedFrom && message.changedFrom !== assetMediaHash(prior)) return "asset_media_outdated";
     if (commit) put(session, message.asset, prior, null);
     return "removed";
   }

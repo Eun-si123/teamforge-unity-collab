@@ -184,7 +184,9 @@ test("the first version made from another stays, and a restart keeps all but the
   assert.deepEqual([[...restored.assetMedia], restored.assetMediaStateBytes], [[...session.assetMedia], session.assetMediaStateBytes]);
   for (const changes of [{ path: "Assets/a.cs" }, { asset: guid(2) }, { meta: "" }])
     assert.throws(() => restoreRealtimeCheckpoint({ ...checkpoint, assetMedia: [{ ...checkpoint.assetMedia[0], ...changes }, checkpoint.assetMedia[1]] }, DEFAULTS), /media files/);
-  assert.equal(commit(session, media(2, three, { path: "", sha256: "", size: 0, meta: "" })), "removed");
+  const gone = { path: "", sha256: "", size: 0, meta: "" };
+  assert.equal(commit(session, media(2, three, { ...gone, changedFrom: "0".repeat(32) })), "asset_media_outdated", "a teammate changed it before it was deleted");
+  assert.equal(commit(session, media(2, three, { ...gone, changedFrom: assetMediaHash(session.assetMedia.get(guid(2))) })), "removed");
   assert.equal(commit(session, media(1, one, { path: "", sha256: "", size: 0, meta: "" })), "removed");
   assert.deepEqual([session.assetMedia.size, session.assetMediaStateBytes], [0, 0]);
 });

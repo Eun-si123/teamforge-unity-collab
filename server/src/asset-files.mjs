@@ -106,6 +106,8 @@ export function commitAssetFile(session, message) {
     // Removing a local copy does not retire the shared Hierarchy. A late
     // joiner still needs its original Scene to resolve saved object IDs.
     if (!prior || (isScenePath(prior.path) && session.hierarchySceneIds.has(guid))) return "kept";
+    // Of what it was before a teammate changed it. Nobody deleted this one.
+    if (message.changedFrom && WHOLE.test(prior.path) && message.changedFrom !== assetFileHash(prior.data)) return "asset_file_outdated";
     session.assetFiles.delete(guid);
     session.assetFileBytes -= bytesOf(prior);
     return "removed";
