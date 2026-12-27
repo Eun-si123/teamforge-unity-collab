@@ -208,7 +208,8 @@ namespace EunSung.TeamForge
             if (PrefabUtility.GetRemovedComponents(instance).Count == 0)
                 foreach (var transform in instance.GetComponentsInChildren<Transform>(true))
                     // An object that was only put in there has nothing from the asset.
-                    if (PrefabUtility.GetOutermostPrefabInstanceRoot(transform.gameObject) == root && TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
+                    if (PrefabUtility.GetOutermostPrefabInstanceRoot(transform.gameObject) == root &&
+                        TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
                         ComponentEdits.Structure.IsRecorded(key, transform.gameObject))
                         ComponentEdits.Structure.Record(key, transform.gameObject, component =>
                             ComponentEdits.Structure.Contains(key, component) || !PrefabUtility.IsAddedComponentOverride(component));
