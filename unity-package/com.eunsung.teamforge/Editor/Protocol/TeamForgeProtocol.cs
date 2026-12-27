@@ -820,7 +820,7 @@ namespace EunSung.TeamForge
         public long baseRevision;
         public long serverRevision;
         public TeamForgeHierarchyObjectRecord[] changedObjects;
-        // Siblings that only have another place now. Never null once received.
+        // Siblings that only have another place now, or null.
         public TeamForgeSiblingShiftDto[] siblingShifts;
         public string[] deletedObjectIds;
         public long serverTimestampUnixMs;

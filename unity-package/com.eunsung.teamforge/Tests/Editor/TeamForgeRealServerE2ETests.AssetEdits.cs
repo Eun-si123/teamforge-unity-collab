@@ -172,8 +172,8 @@ namespace EunSung.TeamForge.Tests
             LightingSettings fast = null, fine = null;
             using (var live = new SavedSceneSession(() =>
             {
-                fast = NewAsset(new LightingSettings { lightmapResolution = 1f }, "Fast.lighting");
-                fine = NewAsset(new LightingSettings { lightmapResolution = 2f }, "Fine.lighting");
+                fast = NewAsset(new LightingSettings { lightmapResolution = 1f, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Fast.lighting");
+                fine = NewAsset(new LightingSettings { lightmapResolution = 2f, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Fine.lighting");
                 new GameObject("Rock");
             }, delayMilliseconds: 60))
             {
