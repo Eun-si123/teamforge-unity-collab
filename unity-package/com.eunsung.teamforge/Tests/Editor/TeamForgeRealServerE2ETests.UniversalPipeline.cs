@@ -153,6 +153,10 @@ namespace EunSung.TeamForge.Tests
                 GraphicsSettings.defaultRenderPipeline = null;
                 for (var index = made.Count - 1; index >= 0; index--) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(made[index]));
             }
+            // Unity can compile again after that. No file of a teammate is written until it has loaded the
+            // result, which it does not do by itself between two tests.
+            yield return null;
+            if (EditorApplication.isCompiling) yield return new WaitForDomainReload();
         }
     }
 }
