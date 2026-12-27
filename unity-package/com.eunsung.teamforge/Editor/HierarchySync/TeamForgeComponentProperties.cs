@@ -60,10 +60,7 @@ namespace EunSung.TeamForge
             component != null && (component.hideFlags & HideFlags.DontSaveInEditor) == 0 && IsShareableOn(component.gameObject, component.GetType());
 
         internal static bool IsShareableOn(GameObject target, Type type) => typeof(Component).IsAssignableFrom(type) && !type.IsAbstract &&
-            !Array.Exists(SharedAnotherWay, other => other.IsAssignableFrom(type)) && !TeamForgeHierarchySyncService.IsSharedApart(target, type);
-
-        private static readonly Type[] SharedAnotherWay =
-            { typeof(Transform), typeof(Rigidbody), typeof(AudioSource) };
+            !typeof(Transform).IsAssignableFrom(type) && !TeamForgeHierarchySyncService.IsSharedApart(target, type);
 
         // Which of several Components of one type this is.
         internal static void Place(Component component, out int index, out int count)

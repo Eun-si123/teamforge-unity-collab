@@ -41,6 +41,8 @@ namespace EunSung.TeamForge.Tests
         [OneTimeTearDown]
         public void CloseSecondEditor()
         {
+            // Then a test failed, and this tells what the other one did.
+            if (_second?.IsWaiting == false) Debug.Log(_second.Log());
             _second?.Dispose();
             _second = null;
         }
@@ -93,7 +95,7 @@ namespace EunSung.TeamForge.Tests
                     (mine, theirs) = (PictureOf(scene, round), _second.Read("picture"));
                     if (mine != theirs) since = EditorApplication.timeSinceStartup;
                 }
-                if (mine != theirs) Debug.Log($"DIFFERENT\n{mine}\nTHEIRS\n{theirs}\n{_second.Log()}");
+                if (mine != theirs) Debug.Log($"DIFFERENT\n{mine}\nTHEIRS\n{theirs}\nSECOND\n");
                 Assert.That(DifferenceOf(mine, theirs), Is.Null, $"{seed}: the first lines that are not the same");
                 yield return live.UntilSameAsServer(scene);
                 _second.Say("end");
@@ -200,7 +202,7 @@ namespace EunSung.TeamForge.Tests
                 var paths = new List<string>();
                 var value = serialized.GetIterator();
                 for (var enter = true; value.NextVisible(enter) && paths.Count < 400; enter = value.propertyType == SerializedPropertyType.Generic)
-                    if (value.name != "m_Script" && value.editable) paths.Add(value.propertyPath);
+                    if (value.name != "m_Script" && value.editable && !value.propertyPath.Contains("m_CullingMatrixOverride")) paths.Add(value.propertyPath);
                 if (paths.Count == 0) return $"nothing on {component.GetType().Name}";
                 var chosen = serialized.FindProperty(paths[random.Next(paths.Count)]);
                 switch (chosen.propertyType)
@@ -399,6 +401,8 @@ namespace EunSung.TeamForge.Tests
         {
             "m_ObjectHideFlags", "m_CorrespondingSourceObject", "m_PrefabInstance", "m_PrefabAsset", "m_GameObject", "m_Father", "m_Children", "m_RootOrder",
             "m_LocalEulerAnglesHint", "m_EditorHideFlags", "m_EditorClassIdentifier",
+            // The chain beside the scale, which is how one person likes to type.
+            "m_ConstrainProportionsScale",
         };
 
         private static string ValuesOf(UnityEngine.Object component)
@@ -412,6 +416,8 @@ namespace EunSung.TeamForge.Tests
                 {
                     enter = false;
                     if (value.depth == 0 && OfOneEditor.Contains(value.name)) continue;
+                    // Only a script can set it, and the Inspector does not show it.
+                    if (value.name == "m_CullingMatrixOverride") continue;
                     string shown = null;
                     switch (value.propertyType)
                     {
@@ -508,7 +514,6 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + seconds; !File.Exists(path) && !_process.HasExited && EditorApplication.timeSinceStartup < end;) yield return null;
                 if (File.Exists(path)) yield break;
                 var failure = Path.Combine(_folder, "failed");
-                Debug.Log(Log());
                 Assert.Fail($"The second Unity did not get to '{word}'. " + (File.Exists(failure) ? File.ReadAllText(failure) : _process.HasExited ? "It ended with " + _process.ExitCode : "It still runs."));
             }
 

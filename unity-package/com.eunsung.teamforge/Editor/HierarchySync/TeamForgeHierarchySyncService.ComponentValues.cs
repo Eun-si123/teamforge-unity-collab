@@ -26,6 +26,12 @@ namespace EunSung.TeamForge
             // That the object has no such Component. Set only for one a
             // teammate can add and remove.
             internal ITeamForgeComponentValues Absent;
+
+            // A Rigidbody or an Audio Source goes with the other Components, which leave
+            // nothing of it out and take several. Only one that an earlier version put
+            // into the row stays there.
+            internal bool IsFor(TeamForgeHierarchyState shared) => EditAvailable() &&
+                (Absent == null || !TeamForgeConnectionService.ComponentEditsAvailable || (shared != null && OnRow(shared) != null));
         }
 
         private static readonly ComponentValueType MaterialsType = new ComponentValueType
@@ -39,6 +45,13 @@ namespace EunSung.TeamForge
         // state and are cleared between tests.
         private static class ComponentValueTypes
         {
+            internal static readonly ComponentValueType Rigidbody = new ComponentValueType { Kind = "set_rigidbody", OnRow = row => row.Rigidbody, AnyRow = true,
+                Read = TeamForgeRigidbodyValues.Read, Absent = TeamForgeRigidbodyValues.Absent,
+                EditAvailable = () => TeamForgeConnectionService.RigidbodyAvailable };
+            internal static readonly ComponentValueType AudioSource = new ComponentValueType { Kind = "set_audio_source", OnRow = row => row.AudioSource, AnyRow = true,
+                Read = TeamForgeAudioSourceValues.Read, Absent = TeamForgeAudioSourceValues.Absent,
+                EditAvailable = () => TeamForgeConnectionService.AudioSourceAvailable };
+
             // In the order a scan sends them.
             internal static readonly ComponentValueType[] All =
             {
@@ -49,12 +62,8 @@ namespace EunSung.TeamForge
                     Read = target => TeamForgeCameraSettings.TryCapture(target, out var values) ? values : null,
                     EditAvailable = () => TeamForgeConnectionService.CameraAvailable },
                 MaterialsType,
-                new ComponentValueType { Kind = "set_rigidbody", OnRow = row => row.Rigidbody, AnyRow = true,
-                    Read = TeamForgeRigidbodyValues.Read, Absent = TeamForgeRigidbodyValues.Absent,
-                    EditAvailable = () => TeamForgeConnectionService.RigidbodyAvailable },
-                new ComponentValueType { Kind = "set_audio_source", OnRow = row => row.AudioSource, AnyRow = true,
-                    Read = TeamForgeAudioSourceValues.Read, Absent = TeamForgeAudioSourceValues.Absent,
-                    EditAvailable = () => TeamForgeConnectionService.AudioSourceAvailable },
+                Rigidbody,
+                AudioSource,
             };
         }
 
@@ -69,7 +78,7 @@ namespace EunSung.TeamForge
         // A Light made in this Session needs Light creation; a Light saved in
         // the Scene shares its values with Light editing. Other Components
         // need one capability for both.
-        private static void CaptureComponentValues(TeamForgeHierarchyState state, GameObject gameObject)
+        private static void CaptureComponentValues(TeamForgeHierarchyState state, GameObject gameObject, TeamForgeHierarchyState shared)
         {
             if ((TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)
                     ? TeamForgeConnectionService.LightCreateAvailable
@@ -79,8 +88,8 @@ namespace EunSung.TeamForge
                 TeamForgeCameraSettings.TryCapture(gameObject, out var camera)) state.Camera = camera;
             if (TeamForgeConnectionService.RendererMaterialsAvailable &&
                 TeamForgeRendererMaterials.TryCapture(gameObject, out var materials)) state.Materials = materials;
-            if (TeamForgeConnectionService.RigidbodyAvailable) state.Rigidbody = TeamForgeRigidbodyValues.Read(gameObject);
-            if (TeamForgeConnectionService.AudioSourceAvailable) state.AudioSource = TeamForgeAudioSourceValues.Read(gameObject);
+            if (ComponentValueTypes.Rigidbody.IsFor(shared)) state.Rigidbody = TeamForgeRigidbodyValues.Read(gameObject);
+            if (ComponentValueTypes.AudioSource.IsFor(shared)) state.AudioSource = TeamForgeAudioSourceValues.Read(gameObject);
         }
 
         // A Component that every Editor can build with the same values: a Light
@@ -120,7 +129,7 @@ namespace EunSung.TeamForge
         {
             foreach (var type in ComponentValueTypes.All)
             {
-                if (!type.EditAvailable() || (type == MaterialsType && MaterialDragActive)) continue;
+                if (!type.IsFor(state) || (type == MaterialsType && MaterialDragActive)) continue;
                 var expected = ExpectedValues(type, state, target);
                 if (expected != null && type.Read(target) is { } current && !expected.SameAs(current)) return type.Kind;
             }
@@ -192,7 +201,7 @@ namespace EunSung.TeamForge
             var key = Key(state.SceneId, state.ObjectId);
             foreach (var type in ComponentValueTypes.All)
             {
-                if (!type.EditAvailable()) continue;
+                if (!type.IsFor(state)) continue;
                 var values = type.OnRow(state);
                 var before = prior ?? (exists && lookBeforeReload ? RowBeforeReload(key, type) : null);
                 if (values == null)

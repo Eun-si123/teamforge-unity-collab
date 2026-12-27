@@ -792,8 +792,8 @@ namespace EunSung.TeamForge
             // creation, instead of simply reporting a warning and allowing
             // later local edits against the missing row.
             var remotePrefabCreate = !ownPending && !deferWrite && message.kind == "create_object" &&
-                changed.Exists(row => !string.IsNullOrEmpty(row.PrefabAssetGuid) || row.PrefabChildScale || row.PrefabChildActive);
-            if (remotePrefabCreate && !TryValidatePrefabRows(changed, out var prefabError))
+                NewRows(changed).Exists(row => !string.IsNullOrEmpty(row.PrefabAssetGuid) || row.PrefabChildScale || row.PrefabChildActive);
+            if (remotePrefabCreate && !TryValidatePrefabRows(NewRows(changed), out var prefabError))
             {
                 _conflictCount += 1;
                 PauseHierarchyRecovery(prefabError);
@@ -823,6 +823,11 @@ namespace EunSung.TeamForge
 
             if (!duplicatePrimitive) AcceptApplied(message, changed, ownPending, playEdit, isWritten: !deferWrite);
         }
+
+        // Without the siblings that the new ones shifted. An instance among those can be
+        // gone or unpacked here, which is still to be sent and no other copy of its Prefab.
+        private static List<TeamForgeHierarchyState> NewRows(List<TeamForgeHierarchyState> changed) =>
+            changed.FindAll(row => !Authoritative.Contains(row.SceneId, row.ObjectId));
 
         // The Scene has it, or gets it once it can be written. It is what everyone has now.
         private static void AcceptApplied(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed, bool ownPending, bool playEdit, bool isWritten)
@@ -1718,7 +1723,7 @@ namespace EunSung.TeamForge
                             ? shared.ActiveState : TeamForgeHierarchyState.ActiveStateOf(gameObject) : string.Empty,
                 };
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
-                CaptureComponentValues(state, gameObject);
+                CaptureComponentValues(state, gameObject, shared);
                 states.Add(state);
                 var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
@@ -2327,7 +2332,7 @@ namespace EunSung.TeamForge
                         new TeamForgeHierarchyTombstoneRecord { sceneId = message.sceneId, objectId = id }), changed);
             if (message.componentTopologyChanged && message.deletedObjectIds.Length > 0 &&
                 !ValidatePrimitiveDeletionFrame(message, out error)) return false;
-            if (message.kind == "create_object" && !TryValidatePrefabRows(changed, out error)) return false;
+            if (message.kind == "create_object" && !TryValidatePrefabRows(NewRows(changed), out error)) return false;
             changed = WithoutMissingParts(changed);
             _suppressLocalChanges = true;
             try
