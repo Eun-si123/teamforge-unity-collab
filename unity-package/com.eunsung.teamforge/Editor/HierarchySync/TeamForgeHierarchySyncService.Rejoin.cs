@@ -196,6 +196,7 @@ namespace EunSung.TeamForge
                 else if (before == null || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
+            var reviewed = LastShared.FromFile.Contains(sceneId) ? LeaveToSessionRecovery(sceneId, shared, rows) : null;
             KeepDeletions(sceneId, rows, gone, local, idOf);
             foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state);
 
@@ -206,7 +207,7 @@ namespace EunSung.TeamForge
             foreach (var order in SiblingOrders(shared.Values))
             {
                 // Nobody else changed this list, so it stays as it is here.
-                if (ordersBefore.TryGetValue(order.Key, out var ids) && string.Join("\n", ids) == string.Join("\n", order.Value)) continue;
+                if (reviewed?.Contains(order.Key) != true && ordersBefore.TryGetValue(order.Key, out var ids) && string.Join("\n", ids) == string.Join("\n", order.Value)) continue;
                 plan.Orders.Add((sceneId, order.Key, order.Value));
             }
             plan.Rows.AddRange(rows.Values);
