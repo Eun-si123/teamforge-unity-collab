@@ -857,7 +857,7 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "hierarchy_applied":
                         var applied = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
-                        foreach (var shift in applied.siblingShifts)
+                        foreach (var shift in applied.siblingShifts ?? Array.Empty<TeamForgeSiblingShiftDto>())
                         {
                             // Those of an earlier shift are where they belong already.
                             var siblings = Rows.Values.Where(row => row.sceneId == applied.sceneId && (row.parentObjectId ?? "") == shift.parentObjectId &&

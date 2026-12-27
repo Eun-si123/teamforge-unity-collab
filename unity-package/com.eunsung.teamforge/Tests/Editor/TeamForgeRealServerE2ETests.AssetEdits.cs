@@ -131,7 +131,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_TheEnvironmentOfASceneIsSharedAndStaysWhenItIsOpenedAgain()
+        public IEnumerator RealServer_TheEnvironmentOfASceneIsSharedAndStaysWhenItIsOpenedAgain()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
             {
@@ -172,8 +172,8 @@ namespace EunSung.TeamForge.Tests
             LightingSettings fast = null, fine = null;
             using (var live = new SavedSceneSession(() =>
             {
-                fast = NewAsset(new LightingSettings { lightmapResolution = 1f }, "Fast.lighting");
-                fine = NewAsset(new LightingSettings { lightmapResolution = 2f }, "Fine.lighting");
+                fast = NewAsset(new LightingSettings { lightmapResolution = 1f, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Fast.lighting");
+                fine = NewAsset(new LightingSettings { lightmapResolution = 2f, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Fine.lighting");
                 new GameObject("Rock");
             }, delayMilliseconds: 60))
             {
@@ -240,7 +240,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
+        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");

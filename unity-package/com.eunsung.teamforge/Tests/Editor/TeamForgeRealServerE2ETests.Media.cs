@@ -172,7 +172,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void TextAndShadersHaveUnitysOwnImporter()
+        public void TextAndShadersHaveUnitysOwnImporter()
         {
             const string start = "fileFormatVersion: 2\nguid: " + MediaGuid + "\n";
             const string graph = "ScriptedImporter:\n  userData: \n  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}\n";
@@ -204,7 +204,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Theme.tss", "@import url(\"unity-theme://default\");\nVisualElement {}\n")]
         [TestCase("Look.uss", "VisualElement { color: red; }\n")]
         [TestCase("Panel.uxml", "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Hi\" /></ui:UXML>\n")]
-        [Category("Trial")] public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
+        public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
         {
             string path = null;
             try
@@ -232,7 +232,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(".preset")]
         [TestCase(".guiskin")]
         [TestCase(".signal")]
-        [Category("Trial")] public void AnAssetUnityWritesIsOneThatTeammatesTake(string extension)
+        public void AnAssetUnityWritesIsOneThatTeammatesTake(string extension)
         {
             EnsureTemporaryFolder();
             var path = $"{TemporaryFolder}/{Guid.NewGuid():N}{extension}";
@@ -264,7 +264,7 @@ namespace EunSung.TeamForge.Tests
         private const string TintShader = "Shader \"Hidden/TeamForge Test Tint\" { Properties { _Color (\"Color\", Color) = (1,1,1,1) } SubShader { Pass { Color [_Color] } } }";
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
+        public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
         {
             string dataPath = null;
             using (var live = new SavedSceneSession(() =>

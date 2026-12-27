@@ -69,7 +69,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ALargeMapStaysSmallEnoughToSend()
+        public void ALargeMapStaysSmallEnoughToSend()
         {
             Fill(_mine, new BoundsInt(0, 0, 0, 256, 256, 1));
             var values = Values(_mine);
