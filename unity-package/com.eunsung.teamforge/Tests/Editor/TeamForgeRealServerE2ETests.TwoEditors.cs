@@ -240,6 +240,44 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Neither can be in the other at once: the first one at the Server counts.
+        [UnityTest]
+        public IEnumerator RealServer_TwoObjectsPutIntoEachOtherEndWithTheSameScene()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var index = 0; index < 6; index++) new GameObject("Box " + index).transform.localPosition = new Vector3(index, 0f, 0f);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-each-other-a");
+                var boxes = new GameObject[6];
+                for (var index = 0; index < 6; index++) boxes[index] = GameObject.Find("Box " + index);
+                yield return Until(() => Array.TrueForAll(boxes, box => SharedRow(box) != null) && teammate.Rows.Count == 6, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(boxes[0]).SceneId;
+                var ids = Array.ConvertAll(boxes, box => SharedRow(box).ObjectId);
+
+                for (var pair = 0; pair < 6; pair += 2)
+                {
+                    // The teammate is first, at about the same time, and last.
+                    if (pair != 4) teammate.Reparent(ids[pair + 1], ids[pair]);
+                    if (pair == 0)
+                        for (var end = EditorApplication.timeSinceStartup + 0.05; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Undo.SetTransformParent(boxes[pair].transform, boxes[pair + 1].transform, "Move");
+                    yield return null;
+                    if (pair == 4) teammate.Reparent(ids[pair + 1], ids[pair]);
+                    yield return live.UntilSameAsServer(boxes[0].scene);
+                    Assert.That(boxes[pair].transform.parent == boxes[pair + 1].transform, Is.Not.EqualTo(boxes[pair + 1].transform.parent == boxes[pair].transform));
+                }
+
+                // And neither is stuck afterwards.
+                teammate.Rename(ids[0], "Theirs");
+                boxes[3].name = "Mine";
+                yield return Until(() => boxes[0].name == "Theirs" && teammate.Rows[ids[3]].name == "Mine", "both to go on");
+            }
+        }
+
         // Selecting an object locks it. What the other one does to it, or in it,
         // waits until it is free, and nothing else does.
         [UnityTest]

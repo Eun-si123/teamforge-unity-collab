@@ -377,6 +377,7 @@ namespace EunSung.TeamForge
             TeamForgeAnimationPreview.Follow();
             // Play Mode was called off before it began.
             if (!IsPlayScene) RejoinAfterPlay();
+            RejoinForMissedChange();
             if (_looksForSavedScenes && !IsPlayScene) TakeSavedScenes();
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
@@ -797,7 +798,11 @@ namespace EunSung.TeamForge
                 {
                     _conflictCount += 1;
                     if (message.componentTopologyChanged || remotePrefabCreate) PauseHierarchyRecovery(applyError);
-                    else if (!_recoveryBlocked) SetStatus($"Hierarchy apply blocked: {applyError}");
+                    else if (!_recoveryBlocked)
+                    {
+                        _missesChange = true;
+                        SetStatus($"Hierarchy apply blocked: {applyError}");
+                    }
                     TeamForgeDiagnostics.Warning(applyError);
                     RaiseChanged();
                     return;

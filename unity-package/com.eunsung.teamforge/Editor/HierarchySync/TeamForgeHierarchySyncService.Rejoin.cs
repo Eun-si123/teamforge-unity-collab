@@ -74,8 +74,25 @@ namespace EunSung.TeamForge
             return settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
         }
 
+        private const double SecondsBetweenMissedChanges = 10d;
+        private static bool _missesChange;
+        private static double _nextRejoinForMissedChangeAt;
+
+        // What a teammate did cannot be done here beside an edit that is still
+        // on its way, such as one object put into the other by each. Once that
+        // is answered, joining again merges both.
+        private static void RejoinForMissedChange()
+        {
+            if (!_missesChange || _pendingOperation != null || PendingSeeds.Count != 0 || _recoveryBlocked || IsPlayScene ||
+                EditorApplication.timeSinceStartup < _nextRejoinForMissedChangeAt) return;
+            _missesChange = false;
+            _nextRejoinForMissedChangeAt = EditorApplication.timeSinceStartup + SecondsBetweenMissedChanges;
+            TeamForgeConnectionService.Reconnect("A teammate's change could not be made here at once. The shared Scene is brought up to date.");
+        }
+
         private static void CarryLastShared(bool connected)
         {
+            _missesChange = false;
             if (connected)
             {
                 RestoreKeptScenes();
