@@ -1401,14 +1401,12 @@ namespace EunSung.TeamForge
                    lockState.ownerConnectionId != Authority.ConnectionId;
         }
 
+        private static void RevertUnsafeLocalChange(string reason, string sceneId, string objectId, bool isPlacement = false) =>
+            RevertRefusedEdit(null, reason, sceneId, objectId, isPlacement);
+
         // With the `kind` of the edit when that is known. What else differs, as
         // a new place that waits for a teammate, is not taken back with it.
-        private static void RevertUnsafeLocalChange(
-            string reason,
-            string sceneId,
-            string objectId,
-            bool isPlacement = false,
-            string kind = null)
+        private static void RevertRefusedEdit(string kind, string reason, string sceneId, string objectId, bool isPlacement = false)
         {
             _conflictCount += 1;
             try
