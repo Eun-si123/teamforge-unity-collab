@@ -116,6 +116,7 @@ namespace EunSung.TeamForge
         {
             if (state == PlayModeStateChange.ExitingEditMode)
             {
+                NoteReferencesToRenewed();
                 KeptScenes.Kept = CaptureKeptScenes();
                 // An object that no file has is another one afterwards, and
                 // only its place tells whose identity it had.

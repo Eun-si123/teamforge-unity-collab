@@ -85,6 +85,7 @@ namespace EunSung.TeamForge
             {
                 foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
                 ComponentEdits.InFlight.Clear();
+                NoteReferencesToRenewed();
                 KeepComponents(kept);
                 foreach (var pair in LocalObjectByKey)
                     if (pair.Value != null) KeepObject(kept, pair.Key, pair.Value);
