@@ -53,6 +53,27 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 foreach (var file in new[] { paint, notes, used }) Assert.That(File.Exists(file.Path), Is.True);
 
+                // Material value edits are not a whole-file asset; unsaved changes
+                // still must survive a recipient's explicit delete action.
+                var material = AssetDatabase.LoadAssetAtPath<Material>(paint.Path);
+                var savedPaint = File.ReadAllBytes(paint.Path);
+                var savedMeta = File.ReadAllBytes(paint.Path + ".meta");
+                var color = material.color == Color.magenta ? Color.cyan : Color.magenta;
+                material.color = color;
+                EditorUtility.SetDirty(material);
+                Assert.That(EditorUtility.IsDirty(material), Is.True);
+                Assert.That(TeamForgeNewAssets.IsBeingEdited(paint.Guid, paint.Path), Is.False);
+                TeamForgeSharedDeletes.DeleteHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers)
+                    .FindAll(offer => offer.Asset == paint.Guid), isToTrash: false);
+                Assert.That(File.Exists(paint.Path) && EditorUtility.IsDirty(material), Is.True);
+                Assert.That(material.color, Is.EqualTo(color));
+                Assert.That(File.ReadAllBytes(paint.Path), Is.EqualTo(savedPaint));
+                Assert.That(File.ReadAllBytes(paint.Path + ".meta"), Is.EqualTo(savedMeta));
+                Assert.That(AssetDatabase.AssetPathToGUID(paint.Path), Is.EqualTo(paint.Guid));
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(3));
+                AssetDatabase.SaveAssetIfDirty(material);
+                Assert.That(EditorUtility.IsDirty(material), Is.False);
+
                 TeamForgeSharedDeletes.KeepHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers).FindAll(offer => offer.Asset == used.Guid));
                 Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
 

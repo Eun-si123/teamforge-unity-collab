@@ -108,7 +108,7 @@ namespace EunSung.TeamForge.Tests
 
         // The same for new objects, and for Components added and removed.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_NewObjectsAndComponentsReachAnEditorThatJoinsLater()
+        public IEnumerator RealServer_NewObjectsAndComponentsReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(TeamForgeComponentEditProbe), typeof(TeamForgeComponentEditOther), typeof(Light))))
             {
@@ -344,7 +344,8 @@ namespace EunSung.TeamForge.Tests
                 Open = this;
             }
 
-            private string ProjectId => _packaged?.Id ?? "ci-e2e-project";
+            internal string ProjectId => _packaged?.Id ?? "ci-e2e-project";
+            internal string SessionId => _sessionId;
 
             internal IEnumerator JoinTeammate() => Join(Teammate);
 
@@ -352,22 +353,25 @@ namespace EunSung.TeamForge.Tests
 
             internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 
-            internal IEnumerator Connect(string userId)
+            internal IEnumerator Connect(string userId, string serverAddress = null) => ConnectTo(serverAddress ?? _link?.Address ?? "http://127.0.0.1:" + EditorPort, ProjectId, _sessionId, userId);
+
+            internal static IEnumerator ConnectTo(string address, string projectId, string sessionId, string userId)
             {
-                _settings.ServerAddress = _link?.Address ?? "http://127.0.0.1:" + EditorPort;
-                _settings.RealtimePath = "ws";
-                _settings.UserName = userId;
-                _settings.UserId = userId;
-                _settings.ProjectId = ProjectId;
-                _settings.SessionId = _sessionId;
-                _settings.AuthenticationToken = string.Empty;
-                _settings.ConnectionTimeoutSeconds = 10;
-                _settings.AutoReconnect = false;
-                _settings.ResumeAfterAssemblyReload = false;
-                _settings.SaveSettings();
+                var settings = TeamForgeConnectionService.Settings;
+                settings.ServerAddress = address;
+                settings.RealtimePath = "ws";
+                settings.UserName = userId;
+                settings.UserId = userId;
+                settings.ProjectId = projectId;
+                settings.SessionId = sessionId;
+                settings.AuthenticationToken = string.Empty;
+                settings.ConnectionTimeoutSeconds = 10;
+                settings.AutoReconnect = false;
+                settings.ResumeAfterAssemblyReload = false;
+                settings.SaveSettings();
                 TeamForgeConnectionService.Connect();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
-                if (_packaged != null) PackagedProject.Confirm();
+                if (IsPackagedHost) PackagedProject.Confirm();
             }
 
             // As a Wi-Fi that drops.

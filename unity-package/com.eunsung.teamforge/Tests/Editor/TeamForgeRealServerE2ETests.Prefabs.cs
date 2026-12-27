@@ -668,7 +668,7 @@ namespace EunSung.TeamForge.Tests
 
         // As many trees or enemies as a level has, and something new in their Prefab.
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
+        [Category("Trial")] public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
         {
             const int Count = 60;
             GameObject asset = null;

@@ -822,6 +822,8 @@ namespace EunSung.TeamForge
         public TeamForgeHierarchyObjectRecord[] changedObjects;
         // Siblings that only have another place now, or null.
         public TeamForgeSiblingShiftDto[] siblingShifts;
+        // Those of `changedObjects` that stand for them here, or null.
+        [NonSerialized] internal HashSet<string> Shifted;
         public string[] deletedObjectIds;
         public long serverTimestampUnixMs;
     }

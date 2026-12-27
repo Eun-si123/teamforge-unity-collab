@@ -266,7 +266,10 @@ namespace EunSung.TeamForge
         // Writes values a teammate changed. What cannot be written here stays
         // as it is and is returned by path with the reason.
         internal static Dictionary<string, string> Write(Object component, IReadOnlyList<TeamForgeComponentValueDto> values,
-            Func<string, GameObject> objectOf)
+            Func<string, GameObject> objectOf) => Write(component, values, objectOf, out _);
+
+        internal static Dictionary<string, string> Write(Object component, IReadOnlyList<TeamForgeComponentValueDto> values,
+            Func<string, GameObject> objectOf, out bool changed)
         {
             var refused = new Dictionary<string, string>(StringComparer.Ordinal);
             using (var serialized = new SerializedObject(component))
@@ -287,11 +290,15 @@ namespace EunSung.TeamForge
                     missing.Add(value.path);
                     if (added.Contains(value)) TeamForgeManagedReferences.Empty(serialized, value.path);
                 }
-                serialized.ApplyModifiedPropertiesWithoutUndo();
+                changed = serialized.ApplyModifiedPropertiesWithoutUndo();
             }
             if (TeamForgeTilemapValues.Is(component))
                 foreach (var value in values)
-                    if (TeamForgeTilemapValues.IsCells(value.path) && !TeamForgeTilemapValues.TryWrite(component, value, out var reason)) refused[value.path] = reason;
+                {
+                    if (!TeamForgeTilemapValues.IsCells(value.path)) continue;
+                    if (!TeamForgeTilemapValues.TryWrite(component, value, out var reason, out var tileChanged)) refused[value.path] = reason;
+                    changed |= tileChanged;
+                }
             return refused;
         }
 

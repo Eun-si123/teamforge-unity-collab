@@ -26,7 +26,7 @@ namespace EunSung.TeamForge
             internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj|dae)\z", Options);
             // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
             internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
-            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &", RegexOptions.CultureInvariant);
+            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|1120) &", RegexOptions.CultureInvariant);
             // A Sprite Atlas, which only names the images in it.
             internal static readonly Regex AtlasText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:612988286|687078895) &", RegexOptions.CultureInvariant);
             internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
@@ -39,6 +39,7 @@ namespace EunSung.TeamForge
             internal static readonly Regex Unprintable = new Regex(@"[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]", RegexOptions.CultureInvariant);
             // One setting to a line, as Unity writes them: none is hidden in another or written another way.
             internal static readonly Regex Setting = new Regex(@"\A  (?:[A-Za-z_][A-Za-z0-9_]*:(?: |\z)|- |  )", RegexOptions.CultureInvariant);
+            internal static readonly Regex Written = new Regex(@"\A  wrapperCodePath:(?: (?:(?!.*\.\.)[^\s/\\:""'][^\\:""'\p{C}]*\.cs)?)?\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             internal static readonly Regex Sha256 = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
             internal static readonly Regex Guid = new Regex(@"\A(?!0{32}\z)[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
         }
@@ -67,9 +68,13 @@ namespace EunSung.TeamForge
             { ".cs", new[] { "MonoImporter" } },
             { ".asmdef", new[] { "AssemblyDefinitionImporter" } },
             { ".asmref", new[] { "AssemblyDefinitionReferenceImporter" } },
-            // With other settings it writes a C# script.
-            { ".inputactions", new[] { Scripted, "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}", "  generateWrapperCode: 0" } },
+            { Actions, new[] { Scripted, "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}" } },
         };
+
+        private const string Actions = ".inputactions";
+        // Then Unity writes a C# script from it, to a place under Assets that is
+        // given from there or from the folder of the file.
+        private const string WritesCode = "  generateWrapperCode: 1";
 
         // One file as it was when it was read.
         internal sealed class Version
@@ -105,6 +110,11 @@ namespace EunSung.TeamForge
         internal static bool IsCode(string path) =>
             ImporterOf(path) is "MonoImporter" or "AssemblyDefinitionImporter" or "AssemblyDefinitionReferenceImporter";
 
+        // Also when Unity writes that code from it.
+        internal static bool IsCode(string path, string meta) => IsCode(path) || (IsActions(path) && Array.IndexOf(meta.Split('\n'), WritesCode) >= 0);
+
+        private static bool IsActions(string path) => ExtensionOf(path).Equals(Actions, StringComparison.OrdinalIgnoreCase);
+
         internal static bool IsMediaPath(string path) => IsMedia(path) && TeamForgeNewAssets.IsAssetPath(path) && IsPortablePath(path);
 
         // The same on every computer, and one that the Project Baseline takes too.
@@ -139,7 +149,10 @@ namespace EunSung.TeamForge
                 var name = settings[index].Substring(0, settings[index].IndexOf(':') + 1);
                 if (Array.IndexOf(lines, settings[index]) < 0 || Array.FindAll(lines, line => line.StartsWith(name, StringComparison.Ordinal)).Length != 1) return false;
             }
-            return true;
+            if (!IsActions(path)) return true;
+            var writes = Array.FindAll(lines, line => line.StartsWith("  generateWrapperCode:", StringComparison.Ordinal));
+            return writes.Length == 1 && (writes[0] == "  generateWrapperCode: 0" || (writes[0] == WritesCode &&
+                Array.TrueForAll(lines, line => !line.StartsWith("  wrapperCodePath:", StringComparison.Ordinal) || Patterns.Written.IsMatch(line))));
         }
 
         // Tells whether a file was written since, without reading it. Empty when it is gone.

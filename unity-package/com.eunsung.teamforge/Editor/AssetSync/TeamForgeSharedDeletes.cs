@@ -246,7 +246,7 @@ namespace EunSung.TeamForge
             var held = new List<string>();
             foreach (var offer in offers)
                 if (Deleted.ContainsKey(offer.Asset) && AssetDatabase.GUIDToAssetPath(offer.Asset) == offer.Path && TeamForgeNewAssets.IsHere(offer.Asset))
-                    (TeamForgeNewAssets.IsBeingEdited(offer.Asset, offer.Path) ? held : paths).Add(offer.Path);
+                    (HasUnsavedChanges(offer.Asset, offer.Path) ? held : paths).Add(offer.Path);
             var failed = new List<string>();
             if (paths.Count != 0 && isToTrash) AssetDatabase.MoveAssetsToTrash(paths.ToArray(), failed);
             else if (paths.Count != 0) AssetDatabase.DeleteAssets(paths.ToArray(), failed);
@@ -255,6 +255,16 @@ namespace EunSung.TeamForge
             if (failed.Count != 0) TeamForgeDiagnostics.Warning($"Unity could not delete: {string.Join(", ", failed)}");
             _nextCheck = 0;
             Refresh();
+        }
+
+        // Deletion is not limited to whole-file assets: an unsaved Material,
+        // ScriptableObject, subasset or importer change must also be preserved.
+        internal static bool HasUnsavedChanges(string guid, string path)
+        {
+            if (TeamForgeNewAssets.IsDirtyPrefabStage(guid)) return true;
+            if (Array.Exists(AssetDatabase.LoadAllAssetsAtPath(path), asset => asset != null && EditorUtility.IsDirty(asset))) return true;
+            var importer = AssetImporter.GetAtPath(path);
+            return importer != null && EditorUtility.IsDirty(importer);
         }
 
         private static bool IsSame(List<Offer> offers)

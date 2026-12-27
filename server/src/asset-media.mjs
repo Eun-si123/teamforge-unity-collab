@@ -38,10 +38,10 @@ const isTga = head => head.length > 18 && head[1] <= 1 && [1, 2, 3, 9, 10, 11].i
 const isMp3 = head => startsWith("ID3")(head) || head.some((byte, index) => byte === 0xff && (head[index + 1] & 0xe0) === 0xe0);
 const isSound = head => chunkFile(["RIFF", "RF64"], "WAVE")(head) || chunkFile(["FORM"], "AIFF", "AIFC")(head) || startsWith("OggS", "fLaC")(head);
 
-// Unity's own file of a Terrain, NavMesh, Mesh, texture or, when it is too large
+// Unity's own file of a Terrain, NavMesh, Mesh, texture, baked lighting or, when it is too large
 // for an asset file, a ScriptableObject: as text, or binary, where the version of
 // Unity follows a header of one of two lengths.
-const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &/;
+const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|1120) &/;
 const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
 const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
   (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
@@ -56,6 +56,11 @@ const isVideo = head => ["ftyp", "moov", "mdat", "wide", "free", "skip"].include
 const SCRIPTED = "ScriptedImporter";
 const madeBy = (fileId, guid, type) => `  script: {fileID: ${fileId}, guid: ${guid}, type: ${type}}`;
 const isAny = () => true;
+// With this setting Unity writes a C# script from it, to a place under Assets
+// that is given from there or from the folder of the file.
+const ACTIONS = /\.inputactions$/i;
+const WRITES_CODE = "  generateWrapperCode: 1";
+const WRITTEN = /^ {2}wrapperCodePath:(?: (?:(?!.*\.\.)[^\s/\\:"'][^\\:"'\p{C}]*\.cs)?)?$/iu;
 const isPlainText = head => !head.includes(0);
 
 // Unity reads a picture or sound by its contents, whatever its name says, so
@@ -84,9 +89,8 @@ const KINDS = [
   { path: /\.uss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12385, "0000000000000000e000000000000000", 0)] },
   { path: /\.tss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12388, "0000000000000000e000000000000000", 0)] },
   { path: /\.vfx$/i, importer: "VisualEffectImporter", isKind: isPlainText },
-  // With other settings it writes a C# script.
-  { path: /\.inputactions$/i, importer: SCRIPTED, isKind: isAny,
-    settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), "  generateWrapperCode: 0"] },
+  { path: ACTIONS, importer: SCRIPTED, isKind: isAny,
+    settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), ["  generateWrapperCode: 0", WRITES_CODE]] },
   { path: /\.cs$/i, importer: "MonoImporter", isKind: isPlainText, isCode: true },
   { path: /\.asmdef$/i, importer: "AssemblyDefinitionImporter", isKind: isPlainText, isCode: true },
   { path: /\.asmref$/i, importer: "AssemblyDefinitionReferenceImporter", isKind: isPlainText, isCode: true },
@@ -103,6 +107,10 @@ export const isMediaPath = path => isAssetPath(path) && isPortablePath(path) && 
 /** Whether this is code that runs on the computer of everyone who takes it. */
 export const isCodePath = path => typeof path === "string" && kindOf(path)?.isCode === true;
 
+/** Whether whoever takes this file gets code with it, also when Unity writes that from the file. */
+export const isCode = ({ path, meta }) => isCodePath(path) ||
+  (typeof path === "string" && ACTIONS.test(path) && metaTextOf(meta)?.split("\n").includes(WRITES_CODE) === true);
+
 /** Whether a file that begins like this is what its extension says. */
 export const isMediaContent = (path, head) => kindOf(path).isKind(head);
 
@@ -116,15 +124,20 @@ const metaTextOf = meta => textOf(meta)?.replaceAll("\r\n", "\n") ?? null;
 
 // One importer that only holds settings: the one Unity has for this extension.
 function isMeta(text, asset, path) {
-  const { importer, settings = [], isCode } = COPIED.test(path) ? { importer: "DefaultImporter" } : kindOf(path);
+  const { importer, settings = [], isCode: isScript } = COPIED.test(path) ? { importer: "DefaultImporter" } : kindOf(path);
   if (!text || UNPRINTABLE.test(text)) return false;
   const [version, guid, ...lines] = text.split("\n");
   const top = lines.filter(line => line !== "" && !line.startsWith(" "));
   // Unity writes none for a script that has the settings of a new one.
-  if (isCode && lines.every(line => line === "")) top.push(`${importer}:`);
+  if (isScript && lines.every(line => line === "")) top.push(`${importer}:`);
   return version === "fileFormatVersion: 2" && guid === `guid: ${asset}` && top.pop() === `${importer}:` &&
     (settings.length === 0 || lines.slice(lines.indexOf(`${importer}:`) + 1).every((line, index) => line === "" || (SETTING.test(line) && (index > 0 || line[2] !== " ")))) &&
-    settings.every(setting => lines.includes(setting) && lines.filter(line => line.startsWith(setting.slice(0, setting.indexOf(":") + 1))).length === 1) &&
+    settings.every(setting => {
+      const allowed = [setting].flat();
+      const given = lines.filter(line => line.startsWith(allowed[0].slice(0, allowed[0].indexOf(":") + 1)));
+      return given.length === 1 && allowed.includes(given[0]);
+    }) &&
+    (!lines.includes(WRITES_CODE) || lines.every(line => !line.startsWith("  wrapperCodePath:") || WRITTEN.test(line))) &&
     top.every(line => /^(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})$/.test(line));
 }
 
@@ -176,7 +189,7 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
     if (commit) put(session, message.asset, prior, null);
     return "removed";
   }
-  const by = isCodePath(message.path) ? session.members.get(message.userId)?.presence.displayName : undefined;
+  const by = isCode(message) ? session.members.get(message.userId)?.presence.displayName : undefined;
   let file = copyOf({ ...message, by, replaces: message.changedFrom ? [message.changedFrom] : undefined });
   if (prior) {
     const was = assetMediaHash(prior);

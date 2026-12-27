@@ -58,14 +58,18 @@ test("text and shaders have the importer that Unity itself has for them, and nev
   const input = "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n";
   for (const [path, importer, settings] of [["Assets/a.json", "TextScriptImporter"], ["Assets/a.shader", "ShaderImporter"], ["Assets/a.hlsl", "ShaderIncludeImporter"],
     ["Assets/a.compute", "ComputeShaderImporter"], ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
-    ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`]]) {
+    ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`],
+    ...["", " ", " Assets/Editor/a.cs", " Scripts/\uC785\uB825 a.cs", " ./a.cs"].map(place =>
+      ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`])]) {
     assert.equal(errorOf(path, importer, settings), null, path);
     assert.equal(isMediaContent(path, bytes), !path.endsWith(".png"), path);
   }
   for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
     ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
     ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
-    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath: Assets/Editor/a.cs\n`],
+    ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 2\n`],
+    ...[" ../a.cs", " Assets/../../a.cs", " /a.cs", " C:/a.cs", " \"../a.cs\"", " Assets/a.dll", "  a.cs"].map(place =>
+      ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`]),
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  "generateWrapperCode": 1\n`],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n generateWrapperCode: 1\n`],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\u2028  generateWrapperCode: 1\n`]])
@@ -108,14 +112,23 @@ test("a script goes with its sender's name, and only to Editors that ask before 
   assert.deepEqual(await b.fetch(told), bytes);
   older.send(script(2));
   assert.equal((await older.next(message => message.type === "error")).code, "asset_scripts_not_negotiated");
+  // Unity writes a script from this one.
+  const actions = (index, value) => media(index, bytes, { path: `Assets/Input${index}.inputactions`, meta: packed(metaText(index,
+    `  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n  generateWrapperCode: ${value}\n  wrapperCodePath: \n`, "ScriptedImporter")) });
+  await a.share(actions(4, 1), bytes);
+  assert.equal((await b.heard(guid(4))).by, "Mina");
+  older.send(actions(5, 1));
+  assert.equal((await older.next(message => message.type === "error")).code, "asset_scripts_not_negotiated");
   // Anything else still goes to everyone, without a name.
+  await a.share(actions(6, 0), bytes);
+  assert.equal((await older.heard(guid(6))).by, undefined);
   const picture = png(100);
   await a.share(media(3, picture), picture);
   assert.equal((await older.heard(guid(3))).by, undefined);
   assert.ok(older.received.every(message => !message.type.startsWith("asset_media")));
   const files = client => client.next(message => message.type === "asset_media_snapshot").then(({ files }) => files.map(file => [file.asset, file.by]));
-  assert.deepEqual(await files(await connect("late", scripts)), [[guid(1), "Mina"], [guid(3), undefined]]);
-  assert.deepEqual(await files(await connect("old and late")), [[guid(3), undefined]]);
+  assert.deepEqual(await files(await connect("late", scripts)), [[guid(1), "Mina"], [guid(4), "Mina"], [guid(6), undefined], [guid(3), undefined]]);
+  assert.deepEqual(await files(await connect("old and late")), [[guid(6), undefined], [guid(3), undefined]]);
 });
 
 test("a Session with a script comes back whatever its sender is called", () => {
@@ -144,6 +157,7 @@ test("what a file begins with has to fit its extension", () => {
     ["a.fbx", head("Kaydara FBX Binary  ")], ["a.fbx", head("; FBX 7.4.0 project file")], ["a.obj", Buffer.from("# Blender\nv 0 0 0\n")],
     ["a.asset", head(`${"\0".repeat(48)}6000.3.21f1\0`)], ["a.asset", head(`${"\0".repeat(20)}2022.3.1f1\0`)],
     ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!156 &15600000\nTerrainData:\n")],
+    ["LightingData.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1120 &112000000\nLightingDataAsset:\n")],
     ["a.asset", head("%YAML 1.1\r\n%TAG !u! tag:unity3d.com,2011:\r\n--- !u!114 &11400000\r\nMonoBehaviour:\r\n")],
     ["a.mp4", head("\0\0\0\x18ftypmp42")], ["a.mov", head("\0\0\0\x08wide")], ["a.webm", head("\x1a\x45\xdf\xa3")], ["a.avi", head("RIFF\0\0\0\0AVI ")],
     ["a.dae", Buffer.from("<?xml version=\"1.0\"?>\n<COLLADA")], ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!612988286 &1\nSpriteAtlasAsset:\n")],

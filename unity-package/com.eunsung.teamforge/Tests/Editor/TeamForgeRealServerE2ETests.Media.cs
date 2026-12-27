@@ -172,23 +172,27 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void TextAndShadersHaveUnitysOwnImporter()
+        [Category("Trial")] public void TextAndShadersHaveUnitysOwnImporter()
         {
             const string start = "fileFormatVersion: 2\nguid: " + MediaGuid + "\n";
             const string graph = "ScriptedImporter:\n  userData: \n  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}\n";
             const string input = "ScriptedImporter:\n  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n  generateWrapperCode: ";
             bool IsValid(string path, string settings) => TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path);
             foreach (var (path, settings) in new[] { ("Assets/a.json", "TextScriptImporter:\n"), ("Assets/a.shader", "ShaderImporter:\n"), ("Assets/a.ShaderGraph", graph),
-                ("Assets/a.inputactions", input + "0\n"), ("Assets/StreamingAssets/a.json", "DefaultImporter:\n") })
+                ("Assets/a.inputactions", input + "0\n"), ("Assets/StreamingAssets/a.json", "DefaultImporter:\n"),
+                ("Assets/a.inputactions", input + "1\n  wrapperCodePath: \n"), ("Assets/a.inputactions", input + "1\n  wrapperCodePath: Assets/Editor/a.cs\n") })
                 Assert.That(IsValid(path, settings), Is.True, path);
             foreach (var (path, settings) in new[] { ("Assets/a.json", graph), ("Assets/a.json", "DefaultImporter:\n"), ("Assets/a.shadergraph", "ScriptedImporter:\n"),
-                ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "1\n"),
+                ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "2\n"),
+                ("Assets/a.inputactions", input + "1\n  wrapperCodePath: ../a.cs\n"), ("Assets/a.inputactions", input + "1\n  wrapperCodePath: C:/a.cs\n"),
                 // None of these is what Unity itself writes, and it would read another importer or a script to write.
                 ("Assets/a.inputactions", "ScriptedImporter:\n generateWrapperCode: 1\n userData:\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
                 ("Assets/a.inputactions", "ScriptedImporter:\n    generateWrapperCode: 1\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
                 ("Assets/a.inputactions", input + "0\n  \"generateWrapperCode\": 1\n"), ("Assets/a.inputactions", input + "0\u2028  generateWrapperCode: 1\n"),
                 ("Assets/StreamingAssets/a.json", "TextScriptImporter:\n") })
                 Assert.That(IsValid(path, settings), Is.False, path + " " + settings);
+            Assert.That(TeamForgeMediaFiles.IsCode("Assets/a.InputActions", start + input + "1\n"), Is.True, "Unity writes a script from it.");
+            Assert.That(TeamForgeMediaFiles.IsCode("Assets/a.inputactions", start + input + "0\n"), Is.False);
         }
 
         // Unity's own of each kind that this Project can import.

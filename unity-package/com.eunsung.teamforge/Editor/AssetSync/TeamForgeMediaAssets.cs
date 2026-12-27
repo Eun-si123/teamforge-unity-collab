@@ -70,6 +70,7 @@ namespace EunSung.TeamForge
             // The one here whose changes are in a copy already, if it had any.
             internal string SafeStamp;
             internal int Tries;
+            internal bool IsCode => TeamForgeMediaFiles.IsCode(File.path, Meta);
         }
 
         // How large a chunk may be, one way. Larger on a quick connection, and
@@ -130,7 +131,7 @@ namespace EunSung.TeamForge
 
         // Those that change as a whole.
         private static readonly HashSet<string> DataTypes = new HashSet<string>(StringComparer.Ordinal)
-            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap" };
+            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap", "LightingDataAsset" };
 
         // By name: a Project can be without the modules of these.
         private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path)) &&
@@ -146,6 +147,16 @@ namespace EunSung.TeamForge
         // To teammates, or a newer one of theirs to here.
         internal static bool IsOnItsWay(string guid) => ToGet.ContainsKey(guid) || Changed.Contains(guid) || Noted.Contains(guid) ||
             _sent?.Guid == guid || ToSend.Exists(file => file.Guid == guid);
+
+        // A bulk selection checks many GUIDs; collect the current queue once.
+        internal static void CollectPendingGuids(HashSet<string> pending)
+        {
+            pending.UnionWith(ToGet.Keys);
+            pending.UnionWith(Changed);
+            pending.UnionWith(Noted);
+            if (_sent != null) pending.Add(_sent.Guid);
+            foreach (var file in ToSend) pending.Add(file.Guid);
+        }
 
         internal static bool IsAnyModelOnItsWay
         {
@@ -340,18 +351,22 @@ namespace EunSung.TeamForge
 
         internal static void SendNoted()
         {
-            if (Noted.Count > TeamForgeNewAssets.MaximumAtOnce)
-            {
-                TeamForgeNewAssets.NoteTooMany(Noted.Count);
-                // What a teammate has in place of one is written only once it was read.
-                ToRead.InsertRange(0, Noted.FindAll(ToGet.ContainsKey));
-            }
-            else
-            {
-                Changed.UnionWith(Noted);
-                ToRead.InsertRange(0, Noted);
-            }
+            var admitted = TeamForgeNewAssets.AdmitMediaImports(Noted, TeamForgeNewAssets.MaximumAtOnce,
+                guid => Shared.ContainsKey(guid) || ToGet.ContainsKey(guid));
+            // Keep the ordinary path's Changed flag and inbound conflict handling:
+            // NoteRead stores a local version instead of sending it while ToGet owns the GUID.
+            QueueImports(admitted);
             Noted.Clear();
+        }
+
+        internal static bool CanQueueDeferred(string guid, string path) => _isOn && Fresh.Contains(guid) &&
+            !ToGet.ContainsKey(guid) && TeamForgeMediaFiles.IsMediaPath(path) && IsMedia(path);
+
+        internal static void QueueImports(List<string> files)
+        {
+            if (files.Count == 0) return;
+            Changed.UnionWith(files);
+            ToRead.InsertRange(0, files);
         }
 
         // Teammates keep theirs; who joins later does not get it any more. One
@@ -479,7 +494,7 @@ namespace EunSung.TeamForge
             if (version.Size > TeamForgeConnectionService.MaxAssetMediaFileBytes) return TooLarge;
             if (version.Size == 0) return "it is empty";
             if (!version.IsKind) return "its contents are not what its name says";
-            if (version.Meta.Contains("\n  generateWrapperCode: 1")) return "it writes a C# script";
+            if (!_hasScripts && TeamForgeMediaFiles.IsCode(path, version.Meta)) return "it writes a C# script";
             if (!TeamForgeMediaFiles.IsValidMeta(version.Meta, guid, path)) return "only a file that Unity's own importer imports can be";
             if (Encoding.UTF8.GetByteCount(JsonUtility.ToJson(FileOf(guid, path, version))) > MaximumStateBytes) return "it has too many import settings";
             return Shared.ContainsKey(guid) && TeamForgeMediaFiles.IsModel(path) && TeamForgeHierarchySyncService.IsPlacedInClosedScene(path)
@@ -572,7 +587,7 @@ namespace EunSung.TeamForge
         private static string PlaceOf(Wanted wanted) => TeamForgeAssetMoves.PathOf(wanted.File.asset, wanted.File.path);
 
         // Not one that is the same here already.
-        private static bool IsUpToUser(Wanted wanted) => TeamForgeMediaFiles.IsCode(wanted.File.path) && wanted.Own?.Hash != wanted.Hash &&
+        private static bool IsUpToUser(Wanted wanted) => wanted.IsCode && wanted.Own?.Hash != wanted.Hash &&
             !TeamForgeSharedScripts.Taken.Contains(VersionOf(wanted));
 
         // What the user can take now, by path.
@@ -836,8 +851,8 @@ namespace EunSung.TeamForge
             // Scripts use each other, so all that were taken come together and compile once.
             foreach (var wanted in ToGet.Values)
             {
-                if (wanted.HasContents || !TeamForgeMediaFiles.IsCode(wanted.File.path) || IsUpToUser(wanted)) continue;
-                ready.RemoveAll(other => TeamForgeMediaFiles.IsCode(other.File.path));
+                if (wanted.HasContents || !wanted.IsCode || IsUpToUser(wanted)) continue;
+                ready.RemoveAll(other => other.IsCode);
                 break;
             }
             if (ready.Count == 0) return;
@@ -943,7 +958,7 @@ namespace EunSung.TeamForge
                 GiveUp(wanted, "its folder is a link to another place");
                 return false;
             }
-            if (here == null && TeamForgeMediaFiles.IsCode(place) && IsPlaceTaken(place))
+            if (here == null && wanted.IsCode && IsPlaceTaken(place))
             {
                 // Made here since the user took it. The window says so.
                 TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
@@ -962,7 +977,7 @@ namespace EunSung.TeamForge
             }
             var own = wanted.Own;
             if (own.Hash == wanted.Hash) return true;
-            var isCode = TeamForgeMediaFiles.IsCode(here);
+            var isCode = wanted.IsCode || TeamForgeMediaFiles.IsCode(here, own.Meta);
             // A class is found by the name of its file, which changes with it. Its folder stays as it is here.
             var renamed = here.Substring(0, here.LastIndexOf('/')) + place.Substring(place.LastIndexOf('/'));
             if (isCode && here != renamed && !IsPlaceTaken(renamed) && TeamForgeAssetMoves.MoveHere(file.asset, here, renamed).Length == 0) here = renamed;
