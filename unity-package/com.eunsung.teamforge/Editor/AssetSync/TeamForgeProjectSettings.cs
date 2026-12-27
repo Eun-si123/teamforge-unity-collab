@@ -7,7 +7,7 @@ namespace EunSung.TeamForge
 {
     // Settings of the Project that decide how what everyone edits works (#1143):
     // which Layers collide, gravity, the areas and agents of the NavMesh, the
-    // Scenes of a build, time steps, input axes and quality levels.
+    // Scenes of a build, time steps, input axes, quality levels and the render pipeline.
     // They are shared like the values of an asset. As with the names of the
     // Layers, no Project has an asset with these references. ":2" is the
     // Environment of a Scene.
@@ -25,6 +25,8 @@ namespace EunSung.TeamForge
             // With hundreds of values, it is read when Unity counts a change, and
             // else only now and then: saving, or a tool, can hide one from that.
             internal bool IsLarge;
+            // Null for all of its values.
+            internal string[] Only;
             internal Object Asset;
             internal int Changes;
             internal double NextLook;
@@ -39,6 +41,9 @@ namespace EunSung.TeamForge
             { "7eaf0e9e1a9e4a3e8d10000000001143:7", new Settings { Name = "TimeManager" } },
             { "7eaf0e9e1a9e4a3e8d10000000001143:8", new Settings { Name = "InputManager", IsLarge = true } },
             { Quality, new Settings { Name = "QualitySettings", IsLarge = true } },
+            // Unity and each pipeline write the rest themselves, as with the settings a pipeline has for every Project.
+            { "7eaf0e9e1a9e4a3e8d10000000001143:10", new Settings { Name = "GraphicsSettings", IsLarge = true,
+                Only = new[] { "m_CustomRenderPipeline", "m_TransparencySortMode", "m_TransparencySortAxis" } } },
         };
 
         internal static IEnumerable<string> References => All.Keys;
@@ -82,6 +87,9 @@ namespace EunSung.TeamForge
             if (reference == TeamForgeBuildScenes.Reference) return TeamForgeBuildScenes.Read();
             var values = TeamForgeComponentProperties.ReadAsset(asset);
             if (reference == Quality) values?.Remove(CurrentQuality);
+            if (values != null && All[reference].Only is { } only)
+                foreach (var path in new List<string>(values.Keys))
+                    if (!Array.Exists(only, root => path == root || path.StartsWith(root + ".", StringComparison.Ordinal))) values.Remove(path);
             return values;
         }
 
