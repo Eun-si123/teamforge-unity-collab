@@ -240,6 +240,17 @@ namespace EunSung.TeamForge
             return false;
         }
 
+        // Taken out of an unpacked instance that was deleted since. For teammates it is still a
+        // part of that, which cannot go anywhere else.
+        private static bool IsLeftOfInstance(TeamForgeHierarchyState row, GameObject target)
+        {
+            if (!row.PrefabPart || PrefabUtility.IsPartOfPrefabInstance(target)) return false;
+            var sceneId = row.SceneId;
+            for (var steps = Authoritative.Count; steps > 0 && row != null && row.PrefabPart; steps--)
+                Authoritative.TryPeekByKey(Key(sceneId, row.ParentObjectId), out row);
+            return row == null || !LocalObjectByKey.TryGetValue(Key(sceneId, row.ObjectId), out var root) || root == null;
+        }
+
         // Nothing is taken from teammates that could not be given back.
         private static bool CanPlaceAgain(GameObject instance, string path) => AssetDatabase.LoadAssetAtPath<GameObject>(path) is { } asset &&
             TeamForgeConnectionService.PrefabOverridesAvailable && TryDescribeOverrides(instance, asset, out _);
@@ -270,7 +281,7 @@ namespace EunSung.TeamForge
                 var target = pair.Value;
                 if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var shared) || !(PrefabLinkOf(target) is { } link)) continue;
                 if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = link;
-                if (NeedsRenewal(pair.Key, shared, link) ||
+                if (NeedsRenewal(pair.Key, shared, link) || IsLeftOfInstance(shared, target) ||
                     (PrefabLinks.Settled.Contains(target) && PrefabUtility.IsPartOfPrefabInstance(target)))
                 {
                     var root = PrefabUtility.GetOutermostPrefabInstanceRoot(target);
@@ -312,7 +323,7 @@ namespace EunSung.TeamForge
                     locked |= ParentLockedByOther(sceneId, row.ObjectId);
                 }
                 PrefabLinks.Waiting |= locked;
-                if (locked) continue;
+                if (locked || members.Count == 0) continue;
                 foreach (var key in members)
                 {
                     var target = LocalObjectByKey[key];

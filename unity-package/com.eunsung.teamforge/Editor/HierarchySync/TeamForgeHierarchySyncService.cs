@@ -2657,6 +2657,7 @@ namespace EunSung.TeamForge
                 }
                 parentTransform = parent.transform;
             }
+            if (exists && target.transform.parent != parentTransform) target = TakenOutOfPrefab(state, target);
 
             if (!exists)
             {
