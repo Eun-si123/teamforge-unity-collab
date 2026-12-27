@@ -1176,7 +1176,16 @@ public partial class MainWindow : Window
 
     private string RequireManagedRoot()
     {
-        return DestinationPolicy.ValidateManagedRoot(DestinationTextBox.Text, AppContext.BaseDirectory);
+        try
+        {
+            return DestinationPolicy.ValidateManagedRoot(DestinationTextBox.Text, AppContext.BaseDirectory);
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Local validation happens before the bridge sees the invite or starts a receive.
+            throw new BridgeException("destination_invalid", "Choose a different TeamForge Projects folder.",
+                "Choose a Projects folder.", exception.Message);
+        }
     }
 
     private void SetReceiving(bool receiving)

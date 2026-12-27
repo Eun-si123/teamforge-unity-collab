@@ -126,6 +126,7 @@ internal static class Program
             ("unready startup leaves receive unavailable", () => ShutdownTests.UnreadyStartup(Pump)),
             ("rejected bridge envelopes never retain pending requests", () => ShutdownTests.RejectedEnvelopes(Pump)),
             ("healthy preview publishes once and suppresses duplicate input", () => PreviewTests.Healthy(Pump)),
+            ("invalid saved Projects root is recovered before preview or receive", () => PreviewTests.InvalidSavedDestination(Pump)),
             ("current inspection validation publishes its recovery project", () => PreviewTests.CurrentValidation(Pump)),
             ("invite replacement fences an already completed old preview", () => PreviewTests.ReplacedInvite(Pump, false)),
             ("invite replacement fences an already completed old preview failure", () => PreviewTests.ReplacedInvite(Pump, true)),
