@@ -62,6 +62,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Mine"), "what I made to be shared");
                 yield return live.UntilSameAsServer(GameObject.Find("Lamp").scene);
                 Assert.That(teammate.Rows[crateId].name, Is.EqualTo("Crate of mine"));
+                Assert.That(TeamForgeHierarchySyncService.RecoveryRenameRows().Any(row => row.sceneId == teammate.SceneId), Is.False, "Nothing is left to review.");
                 Assert.That(teammate.Rows[shelfId].name, Is.EqualTo("Tall shelf"));
                 Assert.That(PositionOf(teammate.Rows[doorId]), Is.EqualTo(new Vector3(3f, 1f, 0f)));
                 Assert.That(teammate.Rows.Values.Any(row => row.name == "Box"), Is.False);

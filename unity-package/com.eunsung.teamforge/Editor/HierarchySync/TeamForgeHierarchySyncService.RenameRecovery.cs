@@ -144,8 +144,7 @@ namespace EunSung.TeamForge
         {
             foreach (var sceneId in AuthoritativeSceneIds)
                 if (!ReopenedSceneIds.Contains(sceneId) && TryFindLoadedScene(sceneId, out var scene) &&
-                    (only.IsValid() ? scene == only : _receivedSnapshot || scene.isDirty ||
-                        (LastShared.SceneIds.Contains(sceneId) && !LastShared.FromFile.Contains(sceneId)))) yield return sceneId;
+                    (only.IsValid() ? scene == only : _receivedSnapshot || scene.isDirty || LastShared.SceneIds.Contains(sceneId))) yield return sceneId;
         }
 
         // A draft from while the connection was there is written again from
