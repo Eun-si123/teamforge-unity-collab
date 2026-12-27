@@ -835,7 +835,9 @@ namespace EunSung.TeamForge
                         TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                     }
                     if (ownPending && isCreated) ShareComponentsOfCreated(state, target);
-                    else if (message.kind == "create_object" && TeamForgeTilemapValues.On(target) != null) ComponentEdits.ToObserve.Enqueue(target);
+                    // One removed before it was selected here would not be missed.
+                    else if (isCreated && TracksComponentEdits) ComponentEdits.Structure.Record(Key(state.SceneId, state.ObjectId), target);
+                    if (!ownPending && message.kind == "create_object" && TeamForgeTilemapValues.On(target) != null) ComponentEdits.ToObserve.Enqueue(target);
                 }
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
