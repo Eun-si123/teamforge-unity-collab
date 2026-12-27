@@ -280,7 +280,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("0 Default\n5 A\n6 B", "6 Mine\n0 Default", "0 Default\n6 Theirs\n5 A", ExpectedResult = "0 Default\n6 Mine")]
         [TestCase("0 Default", "5 First\n0 Default", "0 Default", ExpectedResult = "5 First\n0 Default")]
         [TestCase("0 Default\n5 A\n6 B", "6 B\n0 Default\n5 A", "0 Default\n5 A\n6 B\n7 New", ExpectedResult = "6 B\n7 New\n0 Default\n5 A")]
-        public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSortingLayers.Merge(before, mine, theirs);
+        public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSharedList.Merge(before, mine, theirs, TeamForgeSortingLayers.Split);
 
         [UnityTest]
         public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()

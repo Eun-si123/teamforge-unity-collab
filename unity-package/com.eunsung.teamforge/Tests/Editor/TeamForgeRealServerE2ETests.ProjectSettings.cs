@@ -1,0 +1,148 @@
+using System;
+using System.Collections;
+using System.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.TestTools;
+using Object = UnityEngine.Object;
+
+namespace EunSung.TeamForge.Tests
+{
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        private const string Boss = "0123456789abcdef0123456789abcdef";
+        private const string Menu = "fedcba9876543210fedcba9876543210";
+
+        [TestCase("", null, "", ExpectedResult = "")]
+        // One ticks it off and another moves the Scene up.
+        [TestCase(Menu + " 1 Assets/Menu.unity\n" + Boss + " 1 Assets/Boss.unity", Menu + " 0 Assets/Menu.unity\n" + Boss + " 1 Assets/Boss.unity",
+            Boss + " 1 Assets/Boss.unity\n" + Menu + " 1 Assets/Menu.unity", ExpectedResult = Boss + " 1 Assets/Boss.unity\n" + Menu + " 0 Assets/Menu.unity")]
+        // Both add the first one.
+        [TestCase("", Menu + " 1 Assets/Menu.unity", Boss + " 1 Assets/Boss.unity", ExpectedResult = Menu + " 1 Assets/Menu.unity\n" + Boss + " 1 Assets/Boss.unity")]
+        [TestCase(Menu + " 1 Assets/Menu.unity", Menu + " 1 Assets/Menu.unity", "", ExpectedResult = "")]
+        public string ScenesOfABuildOfTwoPeopleAreMerged(string before, string mine, string theirs) =>
+            TeamForgeSharedList.Merge(before, mine ?? string.Empty, theirs, TeamForgeBuildScenes.Split);
+
+        [TestCase("x 1 Assets/Menu.unity")]
+        [TestCase(Menu + " 2 Assets/Menu.unity")]
+        [TestCase(Menu + "1 Assets/Menu.unity")]
+        [TestCase(Menu + " 1 Assets/Menu.unity\n" + Menu + " 1 Assets/Menu.unity")]
+        [TestCase("00000000000000000000000000000000 1 Assets/Menu.unity")]
+        public void SomethingElseIsNoListOfScenes(string text) => Assert.That(TeamForgeBuildScenes.Split(text), Is.Null);
+
+        [UnityTest]
+        public IEnumerator RealServer_TheScenesOfABuildAreTheSameForEveryone()
+        {
+            var original = EditorBuildSettings.globalScenes;
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    var type = TeamForgeProjectSettings.Of(TeamForgeBuildScenes.Reference).GetType();
+                    var open = EditorSceneManager.GetActiveScene().path;
+                    var level = AssetDatabase.AssetPathToGUID(open) + " 1 " + open;
+                    EditorBuildSettings.globalScenes = new[] { new EditorBuildSettingsScene(open, true) };
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-build-scenes");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody changed the list yet.");
+                    string Now() => TeamForgeBuildScenes.Read()[TeamForgeBuildScenes.Path].Text;
+                    string Shared() => teammate.AssetValue(TeamForgeBuildScenes.Reference, TeamForgeBuildScenes.Path);
+                    void Edit(params (string, string, string)[] values) => teammate.EditAsset(TeamForgeBuildScenes.Reference, type, values);
+
+                    // The first change of a Session says what was there, so one taken out of it goes here too.
+                    Edit((TeamForgeBuildScenes.Path, Text, Menu + " 1 Assets/Menu.unity"), (TeamForgeBuildScenes.Path + ".before", Text, level));
+                    yield return Until(() => Now() == Menu + " 1 Assets/Menu.unity", "the teammate's list");
+
+                    // Both add one before either has the other's. The files are not here, as when they are still on their way.
+                    Edit((TeamForgeBuildScenes.Path, Text, Menu + " 1 Assets/Menu.unity\n" + Boss + " 0 Assets/Boss.unity"));
+                    EditorBuildSettings.globalScenes = EditorBuildSettings.globalScenes.Append(new EditorBuildSettingsScene(open, true)).ToArray();
+                    yield return Until(() => Now() == Shared() && Now().Contains(level) && Now().Contains(Boss + " 0 Assets/Boss.unity"), "both Scenes for both");
+                    Assert.That(EditorBuildSettings.globalScenes.Select(scene => scene.enabled), Is.EquivalentTo(new[] { true, true, false }));
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally { EditorBuildSettings.globalScenes = original; }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_AFirstChangeSaysWhatTheScenesOfABuildWere()
+        {
+            var original = EditorBuildSettings.globalScenes;
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var open = EditorSceneManager.GetActiveScene().path;
+                    EditorBuildSettings.globalScenes = new[] { new EditorBuildSettingsScene(open, true) };
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-build-scenes-before");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    EditorBuildSettings.globalScenes = Array.Empty<EditorBuildSettingsScene>();
+                    yield return Until(() => live.Teammate.AssetValue(TeamForgeBuildScenes.Reference, TeamForgeBuildScenes.Path) == string.Empty, "the empty list");
+                    Assert.That(live.Teammate.AssetValue(TeamForgeBuildScenes.Reference, TeamForgeBuildScenes.Path + ".before"),
+                        Is.EqualTo(AssetDatabase.AssetPathToGUID(open) + " 1 " + open));
+                }
+            }
+            finally { EditorBuildSettings.globalScenes = original; }
+        }
+
+        private static string SettingsNamed(string property) => TeamForgeProjectSettings.References.First(reference =>
+            TeamForgeProjectSettings.Of(reference) is { } settings && TeamForgeAssetEdits.Read(settings).ContainsKey(property));
+
+        private static void SetNumber(Object settings, string path, float value)
+        {
+            using (var serialized = new SerializedObject(settings))
+            {
+                serialized.FindProperty(path).floatValue = value;
+                serialized.ApplyModifiedProperties();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_TimeInputAndQualityAreTheSameForEveryone()
+        {
+            const string longest = "Maximum Allowed Timestep", axis = "m_Axes.Array.data[0].gravity", shadows = "m_QualitySettings.Array.data[0].shadowDistance";
+            var (time, input, quality) = (SettingsNamed(longest), SettingsNamed(axis), SettingsNamed(shadows));
+            var before = Array.ConvertAll(new[] { (time, longest), (input, axis), (quality, shadows) },
+                one => float.Parse(TeamForgeAssetEdits.Read(TeamForgeProjectSettings.Of(one.Item1))[one.Item2].Text, System.Globalization.CultureInfo.InvariantCulture));
+            try
+            {
+                Assert.That(TeamForgeAssetEdits.Read(TeamForgeProjectSettings.Of(quality)).Keys, Has.None.EqualTo("m_CurrentQuality"), "Each looks at the level they like.");
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-settings");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                    SetNumber(TeamForgeProjectSettings.Of(input), axis, 7.5f);
+                    SetNumber(TeamForgeProjectSettings.Of(quality), shadows, 33f);
+                    yield return Until(() => teammate.AssetValue(input, axis) == "7.5" && teammate.AssetValue(quality, shadows) == "33", "both to be shared");
+                    Assert.That(teammate.Assets[input].Keys, Is.EqualTo(new[] { axis }), "Only what changed goes out.");
+                    Assert.That(teammate.Assets[quality].Keys, Is.EqualTo(new[] { shadows }));
+
+                    teammate.EditAsset(time, TeamForgeProjectSettings.Of(time).GetType(), (longest, Number, "0.25"));
+                    teammate.EditAsset(quality, TeamForgeProjectSettings.Of(quality).GetType(), (shadows, Number, "44"));
+                    yield return Until(() => Time.maximumDeltaTime == 0.25f && TeamForgeAssetEdits.Read(TeamForgeProjectSettings.Of(quality))[shadows].Text == "44", "the teammate's");
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.AssetValue(quality, shadows), Is.EqualTo("44"), "It is not sent back.");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                SetNumber(TeamForgeProjectSettings.Of(time), longest, before[0]);
+                SetNumber(TeamForgeProjectSettings.Of(input), axis, before[1]);
+                SetNumber(TeamForgeProjectSettings.Of(quality), shadows, before[2]);
+            }
+        }
+    }
+}

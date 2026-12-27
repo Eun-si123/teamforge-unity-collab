@@ -159,6 +159,7 @@ namespace EunSung.TeamForge
             Environments.Clear();
             Notices.Clear();
             TeamForgeLayerNames.Clear();
+            TeamForgeSharedList.Clear();
             _environment = null;
             TeamForgeNewAssets.Clear();
             _anyChanged = false;
@@ -285,7 +286,8 @@ namespace EunSung.TeamForge
             if (settings == null) return;
             var entry = EntryOf(reference, settings);
             entry.Shared ??= TeamForgeAssetEdits.Read(settings);
-            if (!entry.Changed && _inFlight?.Reference != reference) NoteDifference(reference, entry);
+            if (entry.Changed || _inFlight?.Reference == reference) return;
+            if (!TeamForgeProjectSettings.IsReference(reference) || TeamForgeProjectSettings.IsWorthALook(reference, settings)) NoteDifference(reference, entry);
         }
 
         // A change since the last look, before something else changes them.
@@ -337,6 +339,7 @@ namespace EunSung.TeamForge
             var now = TeamForgeAssetEdits.Read(entry.Asset);
             var values = now == null ? null : ChangedValues(entry, now);
             if (values != null && values.Count == 0) return false;
+            if (values != null) TeamForgeSharedList.AddBefore(reference, values, entry.Shared);
             var message = new AssetEditMessage
             {
                 type = "asset_edit",
@@ -452,6 +455,7 @@ namespace EunSung.TeamForge
                     Merge(Environments, _inFlight.Reference, TeamForgeComponentProperties.TypeNameOf(typeof(RenderSettings)), _inFlight.Values.Values);
             }
             if (_inFlight.Reference == TeamForgeLayerNames.Reference) TeamForgeLayerNames.NoteShared(_inFlight.Values.Values);
+            TeamForgeSharedList.NoteShared(_inFlight.Reference, _inFlight.Values.Values);
             _inFlight = null;
         }
 
@@ -520,16 +524,17 @@ namespace EunSung.TeamForge
             var objects = TeamForgeManagedReferences.Plan.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null, value => IsSent(value) || IsLater(value));
             foreach (var value in values)
             {
-                if (isLayers && value.path == TeamForgeSortingLayers.Path)
+                if (TeamForgeSharedList.IsBefore(edit.asset, value.path)) continue;
+                if (TeamForgeSharedList.Is(edit.asset, value.path))
                 {
                     if (!now.TryGetValue(value.path, out var mine))
                     {
-                        Notice(value.path, "The Sorting Layers of your Project are not shared, because one has a name that cannot be, such as one that ends with a space. Your list was kept.");
+                        Notice(value.path, TeamForgeSharedList.WhyNotShared(value.path));
                         continue;
                     }
                     // What each of two people did to the list counts, whoever was later.
                     if (IsSent(value) || (entry.Shared != null && entry.Shared.TryGetValue(value.path, out var had) && !had.Equals(mine))) unsentTo = value;
-                    var both = TeamForgeSortingLayers.Merge(TeamForgeLayerNames.LastOfSession(value.path), mine.Text, value.value);
+                    var both = TeamForgeSharedList.Merge(edit, value, mine.Text);
                     if (both != mine.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
                     continue;
                 }
@@ -549,6 +554,7 @@ namespace EunSung.TeamForge
             // The list with both goes out next. One that only had more all along does not.
             if (unsentTo != null && entry.Shared != null) Put(entry.Shared, unsentTo);
             if (isLayers) TeamForgeLayerNames.NoteShared(values);
+            TeamForgeSharedList.NoteShared(edit.asset, values);
             if (!entry.Changed) entry.Shared ??= TeamForgeAssetEdits.Read(asset);
         }
 
