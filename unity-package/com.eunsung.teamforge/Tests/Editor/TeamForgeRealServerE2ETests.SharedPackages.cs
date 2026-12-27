@@ -86,6 +86,50 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator RealServer_AQueuedRegistryPackageSwitchToLocalDoesNotAskOthersToRemoveIt()
+        {
+            const string package = "com.example.changed";
+            const string sentinel = "com.example.another";
+            var installed = new Dictionary<string, TeamForgeSharedPackages.Installed>
+                { [package] = FromRegistry("1.0.0") };
+            var (read, apply) = (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply);
+            TeamForgeSharedPackages.Read = () => new Dictionary<string, TeamForgeSharedPackages.Installed>(installed);
+            TeamForgeSharedPackages.Apply = (_, _) => Assert.Fail("nothing should install during this test");
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-package-source-change");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                    teammate.ChangePackages((package, "1.0.0"));
+                    yield return Until(() => teammate.Packages.TryGetValue(package, out var version) && version == "1.0.0", "previous shared version");
+
+                    // Model a previously queued registry edit preserved through compilation.
+                    var kept = TeamForgeSharedPackages.Keep();
+                    Assert.That(kept.isKnown, Is.True);
+                    kept.toSend.Add(package);
+                    var index = kept.known.IndexOf(package);
+                    Assert.That(index, Is.GreaterThanOrEqualTo(0));
+                    kept.versions[index] = "2.0.0";
+                    TeamForgeSharedPackages.Restore(kept);
+                    installed[package] = new TeamForgeSharedPackages.Installed { Version = "file:../mine", IsDirect = true };
+                    installed[sentinel] = FromRegistry("3.0.0");
+                    TeamForgeSharedPackages.NoteChanged();
+                    yield return Until(() => teammate.Packages.TryGetValue(sentinel, out var version) && version == "3.0.0", "unrelated registry package delivered");
+                    Assert.That(teammate.Packages[package], Is.EqualTo("1.0.0"), "a private dependency is not a removal");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply) = (read, apply);
+                TeamForgeSharedPackages.NoteChanged();
+            }
+        }
+
         // The Coordinator checks the same.
         [TestCase("com.unity.cinemachine", "3.1.2", ExpectedResult = true)]
         [TestCase("com.unity.timeline", "", ExpectedResult = true)]
