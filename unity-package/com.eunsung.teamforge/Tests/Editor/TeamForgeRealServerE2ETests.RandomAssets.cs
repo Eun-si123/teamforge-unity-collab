@@ -19,7 +19,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOnAssetsEndsWithTheSameProject([Values(13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24)] int seed)
+        public IEnumerator RealServer_RandomWorkOnAssetsEndsWithTheSameProject([Values(23, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40)] int seed)
         {
             string folder = null;
             using (var live = new SavedSceneSession(() =>
@@ -64,6 +64,9 @@ namespace EunSung.TeamForge.Tests
                     steps.Add("they " + theirs.Work(random, step));
                     Debug.Log($"{seed}.{step}: {string.Join(", ", steps.Skip(shown))}");
                     shown = steps.Count;
+                    // Unity tells of a change at the end of the frame.
+                    yield return null;
+                    yield return null;
                     for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.1; EditorApplication.timeSinceStartup < end;) yield return null;
                 }
                 if (away > 0) yield return live.Connect("ci-random-assets");

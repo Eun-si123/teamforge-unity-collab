@@ -13,11 +13,12 @@ namespace EunSung.TeamForge.Tests
         [UnityTest, Category("Trial")]
         public IEnumerator RealServer_AssetsChangedWithoutAConnectionAreSharedAlsoAfterUnityWasClosed([Values] bool isClosed)
         {
-            Material paint = null;
+            Material paint = null, floor = null;
             TeamForgeAssetEditProbe tuning = null;
             using (var live = new SavedSceneSession(() =>
             {
                 paint = NewAsset(new Material(Shader.Find("Standard")), "Paint.mat");
+                floor = NewAsset(new Material(Shader.Find("Standard")), "Floor.mat");
                 tuning = NewAsset(ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(), "Tuning.asset");
                 new GameObject("Wall", typeof(MeshRenderer)).GetComponent<MeshRenderer>().sharedMaterial = paint;
             }, delayMilliseconds: 60))
@@ -49,6 +50,10 @@ namespace EunSung.TeamForge.Tests
                 yield return Select(GameObject.Find("Wall"));
                 Undo.RecordObject(paint, "Color");
                 paint.color = new Color(0.25f, 1f, 1f, 1f);
+                // As a tool does, without selecting it.
+                Undo.RecordObject(floor, "Smoothness");
+                floor.SetFloat("_Glossiness", 0.125f);
+                for (var frame = 0; frame < 3; frame++) yield return null;
                 var mine = NewAsset(new Material(Shader.Find("Standard")), "Mine.mat");
                 AssetDatabase.SaveAssets();
                 teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("title", Text, "theirs"));
@@ -57,12 +62,15 @@ namespace EunSung.TeamForge.Tests
                 yield return live.Connect("ci-offline-assets");
                 yield return Until(() => teammate.AssetValue(tuningId, "speed") == "4" && teammate.AssetValue(paintId, "color:_Color.r") == "0.25",
                     "what I changed to be shared");
+                var floorId = TeamForgeAssetReference.Of(floor);
+                yield return Until(() => teammate.AssetValue(floorId, "float:_Glossiness") == "0.125", "what the tool changed to be shared");
+                Assert.That(teammate.AssetValue(floorId, "float:_Metallic"), Is.Null, "Only that goes out.");
                 yield return Until(() => teammate.Files.Exists(file => file.asset == TeamForgeAssetReference.Of(mine)), "the new Material to be shared");
                 yield return Until(() => tuning.title == "theirs", "the teammate's title");
                 Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.75f));
                 Assert.That(teammate.AssetValue(paintId, "float:_Metallic"), Is.EqualTo("0.75"));
                 Assert.That(teammate.Refusals, Is.Empty);
-                foreach (var asset in new Object[] { paint, tuning, mine }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+                foreach (var asset in new Object[] { paint, floor, tuning, mine }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
         }
     }
