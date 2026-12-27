@@ -490,14 +490,15 @@ namespace EunSung.TeamForge.Tests
                     if (done == 0) return "nothing";
                     // What Undo puts back can name an object as a child that a teammate moved
                     // since. Unity leaves that one where it is, and says so as an error.
-                    if (!_isSecondEditor) LogAssert.ignoreFailingMessages = true;
+                    var ignores = _isSecondEditor || LogAssert.ignoreFailingMessages;
+                    if (!ignores) LogAssert.ignoreFailingMessages = true;
                     if (kind == 19) Undo.PerformRedo();
                     else
                     {
                         done--;
                         Undo.PerformUndo();
                     }
-                    if (!_isSecondEditor) LogAssert.ignoreFailingMessages = false;
+                    if (!ignores) LogAssert.ignoreFailingMessages = false;
                     return kind == 19 ? "redo" : "undo";
             }
         }
