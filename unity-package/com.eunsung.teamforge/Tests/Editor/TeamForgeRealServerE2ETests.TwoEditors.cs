@@ -278,6 +278,59 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The teammate moves an object and deletes the group it is being put in,
+        // and selects the Prefab instance another one is being taken out of.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_WhatIsMovedWhileATeammateChangesItsParentEndsWithTheSameScene()
+        {
+            GameObject tower = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                tower = SaveTower();
+                PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
+                new GameObject("Group").transform.localPosition = new Vector3(10f, 0f, 0f);
+                new GameObject("Rock");
+                new GameObject("Flag on it").transform.SetParent(GameObject.Find("Tower 0").transform, false);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-parent-a");
+                var group = GameObject.Find("Group");
+                var rock = GameObject.Find("Rock");
+                var flag = GameObject.Find("Flag on it");
+                var instance = flag.transform.parent.gameObject;
+                yield return Until(() => SharedRow(rock) != null && teammate.Rows.ContainsKey(SharedRow(rock).ObjectId), "the saved Scene to be shared");
+                var (rockId, groupId, instanceId, flagId) = (SharedRow(rock).ObjectId, SharedRow(group).ObjectId, SharedRow(instance).ObjectId, SharedRow(flag).ObjectId);
+                teammate.SceneId = SharedRow(rock).SceneId;
+
+                teammate.Move(rockId, new Vector3(-5f, 0f, 0f));
+                teammate.Delete(groupId);
+                Undo.SetTransformParent(rock.transform, group.transform, "Move");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(rock.transform.parent == null && group == null, Is.True);
+                Assert.That(rock.transform.localPosition, Is.EqualTo(new Vector3(-5f, 0f, 0f)));
+                Selection.activeGameObject = rock;
+                yield return Until(() => TeamForgeTransformSyncService.TryGetSelectedLock(out var held) &&
+                    held.ownerConnectionId == TeamForgeConnectionService.ConnectionId, "Rock to be selected for me");
+                rock.transform.localPosition = new Vector3(4f, 0f, 0f);
+                yield return Until(() => Mathf.Approximately(PositionOf(teammate.Rows[rockId]).x, 4f), "my own move to be shared again");
+                Selection.activeObject = null;
+
+                teammate.Select(instanceId);
+                Undo.SetTransformParent(flag.transform, null, "Move");
+                yield return Until(() => teammate.IsAnswered && TeamForgeTransformSyncService.Locks.Count == 1 &&
+                    !TeamForgeHierarchySyncService.HasPendingOperation, "the teammate's selection");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                teammate.Deselect(instanceId);
+                // Back in there when it was refused, or still waiting outside.
+                if (flag.transform.parent != null) Undo.SetTransformParent(flag.transform, null, "Move");
+                yield return Until(() => teammate.Rows[flagId].parentObjectId == string.Empty, "the move to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
+            }
+        }
+
         // Selecting an object locks it. What the other one does to it, or in it,
         // waits until it is free, and nothing else does.
         [UnityTest]

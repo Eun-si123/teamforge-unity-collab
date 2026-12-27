@@ -626,6 +626,14 @@ namespace EunSung.TeamForge
                     else TeamForgeDiagnostics.Warning($"A teammate deleted '{top.name}', where you had put '{target.name}'. It was kept, and is now next to where '{top.name}' was.");
                     child.SetParent(place, true);
                     if (row != null) SetSiblingIndexOf(child, row.SiblingIndex);
+                    // Back where teammates have it, and they may have moved it there since.
+                    if (row?.Transform != null && _receivedSnapshot && place == ResolveParent(row))
+                    {
+                        row.Transform.WritePose(child);
+                        TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, row.ObjectId, row.Transform);
+                        TeamForgeTransformSyncService.CompleteHierarchyReconciliation(sceneId, row.ObjectId);
+                    }
+                    if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(child);
                     EditorSceneManager.MarkSceneDirty(target.scene);
                 }
         }

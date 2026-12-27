@@ -1534,7 +1534,7 @@ namespace EunSung.TeamForge
                 if (parent != null &&
                     (parent == target.transform || parent.IsChildOf(target.transform) ||
                      !TryGetSceneId(parent.gameObject.scene, out var parentSceneId) || parentSceneId != sceneId ||
-                     IsUnsafePrefabContext(parent.gameObject))) return false;
+                     IsPrefabModeObject(parent.gameObject))) return false;
                 if (kind == "reorder_sibling" && target.transform.parent != parent) return false;
                 if (kind == "reparent_object" && state.Transform == null) return false;
             }
