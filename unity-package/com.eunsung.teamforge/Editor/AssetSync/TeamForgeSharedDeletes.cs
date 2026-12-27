@@ -126,6 +126,9 @@ namespace EunSung.TeamForge
         {
             Gone.Remove(guid);
             Forget(guid);
+            // My deletion was of what it was before, and nobody is to delete this one.
+            ToSend.Remove(guid);
+            if (InFlight.Exists(sent => sent.asset == guid && sent.path.Length != 0)) ToSend[guid] = string.Empty;
         }
 
         // Deleted here, and nobody shared it again since.
