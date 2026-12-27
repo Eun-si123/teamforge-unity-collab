@@ -183,8 +183,11 @@ namespace EunSung.TeamForge
                 if (row.SceneId != kept.sceneId) continue;
                 var key = Key(row.SceneId, row.ObjectId);
                 // A row without an object counts as deleted here, so this one
-                // must not lose its object.
-                if (!known.Contains(row.ObjectId) && LocalObjectByKey.TryGetValue(key, out var target) && target != null && target.scene == scene) return false;
+                // must not lose its object. One that was unpacked has another ID in
+                // the file and is a new object.
+                if (!known.Contains(row.ObjectId) && LocalObjectByKey.TryGetValue(key, out var target) && target != null && target.scene == scene &&
+                    (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
+                     !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) || savedId == row.ObjectId)) return false;
                 var hasLink = PrefabLinks.ByKey.TryGetValue(key, out var link);
                 kept.rows.Add(new KeptSharedRow { shared = row.ToRecord(), hasLink = hasLink, link = link ?? string.Empty,
                     isMissed = Held.Missed.TryGetValue(key, out var wasNeverHere), wasNeverHere = wasNeverHere });

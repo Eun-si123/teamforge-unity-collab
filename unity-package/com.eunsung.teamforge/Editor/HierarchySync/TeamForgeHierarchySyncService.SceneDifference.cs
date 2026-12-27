@@ -110,6 +110,13 @@ namespace EunSung.TeamForge
                             NoticeChangedPrefab();
                             continue;
                         }
+                        // Unpacked as well: what is left is shared anew, without this one.
+                        if (LocalObjectByKey.TryGetValue(Key(_sceneId, state.ParentObjectId), out var rest) && rest != null &&
+                            !PrefabUtility.IsPartOfPrefabInstance(rest))
+                        {
+                            (_incompleteSiblingGroups ??= new HashSet<string>()).Add(state.ParentObjectId);
+                            continue;
+                        }
                         RevertUnsafeLocalChange(
                             "An object inside a Prefab instance was deleted. Only a whole Prefab instance can be deleted from a shared Scene; undo the deletion or delete the instance from its root.",
                             state.SceneId,

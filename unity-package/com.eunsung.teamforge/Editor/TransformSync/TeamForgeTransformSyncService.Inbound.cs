@@ -244,7 +244,6 @@ namespace EunSung.TeamForge
             LatestObjectRevisions.Clear();
             PlayModeDeferredTransforms.Clear();
             ClosedSceneTransforms.Clear();
-            MissedPoses.Clear();
             ProtectedConflictKeys.Clear();
             RecoverableTransformConflicts.Clear();
             RestoreOwnedPlaySnapshotProtection();
@@ -589,7 +588,6 @@ namespace EunSung.TeamForge
                 !Baseline.MatchesParent(message.sceneId, message.objectId, actualParentObjectId))
             {
                 HierarchyBlockedKeys.Add(ObjectKey(message.sceneId, message.objectId));
-                MissedPoses.Add(ObjectKey(message.sceneId, message.objectId));
                 // Moved while the connection was gone. Its new place is shared next, with where it is there.
                 if (protectInitiallyDirtyScene && TeamForgeHierarchySyncService.IsReconciliationPendingFor(message.sceneId, message.objectId, target)) return true;
                 TeamForgeDiagnostics.Warning(

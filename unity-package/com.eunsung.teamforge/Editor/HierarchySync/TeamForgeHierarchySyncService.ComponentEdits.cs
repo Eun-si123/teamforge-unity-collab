@@ -148,7 +148,7 @@ namespace EunSung.TeamForge
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         stream.GetChangeGameObjectStructureEvent(index, out var structure);
-                        if (ObjectOf(structure) is GameObject target && CanTellStructure(target)) ComponentEdits.StructureChanged.Add(target);
+                        if (ObjectOf(structure) is GameObject target && CanTellStructure(target)) { ComponentEdits.StructureChanged.Add(target); TeamForgeComponentStructure.Note("event", string.Empty, target); }
                         // What a waiting value needs may be here now.
                         RetryWaitingComponentEdits();
                         break;
@@ -204,9 +204,11 @@ namespace EunSung.TeamForge
                     if (TeamForgeTilemapValues.Is(component)) ComponentEdits.ToObserve.Enqueue(component.gameObject);
                 }
             // Every Editor's copy of the asset has what this one gained or lost.
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(instance);
             if (PrefabUtility.GetRemovedComponents(instance).Count == 0)
                 foreach (var transform in instance.GetComponentsInChildren<Transform>(true))
-                    if (TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
+                    // An object that was only put in there has nothing from the asset.
+                    if (PrefabUtility.GetOutermostPrefabInstanceRoot(transform.gameObject) == root && TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
                         ComponentEdits.Structure.IsRecorded(key, transform.gameObject))
                         ComponentEdits.Structure.Record(key, transform.gameObject, component =>
                             ComponentEdits.Structure.Contains(key, component) || !PrefabUtility.IsAddedComponentOverride(component));
@@ -329,6 +331,7 @@ namespace EunSung.TeamForge
                 if (target == null || !TryFindSharedRow(target, out var state))
                 {
                     // A new object's Components are sent once it is shared.
+                    if (ComponentEdits.StructureChanged.Contains(target)) TeamForgeComponentStructure.Note("not found", string.Empty, target);
                     ComponentEdits.StructureChanged.Remove(target);
                     if (target != null)
                         foreach (var component in target.GetComponents<Component>()) ComponentEdits.Tracker.ForgetChange(component);
@@ -361,6 +364,7 @@ namespace EunSung.TeamForge
         private static bool SendComponentEditsOf(GameObject target, TeamForgeHierarchyState state, string key, double now)
         {
             var added = ComponentEdits.StructureChanged.Remove(target);
+            if (added) TeamForgeComponentStructure.Note("send " + string.Join(",", ComponentEdits.Structure.ChangedTypes(key, target)), key, target);
             if (!added && !ComponentEdits.Structure.IsRecorded(key, target)) ComponentEdits.Structure.Record(key, target);
             var components = Array.FindAll(target.GetComponents<Component>(), TeamForgeComponentProperties.IsShareable);
             var alone = ComponentEdits.OneByOne.Contains(key);
