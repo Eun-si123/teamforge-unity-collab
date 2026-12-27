@@ -306,6 +306,11 @@ namespace EunSung.TeamForge
                 !Baseline.TryGetCanonicalParentObjectId(sceneId, activeSelection, out var activeParentObjectId) ||
                 !Baseline.MatchesParent(sceneId, objectId, activeParentObjectId))
             {
+                // Back in its shared parent, it can be moved when it is selected next.
+                if (TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var restored) && restored != null &&
+                    Baseline.TryGetCanonicalParentObjectId(sceneId, restored, out var restoredParentObjectId) &&
+                    Baseline.MatchesParent(sceneId, objectId, restoredParentObjectId))
+                    HierarchyBlockedKeys.Remove(ObjectKey(sceneId, objectId));
                 ClearHierarchyRecovery(sceneId, objectId);
                 return;
             }

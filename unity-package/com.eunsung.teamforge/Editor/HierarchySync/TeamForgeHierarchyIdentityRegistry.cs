@@ -19,6 +19,7 @@ namespace EunSung.TeamForge
         private static readonly SavedAliasFile AliasFile = new SavedAliasFile(PersistencePath);
         private static readonly Dictionary<string, string> GlobalByLogical;
         private static readonly Dictionary<string, string> LogicalByGlobal;
+        private static readonly Dictionary<string, string> RetiredByGlobal = new Dictionary<string, string>(StringComparer.Ordinal);
         // Since the file was read or written.
         private static bool _aliasesChanged;
         private static readonly HashSet<string> SessionCanonicalLogicalIds = new HashSet<string>(StringComparer.Ordinal);
@@ -238,6 +239,12 @@ namespace EunSung.TeamForge
             }
 
             if (!TeamForgeObjectIdentity.TryResolveSaved(parsed, globalObjectId, out target)) return false;
+            // Its Scene was opened from its file again, where this is still the one before.
+            if (LogicalByEntityId.TryGetValue(target.GetEntityId(), out var current) && current != logicalId)
+            {
+                target = null;
+                return false;
+            }
             BindLogicalCore(logicalId, target, false);
             return true;
         }
@@ -257,6 +264,22 @@ namespace EunSung.TeamForge
             {
                 SessionIdentityChanged?.Invoke();
             }
+        }
+
+        // The object goes on under another identity. In its saved Scene it is still the one that
+        // had this: when that is opened again and the new one was never shared, it is that.
+        internal static void Retire(string logicalId)
+        {
+            if (GlobalByLogical.TryGetValue(logicalId, out var globalObjectId)) RetiredByGlobal[globalObjectId] = logicalId;
+            Forget(logicalId);
+        }
+
+        internal static void TakeBackRetired(GameObject target, HashSet<string> shared)
+        {
+            if (RetiredByGlobal.Count == 0 || !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) || shared.Contains(globalObjectId) ||
+                !RetiredByGlobal.TryGetValue(globalObjectId, out var retired) || !shared.Contains(retired) ||
+                (TryGetLogicalId(target, out var logicalId) && shared.Contains(logicalId))) return;
+            BindAgain(retired, target);
         }
 
         // The object keeps nothing of this identity, not even in its saved Scene.
@@ -347,6 +370,7 @@ namespace EunSung.TeamForge
             if (GlobalByLogical.TryGetValue(logicalId, out var previousGlobal) && previousGlobal != globalObjectId)
             {
                 LogicalByGlobal.Remove(previousGlobal);
+                RetiredByGlobal[previousGlobal] = logicalId;
             }
             if (LogicalByGlobal.TryGetValue(globalObjectId, out var previousLogical) && previousLogical != logicalId)
             {

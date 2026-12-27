@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditorInternal;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -32,6 +33,19 @@ namespace EunSung.TeamForge
             : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Read()
             : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Read(asset)
             : asset is RenderSettings ? TeamForgeSceneEnvironment.Read(asset) : TeamForgeComponentProperties.ReadAsset(asset);
+
+        // As its file still has it while a change is not saved. Null when that cannot be told.
+        internal static Dictionary<string, TeamForgePropertyValue> ReadSaved(Object asset)
+        {
+            if (!AssetDatabase.IsMainAsset(asset) || !EditorUtility.IsDirty(asset)) return null;
+            var saved = InternalEditorUtility.LoadSerializedFileAndForget(AssetDatabase.GetAssetPath(asset));
+            try
+            {
+                var same = Array.FindAll(saved, one => one != null && one.GetType() == asset.GetType() && one.name == asset.name);
+                return same.Length == 1 ? Read(same[0]) : null;
+            }
+            finally { foreach (var one in saved) if (one != null) Object.DestroyImmediate(one); }
+        }
 
         // What cannot be written here stays as it is and is returned by path with the reason.
         internal static Dictionary<string, string> Write(Object asset, IReadOnlyList<TeamForgeComponentValueDto> values)

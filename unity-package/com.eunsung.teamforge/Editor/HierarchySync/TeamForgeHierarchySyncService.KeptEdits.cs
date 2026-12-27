@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -84,6 +85,7 @@ namespace EunSung.TeamForge
             {
                 foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
                 ComponentEdits.InFlight.Clear();
+                NoteReferencesToRenewed();
                 KeepComponents(kept);
                 foreach (var pair in LocalObjectByKey)
                     if (pair.Value != null) KeepObject(kept, pair.Key, pair.Value);
@@ -91,14 +93,15 @@ namespace EunSung.TeamForge
             if (!kept.IsEmpty) SessionState.SetString(KeptEditsKey, JsonUtility.ToJson(kept));
         }
 
-        private static void KeepComponents(KeptEdits kept)
+        // Without a Scene, of all of them.
+        private static void KeepComponents(KeptEdits kept, Scene only = default)
         {
             var tracker = ComponentEdits.Tracker;
             var components = new HashSet<Component>(tracker.Changed);
             components.UnionWith(tracker.WithRefusedValues);
             foreach (var component in components)
             {
-                if (component == null || !TryFindSharedRow(component.gameObject, out var state)) continue;
+                if (component == null || (only.IsValid() && component.gameObject.scene != only) || !TryFindSharedRow(component.gameObject, out var state)) continue;
                 TeamForgeComponentProperties.Place(component, out var index, out var count);
                 var differences = tracker.Differences(component);
                 kept.components.Add(new KeptComponent

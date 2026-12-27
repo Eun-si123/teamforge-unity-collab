@@ -51,8 +51,15 @@ namespace EunSung.TeamForge.Tests
                 var clipId = TeamForgeAssetReference.Of(clip);
                 var clipGuid = clipId.Substring(0, 32);
                 string TeammatesClip() => teammate.Files.FindLast(file => file.asset == clipId) is { } last ? TeamForgeNewAssets.Unpack(last.data) : string.Empty;
-                yield return Until(() => TeammatesClip().Contains("m_SampleRate: 60"), "the new clip");
+                yield return Until(() => TeammatesClip().Contains("m_SampleRate: 60") && !TeamForgeNewAssets.HasUnsent, "the new clip");
                 Assert.That(AssetDatabase.MoveAsset(PlaceOf(clipGuid), newFolder + "/Run.anim"), Is.Empty);
+                yield return Until(() => SharedPlaceOf(clipGuid) == newFolder + "/Run.anim" && !TeamForgeNewAssets.HasUnsent, "the clip under its new name");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Files, Has.Count.EqualTo(1), "The name that Unity writes into the file goes with the move.");
+                // What a teammate changed at the same moment is no conflict with that.
+                teammate.MakeAsset(clipId, SharedPlaceOf(clipGuid), TeammatesClip().Replace("m_SampleRate: 60", "m_SampleRate: 48"), TeamForgeNewAssets.HashOf(TeammatesClip()));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<AnimationClip>(PlaceOf(clipGuid)).frameRate == 48f, "the teammate's change");
+                Assert.That(File.Exists(newFolder + "/Run (mine).anim"), Is.False);
                 SetRate(clipGuid, 30f);
                 yield return Until(() => TeammatesClip().Contains("m_SampleRate: 30") && !TeamForgeNewAssets.HasUnsent, "the changed clip");
                 Assert.That(SharedPlaceOf(clipGuid), Is.EqualTo(newFolder + "/Run.anim"));

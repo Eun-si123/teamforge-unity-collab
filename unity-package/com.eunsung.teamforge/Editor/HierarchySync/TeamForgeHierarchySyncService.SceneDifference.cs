@@ -110,6 +110,13 @@ namespace EunSung.TeamForge
                             NoticeChangedPrefab();
                             continue;
                         }
+                        // Unpacked as well: what is left is shared anew, without this one.
+                        if (LocalObjectByKey.TryGetValue(Key(_sceneId, state.ParentObjectId), out var rest) && rest != null &&
+                            !PrefabUtility.IsPartOfPrefabInstance(rest))
+                        {
+                            (_incompleteSiblingGroups ??= new HashSet<string>()).Add(state.ParentObjectId);
+                            continue;
+                        }
                         RevertUnsafeLocalChange(
                             "An object inside a Prefab instance was deleted. Only a whole Prefab instance can be deleted from a shared Scene; undo the deletion or delete the instance from its root.",
                             state.SceneId,
@@ -162,9 +169,11 @@ namespace EunSung.TeamForge
                         added.Transform = OwnPose(here, null);
                     }
                 // An unmodified instance of a Project Prefab is placed for everyone.
-                _prefabPlacements = _current.Count > _previous.Count
+                // As many objects can be gone meanwhile, such as parts that a Prefab lost.
+                var isAnyNew = _current.Count > _previous.Count || _current.Exists(row => !_previousById.ContainsKey(row.ObjectId));
+                _prefabPlacements = isAnyNew
                     ? FindPrefabPlacements(_sceneId, _current, _previousById, _currentById, _objects) : null;
-                if (_current.Count > _previous.Count &&
+                if (isAnyNew &&
                     !TryFindNewPrefabSlots(_sceneId, _current, _previousById, _currentById, _objects, _prefabPlacements, out _prefabSlots))
                 {
                     PauseHierarchyRecovery("The local Prefab instance could not be distinguished from a shared object.");
@@ -297,6 +306,7 @@ namespace EunSung.TeamForge
                             PrefabUtility.IsOutermostPrefabInstanceRoot(target)) continue;
                         if (IsNewInAsset(target))
                         {
+                            NoteReturnedPart(target);
                             (_incompleteSiblingGroups ??= new HashSet<string>()).Add(state.ParentObjectId);
                             NoticeChangedPrefab();
                             continue;
@@ -324,6 +334,7 @@ namespace EunSung.TeamForge
                     // server-authorized operation can represent it.
                     if (placement != null)
                     {
+                        NotePrefabLink(state, target);
                         SendOperation(PrefabPlacementOperation(state, placement));
                         return true;
                     }
@@ -403,6 +414,13 @@ namespace EunSung.TeamForge
                             SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.");
                             continue;
                         }
+                        // Nobody can move a part by itself, so this is another instance than teammates have.
+                        if (_objects.TryGetValue(Key(_sceneId, currentState.ObjectId), out var part) && !IsPrefabModeObject(part) &&
+                            HasPrefabDefinedPlacement(part) && TeamForgeConnectionService.PrefabOverridesAvailable)
+                        {
+                            if (PrefabLinks.Settled.Add(part)) _scanScheduled = true;
+                            continue;
+                        }
                         if (RejectUnsafeParentEdit(_objects, currentState,
                             "Reparent was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {
@@ -439,10 +457,7 @@ namespace EunSung.TeamForge
                     {
                         if (!ValidateEditableTarget(_objects, currentState, false, out var editError))
                         {
-                            RevertUnsafeLocalChange(
-                                editError,
-                                currentState.SceneId,
-                                currentState.ObjectId);
+                            RevertRefusedEdit("rename_object", editError, currentState.SceneId, currentState.ObjectId);
                             return true;
                         }
                         SendOperation(CreateOperation("rename_object", currentState, previousState));
@@ -466,7 +481,7 @@ namespace EunSung.TeamForge
                     }
                     if (!ValidateEditableTarget(_objects, currentState, false, out var activeEditError))
                     {
-                        RevertUnsafeLocalChange(activeEditError, currentState.SceneId, currentState.ObjectId);
+                        RevertRefusedEdit("set_active_state", activeEditError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
                     SendOperation(CreateOperation("set_active_state", currentState, previousState));
@@ -489,7 +504,7 @@ namespace EunSung.TeamForge
                     }
                     if (!ValidateEditableTarget(_objects, currentState, false, out var settingsEditError))
                     {
-                        RevertUnsafeLocalChange(settingsEditError, currentState.SceneId, currentState.ObjectId);
+                        RevertRefusedEdit("set_object_settings", settingsEditError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
                     SendOperation(CreateOperation("set_object_settings", currentState, previousState));

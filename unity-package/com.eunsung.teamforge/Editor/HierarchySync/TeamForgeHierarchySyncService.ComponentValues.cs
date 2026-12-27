@@ -148,7 +148,7 @@ namespace EunSung.TeamForge
                     if (expected == null || values.SameAs(expected)) continue;
                     if (!ValidateEditableTarget(currentObjects, currentState, false, out var editError))
                     {
-                        RevertUnsafeLocalChange(editError, currentState.SceneId, currentState.ObjectId);
+                        RevertRefusedEdit(type.Kind, editError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
                     SendOperation(CreateOperation(type.Kind, currentState, previousState));

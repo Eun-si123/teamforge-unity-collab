@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -66,6 +67,37 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 2, "the list to be back");
                 yield return Until(() => teammate.Deletes.ContainsKey(clipGuid), "the teammate to hear of the clip");
                 Assert.That(TeamForgeNewAssets.IsHere(clipGuid), Is.False);
+
+                // A new one that is still on its way, and one with a change that is.
+                int OnTheirWay() => ((IDictionary)typeof(TeamForgeNewAssets).GetField("SentByRequest", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null)).Count;
+                var run = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Run.anim")));
+                foreach (var isNew in new[] { true, false })
+                {
+                    var clipPath = AssetDatabase.GUIDToAssetPath(run);
+                    if (!isNew)
+                    {
+                        run = AssetDatabase.AssetPathToGUID(clipPath = AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Jump.anim")));
+                        yield return Until(() => teammate.Files.Exists(file => file.path == clipPath) && !TeamForgeNewAssets.HasUnsent, "the other clip");
+                        SetRate(run, 24f);
+                    }
+                    yield return Until(() => OnTheirWay() == 1, "it to be on its way");
+                    Assert.That(AssetDatabase.DeleteAsset(clipPath), Is.True);
+                    yield return Until(() => teammate.Deletes.TryGetValue(run, out var gone) && gone == clipPath && !TeamForgeNewAssets.HasUnsent, "the teammate to hear of it");
+                }
+
+                // A teammate changes one that is deleted here at that moment. It is back for everyone.
+                var hopPath = AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Hop.anim"));
+                yield return Until(() => teammate.Files.Exists(file => file.path == hopPath) && !TeamForgeNewAssets.HasUnsent, "the clip to change");
+                var hop = teammate.Files.Find(file => file.path == hopPath);
+                var hopText = TeamForgeNewAssets.Unpack(hop.data);
+                teammate.MakeAsset(hop.asset, hopPath, hopText.Replace("m_SampleRate: 30", "m_SampleRate: 48"), TeamForgeNewAssets.HashOf(hopText));
+                yield return null;
+                Assert.That(AssetDatabase.DeleteAsset(hopPath), Is.True);
+                yield return Until(() => File.Exists(hopPath) && AssetDatabase.LoadAssetAtPath<AnimationClip>(hopPath)?.frameRate == 48f, "the teammate's version");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Deletes.ContainsKey(hop.asset.Substring(0, 32)), Is.False);
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
+                AssetDatabase.DeleteAsset(hopPath);
 
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);

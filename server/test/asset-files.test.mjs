@@ -94,6 +94,8 @@ test("a changed Prefab replaces the file it was made from, and no other (#1143)"
   assert.deepEqual([replaces.length, replaces[0], replaces.at(-1)], [32, hash("A"), hash("N48")]);
   const restored = restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))), DEFAULTS);
   assert.deepEqual([[...restored.assetFiles], restored.assetFileBytes], [[...session.assetFiles], session.assetFileBytes]);
+  assert.equal(commitAssetFile(session, prefab("", { path: "", data: "", changedFrom: hash("N48") })), "asset_file_outdated", "a teammate changed it before it was deleted");
+  assert.equal(commitAssetFile(session, prefab("", { path: "", data: "", changedFrom: hash("N49") })), "removed");
 });
 
 async function assetSession(t, supportsHierarchySync = false) {

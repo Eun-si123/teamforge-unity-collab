@@ -518,6 +518,12 @@ namespace EunSung.TeamForge.Tests
                 var copyPath = clipPath.Insert(clipPath.LastIndexOf('.'), " (mine)");
                 Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath).frameRate, Is.EqualTo(24f), "Nothing is lost.");
                 Assert.That(teammate.Files.Exists(file => file.path == copyPath), Is.False);
+                // One that this user goes on with is an asset like any other.
+                var goesOn = AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath);
+                goesOn.frameRate = 25f;
+                EditorUtility.SetDirty(goesOn);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => teammate.Files.Exists(file => file.path == copyPath), "the copy that was changed since");
                 Assert.That(TeammatesText(clipId), Is.EqualTo(shared), "What the teammate did is not replaced unseen.");
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var path in new[] { controllerPath, clipPath, copyPath }) AssetDatabase.DeleteAsset(path);

@@ -621,10 +621,14 @@ namespace EunSung.TeamForge
                 if (Generated.Includes(transform)) continue;
                 if (!IsPrefabModeObject(target) &&
                     (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) && ids.Contains(id) ||
+                     // The first snapshot of a connection comes before anything that was
+                     // made in the Session counts for that connection.
+                     TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out id) && ids.Contains(id) ||
                      IsPreservedNativeDeletion(target, ids) ||
-                     // Nobody made it here: it came with a changed Prefab asset.
+                     // Nobody made it here: it came with a changed Prefab asset, or back into the instance.
                      (IsNewInAsset(target) && !TryFindSharedRow(target, out _)))) continue;
-                error = "A shared deletion would also remove a local or Prefab object outside the committed subtree. Preserve that object before reconnecting.";
+                error = $"A shared deletion of '{owner.name}' would also remove '{target.name}', a local or Prefab object outside the committed subtree. " +
+                    "Preserve that object before reconnecting.";
                 return false;
             }
             return true;
@@ -677,7 +681,7 @@ namespace EunSung.TeamForge
             bool validateNativeSubtree = true)
         {
             error = string.Empty;
-            if (!TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target)) return true;
+            if (IsRetired(sceneId, objectId) || !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target)) return true;
             if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId)
             { error = "Shared primitive deletion resolved to a different local Scene."; return false; }
             // Never delete a modified local surface on a live receipt or

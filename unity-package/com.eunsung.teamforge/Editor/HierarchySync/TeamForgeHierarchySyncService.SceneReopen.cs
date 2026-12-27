@@ -500,6 +500,7 @@ namespace EunSung.TeamForge
         {
             foreach (var state in states)
             {
+                if (PrefabParts.Outdated.Contains(Key(state.SceneId, state.ObjectId))) continue;
                 error = initial ? "The initial Scene did not reach the shared sibling order." :
                     "The reopened Scene did not reach the shared sibling order.";
                 if (!LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var target) || target == null)

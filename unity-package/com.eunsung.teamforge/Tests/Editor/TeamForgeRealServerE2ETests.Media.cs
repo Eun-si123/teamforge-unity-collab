@@ -80,6 +80,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(AssetDatabase.AssetPathToGUID(copyPath), Is.Not.EqualTo(oldGuid));
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.Media.Keys, Is.EqualTo(new[] { freshGuid }), "What a teammate made is not sent back, and the copy stays here.");
+                AssetDatabase.RenameAsset(copyPath, "Kept");
+                copyPath = copyPath.Substring(0, copyPath.LastIndexOf('/')) + "/Kept" + Path.GetExtension(copyPath);
+                yield return Until(() => teammate.Media.ContainsKey(AssetDatabase.AssetPathToGUID(copyPath)), "the copy under a name of its own");
 
                 // Someone else joins later, without any of them.
                 AssetDatabase.SaveAssets();
@@ -88,12 +91,12 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeNewAssets.Clear();
                 yield return live.Connect("ci-media-late");
                 yield return Until(() => AssetDatabase.AssetPathToGUID(freshPath) == freshGuid && AssetDatabase.AssetPathToGUID(path) == guid &&
-                    AssetDatabase.AssetPathToGUID(oldPath) == oldGuid && File.Exists(freshPath) && File.Exists(path) && File.Exists(oldPath), "all images again");
+                    AssetDatabase.AssetPathToGUID(oldPath) == oldGuid && File.Exists(freshPath) && File.Exists(path) && File.Exists(oldPath) && File.Exists(copyPath), "all images again");
                 Assert.That(File.ReadAllBytes(freshPath), Is.EqualTo(bytes));
                 Assert.That(File.ReadAllBytes(oldPath), Is.EqualTo(second));
                 Assert.That(((TextureImporter)AssetImporter.GetAtPath(freshPath)).maxTextureSize, Is.EqualTo(64));
                 Assert.That(teammate.Refusals, Is.Empty);
-                foreach (var made in new[] { Path.GetDirectoryName(path).Replace('\\', '/'), freshPath, oldPath, AssetDatabase.GetAssetPath(paint) }) AssetDatabase.DeleteAsset(made);
+                foreach (var made in new[] { Path.GetDirectoryName(path).Replace('\\', '/'), freshPath, oldPath, copyPath, AssetDatabase.GetAssetPath(paint) }) AssetDatabase.DeleteAsset(made);
             }
         }
 
