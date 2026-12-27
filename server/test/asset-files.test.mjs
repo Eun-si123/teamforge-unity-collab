@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { WebSocket } from "ws";
 import { assetFileHash, commitAssetFile, isNewAssetPath, validateAssetFile } from "../src/asset-files.mjs";
+import { commitAssetEdit } from "../src/asset-edits.mjs";
 import { DEFAULTS } from "../src/config.mjs";
 import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
@@ -96,7 +97,7 @@ test("a changed Prefab replaces the file it was made from, and no other (#1143)"
   assert.deepEqual([[...restored.assetFiles], restored.assetFileBytes], [[...session.assetFiles], session.assetFileBytes]);
 });
 
-async function assetSession(t, supportsHierarchySync = false) {
+async function assetSession(t, supportsHierarchySync = false, additionalCapabilities = {}) {
   const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
   const endpoint = await server.start();
   t.after(() => server.stop());
@@ -119,7 +120,7 @@ async function assetSession(t, supportsHierarchySync = false) {
         message.type.startsWith("hierarchy_") || message.type === "error");
     };
     send({ type: "hello", protocolVersion: 1, requestId: "hello", userName: userId, userColor: "#12ABEF", projectId: "p", sessionId: "s",
-      supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles, supportsTransformSync: supportsHierarchySync, supportsHierarchySync });
+      supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles, supportsTransformSync: supportsHierarchySync, supportsHierarchySync, ...additionalCapabilities });
     return { socket, send, settle, initial: await settle() };
   };
   return { connect, endpoint };
@@ -227,3 +228,150 @@ test("a local deletion cannot strand a shared Scene's Hierarchy on late join (#1
   assert.equal(current.serverRevision, hierarchy.serverRevision + 1);
   assert.deepEqual(current.objects.map(row => [row.objectId, row.name]), [[objectId, "Boulder"]]);
 });
+
+// A Git checkout or removing a local copy is not an instruction to break another shared asset.
+const objectRef = id => `{fileID: 100100000, guid: ${guid(id)}, type: 3}`;
+const unitySource = (id, path, refs = []) => file(id, { asset: `${guid(id)}:100100000`, path,
+  data: packed(`${header}--- !u!1 &1\nGameObject:\n  m_Name: Root\n${refs.map((ref, i) => `--- !u!1001 &${i + 2}\nPrefabInstance:\n  m_SourcePrefab: ${objectRef(ref)}\n`).join("")}`) });
+const withdraw = original => ({ ...original, path: "", data: "" });
+
+test("a live Prefab placement pins its source independently of a Scene file", async t => {
+  const { connect } = await assetSession(t, true, { supportsRectTransformLayout: true, supportsPrefabInstanceCreate: true });
+  const author = await connect("live"), peer = await connect("peer");
+  const prefab = unitySource(22, "Assets/Placed.prefab"), sceneId = guid(25), objectId = "tf:" + "a".repeat(32);
+  author.send(prefab);
+  assert.equal((await author.settle())[0].outcome, "added");
+  await peer.settle();
+  author.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", sceneId, baseRevision: 0, objects: [] });
+  const seeded = (await author.settle())[0];
+  assert.equal(seeded.type, "hierarchy_seed_accepted");
+  author.send({ type: "hierarchy_operation", protocolVersion: 1, requestId: "place", operationId: "place", kind: "create_object",
+    sceneId, objectId, name: "Placed", parentObjectId: "", siblingIndex: 0, baseRevision: seeded.serverRevision,
+    localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 },
+    prefabAssetGuid: guid(22), prefabParts: [] });
+  const placed = (await author.settle())[0];
+  assert.equal(placed.type, "hierarchy_applied", JSON.stringify(placed));
+  await peer.settle();
+  peer.send(withdraw(prefab));
+  assert.equal((await peer.settle())[0].outcome, "kept");
+  const late = await connect("late");
+  assert.equal(late.initial.find(m => m.type === "asset_files_snapshot").files[0].data, prefab.data);
+  assert.equal(late.initial.find(m => m.type === "hierarchy_snapshot").objects[0].prefabAssetGuid, guid(22));
+  author.send({ type: "hierarchy_operation", protocolVersion: 1, requestId: "remove", operationId: "remove", kind: "delete_object",
+    sceneId, objectId, baseRevision: placed.serverRevision });
+  assert.equal((await author.settle())[0].type, "hierarchy_applied");
+  await peer.settle();
+  peer.send(withdraw(prefab));
+  assert.equal((await peer.settle())[0].outcome, "removed", "after deliberate shared removal, the source is reclaimable");
+});
+
+
+const itemAsset = index => file(index, { asset: `${guid(index)}:11400000`, path: `Assets/Items/Item ${index}.asset`,
+  data: packed(`${header}--- !u!114 &11400000\nMonoBehaviour:\n  material: {fileID: 0}\n`) });
+const liveReference = (owner, target, kind = "reference", field = "material") => ({
+  type: "asset_edit", protocolVersion: 1, requestId: "edit-ref", userId: "a",
+  asset: owner.asset, assetType: "Game.Item, Assembly-CSharp",
+  values: [{ path: field, kind, value: target ? "asset:" + target.asset : "" }]
+});
+
+test("a current live asset reference retains the source until the reference is cleared", async t => {
+  const { connect } = await assetSession(t);
+  const maker = await connect("maker"), peer = await connect("peer");
+  const parent = itemAsset(10), target = file(11), spare = file(12);
+  for (const item of [parent, target, spare]) {
+    maker.send(item);
+    assert.equal((await maker.settle())[0].outcome, "added");
+    assert.equal((await peer.settle())[0].data, item.data);
+  }
+  maker.send(liveReference(parent, target));
+  assert.equal((await maker.settle())[0].type, "asset_edit_applied");
+  assert.equal((await peer.settle())[0].type, "asset_edit_applied");
+  peer.send(withdraw(target));
+  const kept = (await peer.settle())[0];
+  peer.send(withdraw(spare));
+  assert.equal((await peer.settle())[0].outcome, "removed");
+  const late = await connect("late");
+  assert.deepEqual(late.initial.find(m => m.type === "asset_files_snapshot").files.map(x => [x.asset,x.data]), [parent,target].map(x=>[x.asset,x.data]));
+  assert.equal(kept.outcome, "kept");
+  assert.equal(late.initial.find(m=>m.type==="asset_edits_snapshot").assets[0].values[0].value,"asset:"+target.asset);
+  maker.send(liveReference(parent, null));
+  assert.equal((await maker.settle())[0].type,"asset_edit_applied");
+  await peer.settle();
+  peer.send(withdraw(target));
+  assert.equal((await peer.settle())[0].outcome,"removed");
+  const later = await connect("later");
+  assert.deepEqual(later.initial.find(m=>m.type==="asset_files_snapshot").files.map(x=>x.asset),[parent.asset]);
+  assert.equal(later.initial.find(m=>m.type==="asset_edits_snapshot").assets[0].values[0].value,"");
+});
+
+test("restored live reference holds only its current external target", () => {
+  const session = createSessionState();
+  const parent = itemAsset(10), target = file(11), second = file(12), textOnly = itemAsset(13);
+  for(const item of [parent,target,second,textOnly]) assert.equal(commitAssetFile(session,item),"added");
+  assert.equal(commitAssetEdit(session,liveReference(parent,target)),null);
+  assert.equal(commitAssetEdit(session,liveReference(textOnly,target,"text","note")),null);
+  const restored=restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))),DEFAULTS);
+  const bytes=restored.assetFileBytes;
+  assert.equal(commitAssetFile(restored,withdraw(target)),"kept");
+  assert.equal(restored.assetFileBytes,bytes);
+  assert.equal(commitAssetEdit(restored,liveReference(parent,second)),null);
+  assert.equal(commitAssetEdit(restored,liveReference(textOnly,second)),null);
+  assert.equal(commitAssetFile(restored,withdraw(target)),"removed");
+  assert.equal(commitAssetFile(restored,withdraw(second)),"kept");
+  assert.equal(commitAssetEdit(restored,liveReference(parent,parent)),null);
+  assert.equal(commitAssetFile(restored,withdraw(parent)),"removed","same-GUID self-reference is not a dependency");
+  assert.equal(commitAssetFile(restored,withdraw(second)),"kept","another live source still references it");
+  assert.equal(commitAssetEdit(restored,liveReference(textOnly,null)),null);
+  assert.equal(commitAssetFile(restored,withdraw(textOnly)),"removed","ordinary text is not a reference");
+  assert.equal(commitAssetFile(restored,withdraw(second)),"removed");
+});
+
+for (const kind of ["set_materials", "set_component_edits"]) {
+  test("live Hierarchy " + kind + " retains a referenced asset for late joins", async t => {
+    const { connect } = await assetSession(t, true, { supportsRendererMaterials: true, supportsAnyComponent: true, supportsRectTransformLayout: true });
+    const a = await connect("author"), b = await connect("peer");
+    const target = file(23), other = file(24), sceneId = guid(25), objectId = "tf:" + "a".repeat(32);
+    for (const item of [target, other]) {
+      a.send(item);
+      assert.equal((await a.settle())[0].outcome, "added");
+      await b.settle();
+    }
+    a.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", sceneId, baseRevision: 0, objects: [] });
+    const seeded = (await a.settle())[0];
+    assert.equal(seeded.type, "hierarchy_seed_accepted");
+    await b.settle();
+    a.send({ type: "hierarchy_operation", protocolVersion: 1, requestId: "place", operationId: "place", kind: "create_object",
+      sceneId, objectId, name: "Placed", parentObjectId: "", siblingIndex: 0, baseRevision: seeded.serverRevision,
+      localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } });
+    const placed = (await a.settle())[0];
+    assert.equal(placed.type, "hierarchy_applied", JSON.stringify(placed));
+    await b.settle();
+    const fields = asset => kind === "set_materials" ? { hasMaterials: true, materials: [asset] } :
+      { hasComponentEdits: true, componentEdits: [{ type: "Game.Item, Assembly-CSharp", index: 0, count: 1,
+        values: [{ path: "material", kind: "reference", value: asset ? "asset:" + asset : "" },
+                 { path: "note", kind: "text", value: "asset:" + other.asset }] }] };
+    const set = (asset, revision, id) => a.send({ type: "hierarchy_operation", protocolVersion: 1, requestId: id, operationId: id,
+      kind, sceneId, objectId, baseRevision: revision, ...fields(asset) });
+    set(target.asset, placed.serverRevision, "assign");
+    const assigned = (await a.settle())[0];
+    assert.equal(assigned.type, "hierarchy_applied", JSON.stringify(assigned));
+    await b.settle();
+    b.send(withdraw(target));
+    const kept = (await b.settle())[0];
+    b.send(withdraw(other));
+    assert.equal((await b.settle())[0].outcome, "removed");
+    const late = await connect("late");
+    assert.deepEqual(late.initial.filter(m => m.type === "asset_files_snapshot").flatMap(m => m.files).map(f => f.asset), [target.asset]);
+    assert.equal(kept.outcome, "kept");
+    const row = late.initial.find(m=>m.type === "hierarchy_snapshot").objects[0];
+    if (kind === "set_materials") assert.deepEqual(row.materials, [target.asset]);
+    else assert.equal(row.componentEdits[0].values[0].value, "asset:" + target.asset);
+    set("", assigned.serverRevision, "clear");
+    assert.equal((await a.settle())[0].type, "hierarchy_applied");
+    await b.settle();
+    b.send(withdraw(target));
+    assert.equal((await b.settle())[0].outcome, "removed");
+    const later = await connect("later");
+    assert.deepEqual(later.initial.filter(m => m.type === "asset_files_snapshot").flatMap(m => m.files), []);
+  });
+}
