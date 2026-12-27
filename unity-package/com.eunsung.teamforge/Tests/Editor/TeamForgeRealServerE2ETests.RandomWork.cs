@@ -247,6 +247,7 @@ namespace EunSung.TeamForge.Tests
             {
                 new GameObject("Rock");
                 new GameObject("Lamp", typeof(TeamForgeComponentEditProbe));
+                new GameObject("Stand", typeof(TeamForgeComponentEditProbe));
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -260,6 +261,14 @@ namespace EunSung.TeamForge.Tests
                 Undo.DestroyObjectImmediate(lamp.GetComponent<TeamForgeComponentEditProbe>());
                 yield return Until(() => SharedRow(lamp).ComponentEdits is { } edits && Array.Exists(edits, TeamForgeComponentEdits.IsRemoval), "the removal to be shared");
                 yield return live.UntilSameAsServer(rock.scene);
+
+                // A new object above it changes only its place, and is no reason to share all it has again.
+                var first = new GameObject("First");
+                first.transform.SetAsFirstSibling();
+                Undo.RegisterCreatedObjectUndo(first, "Create");
+                yield return Until(() => SharedRow(first) != null, "the new object to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(SharedRow(GameObject.Find("Stand")).ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), Is.Empty);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
