@@ -103,7 +103,8 @@ namespace EunSung.TeamForge.Tests
                     if (!(SharedRow(item.gameObject) is { } shared) || !teammate.Rows.TryGetValue(shared.ObjectId, out var row)) continue;
                     var edit = row.hasComponentEdits
                         ? Array.Find(row.componentEdits, one => one.whole && one.type.StartsWith(typeof(TeamForgeComponentEditProbe).FullName + ",", StringComparison.Ordinal)) : null;
-                    var theirs = edit?.count ?? (lamps.Contains(row.objectId) ? 1 : 0);
+                    var theirs = edit?.count ?? (PrefabUtility.GetCorrespondingObjectFromOriginalSource(item) is { } original
+                        ? original.GetComponents<TeamForgeComponentEditProbe>().Length : lamps.Contains(row.objectId) ? 1 : 0);
                     var here = item.GetComponents<TeamForgeComponentEditProbe>().Length;
                     if (here != theirs) return $"'{item.name}' has {here} Components here and {theirs} for the teammate";
                 }

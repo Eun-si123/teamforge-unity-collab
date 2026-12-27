@@ -13,6 +13,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- When a teammate's version of a file took the place of yours, your copy with "(mine)" in its name goes to your teammates as soon as you change or rename it. Before, it was never shared, and TeamForge gave the wrong reason. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Creating an object no longer shares all Components of the objects next to it again. That could undo what a teammate was just changing there, and a Component removed at that moment came back for teammates. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When an object goes back to its earlier parent because a teammate deleted the new one, or has the old one selected, your next moves of it are shared. Before, they were not until you joined again. A Component that you remove from an object inside a Prefab instance is removed for teammates also when that Prefab changes at the same moment. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - What you make at the moment the connection ends, and delete before it is back, stays deleted. Before, a deleted object came back, and a Prefab instance that you had deleted a part of kept you from joining again. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
