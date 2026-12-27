@@ -50,7 +50,8 @@ namespace EunSung.TeamForge
         private void Add(string list, TeamForgeComponentValueDto size, IReadOnlyList<TeamForgeComponentValueDto> theirs, Values mine, Values shared)
         {
             if (!shared.TryGetValue(size.path, out var was) || !mine.TryGetValue(size.path, out var here) ||
-                !TryCount(was.Text, out var before) || !TryCount(here.Text, out var count) || !TryCount(size.value, out var theirCount)) return;
+                !TryCount(was.Text, out var before) || !TryCount(here.Text, out var count) || !TryCount(size.value, out var theirCount) ||
+                (count <= before && theirCount <= before)) return;
             // Only what differs comes from a teammate.
             var after = new Values(StringComparer.Ordinal);
             foreach (var pair in shared) if (IndexIn(list, pair.Key, out _) >= 0) after[pair.Key] = pair.Value;
