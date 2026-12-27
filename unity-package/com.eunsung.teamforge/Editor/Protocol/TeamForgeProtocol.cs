@@ -102,6 +102,8 @@ namespace EunSung.TeamForge
         public bool supportsPrefabChildActive = true;
         // Whatever an instance changes, and the objects of its asset it lacks.
         public bool supportsPrefabOverrides = true;
+        // Be told how far siblings moved up or down, not each of their rows (#1143).
+        public bool supportsSiblingShifts = true;
         // Inspector values of Materials and other Project assets (#1143).
         public bool supportsAssetEdits = true;
         public bool supportsAssetFiles = true;
@@ -818,8 +820,20 @@ namespace EunSung.TeamForge
         public long baseRevision;
         public long serverRevision;
         public TeamForgeHierarchyObjectRecord[] changedObjects;
+        // Siblings that only have another place now. Never null once received.
+        public TeamForgeSiblingShiftDto[] siblingShifts;
         public string[] deletedObjectIds;
         public long serverTimestampUnixMs;
+    }
+
+    // `count` siblings, from the one that was at `first`, are `by` places further.
+    [Serializable]
+    public sealed class TeamForgeSiblingShiftDto
+    {
+        public string parentObjectId;
+        public int first;
+        public int count;
+        public int by;
     }
 
     [Serializable]

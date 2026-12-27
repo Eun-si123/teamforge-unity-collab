@@ -1579,6 +1579,7 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
     state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
     state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
+    state.supportsSiblingShifts = wants.supportsHierarchySync && wants.supportsSiblingShifts;
     state.supportsAssetEdits = wants.supportsPresence && wants.supportsAssetEdits;
     state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
     state.mediaChunkBytes = mediaChunkBytes(inboundMessageBudget(config), socket[MAX_OUTBOUND_BYTES]);
@@ -1844,6 +1845,7 @@ export function createTeamForgeServer(options = {}) {
       supportsPrefabChildScale: false,
       supportsPrefabChildActive: false,
       supportsPrefabOverrides: false,
+      supportsSiblingShifts: false,
       supportsAssetEdits: false,
       supportsAssetFiles: false,
       supportsAssetMedia: false,

@@ -603,15 +603,13 @@ namespace EunSung.TeamForge.Tests
             {
                 asset = SaveTower();
                 for (var index = 0; index < Count; index++) PrefabUtility.InstantiatePrefab(asset).name = "Tower " + index;
-                var rocks = new GameObject("Rocks").transform;
-                for (var index = 0; index < 500; index++)
-                    new GameObject("Rock " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider)).transform.SetParent(rocks);
+                for (var index = 0; index < 500; index++) new GameObject("Rock " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
             }, delayMilliseconds: 10))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-many-instances");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 + 501, "the saved Scene to be shared");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 + 500, "the saved Scene to be shared");
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 var path = AssetDatabase.GetAssetPath(asset);
                 var started = EditorApplication.timeSinceStartup;

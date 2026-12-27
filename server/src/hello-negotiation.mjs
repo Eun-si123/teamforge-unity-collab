@@ -32,6 +32,7 @@ export const HELLO_CAPABILITIES = Object.freeze([
   "supportsPrefabChildScale",
   "supportsPrefabChildActive",
   "supportsPrefabOverrides",
+  "supportsSiblingShifts",
   "supportsAssetEdits",
   "supportsAssetFiles",
   "supportsAssetMedia",
