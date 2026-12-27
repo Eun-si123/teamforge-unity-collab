@@ -498,6 +498,7 @@ namespace EunSung.TeamForge
             }
             if (entry?.Shared != null)
             {
+                foreach (var value in _inFlight.Values.Values) TeamForgeListAdditions.ForgetPastEnd(entry.Shared, value);
                 foreach (var value in _inFlight.Values.Values) Put(entry.Shared, value);
                 if (entry.Asset is RenderSettings)
                     Merge(Environments, _inFlight.Reference, TeamForgeComponentProperties.TypeNameOf(typeof(RenderSettings)), _inFlight.Values.Values);
@@ -598,10 +599,11 @@ namespace EunSung.TeamForge
                     ? entry.Shared.TryGetValue(value.path, out var shared) && shared.Equals(own) : !entry.Shared.ContainsKey(value.path)) &&
                 (!snapshot || Has(entry.Shared, value));
             TeamForgeComponentValueDto unsentTo = null;
+            var additions = TeamForgeListAdditions.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null);
             var objects = TeamForgeManagedReferences.Plan.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null, value => IsSent(value) || IsLater(value));
             foreach (var value in values)
             {
-                if (TeamForgeSharedList.IsBeside(edit.asset, value.path) || TeamForgeSharedParts.IsBeside(value.path)) continue;
+                if (TeamForgeSharedList.IsBeside(edit.asset, value.path) || TeamForgeSharedParts.IsBeside(value.path) || additions.Has(value.path)) continue;
                 if (TeamForgeSharedList.Is(edit.asset, value.path))
                 {
                     if (!now.TryGetValue(value.path, out var mine))
@@ -628,7 +630,13 @@ namespace EunSung.TeamForge
                 if (objects.IsMade(value.path) || (!Has(now, value) && !isLater)) write.Add(value);
             }
             objects.AddShared(write);
+            write.AddRange(additions.Write);
             if (write.Count != 0) Write(edit, entry, now, write);
+            if (additions.Any && TeamForgeAssetEdits.Read(asset) is { } together)
+            {
+                additions.SetShared(entry.Shared, together);
+                MarkChanged(edit.asset);
+            }
             // The list with both goes out next. One that only had more all along does not.
             if (unsentTo != null && entry.Shared != null) Put(entry.Shared, unsentTo);
             if (isLayers) TeamForgeLayerNames.NoteShared(values);
