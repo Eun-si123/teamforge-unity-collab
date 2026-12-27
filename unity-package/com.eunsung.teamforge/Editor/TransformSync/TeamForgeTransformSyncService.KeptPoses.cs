@@ -304,6 +304,13 @@ namespace EunSung.TeamForge
                     KeptPoses.Waiting.Remove(pair.Key);
                     continue;
                 }
+                // It, or what it is in, was put there a moment ago and has no name for teammates yet.
+                if (ResolveTransformSelectionIdentity(target).Rejection is TeamForgeTransformSelectionRejection.ObjectIdentityUnavailable or
+                    TeamForgeTransformSelectionRejection.ParentIdentityUnavailable)
+                {
+                    if (TeamForgeHierarchySyncService.SharedPoseOf(sceneId, objectId) == null) KeptPoses.Waiting.Remove(pair.Key);
+                    continue;
+                }
                 var sending = free[free.Count - 1];
                 free.RemoveAt(free.Count - 1);
                 sending.KeptUntil = now + KeptPoses.SendingSeconds;
