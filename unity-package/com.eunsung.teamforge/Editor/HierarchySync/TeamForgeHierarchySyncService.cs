@@ -815,6 +815,9 @@ namespace EunSung.TeamForge
                 known.ParentObjectId != row.ParentObjectId || known.SiblingIndex != row.SiblingIndex);
             foreach (var state in changed)
             {
+                // The others only have another place now.
+                var isCreated = message.kind == "create_object" &&
+                    (state.ObjectId == message.objectId || !Authoritative.TryPeekByKey(Key(state.SceneId, state.ObjectId), out _));
                 Authoritative.Upsert(state);
                 AuthoritativeSceneIds.Add(state.SceneId);
                 if (ownPending && state.ObjectId == message.objectId) Held.Missed.Remove(Key(state.SceneId, state.ObjectId));
@@ -825,7 +828,7 @@ namespace EunSung.TeamForge
                     {
                         TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                     }
-                    if (ownPending && message.kind == "create_object") ShareComponentsOfCreated(state, target);
+                    if (ownPending && isCreated) ShareComponentsOfCreated(state, target);
                     else if (message.kind == "create_object" && TeamForgeTilemapValues.On(target) != null) ComponentEdits.ToObserve.Enqueue(target);
                 }
                 // Deleted here while its creation was on its way.

@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(266, 274, 280, 202, 212, 237, 249, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(237, 266, 280, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -81,6 +81,7 @@ namespace EunSung.TeamForge.Tests
                     Debug.Log($"= here '{item.name}' {SharedRow(item.gameObject)?.ObjectId ?? "not shared"} in '{item.parent?.name}' {(IsPart(item.gameObject) ? "part" : "")}");
                 yield return UseTheirPlaces(scene);
                 yield return live.UntilSameAsServer(scene);
+                yield return UntilSameProbes(teammate, lamps, scene);
                 // The file has none of it, as for someone who only joins now.
                 yield return live.LeaveAndReopen();
                 Debug.Log("~ in the file: " + string.Join(", ", Resources.FindObjectsOfTypeAll<Transform>().Where(item => item.gameObject.scene.IsValid())
@@ -90,6 +91,26 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
                 if (tower != null) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
             }
+        }
+
+        // A row says which Components were added or removed since the file of the Scene.
+        private static IEnumerator UntilSameProbes(ProtocolTeammate teammate, string[] lamps, UnityEngine.SceneManagement.Scene scene)
+        {
+            string Difference()
+            {
+                foreach (var item in scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true)))
+                {
+                    if (!(SharedRow(item.gameObject) is { } shared) || !teammate.Rows.TryGetValue(shared.ObjectId, out var row)) continue;
+                    var edit = row.hasComponentEdits
+                        ? Array.Find(row.componentEdits, one => one.whole && one.type.StartsWith(typeof(TeamForgeComponentEditProbe).FullName + ",", StringComparison.Ordinal)) : null;
+                    var theirs = edit?.count ?? (lamps.Contains(row.objectId) ? 1 : 0);
+                    var here = item.GetComponents<TeamForgeComponentEditProbe>().Length;
+                    if (here != theirs) return $"'{item.name}' has {here} Components here and {theirs} for the teammate";
+                }
+                return null;
+            }
+            for (var end = EditorApplication.timeSinceStartup + 15; Difference() != null && EditorApplication.timeSinceStartup < end;) yield return null;
+            Assert.That(Difference(), Is.Null);
         }
 
         // Found that way: nothing made since the Scene was opened could be deleted by a
@@ -247,6 +268,7 @@ namespace EunSung.TeamForge.Tests
             {
                 new GameObject("Rock");
                 new GameObject("Lamp", typeof(TeamForgeComponentEditProbe));
+                new GameObject("Stand", typeof(TeamForgeComponentEditProbe));
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -260,6 +282,14 @@ namespace EunSung.TeamForge.Tests
                 Undo.DestroyObjectImmediate(lamp.GetComponent<TeamForgeComponentEditProbe>());
                 yield return Until(() => SharedRow(lamp).ComponentEdits is { } edits && Array.Exists(edits, TeamForgeComponentEdits.IsRemoval), "the removal to be shared");
                 yield return live.UntilSameAsServer(rock.scene);
+
+                // A new object above it changes only its place, and is no reason to share all it has again.
+                var first = new GameObject("First");
+                first.transform.SetAsFirstSibling();
+                Undo.RegisterCreatedObjectUndo(first, "Create");
+                yield return Until(() => SharedRow(first) != null, "the new object to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(SharedRow(GameObject.Find("Stand")).ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), Is.Empty);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
