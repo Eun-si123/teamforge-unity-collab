@@ -140,6 +140,9 @@ namespace EunSung.TeamForge
 
         internal static bool IsAnyInSession => InSession.Count != 0;
         internal static bool IsInSession(string guid) => InSession.Contains(guid);
+
+        // Teammates have it, in this version or in an earlier one.
+        internal static bool IsShared(string guid) => Shared.ContainsKey(guid);
         // To teammates, or a newer one of theirs to here.
         internal static bool IsOnItsWay(string guid) => ToGet.ContainsKey(guid) || Changed.Contains(guid) || Noted.Contains(guid) ||
             _sent?.Guid == guid || ToSend.Exists(file => file.Guid == guid);
@@ -729,7 +732,7 @@ namespace EunSung.TeamForge
         // Everyone gets what this Editor sent.
         private static void Settle()
         {
-            var guid = _sent.Guid;
+            var (guid, path) = (_sent.Guid, _sent.Path);
             Shared[guid] = new SharedFile { Hash = _sent.Version.Hash, Here = _sent.Version.Hash, IsInStep = true };
             _sent = null;
             InSession.Add(guid);
@@ -737,6 +740,7 @@ namespace EunSung.TeamForge
             // Deleted while the last of it was on its way.
             if (!TeamForgeNewAssets.IsHere(guid)) NoteDeleted();
             if (!IsOnItsWay(guid)) TeamForgeNewAssets.SetOnlyHere(guid, false);
+            TeamForgeNewAssets.NoteArrived(guid, path);
             TeamForgeNewAssets.MediaSettled();
         }
 

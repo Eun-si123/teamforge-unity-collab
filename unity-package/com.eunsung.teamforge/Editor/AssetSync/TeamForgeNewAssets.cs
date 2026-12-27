@@ -430,12 +430,22 @@ namespace EunSung.TeamForge
         {
             var gone = new List<(string Guid, string Path)>();
             foreach (var path in deleted)
-                if (TeamForgeSharedDeletes.IsDeletedPath(path) && AssetDatabase.AssetPathToGUID(path) is { Length: 32 } guid && !OnlyHere.Contains(guid) && !IsHere(guid))
+                if (TeamForgeSharedDeletes.IsDeletedPath(path) && AssetDatabase.AssetPathToGUID(path) is { Length: 32 } guid && !IsHere(guid) &&
+                    // One that was only changed here is there for teammates as it was before.
+                    (!OnlyHere.Contains(guid) || Shared.ContainsKey(guid) || Offered.ContainsKey(guid) || TeamForgeMediaAssets.IsShared(guid)))
                     gone.Add((guid, path));
             // While the connection is away too. An older Coordinator cannot tell anyone.
             if (gone.Count == 0 || (TeamForgeConnectionService.State == TeamForgeConnectionState.Connected && !TeamForgeConnectionService.AssetFilesAvailable)) return;
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected || TeamForgeConnectionService.AssetDeletesAvailable) TeamForgeSharedDeletes.Note(gone);
             else TeamForgeAssetEditService.Notice("deleted", $"'{gone[0].Path}' was deleted in your Project only. Teammates keep the files you delete until the next Project Baseline.");
+        }
+
+        // Teammates got one that was deleted here while it was on its way.
+        internal static void NoteArrived(string guid, string path)
+        {
+            if (IsHere(guid) || !TeamForgeConnectionService.AssetDeletesAvailable || !TeamForgeSharedDeletes.IsDeletedPath(path)) return;
+            TeamForgeSharedDeletes.Note(new List<(string Guid, string Path)> { (guid, path) });
+            TakeBackDeleted();
         }
 
         // Whichever line endings version control gave the file.
@@ -619,6 +629,7 @@ namespace EunSung.TeamForge
                         if (!ToSend.Contains(sent.Guid)) ToSend.Add(sent.Guid);
                     }
                     else OnlyHere.Remove(sent.Guid);
+                    NoteArrived(sent.Guid, applied.path);
                     TeamForgeHierarchySyncService.NotePrefabsChanged();
                 }
             }
