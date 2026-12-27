@@ -198,6 +198,41 @@ namespace EunSung.TeamForge
             ComponentEdits.Session = session;
         }
 
+        // A Host that keeps its Session has these names, places and orders in
+        // Session Recovery since the connection ended. Once the Scene was closed
+        // the user decides there about each, and it shows what the Session has.
+        // Returns the parents whose order that is about.
+        private static HashSet<string> LeaveToSessionRecovery(string sceneId, Dictionary<string, TeamForgeHierarchyState> shared,
+            Dictionary<string, TeamForgeHierarchyState> rows)
+        {
+            var parents = new HashSet<string>(StringComparer.Ordinal);
+            bool IsOfThis(TeamForgeTransformRecoveryScope scope, string scene, string id, out TeamForgeHierarchyState session, out TeamForgeHierarchyState row)
+            {
+                row = null;
+                return shared.TryGetValue(id, out session) && rows.TryGetValue(id, out row) && scene == sceneId &&
+                    scope.projectId == TeamForgeConnectionService.Settings.ProjectId?.Trim() && scope.sessionId == TeamForgeConnectionService.Settings.SessionId?.Trim();
+            }
+            void ShowPlaceOf(TeamForgeHierarchyState session, TeamForgeHierarchyState row)
+            {
+                row.Transform = session.Transform?.Clone();
+                LastShared.Plan.Poses.RemoveAll(pose => pose.Shared.ObjectId == session.ObjectId);
+            }
+            foreach (var draft in RecoveryRenameRows())
+                if (IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row)) row.Name = session.Name;
+            foreach (var draft in TeamForgeTransformSyncService.RecoveryRows())
+                if (IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row) && row.ParentObjectId == session.ParentObjectId) ShowPlaceOf(session, row);
+            foreach (var draft in RecoveryReparentRows())
+            {
+                if (!IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out var row)) continue;
+                row.ParentObjectId = session.ParentObjectId;
+                ShowPlaceOf(session, row);
+                parents.Add(session.ParentObjectId);
+            }
+            foreach (var draft in RecoverySiblingRows())
+                if (IsOfThis(draft.scope, draft.sceneId, draft.objectId, out var session, out _)) parents.Add(session.ParentObjectId);
+            return parents;
+        }
+
         // The Session was in it since its file was read, so it is not only
         // what this user made of that file.
         private static bool HasJoined(string sceneId) => SessionState.GetString(JoinedScenesKey, string.Empty).Contains(sceneId);
