@@ -144,15 +144,7 @@ namespace EunSung.TeamForge
             var references = new List<GameObject>();
             foreach (var sceneId in LastShared.SceneIds)
             {
-                if (!TryFindLoadedScene(sceneId, out var scene)) continue;
-                var objects = ObjectsOf(scene, out var saved);
-                var entry = new KeptScene { sceneId = sceneId, first = references.Count, saved = saved, structure = StructureOf(objects, saved) };
-                for (var index = 0; index < objects.Count; index++)
-                {
-                    entry.ids.Add(LastSharedIdOf(sceneId, objects[index]));
-                    if (LastShared.BroughtBack.Contains(objects[index])) entry.broughtBack.Add(index);
-                }
-                if (!TryKeepRows(entry, scene)) continue;
+                if (!TryFindLoadedScene(sceneId, out var scene) || !(CaptureKeptScene(sceneId, scene, references.Count, out var objects) is { } entry)) continue;
                 kept.scenes.Add(entry);
                 references.AddRange(objects);
             }
@@ -169,6 +161,18 @@ namespace EunSung.TeamForge
             LastShared.Clear();
             TeamForgeKeptObjects.instance.Objects = references;
             return kept.scenes.Count == 0 ? null : kept;
+        }
+
+        private static KeptScene CaptureKeptScene(string sceneId, Scene scene, int first, out List<GameObject> objects)
+        {
+            objects = ObjectsOf(scene, out var saved);
+            var entry = new KeptScene { sceneId = sceneId, first = first, saved = saved, structure = StructureOf(objects, saved) };
+            for (var index = 0; index < objects.Count; index++)
+            {
+                entry.ids.Add(LastSharedIdOf(sceneId, objects[index]));
+                if (LastShared.BroughtBack.Contains(objects[index])) entry.broughtBack.Add(index);
+            }
+            return TryKeepRows(entry, scene) ? entry : null;
         }
 
         private static bool TryKeepRows(KeptScene kept, Scene scene)
@@ -256,7 +260,8 @@ namespace EunSung.TeamForge
         }
 
         // All or nothing: an object that is not found again would look deleted.
-        private static void RestoreKeptScene(KeptScene kept, List<GameObject> references, bool compiled)
+        // `isOlder` is what was written down for a file, and more can have been shared since.
+        private static void RestoreKeptScene(KeptScene kept, List<GameObject> references, bool compiled, bool isOlder = false)
         {
             if (!TryFindLoadedScene(kept.sceneId, out var scene)) return;
             var rows = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
@@ -286,7 +291,8 @@ namespace EunSung.TeamForge
             for (var index = 0; index < targets.Count; index++)
             {
                 var id = kept.ids[index];
-                if (id.Length == 0 || targets[index] == null) continue;
+                if (id.Length == 0 || targets[index] == null ||
+                    (isOlder && !rows.ContainsKey(id) && TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(targets[index], out _))) continue;
                 var isBack = TeamForgeHierarchyIdentityRegistry.IsLogicalId(id)
                     ? TeamForgeHierarchyIdentityRegistry.BindAgain(id, targets[index])
                     : TeamForgeObjectIdentity.TryGetGlobalObjectId(targets[index], out var savedId) && savedId == id;
