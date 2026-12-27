@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -14,6 +15,7 @@ namespace EunSung.TeamForge
         private static bool TryAddShiftedRows(HierarchyAppliedMessage message)
         {
             var rows = new List<TeamForgeHierarchyObjectRecord>(message.changedObjects);
+            message.Shifted = new HashSet<string>(StringComparer.Ordinal);
             foreach (var shift in message.siblingShifts)
             {
                 var count = 0;
@@ -24,6 +26,7 @@ namespace EunSung.TeamForge
                     row.siblingIndex += shift.by;
                     row.hierarchyRevision = message.serverRevision;
                     rows.Add(row);
+                    message.Shifted.Add(row.objectId);
                     count++;
                 }
                 if (count == shift.count) continue;
@@ -32,6 +35,17 @@ namespace EunSung.TeamForge
             }
             message.changedObjects = rows.ToArray();
             return true;
+        }
+
+        // Siblings go along by themselves when one before them comes, goes or moves.
+        private static bool WentAlong(HierarchyAppliedMessage message, TeamForgeHierarchyState row, Scene scene)
+        {
+            if (message.Shifted == null || !message.Shifted.Contains(row.ObjectId) ||
+                !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var here) || here == null || here.scene != scene) return false;
+            var parent = here.transform.parent;
+            return (row.ParentObjectId.Length == 0 ? parent == null
+                    : parent != null && LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ParentObjectId), out var shared) && shared == parent.gameObject) &&
+                SiblingIndexOf(here.transform) == row.SiblingIndex;
         }
 
         // The Coordinator confirmed someone's Component values, ours included.

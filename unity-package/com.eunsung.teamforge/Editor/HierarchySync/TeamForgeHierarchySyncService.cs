@@ -838,6 +838,8 @@ namespace EunSung.TeamForge
                 Authoritative.Upsert(state);
                 AuthoritativeSceneIds.Add(state.SceneId);
                 if (ownPending && state.ObjectId == message.objectId) Held.Missed.Remove(Key(state.SceneId, state.ObjectId));
+                // It is the object that it was.
+                if (message.Shifted?.Contains(state.ObjectId) == true && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var same) && same != null) continue;
                 if (!playEdit && TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
                 {
                     LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = target;
@@ -2340,8 +2342,10 @@ namespace EunSung.TeamForge
                     if (!TryDestroyDeletedObjects(deleted, "Remote delete target changed Scene ownership locally.",
                             out _, out error)) return false;
 
+                    TryFindLoadedScene(message.sceneId, out var scene);
                     foreach (var state in GetRemotePlacementApplyOrder(message, changed))
                     {
+                        if (keepsUnsent && WentAlong(message, state, scene)) continue;
                         if (_receivedSnapshot && KeepsUnsentDeletion(state)) continue;
                         var applyTransform =
                             (message.kind == "create_object" || message.kind == "reparent_object") &&
