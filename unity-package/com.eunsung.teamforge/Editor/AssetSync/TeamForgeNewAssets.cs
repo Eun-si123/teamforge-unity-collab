@@ -107,6 +107,7 @@ namespace EunSung.TeamForge
             TeamForgeAssetMoves.Clear();
             TeamForgeSharedDeletes.Clear();
             TeamForgeSharedPackages.Clear();
+            TeamForgeSharedParts.Clear();
             ToRead.Clear();
             Scenes.Clear();
             AfterMedia.Clear();
@@ -144,6 +145,7 @@ namespace EunSung.TeamForge
             public TeamForgeAssetMoves.Kept moves;
             public TeamForgeSharedDeletes.Kept deletes;
             public TeamForgeSharedPackages.Kept packages;
+            public TeamForgeSharedParts.Kept parts;
             public TeamForgeMediaAssets.Kept media;
         }
 
@@ -172,6 +174,7 @@ namespace EunSung.TeamForge
             kept.moves = TeamForgeAssetMoves.Keep();
             kept.deletes = TeamForgeSharedDeletes.Keep();
             kept.packages = TeamForgeSharedPackages.Keep();
+            kept.parts = TeamForgeSharedParts.Keep();
             return kept;
         }
 
@@ -191,6 +194,7 @@ namespace EunSung.TeamForge
             TeamForgeAssetMoves.Restore(kept.moves);
             TeamForgeSharedDeletes.Restore(kept.deletes);
             TeamForgeSharedPackages.Restore(kept.packages);
+            TeamForgeSharedParts.Restore(kept.parts);
             TeamForgeMediaAssets.Restore(kept.media);
         }
 
@@ -213,6 +217,7 @@ namespace EunSung.TeamForge
                 _known.Add(guid);
                 if (IsWhole(path) && !Shared.ContainsKey(guid)) ToRead.Enqueue(guid);
                 TeamForgeMediaAssets.Track(guid, path);
+                TeamForgeSharedParts.Track(guid, path);
             }
         }
 
@@ -259,6 +264,8 @@ namespace EunSung.TeamForge
                 if (sceneText.Contains(guid) && AssetDatabase.GUIDToAssetPath(guid) is { } path && AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(GameObject)) return path;
             return null;
         }
+
+        internal static bool IsOnlyHere(string guid) => OnlyHere.Contains(guid);
 
         private static string SceneReference(string guid) => guid + ":" + SceneFileId;
 
@@ -357,6 +364,7 @@ namespace EunSung.TeamForge
                     continue;
                 }
                 var isNew = _known.Add(guid);
+                TeamForgeSharedParts.NoteImported(guid, path);
                 if (TeamForgeMediaAssets.Note(guid, path, isNew)) continue;
                 if (isNew)
                 {
@@ -468,6 +476,7 @@ namespace EunSung.TeamForge
             TeamForgeAssetMoves.Update();
             TeamForgeSharedDeletes.Update();
             TeamForgeSharedPackages.Update();
+            TeamForgeSharedParts.Update();
             if (ToRead.Count != 0) ReadFiles();
             if (ToMake.Count != 0) Make();
             if (!TeamForgeConnectionService.AssetFilesAvailable) ToSend.Clear();
@@ -513,7 +522,11 @@ namespace EunSung.TeamForge
                 if (!TeamForgeMediaAssets.ShareOnce(guid, path)) NotShared(path, "only a text asset of moderate size can be");
                 return;
             }
-            if (TeamForgeConnectionService.SendAssetFile(message)) SentByRequest[message.requestId] = (guid, hash);
+            if (TeamForgeConnectionService.SendAssetFile(message))
+            {
+                SentByRequest[message.requestId] = (guid, hash);
+                TeamForgeSharedParts.NoteFile(guid, path, text);
+            }
             else ToSend.Add(guid);
         }
 
@@ -667,6 +680,7 @@ namespace EunSung.TeamForge
                         : IsScene(path) ? "DefaultImporter:\n  externalObjects: {}\n"
                         : $"NativeFormatImporter:\n  externalObjects: {{}}\n  mainObjectFileID: {file.asset.Substring(33)}\n";
                     File.WriteAllText(path + ".meta", $"fileFormatVersion: 2\nguid: {guid}\n{importer}");
+                    TeamForgeSharedParts.NoteFile(guid, path, text);
                     File.WriteAllText(path, text);
                     paths.Add(path);
                 }

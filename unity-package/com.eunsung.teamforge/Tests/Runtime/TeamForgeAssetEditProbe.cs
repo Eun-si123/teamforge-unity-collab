@@ -17,5 +17,6 @@ namespace EunSung.TeamForge.Tests
         public Material material;
         public AnimationCurve curve = new AnimationCurve();
         [SerializeReference] public Rule rule;
+        public List<ScriptableObject> parts = new List<ScriptableObject>();
     }
 }
