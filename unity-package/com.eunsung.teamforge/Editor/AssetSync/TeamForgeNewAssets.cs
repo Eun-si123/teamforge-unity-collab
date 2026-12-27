@@ -421,8 +421,13 @@ namespace EunSung.TeamForge
         private static void TakeBackDeleted()
         {
             foreach (var guid in new List<string>(Offered.Keys))
-                if (!IsHere(guid) && !ToMake.Exists(file => GuidOf(file.asset) == guid) && TeamForgeConnectionService.SendAssetFile(Message(Offered[guid], string.Empty, string.Empty)))
-                    Offered.Remove(guid);
+            {
+                if (IsHere(guid) || ToMake.Exists(file => GuidOf(file.asset) == guid)) continue;
+                var message = Message(Offered[guid], string.Empty, string.Empty);
+                // Not when a teammate changed it meanwhile. What this Editor changed itself can still be on its way.
+                if (SentByRequest.Count == 0 && Shared.TryGetValue(guid, out var known)) message.changedFrom = known;
+                if (TeamForgeConnectionService.SendAssetFile(message)) Offered.Remove(guid);
+            }
         }
 
         // Version control deletes files too, and a teammate can be using one right now, so each decides about their own.

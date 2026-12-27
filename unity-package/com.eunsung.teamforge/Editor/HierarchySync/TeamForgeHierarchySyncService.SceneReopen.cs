@@ -518,7 +518,10 @@ namespace EunSung.TeamForge
                     if (HasPrefabDefinedPlacement(target) ||
                         !TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId ||
                         !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var exact) || exact != target)
+                    {
+                        UnityEngine.Debug.Log("DIAG order '" + state.Name + "' " + state.ObjectId + " is at " + SiblingIndexOf(target.transform) + " not " + state.SiblingIndex + " rejoins " + RejoinsScene(state.SceneId) + " in " + target.transform.parent?.name + ": " + (target.transform.parent == null ? "" : string.Join(", ", System.Linq.Enumerable.Select(System.Linq.Enumerable.Cast<Transform>(target.transform.parent), child => child.name + " " + (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(child.gameObject, out var diagId) ? diagId : "-") + (PrefabUtility.IsPartOfPrefabInstance(child) ? " of " + PrefabUtility.GetCorrespondingObjectFromSource(child.gameObject)?.GetEntityId() : "") + (child.gameObject.scene.isDirty ? "" : " clean")))) + "; rows " + string.Join(", ", states.FindAll(row => row.ParentObjectId == state.ParentObjectId).ConvertAll(row => row.Name + " " + row.ObjectId + " " + row.SiblingIndex)));
                         return false;
+                    }
                     SetSiblingIndexOf(target.transform, state.SiblingIndex);
                     RecordPrefabOverride(target.transform, target);
                     EditorSceneManager.MarkSceneDirty(target.scene);
