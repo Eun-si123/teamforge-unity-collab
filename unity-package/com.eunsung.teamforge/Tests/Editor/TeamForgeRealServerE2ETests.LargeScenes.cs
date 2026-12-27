@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_ALargePasteInALargeSceneIsSharedSoon()
+        [Category("Trial")] public IEnumerator RealServer_ALargePasteInALargeSceneIsSharedSoon()
         {
             const int existing = 2000;
             const int plain = 100;

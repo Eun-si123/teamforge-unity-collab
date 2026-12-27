@@ -271,6 +271,12 @@ namespace EunSung.TeamForge
                 (TeamForgeConnectionService.AssetFilesAvailable ? ShapeOf(path).Shape : string.Empty);
         }
 
+        // The Prefab can change before the next scan.
+        private static void NotePrefabLink(TeamForgeHierarchyState state, GameObject target)
+        {
+            if (PrefabLinkOf(target) is { } link) PrefabLinks.ByKey[Key(state.SceneId, state.ObjectId)] = link;
+        }
+
         private static void RenewConvertedObjects(Scene scene, string sceneId, HashSet<GameObject> renewed)
         {
             if (!_wasConnected || !_receivedSnapshot || !TeamForgeConnectionService.PrefabInstanceCreateAvailable) return;

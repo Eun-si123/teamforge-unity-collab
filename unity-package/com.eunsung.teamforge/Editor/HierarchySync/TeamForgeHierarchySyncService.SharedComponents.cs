@@ -10,6 +10,30 @@ namespace EunSung.TeamForge
     // became for everyone, and brings this Scene to it (#1143).
     public static partial class TeamForgeHierarchySyncService
     {
+        // As if the Coordinator had sent the row of each sibling that has another place now.
+        private static bool TryAddShiftedRows(HierarchyAppliedMessage message)
+        {
+            var rows = new List<TeamForgeHierarchyObjectRecord>(message.changedObjects);
+            foreach (var shift in message.siblingShifts)
+            {
+                var count = 0;
+                foreach (var sibling in Authoritative.PeekChildren(message.sceneId, shift.parentObjectId ?? string.Empty))
+                {
+                    if (sibling.SiblingIndex < shift.first || sibling.SiblingIndex >= shift.first + shift.count) continue;
+                    var row = sibling.ToRecord();
+                    row.siblingIndex += shift.by;
+                    row.hierarchyRevision = message.serverRevision;
+                    rows.Add(row);
+                    count++;
+                }
+                if (count == shift.count) continue;
+                TeamForgeDiagnostics.Warning($"The Session has {shift.count} objects that moved among their siblings, and here there are {count}.");
+                return false;
+            }
+            message.changedObjects = rows.ToArray();
+            return true;
+        }
+
         // The Coordinator confirmed someone's Component values, ours included.
         // Nothing else of the row can have changed.
         private static void HandleComponentEditsApplied(HierarchyAppliedMessage message)

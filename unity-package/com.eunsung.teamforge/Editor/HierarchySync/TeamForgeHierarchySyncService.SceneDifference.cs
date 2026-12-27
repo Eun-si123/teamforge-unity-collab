@@ -334,6 +334,7 @@ namespace EunSung.TeamForge
                     // server-authorized operation can represent it.
                     if (placement != null)
                     {
+                        NotePrefabLink(state, target);
                         SendOperation(PrefabPlacementOperation(state, placement));
                         return true;
                     }

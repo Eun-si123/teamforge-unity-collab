@@ -40,9 +40,9 @@ namespace EunSung.TeamForge
         private static class Patterns
         {
             // Mirror server/src/asset-files.mjs.
-            internal static readonly Regex Values = new Regex(@"\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting)\z",
+            internal static readonly Regex Values = new Regex(@"\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting|signal|guiskin|brush|scenetemplate)\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            internal static readonly Regex Whole = new Regex(@"\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture)\z",
+            internal static readonly Regex Whole = new Regex(@"\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture|preset|shadervariants|flare|fontsettings|giparams)\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             internal static readonly Regex Scene = new Regex(@"\.unity\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             internal static readonly Regex Segment = new Regex(

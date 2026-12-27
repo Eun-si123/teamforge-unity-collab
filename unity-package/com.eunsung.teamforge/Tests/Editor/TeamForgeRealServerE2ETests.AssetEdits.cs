@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -132,7 +131,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_TheEnvironmentOfASceneIsSharedAndStaysWhenItIsOpenedAgain()
+        [Category("Trial")] public IEnumerator RealServer_TheEnvironmentOfASceneIsSharedAndStaysWhenItIsOpenedAgain()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
             {
@@ -164,6 +163,47 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.AssetValue(id, "m_FogDensity"), Is.EqualTo("0.75"));
                 Assert.That(SharedRow(GameObject.Find("Rock")), Is.Not.Null);
                 Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatTheLightsOfASceneWereBakedToIsShared()
+        {
+            LightingSettings fast = null, fine = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                fast = NewAsset(new LightingSettings { lightmapResolution = 1f }, "Fast.lighting");
+                fine = NewAsset(new LightingSettings { lightmapResolution = 2f }, "Fine.lighting");
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-baked");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                var id = AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path) + ":3";
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                Lightmapping.lightingSettings = fast;
+                yield return Until(() => teammate.AssetValue(id, "m_LightingSettings") == "asset:" + TeamForgeAssetReference.Of(fast), "the settings");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingSettings", TeamForgeComponentEdits.Reference, "asset:" + TeamForgeAssetReference.Of(fine)));
+                yield return Until(() => Lightmapping.TryGetLightingSettings(out var used) && used == fine, "the teammate's settings");
+
+                Assert.That(Lightmapping.Bake(), Is.True);
+                var baked = Lightmapping.lightingDataAsset;
+                Assert.That(baked != null, Is.True, "the baked data");
+                var reference = TeamForgeAssetReference.Of(baked);
+                yield return Until(() => teammate.AssetValue(id, "m_LightingDataAsset") == "asset:" + reference &&
+                    teammate.ContentsOf(reference.Substring(0, 32)) != null, "what was baked");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingDataAsset", TeamForgeComponentEdits.Reference, string.Empty));
+                yield return Until(() => Lightmapping.lightingDataAsset == null, "the teammate to clear it");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingDataAsset", TeamForgeComponentEdits.Reference, "asset:" + reference));
+                yield return Until(() => Lightmapping.lightingDataAsset == baked, "the teammate to bring it back");
+                Assert.That(teammate.Refusals, Is.Empty);
+                var folder = AssetDatabase.GetAssetPath(baked);
+                AssetDatabase.DeleteAsset(folder.Substring(0, folder.LastIndexOf('/')));
+                foreach (var made in new[] { fast, fine }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(made));
             }
         }
 
@@ -200,7 +240,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
+        [Category("Trial")] public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
@@ -241,22 +281,7 @@ namespace EunSung.TeamForge.Tests
                 // A teammate saves another version, and once more while this one is being painted.
                 var meta = TeamForgeMediaFiles.ReadMeta(path);
                 teammate.MakeMedia(guid, path, first, meta, TeamForgeMediaFiles.Read(path).Hash);
-                // One that Unity takes for changed here would wait.
-                string WhatIsUnsaved() => string.Join(", ", AssetDatabase.LoadAllAssetsAtPath(path).Where(EditorUtility.IsDirty).Select(part => $"{part.GetType().Name} {EditorUtility.GetDirtyCount(part)}"));
-                var unsaved = WhatIsUnsaved();
-                // Nothing is written while Unity compiles, as it can after another render pipeline.
-                var (busy, last, started) = (0.0, EditorApplication.timeSinceStartup, EditorApplication.timeSinceStartup);
-                while (WidthAt(path) != 100f && last < started + 15 + busy && busy < 60)
-                {
-                    yield return null;
-                    if (EditorApplication.isCompiling || EditorApplication.isUpdating) busy += EditorApplication.timeSinceStartup - last;
-                    last = EditorApplication.timeSinceStartup;
-                }
-                Assert.That(WidthAt(path), Is.EqualTo(100f), $"The teammate's Terrain. Unsaved: '{unsaved}', now '{WhatIsUnsaved()}', in use: {GUIUtility.hotControl}, " +
-                    $"importer {EditorUtility.IsDirty(AssetImporter.GetAtPath(path))}, busy for {busy:0.0} s, refused: '{string.Join("; ", teammate.Refusals)}', " +
-                    string.Join(", ", typeof(TeamForgeAssetEditService).Assembly.GetType("EunSung.TeamForge.TeamForgeMediaAssets")
-                        .GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
-                        .Select(field => $"{field.Name} {(field.GetValue(null) is ICollection many ? many.Count : field.GetValue(null))}")));
+                yield return Until(() => WidthAt(path) == 100f, "the teammate's Terrain");
                 Assert.That(File.ReadAllBytes(path), Is.EqualTo(first));
                 Paint(300f);
                 teammate.MakeMedia(guid, path, second, meta, firstHash);

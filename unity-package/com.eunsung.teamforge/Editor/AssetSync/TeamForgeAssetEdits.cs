@@ -20,7 +20,7 @@ namespace EunSung.TeamForge
 
         // Made and edited in Unity itself. What an importer builds changes with its source file.
         internal static bool IsShareable(Object asset) =>
-            asset is RenderSettings ||
+            TeamForgeSceneEnvironment.Is(asset) ||
             asset != null && (asset is Material || asset is ScriptableObject || OtherTypes.Contains(asset.GetType().FullName)) &&
             EditorUtility.IsPersistent(asset) && (asset.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) == 0 &&
             AssetDatabase.GetAssetPath(asset) is { } path && path.StartsWith("Assets/", StringComparison.Ordinal) && !AssetDatabase.IsForeignAsset(asset) &&
@@ -32,7 +32,7 @@ namespace EunSung.TeamForge
             asset is Material material ? TeamForgeMaterialValues.Read(material)
             : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Read()
             : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Read(asset)
-            : asset is RenderSettings ? TeamForgeSceneEnvironment.Read(asset) : TeamForgeComponentProperties.ReadAsset(asset);
+            : TeamForgeSceneEnvironment.Is(asset) ? TeamForgeSceneEnvironment.Read(asset) : TeamForgeComponentProperties.ReadAsset(asset);
 
         // As its file still has it while a change is not saved. Null when that cannot be told.
         internal static Dictionary<string, TeamForgePropertyValue> ReadSaved(Object asset)
@@ -53,9 +53,10 @@ namespace EunSung.TeamForge
             var refused = asset is Material material
                 ? TeamForgeMaterialValues.Write(material, values)
                 : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Write(asset, values)
-                : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Write(asset, values) : TeamForgeComponentProperties.Write(asset, values, null);
+                : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Write(asset, values)
+                : asset is LightmapSettings ? TeamForgeSceneEnvironment.WriteLighting(values) : TeamForgeComponentProperties.Write(asset, values, null);
             if (refused.Count == values.Count) return refused;
-            if (asset is RenderSettings) TeamForgeSceneEnvironment.AfterWrite();
+            if (TeamForgeSceneEnvironment.Is(asset)) TeamForgeSceneEnvironment.AfterWrite();
             else EditorUtility.SetDirty(asset);
             return refused;
         }

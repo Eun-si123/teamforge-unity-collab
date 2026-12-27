@@ -69,7 +69,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ALargeMapStaysSmallEnoughToSend()
+        [Category("Trial")] public void ALargeMapStaysSmallEnoughToSend()
         {
             Fill(_mine, new BoundsInt(0, 0, 0, 256, 256, 1));
             var values = Values(_mine);
@@ -78,7 +78,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(cells, Has.Count.EqualTo(256));
             Assert.That(values, Has.None.Matches<TeamForgeComponentValueDto>(value => TeamForgeTilemapValues.IsDerived(value.path.Split('.')[0])));
             Assert.That(TeamForgeComponentEdits.SizeOf(new[] { new TeamForgeComponentEditDto { type = "Map", values = values.ToArray() } }),
-                Is.LessThan(TeamForgeComponentEdits.MaximumRowBytes));
+                Is.LessThan(TeamForgeComponentEdits.MaximumRowBytes / 4));
         }
 
         [Test]

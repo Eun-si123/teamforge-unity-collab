@@ -19,8 +19,8 @@ export const MAXIMUM_ASSET_FILE_BYTES = 4_194_304;
 const MAXIMUM_PATH_LENGTH = 200;
 const MAXIMUM_REPLACED = 32;
 // Those whose values change one by one, and those that change as a whole.
-const VALUES = /\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting)$/i;
-const WHOLE = /\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture)$/i;
+const VALUES = /\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting|signal|guiskin|brush|scenetemplate)$/i;
+const WHOLE = /\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture|preset|shadervariants|flare|fontsettings|giparams)$/i;
 // One made here goes with the objects it was first shared with. What changes in it
 // after that is shared as those objects change.
 const SCENE = /\.unity$/i;

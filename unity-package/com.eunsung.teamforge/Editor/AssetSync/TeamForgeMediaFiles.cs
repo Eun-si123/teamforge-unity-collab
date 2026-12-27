@@ -62,6 +62,8 @@ namespace EunSung.TeamForge
             { ".shadersubgraph", new[] { Scripted, "  script: {fileID: 11500000, guid: 60072b568d64c40a485e0fc55012dc9f, type: 3}" } },
             { ".uxml", new[] { Scripted, "  script: {fileID: 13804, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".uss", new[] { Scripted, "  script: {fileID: 12385, guid: 0000000000000000e000000000000000, type: 0}" } },
+            { ".tss", new[] { Scripted, "  script: {fileID: 12388, guid: 0000000000000000e000000000000000, type: 0}" } },
+            { ".vfx", new[] { "VisualEffectImporter" } },
             { ".cs", new[] { "MonoImporter" } },
             { ".asmdef", new[] { "AssemblyDefinitionImporter" } },
             { ".asmref", new[] { "AssemblyDefinitionReferenceImporter" } },
@@ -235,6 +237,7 @@ namespace EunSung.TeamForge
                         (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
                 case "TrueTypeFontImporter":
                     return Starts(head, "\0\u0001\0\0") || Starts(head, "true") || Starts(head, "OTTO") || Starts(head, "ttcf");
+                case "VisualEffectImporter":
                 case "MonoImporter":
                 case "AssemblyDefinitionImporter":
                 case "AssemblyDefinitionReferenceImporter":

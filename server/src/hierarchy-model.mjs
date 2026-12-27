@@ -523,6 +523,11 @@ function wireRecord(record) {
   return withoutComponentValueFields(cloneRecord(record));
 }
 
+export function differOnlyInPlace(left, right) {
+  const inOnePlace = record => JSON.stringify({ ...wireRecord(record), siblingIndex: 0, hierarchyRevision: 0 });
+  return inOnePlace(left) === inOnePlace(right);
+}
+
 function projectHierarchySnapshot(session, requestId, timestamp, ordered,
     projectRecord = wireRecord, projectTombstone = cloneTombstone) {
   const sceneIds = Array.from(session.hierarchySceneIds ?? []);

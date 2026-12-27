@@ -517,6 +517,79 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_APrefabChangedRightAfterItsInstanceArrivedIsTheSameForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-changed-at-once");
+                yield return Until(() => SharedRow(Inside("Saved", "Base")) != null && teammate.Rows.Count == 6, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Saved")).SceneId;
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the assets");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                teammate.Place("Theirs", asset);
+                var path = AssetDatabase.GetAssetPath(asset);
+                var isChanged = false;
+                void Change()
+                {
+                    if (isChanged || GameObject.Find("Theirs") == null || SharedRow(Inside("Theirs", "Base")) == null) return;
+                    isChanged = true;
+                    var root = PrefabUtility.LoadPrefabContents(path);
+                    try
+                    {
+                        root.transform.Find("Base").localPosition = new Vector3(0f, 7f, 0f);
+                        PrefabUtility.SaveAsPrefabAsset(root, path);
+                    }
+                    finally { PrefabUtility.UnloadPrefabContents(root); }
+                }
+                // In the very moment it is here.
+                TeamForgeHierarchySyncService.Changed += Change;
+                try { yield return Until(() => isChanged, "the teammate's instance"); }
+                finally { TeamForgeHierarchySyncService.Changed -= Change; }
+
+                yield return Until(() => SharedRow(Inside("Theirs", "Base"))?.Transform.LocalPosition.y == 7f && SharedRow(Inside("Saved", "Base"))?.Transform.LocalPosition.y == 7f,
+                    "the new place of the part");
+                yield return live.UntilSameAsServer(GameObject.Find("Saved").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        // As a tool does, which selects nothing before.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_AComponentRemovedFromATeammatesNewInstanceIsRemovedForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-removed-at-once");
+                yield return Until(() => SharedRow(GameObject.Find("Rock")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
+                teammate.Place("Theirs", asset);
+                yield return Until(() => GameObject.Find("Theirs") != null && SharedRow(Inside("Theirs", "Middle")) != null, "the teammate's instance");
+                var middle = Inside("Theirs", "Middle");
+                Undo.DestroyObjectImmediate(middle.GetComponent<TeamForgeComponentEditProbe>());
+                yield return Until(() => SharedRow(middle).ComponentEdits is { } edits && Array.Exists(edits, edit => TeamForgeComponentEdits.IsRemoval(edit) &&
+                    edit.type.Contains(nameof(TeamForgeComponentEditProbe))), "the removal");
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
         // Applying it makes the Rope another object for everyone. The file of the Scene has it as it was before.
         [UnityTest, Category("Trial")]
         public IEnumerator RealServer_ASceneOpenedAgainWithoutSavingHasWhatWasAppliedToAPrefabOnce()
@@ -603,15 +676,13 @@ namespace EunSung.TeamForge.Tests
             {
                 asset = SaveTower();
                 for (var index = 0; index < Count; index++) PrefabUtility.InstantiatePrefab(asset).name = "Tower " + index;
-                var rocks = new GameObject("Rocks").transform;
-                for (var index = 0; index < 500; index++)
-                    new GameObject("Rock " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider)).transform.SetParent(rocks);
+                for (var index = 0; index < 500; index++) new GameObject("Rock " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
             }, delayMilliseconds: 10))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-many-instances");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 + 501, "the saved Scene to be shared");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 + 500, "the saved Scene to be shared");
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 var path = AssetDatabase.GetAssetPath(asset);
                 var started = EditorApplication.timeSinceStartup;

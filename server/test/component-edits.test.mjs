@@ -68,8 +68,9 @@ test("another object in a field forgets the values of the one before it", () => 
 
 test("a row refuses more than it can hold instead of dropping values", () => {
   const long = name => value(name, "x".repeat(16_000), "text");
-  assert.equal(validateComponentEdits([edit(long("a"), long("b"), long("c"), long("d"))]), null);
-  const row = mergeComponentEdits(undefined, [edit(long("a"), long("b"), long("c"), long("d"))]);
+  const fitting = [long("a"), ...Array.from({ length: 15 }, (_, index) => long(`a${index}`))];
+  assert.equal(validateComponentEdits([edit(...fitting)]), null);
+  const row = mergeComponentEdits(undefined, [edit(...fitting)]);
   assert.equal(mergeComponentEdits(row, [edit(long("e"))]), "component_edits_limit");
   assert.ok(Buffer.byteLength(JSON.stringify(row)) <= MAXIMUM_ROW_EDIT_BYTES);
   assert.equal(typeof mergeComponentEdits(row, [edit(value("a", "", "text"), long("e"))]), "object", "a value that shrinks makes room");

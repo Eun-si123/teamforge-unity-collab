@@ -676,6 +676,17 @@ namespace EunSung.TeamForge
                 HandleComponentEditsApplied(message);
                 return;
             }
+            if (message.siblingShifts?.Length > 0)
+            {
+                // Before the Scene has arrived, that is the answer to all of it.
+                if (!_receivedSnapshot) return;
+                // With a revision that is here already, so are the places.
+                if (message.serverRevision > _appliedHierarchyRevision && !TryAddShiftedRows(message))
+                {
+                    _missesChange = true;
+                    return;
+                }
+            }
 
             var ownPending = _pendingOperation != null && _pendingOperation.OperationId == message.operationId;
             if (!ValidatePrimitiveReceipt(message, ownPending, out var receiptError))
@@ -835,7 +846,9 @@ namespace EunSung.TeamForge
                         TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
                     }
                     if (ownPending && isCreated) ShareComponentsOfCreated(state, target);
-                    else if (message.kind == "create_object" && TeamForgeTilemapValues.On(target) != null) ComponentEdits.ToObserve.Enqueue(target);
+                    // One removed before it was selected here would not be missed.
+                    else if (isCreated && TracksComponentEdits) ComponentEdits.Structure.Record(Key(state.SceneId, state.ObjectId), target);
+                    if (!ownPending && message.kind == "create_object" && TeamForgeTilemapValues.On(target) != null) ComponentEdits.ToObserve.Enqueue(target);
                 }
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
