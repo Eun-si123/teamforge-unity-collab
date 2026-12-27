@@ -614,6 +614,7 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             PrefabParts.Sources.Clear();
+            PrefabParts.Built.Clear();
             foreach (var row in rows)
                 if (!string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
                     PrefabSourceOrderHash(AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid))) != row.PrefabSourceOrderHash &&
@@ -660,6 +661,9 @@ namespace EunSung.TeamForge
                     // still uses the shared asset (including legacy rows).
                     var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
                         ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
+                    // Unpacked here, or given another Prefab, without a connection:
+                    // it is shared anew as soon as the Scene is merged.
+                    if (RejoinsScene(root.SceneId) && PrefabLinkOf(existing) is { } link && IsAnotherPrefab(root, link)) continue;
                     if (string.IsNullOrEmpty(existingPath) ||
                         !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
                     {
@@ -722,6 +726,10 @@ namespace EunSung.TeamForge
         {
             // The object of the asset that each part still to be built comes from.
             internal static readonly Dictionary<string, GameObject> Sources = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            // The objects in an instance that was built just now. Until the
+            // Scene is saved, Unity can give them the ID that those of an
+            // instance deleted before had, so an identity found by it is not theirs.
+            internal static readonly HashSet<GameObject> Built = new HashSet<GameObject>();
         }
 
         // A marked child override must belong to the exact witnessed regular
@@ -862,6 +870,7 @@ namespace EunSung.TeamForge
                     error = $"Prefab {ShortId(state.PrefabAssetGuid)} could not be changed the way the shared one was.";
                     return false;
                 }
+                foreach (var built in target.GetComponentsInChildren<Transform>(true)) PrefabParts.Built.Add(built.gameObject);
             }
             else
             {
@@ -875,7 +884,7 @@ namespace EunSung.TeamForge
                 }
                 target = part.gameObject;
                 if (!PrefabUtility.IsPartOfPrefabInstance(target) || PrefabUtility.IsOutermostPrefabInstanceRoot(target) ||
-                    (TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out var bound) && bound != state.ObjectId))
+                    (!PrefabParts.Built.Remove(target) && TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out var bound) && bound != state.ObjectId))
                 {
                     target = null;
                     error = $"Prefab part {ShortId(state.ObjectId)} does not match the instance this Editor built.";

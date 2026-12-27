@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -473,7 +473,10 @@ namespace EunSung.TeamForge.Tests
                 teammate.Place("Their tower " + step, tower);
                 return $"place 'Their tower {step}'";
             }
-            if ((kind == 5 || kind == 6) && target.Length != 0 && teammate.Rows[target].prefabPart) kind = 7;
+            // The rows of a saved instance do not say what is part of it, but the saved IDs do.
+            string InstanceOf(string id) => id.StartsWith("GlobalObjectId", StringComparison.Ordinal) ? id.Substring(id.LastIndexOf('-') + 1) : "0";
+            bool IsPart(string id) => teammate.Rows[id].prefabPart || (InstanceOf(id) != "0" && InstanceOf(id) == InstanceOf(teammate.Rows[id].parentObjectId));
+            if ((kind == 5 || kind == 6) && target.Length != 0 && IsPart(target)) kind = 7;
             switch (kind)
             {
                 case 0:

@@ -297,6 +297,7 @@ namespace EunSung.TeamForge
                             PrefabUtility.IsOutermostPrefabInstanceRoot(target)) continue;
                         if (IsNewInAsset(target))
                         {
+                            NoteReturnedPart(target);
                             (_incompleteSiblingGroups ??= new HashSet<string>()).Add(state.ParentObjectId);
                             NoticeChangedPrefab();
                             continue;

@@ -68,6 +68,9 @@ namespace EunSung.TeamForge
             }
         }
 
+        private static bool RejoinsScene(string sceneId) => !_receivedSnapshot &&
+            (LastShared.SceneIds.Contains(sceneId) || LastShared.Plan?.SceneIds.Contains(sceneId) == true);
+
         private static string SessionOfSettings()
         {
             var settings = TeamForgeConnectionService.Settings;

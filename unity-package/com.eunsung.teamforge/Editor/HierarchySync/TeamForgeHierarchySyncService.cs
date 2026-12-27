@@ -2114,7 +2114,7 @@ namespace EunSung.TeamForge
             var named = new HashSet<GameObject>();
             foreach (var row in sceneAndObjectIds)
             {
-                if (!TeamForgeObjectIdentity.TryResolveGameObject(row.Value, out var target) || target == null) continue;
+                if (IsRetired(row.Key, row.Value) || !TeamForgeObjectIdentity.TryResolveGameObject(row.Value, out var target) || target == null) continue;
                 if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != row.Key)
                 {
                     error = sceneMismatchError;
