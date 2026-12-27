@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -112,6 +113,47 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Refusals, Is.Empty);
                 Selection.activeObject = null;
                 AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_ALongListInAnAssetIsSharedWhenOneIsPutInFront()
+        {
+            const int count = 900;
+            TeamForgeAssetEditProbe items = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                items = NewAsset(ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(), "Items.asset");
+                for (var index = 0; index < count; index++) items.numbers.Add(100000 + index);
+                EditorUtility.SetDirty(items);
+                AssetDatabase.SaveAssets();
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-long-list");
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the assets of the Session");
+                var id = TeamForgeAssetReference.Of(items);
+                yield return Select(items);
+                Edit(items, "numbers", property =>
+                {
+                    property.InsertArrayElementAtIndex(0);
+                    property.GetArrayElementAtIndex(0).intValue = 7;
+                });
+                yield return Until(() => teammate.AssetValue(id, "numbers.Array.size") == (count + 1).ToString(), "the longer list");
+                Assert.That(teammate.AssetValue(id, "numbers.Array.data[0]"), Is.EqualTo("7"));
+                Assert.That(teammate.AssetValue(id, $"numbers.Array.data[{count}]"), Is.EqualTo((100000 + count - 1).ToString()));
+
+                // And back, with all of it changed.
+                teammate.EditAsset(id, typeof(TeamForgeAssetEditProbe), items.numbers.Select((number, index) =>
+                    ($"numbers.Array.data[{index}]", Integer, (number + 1000000).ToString())).ToArray());
+                yield return Until(() => items.numbers[count] == 1100000 + count - 1, "the teammate's numbers");
+                Assert.That(items.numbers[0], Is.EqualTo(1000007));
+                yield return UntilAssetsAgree(teammate, id, items);
+                Assert.That(teammate.Refusals, Is.Empty);
+                Selection.activeObject = null;
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(items));
             }
         }
 

@@ -5,6 +5,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
@@ -153,6 +154,42 @@ namespace EunSung.TeamForge.Tests
                 SetNumber(TeamForgeProjectSettings.Of(input), axis, before[1]);
                 SetNumber(TeamForgeProjectSettings.Of(quality), shadows, before[2]);
             }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_WhichRenderPipelineAndSortingAProjectHasIsTheSameForEveryone()
+        {
+            const string height = "m_TransparencySortAxis.y", pipeline = "m_CustomRenderPipeline";
+            var graphics = SettingsNamed(height);
+            var before = GraphicsSettings.transparencySortAxis;
+            try
+            {
+                Assert.That(TeamForgeAssetEdits.Read(TeamForgeProjectSettings.Of(graphics)).Keys, Is.EquivalentTo(new[]
+                    { pipeline, "m_TransparencySortMode", "m_TransparencySortAxis.x", height, "m_TransparencySortAxis.z" }), "Unity writes the others itself.");
+                using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-graphics");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+                    SetNumber(TeamForgeProjectSettings.Of(graphics), height, 0.5f);
+                    yield return Until(() => teammate.AssetValue(graphics, height) == "0.5", "the axis to be shared");
+
+                    // The asset of a pipeline that is not here waits; the rest does not.
+                    LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("could not be applied: " + pipeline));
+                    teammate.EditAsset(graphics, TeamForgeProjectSettings.Of(graphics).GetType(), ("m_TransparencySortAxis.x", Number, "0.25"),
+                        (pipeline, TeamForgeComponentEdits.Reference, $"asset:{Boss}:11400000"));
+                    yield return Until(() => GraphicsSettings.transparencySortAxis.x == 0.25f && teammate.IsAnswered, "the teammate's axis");
+                    Assert.That(GraphicsSettings.defaultRenderPipeline == null, Is.True);
+                    Assert.That(GraphicsSettings.transparencySortAxis.y, Is.EqualTo(0.5f));
+                    for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(teammate.AssetValue(graphics, pipeline), Is.EqualTo($"asset:{Boss}:11400000"), "Nothing is sent back.");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally { GraphicsSettings.transparencySortAxis = before; }
         }
     }
 }
