@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(1001, 1003, 1005, 1006, 1008, 1010, 1012, 1014, 1015, 1016, 1002, 1004, 1017, 1018, 1019, 1020, 1021, 1022, 310, 311)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -476,7 +476,10 @@ namespace EunSung.TeamForge.Tests
         private static string WorkOnThePrefab(GameObject[] all, System.Random random, int step, GameObject tower)
         {
             var path = AssetDatabase.GetAssetPath(tower);
-            var instance = all.Where(PrefabUtility.IsOutermostPrefabInstanceRoot).OrderBy(_ => random.Next()).FirstOrDefault();
+            // Unity puts no Prefab into itself.
+            bool HoldsAnother(GameObject root) => root.GetComponentsInChildren<Transform>(true).Any(item => item.gameObject != root &&
+                PrefabUtility.IsAnyPrefabInstanceRoot(item.gameObject) && PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(item.gameObject) == path);
+            var instance = all.Where(item => PrefabUtility.IsOutermostPrefabInstanceRoot(item) && !HoldsAnother(item)).OrderBy(_ => random.Next()).FirstOrDefault();
             if (instance != null && random.Next(3) == 0)
             {
                 PrefabUtility.ApplyPrefabInstance(instance, InteractionMode.UserAction);

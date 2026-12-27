@@ -875,6 +875,8 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "asset_file_applied":
                         var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
+                        // Shared again, so it is not deleted any more.
+                        if (made.outcome != "kept" && !string.IsNullOrEmpty(made.path)) Deletes.Remove(made.asset.Substring(0, 32));
                         if (_unanswered.Remove(made.requestId) && !KeepsOwn) break;
                         Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
                         if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
@@ -898,6 +900,7 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "asset_media_applied":
                         var added = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
+                        if (added.outcome != "kept" && !string.IsNullOrEmpty(added.path)) Deletes.Remove(added.asset);
                         if (_unanswered.Remove(added.requestId))
                         {
                             if (!KeepsOwn) break;

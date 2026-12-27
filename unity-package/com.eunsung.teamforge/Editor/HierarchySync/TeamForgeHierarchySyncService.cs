@@ -557,6 +557,7 @@ namespace EunSung.TeamForge
             }
 
             var firstSnapshot = !_receivedSnapshot;
+            PrefabParts.ForgetOutdated();
             if (firstSnapshot) ForgetSavedScenesOfAnotherSession(states, snapshot.tombstones, snapshot.serverRevision);
             var deleted = WithoutBroughtBack(firstSnapshot ? WithoutUndoneDeletion(snapshot.tombstones) : snapshot.tombstones, states);
             if (firstSnapshot && (TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || TeamForgeConnectionService.HierarchyReparentRecoveryAvailable ||
@@ -809,8 +810,12 @@ namespace EunSung.TeamForge
                 }
             }
 
-            if (duplicatePrimitive) return;
+            if (!duplicatePrimitive) AcceptApplied(message, changed, ownPending, playEdit, isWritten: !deferWrite);
+        }
 
+        // The Scene has it, or gets it once it can be written. It is what everyone has now.
+        private static void AcceptApplied(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed, bool ownPending, bool playEdit, bool isWritten)
+        {
             var placed = changed.FindAll(row => !Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var known) ||
                 known.ParentObjectId != row.ParentObjectId || known.SiblingIndex != row.SiblingIndex);
             foreach (var state in changed)
@@ -834,7 +839,7 @@ namespace EunSung.TeamForge
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
             }
-            if (!ownPending && !deferWrite) ArrangeHeldGroups(placed);
+            if (!ownPending && isWritten) ArrangeHeldGroups(placed);
             // A shared value can refer to an object that is here only now.
             if (message.kind == "create_object") RetryWaitingComponentEdits();
             foreach (var deletedObjectId in message.deletedObjectIds)
@@ -1657,7 +1662,7 @@ namespace EunSung.TeamForge
                 // something and undoing that makes a new object for everyone.
                 if (!seedMode && Authoritative.IsTombstoned(sceneId, objectId))
                 {
-                    TeamForgeHierarchyIdentityRegistry.Forget(objectId);
+                    TeamForgeHierarchyIdentityRegistry.Retire(objectId);
                     objectId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(gameObject);
                     renewed.Add(gameObject);
                 }
@@ -1823,7 +1828,9 @@ namespace EunSung.TeamForge
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
-                if (scene.isDirty && TryGetSceneId(scene, out var sceneId)) edited.Add(sceneId);
+                if (!TryGetSceneId(scene, out var sceneId)) continue;
+                if (scene.isDirty) edited.Add(sceneId);
+                if (!LastShared.SceneIds.Contains(sceneId)) TakeBackRetired(scene, sceneId, states, tombstones);
             }
             // A server tombstone is authoritative even if this Editor was offline long enough to
             // dirty the stale local object. Apply only tombstone deletes before the dirty-scene
@@ -1847,6 +1854,18 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyIdentityRegistry.RefreshAndPersist();
             var witness = TeamForgeOwnedPlayReturn.TakeForFirstHierarchy(TeamForgeConnectionService.ConnectionId);
             return CanApplyInitialSnapshot(states, tombstones, authoritativeSceneIds, edited, witness, out protectedPlayRow, out error);
+        }
+
+        // Opened again without saving, so its objects are those of before.
+        private static void TakeBackRetired(Scene scene, string sceneId, List<TeamForgeHierarchyState> states, TeamForgeHierarchyTombstoneRecord[] tombstones)
+        {
+            var shared = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var state in states)
+                if (state.SceneId == sceneId) shared.Add(state.ObjectId);
+            foreach (var tombstone in tombstones)
+                if (tombstone.sceneId == sceneId) shared.Add(tombstone.objectId);
+            if (shared.Count == 0) return;
+            foreach (var target in ObjectsIn(scene)) TeamForgeHierarchyIdentityRegistry.TakeBackRetired(target, shared);
         }
 
         private static bool CanApplyInitialSnapshot(
@@ -1912,6 +1931,9 @@ namespace EunSung.TeamForge
                         continue;
                     }
 
+                    // The Prefab got it during this Session, and the instance is about to be renewed.
+                    if (IsNewInAsset(target) && TeamForgeNewAssets.IsChangedInSession(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(
+                            PrefabUtility.GetOutermostPrefabInstanceRoot(target)))) continue;
                     error =
                         $"Scene '{scene.name}' contains clean local object '{target.name}' that is not in the authoritative " +
                         "Hierarchy snapshot. TeamForge will not guess identity or duplicate the object; open the matching " +
@@ -2205,6 +2227,7 @@ namespace EunSung.TeamForge
                     // state in the model and is brought up to it when opened.
                     var remaining = states.FindAll(state => TryFindLoadedScene(state.SceneId, out _));
                     if (!TryValidatePrefabRows(remaining, out error)) return false;
+                    remaining = WithoutMissingParts(remaining);
                     // On first join, finalize only the Scenes admitted and materialized
                     // here. Closed additive Scenes stay in the registry until reopen.
                     var initialOrder = initial ? new List<TeamForgeHierarchyState>(remaining) : null;
@@ -2284,6 +2307,7 @@ namespace EunSung.TeamForge
             if (message.componentTopologyChanged && message.deletedObjectIds.Length > 0 &&
                 !ValidatePrimitiveDeletionFrame(message, out error)) return false;
             if (message.kind == "create_object" && !TryValidatePrefabRows(changed, out error)) return false;
+            changed = WithoutMissingParts(changed);
             _suppressLocalChanges = true;
             try
             {

@@ -61,6 +61,7 @@ namespace EunSung.TeamForge
                 Shapes.Clear();
                 Settled.Clear();
                 Applied.Clear();
+                PrefabParts.ForgetOutdated();
                 Renewing = null;
                 LeftToTeammateSince = double.NegativeInfinity;
             }
@@ -308,7 +309,7 @@ namespace EunSung.TeamForge
                     LocalObjectByKey[key] = null;
                     PrefabLinks.Retired.Add(key);
                     if (Authoritative.TryPeekByKey(key, out var row) && TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId))
-                        TeamForgeHierarchyIdentityRegistry.Forget(row.ObjectId);
+                        TeamForgeHierarchyIdentityRegistry.Retire(row.ObjectId);
                     TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
                     renewed.Add(target);
                 }
