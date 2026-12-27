@@ -531,6 +531,8 @@ namespace EunSung.TeamForge.Tests
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
             internal bool LogsChanges;
+            // Files and Media also have what this one made or changed.
+            internal bool KeepsOwn;
             internal string SceneId;
             internal long Revision;
             internal bool HasSnapshot;
@@ -873,7 +875,7 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "asset_file_applied":
                         var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
-                        if (_unanswered.Remove(made.requestId)) break;
+                        if (_unanswered.Remove(made.requestId) && !KeepsOwn) break;
                         Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
                         if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
                         break;
@@ -896,7 +898,11 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "asset_media_applied":
                         var added = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
-                        if (_unanswered.Remove(added.requestId)) break;
+                        if (_unanswered.Remove(added.requestId))
+                        {
+                            if (!KeepsOwn) break;
+                            Contents[added.sha256] = _transfers[added.requestId].Bytes;
+                        }
                         if (TeamForgeMediaFiles.IsModel(added.path)) Prefabs.Add("model " + added.asset);
                         Fetch(new TeamForgeAssetMediaDto { asset = added.asset, path = added.path, sha256 = added.sha256, size = added.size, meta = added.meta, replaces = added.replaces });
                         break;
