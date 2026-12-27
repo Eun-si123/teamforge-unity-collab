@@ -100,6 +100,15 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => PartOf(path, grainId) is { } back && back.speed == 8f, "the part made while I was away");
                 Assert.That(PartOf(path, fogId), Is.Null);
                 Assert.That(profile.parts, Is.EqualTo(new ScriptableObject[] { bloom }));
+
+                // What I take out while I am away does not come back with the others.
+                yield return live.Drop();
+                UnityEngine.Object.DestroyImmediate(PartOf(path, grainId), true);
+                EditorUtility.SetDirty(profile);
+                AssetDatabase.SaveAssets();
+                yield return live.Connect("ci-shared-parts");
+                yield return Until(() => teammate.AssetValue(grainId, TeamForgeSharedParts.Made) == null, "the part that I took out while I was away");
+                Assert.That(PartOf(path, grainId), Is.Null);
                 Assert.That(teammate.Refusals, Is.Empty);
                 Selection.activeObject = null;
                 AssetDatabase.DeleteAsset(path);

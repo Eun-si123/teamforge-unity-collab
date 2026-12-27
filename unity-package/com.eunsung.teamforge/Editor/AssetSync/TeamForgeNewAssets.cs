@@ -265,6 +265,8 @@ namespace EunSung.TeamForge
             return null;
         }
 
+        internal static bool IsFollowing => _known != null;
+
         internal static bool IsOnlyHere(string guid) => OnlyHere.Contains(guid);
 
         private static string SceneReference(string guid) => guid + ":" + SceneFileId;
@@ -525,7 +527,7 @@ namespace EunSung.TeamForge
             if (TeamForgeConnectionService.SendAssetFile(message))
             {
                 SentByRequest[message.requestId] = (guid, hash);
-                TeamForgeSharedParts.NoteFile(guid, path, text);
+                TeamForgeSharedParts.NoteSent(guid, path, text);
             }
             else ToSend.Add(guid);
         }

@@ -247,6 +247,7 @@ namespace EunSung.TeamForge
         private static void Observe(Object asset)
         {
             if (!TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) return;
+            TeamForgeSharedParts.ReadNow(asset);
             var entry = EntryOf(reference, asset);
             if (!entry.Changed && _inFlight?.Reference != reference) entry.Shared = TeamForgeAssetEdits.Read(asset);
         }
@@ -372,7 +373,7 @@ namespace EunSung.TeamForge
         // False when there is nothing to send.
         private static bool TrySend(string reference, Entry entry)
         {
-            if (entry.Asset is null && entry.Gone == null && TryLoad(reference, out Object asset)) entry.Asset = asset;
+            if (entry.Asset == null && entry.Gone == null && TryLoad(reference, out Object asset)) entry.Asset = asset;
             if (entry.Asset == null && entry.Gone == null) return false;
             var now = entry.Gone != null ? null : TeamForgeAssetEdits.Read(entry.Asset);
             var values = entry.Gone != null ? new List<TeamForgeComponentValueDto> { TeamForgeSharedParts.GoneValue() } : now == null ? null : ChangedValues(entry, now);
@@ -462,7 +463,9 @@ namespace EunSung.TeamForge
             if (type == "asset_edits_snapshot")
             {
                 var snapshot = TeamForgeProtocol.Deserialize<AssetEditsSnapshotMessage>(json);
-                foreach (var edit in snapshot?.assets ?? Array.Empty<TeamForgeAssetEditDto>()) Apply(edit, true);
+                var edits = snapshot?.assets ?? Array.Empty<TeamForgeAssetEditDto>();
+                MakeParts(edits);
+                foreach (var edit in edits) Apply(edit, true);
                 if (snapshot == null || snapshot.more) return;
                 _ready = true;
                 if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start();
@@ -513,6 +516,15 @@ namespace EunSung.TeamForge
         private static bool Has(Values values, TeamForgeComponentValueDto value) => values.TryGetValue(value.path, out var own)
             ? own.Equals(new TeamForgePropertyValue(value.kind, value.value)) : value.kind == TeamForgeAssetEdits.Gone;
 
+        private static void MakeParts(IReadOnlyCollection<TeamForgeAssetEditDto> edits)
+        {
+            if (IsPlaying || EditorApplication.isUpdating) return;
+            var wanted = new List<TeamForgeAssetEditDto>();
+            foreach (var edit in edits)
+                if (TeamForgeAssetEdits.AreValid(edit) && !(Entries.TryGetValue(edit.asset, out var entry) && entry.Gone != null)) wanted.Add(edit);
+            foreach (var made in TeamForgeSharedParts.Make(wanted)) Entries.Remove(made);
+        }
+
         private static void Apply(TeamForgeAssetEditDto edit, bool snapshot)
         {
             if (!TeamForgeAssetEdits.AreValid(edit))
@@ -539,9 +551,15 @@ namespace EunSung.TeamForge
                     Merge(Waiting, edit.asset, edit.assetType, isGone ? new[] { part } : values);
                     return;
                 }
-                if (isGone) TeamForgeSharedParts.Remove(edit.asset);
-                if (isGone || TeamForgeSharedParts.Make(edit)) Entries.Remove(edit.asset);
-                if (isGone) return;
+                // What this user did to it meanwhile goes out next.
+                if (Entries.TryGetValue(edit.asset, out var mine) && (isGone ? mine.IsMade : mine.Gone != null)) return;
+                if (isGone)
+                {
+                    TeamForgeSharedParts.Remove(edit.asset);
+                    if (!TeamForgeAssetReference.TryLoad(edit.asset, out Object _)) Entries.Remove(edit.asset);
+                    return;
+                }
+                MakeParts(new[] { edit });
             }
             Object asset;
             if (TeamForgeSceneEnvironment.IsReference(edit.asset))
@@ -669,7 +687,9 @@ namespace EunSung.TeamForge
         private static void RetryWaiting()
         {
             if (Waiting.Count == 0 || IsPlaying) return;
-            foreach (var edit in new List<TeamForgeAssetEditDto>(Waiting.Values)) Apply(edit, false);
+            var edits = new List<TeamForgeAssetEditDto>(Waiting.Values);
+            MakeParts(edits);
+            foreach (var edit in edits) Apply(edit, false);
         }
 
         // Once in a Session.

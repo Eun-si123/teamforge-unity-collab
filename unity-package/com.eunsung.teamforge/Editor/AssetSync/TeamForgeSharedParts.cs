@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditorInternal;
@@ -31,15 +32,19 @@ namespace EunSung.TeamForge
             RegexOptions.Multiline | RegexOptions.CultureInvariant);
         private static readonly Regex Header = new Regex(@"^--- !u!114 &[^\n]*\n", RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
-        // By GUID: what everyone has in a file, by local file id, with the script of each. A file
-        // that was read and is not here has nothing but its main asset.
+        // The files whose parts are known. By GUID.
+        private static readonly HashSet<string> Known = new HashSet<string>(StringComparer.Ordinal);
+        // By GUID: what everyone has in a file, by local file id, with the script of each. A known
+        // file that is not here has nothing but its main asset.
         private static readonly Dictionary<string, Dictionary<string, string>> Shared = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         private static readonly Queue<string> ToRead = new Queue<string>();
         private static readonly HashSet<string> Unread = new HashSet<string>(StringComparer.Ordinal);
-        private static readonly HashSet<string> ToCompare = new HashSet<string>(StringComparer.Ordinal);
+        // By GUID: true for a file that Unity saved here. What version control did to one is nobody's edit.
+        private static readonly Dictionary<string, bool> ToCompare = new Dictionary<string, bool>(StringComparer.Ordinal);
 
         internal static void Clear()
         {
+            Known.Clear();
             Shared.Clear();
             ToRead.Clear();
             Unread.Clear();
@@ -50,18 +55,21 @@ namespace EunSung.TeamForge
         [Serializable]
         internal sealed class Kept
         {
+            public List<string> known = new List<string>();
             // "<asset GUID> <local file id> <script>"
             public List<string> shared = new List<string>();
             public List<string> toRead = new List<string>();
             public List<string> toCompare = new List<string>();
+            public List<string> saved = new List<string>();
         }
 
         internal static Kept Keep()
         {
             var kept = new Kept();
+            kept.known.AddRange(Known);
             foreach (var file in Shared) foreach (var part in file.Value) kept.shared.Add($"{file.Key} {part.Key} {part.Value}");
             kept.toRead.AddRange(Unread);
-            kept.toCompare.AddRange(ToCompare);
+            foreach (var pair in ToCompare) (pair.Value ? kept.saved : kept.toCompare).Add(pair.Key);
             return kept;
         }
 
@@ -69,6 +77,7 @@ namespace EunSung.TeamForge
         {
             Clear();
             if (kept == null) return;
+            Known.UnionWith(kept.known);
             foreach (var line in kept.shared)
             {
                 var words = line.Split(' ');
@@ -76,7 +85,8 @@ namespace EunSung.TeamForge
                 parts[words[1]] = words[2];
             }
             foreach (var guid in kept.toRead) Read(guid);
-            ToCompare.UnionWith(kept.toCompare);
+            foreach (var guid in kept.toCompare) ToCompare[guid] = false;
+            foreach (var guid in kept.saved) ToCompare[guid] = true;
         }
 
         private static bool IsFile(string path) => path.EndsWith(Extension, StringComparison.OrdinalIgnoreCase) && path.StartsWith("Assets/", StringComparison.Ordinal);
@@ -92,7 +102,24 @@ namespace EunSung.TeamForge
             if (Unread.Add(guid)) ToRead.Enqueue(guid);
         }
 
-        // As a new file goes to teammates, or comes from one.
+        // Before the user edits one, whatever its turn is.
+        internal static void ReadNow(Object asset)
+        {
+            if (Unread.Count != 0 && AssetDatabase.GetAssetPath(asset) is { Length: > 0 } path) Learn(AssetDatabase.AssetPathToGUID(path));
+        }
+
+        private static void Learn(string guid)
+        {
+            if (Unread.Remove(guid) && TextOf(AssetDatabase.GUIDToAssetPath(guid)) is { } text) SetShared(guid, PartsOf(text));
+        }
+
+        // As a new file goes to teammates. One that is sent again can have arrived the first time.
+        internal static void NoteSent(string guid, string path, string text)
+        {
+            if (!Known.Contains(guid)) NoteFile(guid, path, text);
+        }
+
+        // As one comes from a teammate.
         internal static void NoteFile(string guid, string path, string text)
         {
             if (!IsFile(path)) return;
@@ -102,32 +129,49 @@ namespace EunSung.TeamForge
 
         internal static void NoteImported(string guid, string path)
         {
-            if (IsFile(path) && !Unread.Contains(guid)) ToCompare.Add(guid);
+            if (IsFile(path) && !Unread.Contains(guid) && !ToCompare.ContainsKey(guid)) ToCompare[guid] = false;
+        }
+
+        private sealed class Saves : AssetModificationProcessor
+        {
+            private static string[] OnWillSaveAssets(string[] paths)
+            {
+                if (TeamForgeNewAssets.IsFollowing) foreach (var path in paths)
+                    if (IsFile(path) && AssetDatabase.AssetPathToGUID(path) is { Length: 32 } guid && !Unread.Contains(guid)) ToCompare[guid] = true;
+                return paths;
+            }
         }
 
         // Outside Play Mode, while nothing is being imported.
         internal static void Update()
         {
-            for (var end = EditorApplication.timeSinceStartup + TickBudgetSeconds; ToRead.Count != 0 && EditorApplication.timeSinceStartup < end;)
+            var end = EditorApplication.timeSinceStartup + TickBudgetSeconds;
+            while (ToRead.Count != 0 && EditorApplication.timeSinceStartup < end)
             {
-                var guid = ToRead.Dequeue();
-                if (Unread.Remove(guid) && TextOf(AssetDatabase.GUIDToAssetPath(guid)) is { } text) SetShared(guid, PartsOf(text));
+                Learn(ToRead.Dequeue());
             }
             if (ToCompare.Count == 0) return;
-            foreach (var guid in new List<string>(ToCompare))
+            foreach (var guid in new List<string>(ToCompare.Keys))
             {
                 // A file that teammates do not have yet goes to them as it is.
                 if (TeamForgeNewAssets.IsOnlyHere(guid)) continue;
+                var isSaved = ToCompare[guid];
                 ToCompare.Remove(guid);
-                Compare(guid);
+                Compare(guid, isSaved);
+                if (EditorApplication.timeSinceStartup >= end) return;
             }
         }
 
-        private static void Compare(string guid)
+        private static void Compare(string guid, bool isSaved)
         {
             var path = AssetDatabase.GUIDToAssetPath(guid);
             if (!(TextOf(path) is { } text)) return;
             var now = PartsOf(text);
+            if (!isSaved || !Known.Contains(guid))
+            {
+                SetShared(guid, now);
+                return;
+            }
             Shared.TryGetValue(guid, out var before);
             Dictionary<string, Object> objects = null;
             foreach (var id in now.Keys)
@@ -143,6 +187,7 @@ namespace EunSung.TeamForge
 
         private static void SetShared(string guid, Dictionary<string, string> parts)
         {
+            Known.Add(guid);
             if (parts.Count > 1) Shared[guid] = parts;
             else Shared.Remove(guid);
         }
@@ -195,40 +240,66 @@ namespace EunSung.TeamForge
 
         internal static TeamForgeComponentValueDto GoneValue() => new TeamForgeComponentValueDto { path = Made, kind = TeamForgeAssetEdits.Gone, value = string.Empty };
 
-        // What a teammate added, before its values are written. False when it was here,
-        // and while its script or its file is not.
-        internal static bool Make(TeamForgeAssetEditDto edit)
+        // What teammates added to files, before its values are written: all of one
+        // file at once. Gives those that were made. A part that was here is not, as
+        // it was taken out while the connection was away, nor is one whose script or
+        // file is not here.
+        internal static List<string> Make(IEnumerable<TeamForgeAssetEditDto> edits)
         {
-            var guid = edit.asset.Substring(0, 32);
-            var id = edit.asset.Substring(33);
+            var made = new List<string>();
+            var byFile = new Dictionary<string, List<TeamForgeAssetEditDto>>(StringComparer.Ordinal);
+            foreach (var edit in edits)
+            {
+                if (ValueOf(edit, Made) == null || TeamForgeAssetReference.TryLoad(edit.asset, out Object _)) continue;
+                var guid = edit.asset.Substring(0, 32);
+                if (Shared.TryGetValue(guid, out var parts) && parts.ContainsKey(edit.asset.Substring(33))) continue;
+                if (!byFile.TryGetValue(guid, out var ofFile)) byFile[guid] = ofFile = new List<TeamForgeAssetEditDto>();
+                ofFile.Add(edit);
+            }
+            foreach (var pair in byFile) Make(pair.Key, pair.Value, made);
+            return made;
+        }
+
+        private static string ValueOf(TeamForgeAssetEditDto edit, string beside) =>
+            Array.Find(edit.values, value => value.path == beside && value.kind != TeamForgeAssetEdits.Gone)?.value;
+
+        private static void Make(string guid, List<TeamForgeAssetEditDto> edits, List<string> made)
+        {
             var path = AssetDatabase.GUIDToAssetPath(guid);
-            if (!IsFile(path) || !(AssetDatabase.LoadMainAssetAtPath(path) is { } main) || !TeamForgeAssetEdits.IsShareable(main) ||
-                TeamForgeAssetReference.TryLoad(edit.asset, out Object _) || !(ScriptOf(edit.assetType) is { } type)) return false;
-            string ValueOf(string beside) => Array.Find(edit.values, value => value.path == beside)?.value ?? string.Empty;
-            int.TryParse(ValueOf(Flags), NumberStyles.Integer, CultureInfo.InvariantCulture, out var flags);
+            if (!IsFile(path) || !TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(path))) return;
             try
             {
                 // Importing the file again would take back what is not saved.
                 AssetDatabase.SaveAssetIfDirty(new GUID(guid));
-                if (!(TextOf(path) is { } text)) return false;
-                var part = TextOfNew(type, ValueOf(Name), (HideFlags)flags & (HideFlags.HideInHierarchy | HideFlags.HideInInspector), id);
-                if (part == null) return false;
-                if (text.Contains("\r\n")) part = part.Replace("\n", "\r\n");
-                else if (!text.EndsWith("\n", StringComparison.Ordinal)) part = "\n" + part;
-                // Before Unity says that the file changed: this is not an edit of this user.
-                if (!Unread.Contains(guid))
+                if (!(TextOf(path) is { } text)) return;
+                var added = new StringBuilder();
+                var references = new List<string>();
+                foreach (var edit in edits)
                 {
-                    if (!Shared.TryGetValue(guid, out var parts)) Shared[guid] = parts = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var added in PartsOf(part)) parts[added.Key] = added.Value;
+                    if (!(ScriptOf(edit.assetType) is { } type)) continue;
+                    int.TryParse(ValueOf(edit, Flags), NumberStyles.Integer, CultureInfo.InvariantCulture, out var flags);
+                    if (!(TextOfNew(type, ValueOf(edit, Name) ?? string.Empty, (HideFlags)flags & (HideFlags.HideInHierarchy | HideFlags.HideInInspector),
+                        edit.asset.Substring(33)) is { } part)) continue;
+                    added.Append(part);
+                    references.Add(edit.asset);
                 }
-                File.AppendAllText(path, part);
+                if (references.Count == 0) return;
+                var parts = PartsOf(added.ToString());
+                if (!text.EndsWith("\n", StringComparison.Ordinal)) added.Insert(0, '\n');
+                if (text.Contains("\r\n")) added.Replace("\n", "\r\n");
+                File.AppendAllText(path, added.ToString());
+                // Before Unity says that the file changed: this is not an edit of this user.
+                if (Known.Contains(guid))
+                {
+                    if (!Shared.TryGetValue(guid, out var shared)) Shared[guid] = shared = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var part in parts) shared[part.Key] = part.Value;
+                }
                 using (TeamForgeRemoteApplyScope.Enter()) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
-                return true;
+                made.AddRange(references);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {
                 TeamForgeDiagnostics.Warning($"What a teammate added to '{path}' could not be written: {exception.Message}");
-                return false;
             }
         }
 
@@ -269,7 +340,8 @@ namespace EunSung.TeamForge
             var id = reference.Substring(33);
             var path = AssetDatabase.GUIDToAssetPath(guid);
             if (!IsFile(path) || !ObjectsIn(path).TryGetValue(id, out var part) || !TeamForgeAssetEdits.IsShareable(part)) return;
-            if (Shared.TryGetValue(guid, out var parts)) parts.Remove(id);
+            // It was brought back while the connection was away.
+            if (!(Shared.TryGetValue(guid, out var parts) && parts.Remove(id)) && Known.Contains(guid)) return;
             using (TeamForgeRemoteApplyScope.Enter())
             {
                 Undo.ClearUndo(part);
