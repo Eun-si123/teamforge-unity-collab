@@ -30,6 +30,12 @@ class PublishGuardTest(unittest.TestCase):
         (self.site / "scripts" / "app.js").write_bytes(b"sk-proj-" + b"A" * 40)
         self.assertEqual(inspect_site(self.site), [("scripts/app.js", "OpenAI private token")])
 
+    def test_both_github_job_token_forms_block(self):
+        # About 520 characters (ghs_APPID_JWT) since October 2026.
+        for token in (b"ghs_" + b"x" * 36, b"ghs_1234567_" + b".".join((b"h" * 40, b"p" * 380, b"s" * 86))):
+            (self.site / "index.html").write_bytes(b"token: " + token)
+            self.assertEqual(inspect_site(self.site), [("index.html", "GitHub private token")])
+
     def test_missing_site_fails_closed(self):
         with self.assertRaises(ArtifactError):
             inspect_site(self.site / "missing")

@@ -18,7 +18,7 @@ MAX_COUNT = 20000
 SIGNATURES = (
     ("OpenAI private token", re.compile(rb"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}\b")),
     ("Stripe private token", re.compile(rb"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b")),
-    ("GitHub private token", re.compile(rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
+    ("GitHub private token", re.compile(rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|ghs_[0-9]+_[A-Za-z0-9_.-]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
     ("Resend private token", re.compile(rb"\bre_[A-Za-z0-9]{30,}\b")),
     ("AWS access key", re.compile(rb"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
     ("PEM private key", re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
