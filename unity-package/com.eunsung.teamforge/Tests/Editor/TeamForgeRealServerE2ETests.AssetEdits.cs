@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -282,22 +281,7 @@ namespace EunSung.TeamForge.Tests
                 // A teammate saves another version, and once more while this one is being painted.
                 var meta = TeamForgeMediaFiles.ReadMeta(path);
                 teammate.MakeMedia(guid, path, first, meta, TeamForgeMediaFiles.Read(path).Hash);
-                // One that Unity takes for changed here would wait.
-                string WhatIsUnsaved() => string.Join(", ", AssetDatabase.LoadAllAssetsAtPath(path).Where(EditorUtility.IsDirty).Select(part => $"{part.GetType().Name} {EditorUtility.GetDirtyCount(part)}"));
-                var unsaved = WhatIsUnsaved();
-                // Nothing is written while Unity compiles, as it can after another render pipeline.
-                var (busy, last, started) = (0.0, EditorApplication.timeSinceStartup, EditorApplication.timeSinceStartup);
-                while (WidthAt(path) != 100f && last < started + 15 + busy && busy < 60)
-                {
-                    yield return null;
-                    if (EditorApplication.isCompiling || EditorApplication.isUpdating) busy += EditorApplication.timeSinceStartup - last;
-                    last = EditorApplication.timeSinceStartup;
-                }
-                Assert.That(WidthAt(path), Is.EqualTo(100f), $"The teammate's Terrain. Unsaved: '{unsaved}', now '{WhatIsUnsaved()}', in use: {GUIUtility.hotControl}, " +
-                    $"importer {EditorUtility.IsDirty(AssetImporter.GetAtPath(path))}, busy for {busy:0.0} s, refused: '{string.Join("; ", teammate.Refusals)}', " +
-                    string.Join(", ", typeof(TeamForgeAssetEditService).Assembly.GetType("EunSung.TeamForge.TeamForgeMediaAssets")
-                        .GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
-                        .Select(field => $"{field.Name} {(field.GetValue(null) is ICollection many ? many.Count : field.GetValue(null))}")));
+                yield return Until(() => WidthAt(path) == 100f, "the teammate's Terrain");
                 Assert.That(File.ReadAllBytes(path), Is.EqualTo(first));
                 Paint(300f);
                 teammate.MakeMedia(guid, path, second, meta, firstHash);
