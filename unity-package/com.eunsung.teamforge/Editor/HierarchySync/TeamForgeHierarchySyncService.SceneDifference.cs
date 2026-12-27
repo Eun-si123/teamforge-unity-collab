@@ -404,6 +404,13 @@ namespace EunSung.TeamForge
                             SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.");
                             continue;
                         }
+                        // Nobody can move a part by itself, so this is another instance than teammates have.
+                        if (_objects.TryGetValue(Key(_sceneId, currentState.ObjectId), out var part) && !IsPrefabModeObject(part) &&
+                            HasPrefabDefinedPlacement(part) && TeamForgeConnectionService.PrefabOverridesAvailable)
+                        {
+                            if (PrefabLinks.Settled.Add(part)) _scanScheduled = true;
+                            continue;
+                        }
                         if (RejectUnsafeParentEdit(_objects, currentState,
                             "Reparent was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {

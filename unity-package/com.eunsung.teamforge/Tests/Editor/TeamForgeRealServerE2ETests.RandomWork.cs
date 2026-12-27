@@ -75,6 +75,10 @@ namespace EunSung.TeamForge.Tests
                 foreach (var id in teammate.Selected) teammate.Deselect(id);
                 Debug.Log($"{seed} is done. Refused to the teammate: {string.Join("; ", teammate.Refusals)}");
 
+                foreach (var row in teammate.Rows.Values)
+                    Debug.Log($"= {(row.prefabPart ? "part" : "row")} '{row.name}' {row.objectId} in {row.parentObjectId} at {row.siblingIndex}");
+                foreach (var item in scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true)))
+                    Debug.Log($"= here '{item.name}' {SharedRow(item.gameObject)?.ObjectId ?? "not shared"} in '{item.parent?.name}' {(IsPart(item.gameObject) ? "part" : "")}");
                 yield return UseTheirPlaces(scene);
                 yield return live.UntilSameAsServer(scene);
                 // The file has none of it, as for someone who only joins now.
@@ -297,6 +301,8 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Where both moved an object while this Editor was away, its user is asked.
+        private static bool IsPart(GameObject item) => PrefabUtility.IsPartOfPrefabInstance(item) && !PrefabUtility.IsOutermostPrefabInstanceRoot(item);
+
         private static IEnumerator UseTheirPlaces(UnityEngine.SceneManagement.Scene scene)
         {
             yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeHierarchySyncService.HasPendingOperation, "everything to be sent");
@@ -322,7 +328,6 @@ namespace EunSung.TeamForge.Tests
             done++;
             if (tower != null && random.Next(4) == 0) return WorkOnPrefabsHere(all, target, random, step, tower);
             // Unity keeps the parts of an instance where they are.
-            bool IsPart(GameObject item) => PrefabUtility.IsPartOfPrefabInstance(item) && !PrefabUtility.IsOutermostPrefabInstanceRoot(item);
             if (target != null && IsPart(target) && (kind == 6 || kind == 7 || kind == 8 || kind == 21)) kind = 10;
             if (kind == 21 && IsPart(other)) other = target;
             switch (kind)

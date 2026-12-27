@@ -31,6 +31,9 @@ namespace EunSung.TeamForge
             internal static RejoinPlan Plan;
             // What this Editor was deleting when the connection ended.
             internal static (string SceneId, string ObjectId)? OwnDeletion;
+            // And what it was creating, with every part of an instance. The Session can have
+            // it, and what of that is not here any more was deleted here.
+            internal static readonly HashSet<string> OwnCreation = new HashSet<string>(StringComparer.Ordinal);
             // Its undo came before the answer: these are new objects now.
             internal static readonly HashSet<GameObject> BroughtBack = new HashSet<GameObject>();
             // Taken out of what a teammate deleted, not moved by this user.
@@ -44,6 +47,7 @@ namespace EunSung.TeamForge
                 MovedOut.Clear();
                 Plan = null;
                 OwnDeletion = null;
+                OwnCreation.Clear();
             }
         }
 
@@ -135,6 +139,11 @@ namespace EunSung.TeamForge
             }
             if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
                 LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
+            if (_pendingOperation is { Kind: "create_object", AuthorityBeforeLocalMutation: false } creating && LastShared.SceneIds.Contains(creating.SceneId))
+            {
+                LastShared.OwnCreation.Add(Key(creating.SceneId, creating.ObjectId));
+                foreach (var partId in creating.PartIds) LastShared.OwnCreation.Add(Key(creating.SceneId, partId));
+            }
         }
 
         // Undoing a deletion while its answer was still on its way leaves an
@@ -214,7 +223,7 @@ namespace EunSung.TeamForge
                 if (local.TryGetValue(state.ObjectId, out var target)) rows.Add(state.ObjectId, RejoinRow(before, state, target, idOf));
                 // A teammate made it meanwhile. A shared primitive is only
                 // deleted from TeamForge's own menu.
-                else if (before == null || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
+                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId))) || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
             KeepDeletions(sceneId, rows, gone, local, idOf);
