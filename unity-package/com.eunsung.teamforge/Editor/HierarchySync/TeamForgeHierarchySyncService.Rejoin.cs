@@ -118,6 +118,7 @@ namespace EunSung.TeamForge
             }
             // A connection that ended before its snapshot agreed on nothing.
             if (!_receivedSnapshot) return;
+            NoteReferencesToRenewed();
             LastShared.Clear();
             // Play Mode's objects are not those of the Scene. What was agreed on
             // before it is kept until it ends.

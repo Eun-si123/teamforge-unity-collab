@@ -19,6 +19,7 @@ namespace EunSung.TeamForge
     {
         private const double ConversionRetrySeconds = 1.0;
         private const double RenewalSeconds = 5.0;
+        private const int MaximumRenewedAtOnce = 8;
         private const double UndoSeconds = 5.0;
 
         private static class PrefabLinks
@@ -39,11 +40,15 @@ namespace EunSung.TeamForge
             internal static double UndoneAt = double.NegativeInfinity;
             // A teammate has one of the objects selected, or it is not their turn yet.
             internal static bool Waiting;
-            // Gone for teammates until it is shared again. One at a time, so
-            // that a connection that ends here leaves no more than one so.
-            internal static GameObject Renewing;
+            // Gone for teammates until they are shared again. A few at a time, so
+            // that a connection that ends here leaves no more than those so.
+            internal static readonly List<GameObject> Renewing = new List<GameObject>();
             internal static double RenewingSince;
             internal static double NextTry;
+            // What teammates know by another name now. Looking for what refers to
+            // those takes a while in a large Scene, so once after many of them.
+            internal static readonly HashSet<GameObject> Renewed = new HashSet<GameObject>();
+            internal static bool IsAtIt;
             // A teammate changed a Prefab, and is about to say what that did to
             // its instances here.
             internal static double LeftToTeammateSince = double.NegativeInfinity;
@@ -61,8 +66,9 @@ namespace EunSung.TeamForge
                 Shapes.Clear();
                 Settled.Clear();
                 Applied.Clear();
+                Renewed.Clear();
                 PrefabParts.ForgetOutdated();
-                Renewing = null;
+                Renewing.Clear();
                 LeftToTeammateSince = double.NegativeInfinity;
             }
         }
@@ -234,6 +240,17 @@ namespace EunSung.TeamForge
             return false;
         }
 
+        // Taken out of an unpacked instance that was deleted since. For teammates it is still a
+        // part of that, which cannot go anywhere else.
+        private static bool IsLeftOfInstance(TeamForgeHierarchyState row, GameObject target)
+        {
+            if (!row.PrefabPart || PrefabUtility.IsPartOfPrefabInstance(target)) return false;
+            var sceneId = row.SceneId;
+            for (var steps = Authoritative.Count; steps > 0 && row != null && row.PrefabPart; steps--)
+                Authoritative.TryPeekByKey(Key(sceneId, row.ParentObjectId), out row);
+            return row == null || !LocalObjectByKey.TryGetValue(Key(sceneId, row.ObjectId), out var root) || root == null;
+        }
+
         // Nothing is taken from teammates that could not be given back.
         private static bool CanPlaceAgain(GameObject instance, string path) => AssetDatabase.LoadAssetAtPath<GameObject>(path) is { } asset &&
             TeamForgeConnectionService.PrefabOverridesAvailable && TryDescribeOverrides(instance, asset, out _);
@@ -264,7 +281,7 @@ namespace EunSung.TeamForge
                 var target = pair.Value;
                 if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var shared) || !(PrefabLinkOf(target) is { } link)) continue;
                 if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = link;
-                if (NeedsRenewal(pair.Key, shared, link) ||
+                if (NeedsRenewal(pair.Key, shared, link) || IsLeftOfInstance(shared, target) ||
                     (PrefabLinks.Settled.Contains(target) && PrefabUtility.IsPartOfPrefabInstance(target)))
                 {
                     var root = PrefabUtility.GetOutermostPrefabInstanceRoot(target);
@@ -273,14 +290,18 @@ namespace EunSung.TeamForge
             }
             PrefabLinks.Waiting = false;
             if (converted == null) return;
-            if (PrefabLinks.Renewing != null && !TryFindSharedRow(PrefabLinks.Renewing, out _) &&
+            if (PrefabLinks.Renewing.Exists(root => root != null && !TryFindSharedRow(root, out _)) &&
                 EditorApplication.timeSinceStartup < PrefabLinks.RenewingSince + RenewalSeconds)
             {
-                PrefabLinks.Waiting = true;
+                PrefabLinks.Waiting = PrefabLinks.IsAtIt = true;
                 return;
             }
+            PrefabLinks.Renewing.Clear();
             foreach (var root in converted)
             {
+                if (PrefabLinks.Renewing.Count == MaximumRenewedAtOnce) break;
+                // An object inside one of them was found as well.
+                if (PrefabLinks.Renewing.Contains(root)) continue;
                 // Until teammates can have the asset, they keep the objects as they were.
                 if (PrefabUtility.IsPartOfPrefabInstance(root))
                 {
@@ -302,7 +323,7 @@ namespace EunSung.TeamForge
                     locked |= ParentLockedByOther(sceneId, row.ObjectId);
                 }
                 PrefabLinks.Waiting |= locked;
-                if (locked) continue;
+                if (locked || members.Count == 0) continue;
                 foreach (var key in members)
                 {
                     var target = LocalObjectByKey[key];
@@ -314,11 +335,11 @@ namespace EunSung.TeamForge
                     renewed.Add(target);
                 }
                 PrefabLinks.Settled.RemoveWhere(other => other.transform.IsChildOf(root.transform));
-                PrefabLinks.Renewing = root;
-                PrefabLinks.RenewingSince = EditorApplication.timeSinceStartup;
-                PrefabLinks.Waiting = true;
-                return;
+                PrefabLinks.Renewing.Add(root);
             }
+            if (PrefabLinks.Renewing.Count == 0) return;
+            PrefabLinks.RenewingSince = EditorApplication.timeSinceStartup;
+            PrefabLinks.Waiting = PrefabLinks.IsAtIt = true;
         }
 
         private static bool IsTreeLockedByOther(List<TeamForgeHierarchyState> rows, TeamForgeHierarchyState root)
@@ -337,6 +358,13 @@ namespace EunSung.TeamForge
 
         // Teammates know these objects by another name now, so what refers to
         // them has to say it again.
+        private static void NoteReferencesToRenewed()
+        {
+            if (PrefabLinks.Renewed.Count == 0) return;
+            NoteReferencesTo(PrefabLinks.Renewed);
+            PrefabLinks.Renewed.Clear();
+        }
+
         private static void NoteReferencesTo(HashSet<GameObject> targets)
         {
             if (!TracksComponentEdits) return;
@@ -347,12 +375,14 @@ namespace EunSung.TeamForge
                 foreach (var root in scene.GetRootGameObjects())
                     foreach (var component in root.GetComponentsInChildren<Component>(true))
                         if (component != null && !(component is Transform) && !targets.Contains(component.gameObject) &&
-                            RefersTo(component, targets)) ComponentEdits.Tracker.NoteChanged(component);
+                            ReferencesTo(targets, component) is { } paths) ComponentEdits.Tracker.NoteRenamed(component, paths);
             }
         }
 
-        private static bool RefersTo(Component component, HashSet<GameObject> targets)
+        // Null when it has none.
+        private static List<string> ReferencesTo(HashSet<GameObject> targets, Component component)
         {
+            List<string> paths = null;
             using (var serialized = new SerializedObject(component))
             {
                 var property = serialized.GetIterator();
@@ -362,10 +392,10 @@ namespace EunSung.TeamForge
                     if (property.propertyType != SerializedPropertyType.ObjectReference || property.propertyPath == "m_GameObject") continue;
                     var value = property.objectReferenceValue;
                     var owner = value is Component other ? other.gameObject : value as GameObject;
-                    if (owner != null && targets.Contains(owner)) return true;
+                    if (owner != null && targets.Contains(owner)) (paths ??= new List<string>()).Add(property.propertyPath);
                 }
             }
-            return false;
+            return paths;
         }
     }
 }

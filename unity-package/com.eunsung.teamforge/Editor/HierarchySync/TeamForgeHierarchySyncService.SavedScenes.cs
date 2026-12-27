@@ -75,7 +75,12 @@ namespace EunSung.TeamForge
             }
             try
             {
-                if (!LastShared.SceneIds.Contains(sceneId) || !(CaptureKeptScene(sceneId, scene, 0, out _) is { } kept)) return null;
+                if (!LastShared.SceneIds.Contains(sceneId) || !(CaptureKeptScene(sceneId, scene, 0, out var objects) is { } kept)) return null;
+                for (var index = 0; index < kept.saved; index++)
+                {
+                    kept.fileIds.Add(TeamForgeObjectIdentity.TryGetGlobalObjectId(objects[index], out var fileId) ? fileId : string.Empty);
+                    if (HasPrefabDefinedPlacement(objects[index])) kept.parts.Add(index);
+                }
                 var shared = new KeptLastShared();
                 shared.scenes.Add(kept);
                 shared.undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses.FindAll(key => key.Contains(sceneId));

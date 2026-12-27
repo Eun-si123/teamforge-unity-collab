@@ -556,6 +556,43 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // What the teammate moves is a part of the Prefab here by then.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_AnObjectMovedOutOfAnInstanceWhileThatIsAppliedIsTheSameForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+                new GameObject("Box");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moved-out");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(Inside("Saved", "Middle/Lamp")) != null && teammate.Rows.Count == 7,
+                    "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Saved")).SceneId;
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                teammate.Create("Rope", SharedRow(Inside("Saved", "Top")).ObjectId);
+                yield return Until(() => SharedRow(Inside("Saved", "Top/Rope")) != null, "the Rope");
+                var ropeId = SharedRow(Inside("Saved", "Top/Rope")).ObjectId;
+                teammate.Create("Knot", ropeId);
+                yield return Until(() => SharedRow(Inside("Saved", "Top/Rope/Knot")) != null, "the Knot");
+
+                teammate.Reparent(ropeId, SharedRow(GameObject.Find("Box")).ObjectId);
+                PrefabUtility.ApplyPrefabInstance(GameObject.Find("Saved"), InteractionMode.UserAction);
+                yield return Until(() => SharedRow(Inside("Box", "Rope/Knot")) != null && SharedRow(Inside("Saved", "Top/Rope/Knot")) != null,
+                    "both to have a Rope");
+                yield return live.UntilSameAsServer(GameObject.Find("Saved").scene);
+                Assert.That(SharedRow(Inside("Box", "Rope")).ObjectId, Is.EqualTo(ropeId));
+                Assert.That(teammate.Rows.Count, Is.EqualTo(11));
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
         // As many trees or enemies as a level has, and something new in their Prefab.
         [UnityTest, Category("Trial")]
         public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
@@ -566,13 +603,15 @@ namespace EunSung.TeamForge.Tests
             {
                 asset = SaveTower();
                 for (var index = 0; index < Count; index++) PrefabUtility.InstantiatePrefab(asset).name = "Tower " + index;
-                for (var index = 0; index < 500; index++) new GameObject("Rock " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider));
+                var rocks = new GameObject("Rocks").transform;
+                for (var index = 0; index < 500; index++)
+                    new GameObject("Rock " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider)).transform.SetParent(rocks);
             }, delayMilliseconds: 10))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-many-instances");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 + 500, "the saved Scene to be shared");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 + 501, "the saved Scene to be shared");
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 var path = AssetDatabase.GetAssetPath(asset);
                 var started = EditorApplication.timeSinceStartup;

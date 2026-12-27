@@ -368,6 +368,36 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // Someone here applied an instance to its Prefab, with this object that was added to it,
+        // while a teammate moved the object somewhere else. The Prefab keeps its part, and what
+        // moves is an object like that one: for the Session it never was a part.
+        private static GameObject TakenOutOfPrefab(TeamForgeHierarchyState row, GameObject target)
+        {
+            if (row.PrefabPart || !string.IsNullOrEmpty(row.PrefabAssetGuid) || IsPrefabModeObject(target) || !HasPrefabDefinedPlacement(target)) return target;
+            var moved = new List<(string id, int index)>();
+            var parts = target.GetComponentsInChildren<Transform>(true);
+            for (var index = 0; index < parts.Length; index++)
+            {
+                if (!TeamForgeObjectIdentity.TryGetCollaborativeObjectId(parts[index].gameObject, out var id) ||
+                    !Authoritative.TryPeekByKey(Key(row.SceneId, id), out var shared)) continue;
+                // A copy is no instance of the Prefab that one of these may be.
+                if (shared.PrefabPart || !string.IsNullOrEmpty(shared.PrefabAssetGuid) || !TeamForgeHierarchyIdentityRegistry.IsLogicalId(id)) return target;
+                moved.Add((id, index));
+            }
+            var copy = UnityEngine.Object.Instantiate(target);
+            copy.name = target.name;
+            SceneManager.MoveGameObjectToScene(copy, target.scene);
+            var copies = copy.GetComponentsInChildren<Transform>(true);
+            foreach (var (id, index) in moved)
+            {
+                TeamForgeHierarchyIdentityRegistry.Forget(id);
+                TeamForgeHierarchyIdentityRegistry.BindLogical(id, copies[index].gameObject);
+                if (LocalObjectByKey.ContainsKey(Key(row.SceneId, id))) LocalObjectByKey[Key(row.SceneId, id)] = copies[index].gameObject;
+            }
+            EditorSceneManager.MarkSceneDirty(copy.scene);
+            return copy;
+        }
+
         // After a teammate's change: everything a Prefab defines is where the
         // rows say, not counting what is still only in this Scene.
         private static bool KeepsPrefabOrder(List<TeamForgeHierarchyState> changed, out string error)

@@ -816,6 +816,7 @@ namespace EunSung.TeamForge
         // The Scene has it, or gets it once it can be written. It is what everyone has now.
         private static void AcceptApplied(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed, bool ownPending, bool playEdit, bool isWritten)
         {
+            var isRenewal = ownPending && message.kind == "delete_object" && IsRetired(message.sceneId, message.objectId);
             var placed = changed.FindAll(row => !Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var known) ||
                 known.ParentObjectId != row.ParentObjectId || known.SiblingIndex != row.SiblingIndex);
             foreach (var state in changed)
@@ -886,7 +887,7 @@ namespace EunSung.TeamForge
                     completed.ObjectId);
             }
             SetStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
-            if (!_scanScheduled && ownPending && LastLook.CanGoOn(message)) LastLook.GoesOn = true;
+            if (!_scanScheduled && ownPending && LastLook.CanGoOn(message, isRenewal)) LastLook.GoesOn = true;
             else _scanScheduled = true;
             RaiseChanged();
         }
@@ -1581,6 +1582,7 @@ namespace EunSung.TeamForge
         {
             byScene = new Dictionary<string, List<TeamForgeHierarchyState>>(StringComparer.Ordinal);
             objects = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            PrefabLinks.IsAtIt = false;
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
@@ -1603,6 +1605,7 @@ namespace EunSung.TeamForge
                     objects[pair.Key] = pair.Value;
                 }
             }
+            if (!PrefabLinks.IsAtIt) NoteReferencesToRenewed();
             error = string.Empty;
             return true;
         }
@@ -1669,7 +1672,7 @@ namespace EunSung.TeamForge
                 idsByEntity[gameObject.GetEntityId()] = objectId;
             }
 
-            if (renewed.Count != 0) NoteReferencesTo(renewed);
+            PrefabLinks.Renewed.UnionWith(renewed);
             foreach (var gameObject in gameObjects)
             {
                 var objectId = idsByEntity[gameObject.GetEntityId()];
@@ -2654,6 +2657,7 @@ namespace EunSung.TeamForge
                 }
                 parentTransform = parent.transform;
             }
+            if (exists && target.transform.parent != parentTransform) target = TakenOutOfPrefab(state, target);
 
             if (!exists)
             {

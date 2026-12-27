@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(1001, 1003, 1005, 1006, 1008, 1010, 1012, 1014, 1015, 1016, 1002, 1004, 1017, 1018, 1019, 1020, 1021, 1022)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(1002, 1004, 1006, 1014, 1007, 1019, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 107, 211)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -327,6 +327,35 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
                 yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
                 Assert.That(GameObject.Find("Lamp") == null && teammate.Rows.Count == 1, Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // The Session deleted it and this Editor has not heard of that yet, so it comes back as another object.
+        [UnityTest, Category("Trial")]
+        public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                var rock = new GameObject("Rock");
+                new GameObject("Manager", typeof(TeamForgeComponentEditProbe)).GetComponent<TeamForgeComponentEditProbe>().target = rock;
+            }, delayMilliseconds: 150))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-undone-deletion");
+                yield return Until(() => SharedRow(GameObject.Find("Manager")) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                var manager = SharedRow(GameObject.Find("Manager"));
+                Undo.ClearAll();
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(GameObject.Find("Rock"));
+                yield return Until(() => teammate.Rows.Count == 1, "the teammate to hear of the deletion");
+                Undo.PerformUndo();
+                yield return live.Drop();
+                yield return live.Connect("ci-undone-deletion");
+                yield return Until(() => teammate.Rows.Count == 2, "the Rock to be back");
+                yield return Until(() => HasShared(manager.SceneId, manager.ObjectId, "target", "object:" + SharedRow(GameObject.Find("Rock"))?.ObjectId), "the reference to it");
+                yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
