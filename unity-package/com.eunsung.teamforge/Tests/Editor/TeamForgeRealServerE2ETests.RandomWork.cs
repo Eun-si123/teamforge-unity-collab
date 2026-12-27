@@ -232,7 +232,7 @@ namespace EunSung.TeamForge.Tests
         {
             var all = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
                 .Where(transform => transform.gameObject.hideFlags != HideFlags.DontSave).Select(transform => transform.gameObject).ToArray();
-            var kind = all.Length == 0 ? 0 : random.Next(20);
+            var kind = all.Length == 0 ? 0 : random.Next(25);
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
             done++;
@@ -293,6 +293,38 @@ namespace EunSung.TeamForge.Tests
                     done--;
                     Selection.activeGameObject = random.Next(3) == 0 ? null : target;
                     return $"select '{Selection.activeGameObject?.name}'";
+                case 20:
+                    // What is new gets the identity it has in the file.
+                    done--;
+                    Assert.That(UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene), Is.True);
+                    return "save";
+                case 21:
+                    var cube = ObjectFactory.CreatePrimitive(PrimitiveType.Cube);
+                    cube.name = "Cube " + step;
+                    if (random.Next(2) == 0) Undo.SetTransformParent(cube.transform, target.transform, "Create");
+                    return $"create '{cube.name}' in '{cube.transform.parent?.name}'";
+                case 22:
+                    // As Create Empty Parent does.
+                    if (other.transform.IsChildOf(target.transform) || target.transform.IsChildOf(other.transform)) other = null;
+                    var group = new GameObject("Group " + step);
+                    group.transform.SetParent(target.transform.parent, false);
+                    group.transform.SetSiblingIndex(target.transform.GetSiblingIndex());
+                    Undo.RegisterCreatedObjectUndo(group, "Group");
+                    Undo.SetTransformParent(target.transform, group.transform, "Group");
+                    if (other != null) Undo.SetTransformParent(other.transform, group.transform, "Group");
+                    return $"put '{target.name}' and '{other?.name}' in a new '{group.name}'";
+                case 23:
+                    var some = Enumerable.Range(0, 3).Select(_ => all[random.Next(all.Length)]).Distinct().ToArray();
+                    var names = string.Join("', '", some.Select(item => item.name));
+                    foreach (var item in some) if (item != null) Undo.DestroyObjectImmediate(item);
+                    return $"delete '{names}' together";
+                case 24:
+                    foreach (var item in all.OrderBy(_ => random.Next()).Take(4).ToArray())
+                    {
+                        Undo.RecordObject(item.transform, "Move together");
+                        item.transform.localPosition += new Vector3(0f, 0f, step);
+                    }
+                    return "move four together";
                 default:
                     done--;
                     if (done == 0) return "nothing";
