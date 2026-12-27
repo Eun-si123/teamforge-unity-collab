@@ -82,6 +82,8 @@ const KINDS = [
   { path: /\.shadersubgraph$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(11500000, "60072b568d64c40a485e0fc55012dc9f", 3)] },
   { path: /\.uxml$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(13804, "0000000000000000e000000000000000", 0)] },
   { path: /\.uss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12385, "0000000000000000e000000000000000", 0)] },
+  { path: /\.tss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12388, "0000000000000000e000000000000000", 0)] },
+  { path: /\.vfx$/i, importer: "VisualEffectImporter", isKind: isPlainText },
   // With other settings it writes a C# script.
   { path: /\.inputactions$/i, importer: SCRIPTED, isKind: isAny,
     settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), "  generateWrapperCode: 0"] },

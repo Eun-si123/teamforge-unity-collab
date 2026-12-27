@@ -201,6 +201,9 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Intro.mp4", "\0\0\0\u0018ftypmp42\0\0\0\0mp42isom")]
         [TestCase("Chair.dae", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\"/>\n")]
         [TestCase("Tint.compute", "#pragma kernel Main\n[numthreads(1,1,1)] void Main() {}\n")]
+        [TestCase("Theme.tss", "@import url(\"unity-theme://default\");\nVisualElement {}\n")]
+        [TestCase("Look.uss", "VisualElement { color: red; }\n")]
+        [TestCase("Panel.uxml", "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Hi\" /></ui:UXML>\n")]
         public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
         {
             string path = null;
@@ -217,6 +220,43 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 if (path != null) AssetDatabase.DeleteAsset(path);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        // Unity's own of each kind that only its Editor can make.
+        [TestCase(".shadervariants")]
+        [TestCase(".fontsettings")]
+        [TestCase(".flare")]
+        [TestCase(".giparams")]
+        [TestCase(".preset")]
+        [TestCase(".guiskin")]
+        [TestCase(".signal")]
+        public void AnAssetUnityWritesIsOneThatTeammatesTake(string extension)
+        {
+            EnsureTemporaryFolder();
+            var path = $"{TemporaryFolder}/{Guid.NewGuid():N}{extension}";
+            var material = new Material(Shader.Find("Hidden/InternalErrorShader"));
+            try
+            {
+                AssetDatabase.CreateAsset(extension switch
+                {
+                    ".shadervariants" => new ShaderVariantCollection(),
+                    ".fontsettings" => new Font(),
+                    ".flare" => new Flare(),
+                    ".giparams" => new LightmapParameters(),
+                    ".preset" => new UnityEditor.Presets.Preset(material),
+                    ".guiskin" => ScriptableObject.CreateInstance<GUISkin>(),
+                    _ => (UnityEngine.Object)ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(),
+                }, path);
+                AssetDatabase.SaveAssets();
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(AssetDatabase.LoadMainAssetAtPath(path), out var guid, out long id), Is.True);
+                Assert.That(TeamForgeNewAssets.IsValid($"{guid}:{id}", path, TeamForgeNewAssets.Pack(File.ReadAllText(path)), out _), Is.True, File.ReadAllText(path));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(material);
+                AssetDatabase.DeleteAsset(path);
                 RemoveTemporaryFolderIfEmpty();
             }
         }
