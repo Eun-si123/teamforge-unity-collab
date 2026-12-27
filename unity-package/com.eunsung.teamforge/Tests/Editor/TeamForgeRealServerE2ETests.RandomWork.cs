@@ -442,6 +442,9 @@ namespace EunSung.TeamForge.Tests
                     var placed = (GameObject)PrefabUtility.InstantiatePrefab(tower);
                     placed.name = "Tower " + step;
                     if (target != null && random.Next(2) == 0) placed.transform.SetParent(target.transform, false);
+                    // Changed before it is shared.
+                    if (step % 3 == 0) placed.transform.GetChild(0).localScale = new Vector3(2f, 1f, 1f);
+                    if (step % 4 == 0) placed.transform.GetChild(placed.transform.childCount - 1).gameObject.SetActive(false);
                     Undo.RegisterCreatedObjectUndo(placed, "Place");
                     return $"place '{placed.name}' in '{placed.transform.parent?.name}'";
                 case 2:
