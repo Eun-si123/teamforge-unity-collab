@@ -85,6 +85,20 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => teammate.Deletes.TryGetValue(run, out var gone) && gone == clipPath && !TeamForgeNewAssets.HasUnsent, "the teammate to hear of it");
                 }
 
+                // A teammate changes one that is deleted here at that moment. It is back for everyone.
+                var hopPath = AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Hop.anim"));
+                yield return Until(() => teammate.Files.Exists(file => file.path == hopPath) && !TeamForgeNewAssets.HasUnsent, "the clip to change");
+                var hop = teammate.Files.Find(file => file.path == hopPath);
+                var hopText = TeamForgeNewAssets.Unpack(hop.data);
+                teammate.MakeAsset(hop.asset, hopPath, hopText.Replace("m_SampleRate: 30", "m_SampleRate: 48"), TeamForgeNewAssets.HashOf(hopText));
+                yield return null;
+                Assert.That(AssetDatabase.DeleteAsset(hopPath), Is.True);
+                yield return Until(() => File.Exists(hopPath) && AssetDatabase.LoadAssetAtPath<AnimationClip>(hopPath)?.frameRate == 48f, "the teammate's version");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Deletes.ContainsKey(hop.asset.Substring(0, 32)), Is.False);
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
+                AssetDatabase.DeleteAsset(hopPath);
+
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);
                 Assert.That(File.Exists(paint.Path) || File.Exists(notes.Path), Is.False);

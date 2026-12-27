@@ -19,7 +19,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOnAssetsEndsWithTheSameProject([Values(29, 32, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57)] int seed)
+        public IEnumerator RealServer_RandomWorkOnAssetsEndsWithTheSameProject([Values(46, 58, 59, 60, 61, 62, 63, 64)] int seed)
         {
             string folder = null;
             using (var live = new SavedSceneSession(() =>

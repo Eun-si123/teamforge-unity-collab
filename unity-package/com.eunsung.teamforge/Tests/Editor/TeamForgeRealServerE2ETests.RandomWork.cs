@@ -15,12 +15,12 @@ namespace EunSung.TeamForge.Tests
     // this Editor with the Scene opened again have to show the same.
     // The log has each step, and a seed does the same steps again, though not
     // at the same moments. Above 100 it also saves now and then, and above 200
-    // there are Prefab instances too. These are few
-    // to keep the tests short: after a change to this code, try more.
+    // there are Prefab instances too, and above 1000 the Prefab itself changes.
+    // These are few to keep the tests short: after a change to this code, try more.
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(332, 333)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -63,7 +63,7 @@ namespace EunSung.TeamForge.Tests
                         yield return live.Connect("ci-random");
                     }
                     Undo.IncrementCurrentGroup();
-                    steps.Add("I " + WorkHere(scene, random, step, seed > 100, tower, ref done));
+                    steps.Add("I " + WorkHere(scene, random, step, seed, tower, ref done));
                     Undo.FlushUndoRecordObjects();
                     steps.Add("they " + WorkThere(teammate, lamps, random, step, tower));
                     Debug.Log($"{seed}.{step}: {string.Join(", ", steps.Skip(shown))}");
@@ -349,14 +349,20 @@ namespace EunSung.TeamForge.Tests
             Selection.activeObject = null;
         }
 
-        private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, bool saves, GameObject tower, ref int done)
+        private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, int seed, GameObject tower, ref int done)
         {
             var all = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
                 .Where(transform => transform.gameObject.hideFlags != HideFlags.DontSave).Select(transform => transform.gameObject).ToArray();
-            var kind = all.Length == 0 ? 0 : random.Next(saves ? 25 : 24);
+            var kind = all.Length == 0 ? 0 : random.Next(seed > 100 ? 25 : 24);
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
             done++;
+            if (seed > 1000 && random.Next(12) == 0)
+            {
+                // Its file is no part of Undo.
+                done--;
+                return WorkOnThePrefab(all, random, step, tower);
+            }
             if (tower != null && random.Next(4) == 0) return WorkOnPrefabsHere(all, target, random, step, tower);
             // Unity keeps the parts of an instance where they are.
             if (target != null && IsPart(target) && (kind == 6 || kind == 7 || kind == 8 || kind == 21)) kind = 10;
@@ -465,6 +471,31 @@ namespace EunSung.TeamForge.Tests
                     LogAssert.ignoreFailingMessages = false;
                     return kind == 19 ? "redo" : "undo";
             }
+        }
+
+        private static string WorkOnThePrefab(GameObject[] all, System.Random random, int step, GameObject tower)
+        {
+            var path = AssetDatabase.GetAssetPath(tower);
+            var instance = all.Where(PrefabUtility.IsOutermostPrefabInstanceRoot).OrderBy(_ => random.Next()).FirstOrDefault();
+            if (instance != null && random.Next(3) == 0)
+            {
+                PrefabUtility.ApplyPrefabInstance(instance, InteractionMode.UserAction);
+                return $"apply '{instance.name}' to its Prefab";
+            }
+            // As saving it in Prefab Mode does.
+            var root = PrefabUtility.LoadPrefabContents(path);
+            try
+            {
+                var part = root.GetComponentsInChildren<Transform>(true).OrderBy(_ => random.Next()).First().gameObject;
+                var (name, what) = (part.name, part == root ? 0 : random.Next(4));
+                if (what == 0) new GameObject("Extra " + step).transform.SetParent(part.transform, false);
+                else if (what == 1) UnityEngine.Object.DestroyImmediate(part);
+                else if (what == 2) part.name = "Part " + step;
+                else part.transform.localPosition = new Vector3(0f, step, 0f);
+                PrefabUtility.SaveAsPrefabAsset(root, path);
+                return $"{new[] { "add a part to", "delete", "rename", "move" }[what]} '{name}' in the Prefab";
+            }
+            finally { PrefabUtility.UnloadPrefabContents(root); }
         }
 
         private static string WorkOnPrefabsHere(GameObject[] all, GameObject target, System.Random random, int step, GameObject tower)
