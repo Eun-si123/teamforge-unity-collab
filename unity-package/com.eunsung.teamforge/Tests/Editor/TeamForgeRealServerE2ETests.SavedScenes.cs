@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
     // or not shared yet, and then Unity or the Scene was closed.
     public sealed partial class TeamForgeRealServerE2ETests
     {
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
@@ -73,7 +73,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // A teammate has its parent selected, so it waited here.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Group")))
@@ -106,7 +106,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Such as version control. What was known is of the file before that.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate")))

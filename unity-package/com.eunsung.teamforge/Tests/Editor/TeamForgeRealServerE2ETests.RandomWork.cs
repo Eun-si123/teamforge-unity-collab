@@ -14,13 +14,15 @@ namespace EunSung.TeamForge.Tests
     // connection gone now and then. In the end both, someone who joins then and
     // this Editor with the Scene opened again have to show the same.
     // The log has each step, and a seed does the same steps again, though not
-    // at the same moments. Above 100 it also saves now and then. These are few
+    // at the same moments. Above 100 it also saves now and then, and above 200
+    // there are Prefab instances too. These are few
     // to keep the tests short: after a change to this code, try more.
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 103, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 103, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216)] int seed)
         {
+            GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
             {
                 for (var index = 0; index < 3; index++)
@@ -29,6 +31,9 @@ namespace EunSung.TeamForge.Tests
                     new GameObject("Child " + index).transform.SetParent(group, false);
                     new GameObject("Lamp " + index, typeof(TeamForgeComponentEditProbe));
                 }
+                if (seed <= 200) return;
+                tower = SaveTower();
+                PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -36,7 +41,7 @@ namespace EunSung.TeamForge.Tests
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-random");
                 var scene = GameObject.Find("Lamp 0").scene;
-                yield return Until(() => SharedRow(GameObject.Find("Lamp 0")) != null && teammate.Rows.Count == 9, "the saved Scene to be shared");
+                yield return Until(() => SharedRow(GameObject.Find("Lamp 0")) != null && teammate.Rows.Count == (tower == null ? 9 : 15), "the saved Scene to be shared");
                 teammate.SceneId = SharedRow(GameObject.Find("Lamp 0")).SceneId;
                 var lamps = Enumerable.Range(0, 3).Select(index => SharedRow(GameObject.Find("Lamp " + index)).ObjectId).ToArray();
 
@@ -58,9 +63,9 @@ namespace EunSung.TeamForge.Tests
                         yield return live.Connect("ci-random");
                     }
                     Undo.IncrementCurrentGroup();
-                    steps.Add("I " + WorkHere(scene, random, step, seed > 100, ref done));
+                    steps.Add("I " + WorkHere(scene, random, step, seed > 100, tower, ref done));
                     Undo.FlushUndoRecordObjects();
-                    steps.Add("they " + WorkThere(teammate, lamps, random, step));
+                    steps.Add("they " + WorkThere(teammate, lamps, random, step, tower));
                     Debug.Log($"{seed}.{step}: {string.Join(", ", steps.Skip(shown))}");
                     shown = steps.Count;
                     for (var end = EditorApplication.timeSinceStartup + random.Next(4) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
@@ -79,6 +84,7 @@ namespace EunSung.TeamForge.Tests
                 yield return live.Connect("ci-random");
                 yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
                 yield return live.UntilSameAsServer(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
+                if (tower != null) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
             }
         }
 
@@ -306,7 +312,7 @@ namespace EunSung.TeamForge.Tests
             Selection.activeObject = null;
         }
 
-        private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, bool saves, ref int done)
+        private static string WorkHere(UnityEngine.SceneManagement.Scene scene, System.Random random, int step, bool saves, GameObject tower, ref int done)
         {
             var all = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
                 .Where(transform => transform.gameObject.hideFlags != HideFlags.DontSave).Select(transform => transform.gameObject).ToArray();
@@ -314,6 +320,11 @@ namespace EunSung.TeamForge.Tests
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
             done++;
+            if (tower != null && random.Next(4) == 0) return WorkOnPrefabsHere(all, target, random, step, tower);
+            // Unity keeps the parts of an instance where they are.
+            bool IsPart(GameObject item) => PrefabUtility.IsPartOfPrefabInstance(item) && !PrefabUtility.IsOutermostPrefabInstanceRoot(item);
+            if (target != null && IsPart(target) && (kind == 6 || kind == 7 || kind == 8 || kind == 21)) kind = 10;
+            if (kind == 21 && IsPart(other)) other = target;
             switch (kind)
             {
                 case 0:
@@ -420,7 +431,36 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        private static string WorkThere(ProtocolTeammate teammate, string[] lamps, System.Random random, int step)
+        private static string WorkOnPrefabsHere(GameObject[] all, GameObject target, System.Random random, int step, GameObject tower)
+        {
+            var instances = all.Where(PrefabUtility.IsOutermostPrefabInstanceRoot).ToArray();
+            var instance = instances.Length == 0 ? null : instances[random.Next(instances.Length)];
+            switch (instance == null ? 0 : random.Next(6))
+            {
+                case 0:
+                case 1:
+                    var placed = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                    placed.name = "Tower " + step;
+                    if (target != null && random.Next(2) == 0) placed.transform.SetParent(target.transform, false);
+                    Undo.RegisterCreatedObjectUndo(placed, "Place");
+                    return $"place '{placed.name}' in '{placed.transform.parent?.name}'";
+                case 2:
+                    PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.OutermostRoot, InteractionMode.UserAction);
+                    return $"unpack '{instance.name}'";
+                case 3:
+                    PrefabUtility.RevertPrefabInstance(instance, InteractionMode.UserAction);
+                    return $"revert '{instance.name}'";
+                default:
+                    var parts = instance.GetComponentsInChildren<Transform>(true).Where(item => item.gameObject != instance).ToArray();
+                    if (parts.Length == 0) return "nothing";
+                    var part = parts[random.Next(parts.Length)].gameObject;
+                    var name = part.name;
+                    Undo.DestroyObjectImmediate(part);
+                    return $"delete '{name}' of '{instance.name}'";
+            }
+        }
+
+        private static string WorkThere(ProtocolTeammate teammate, string[] lamps, System.Random random, int step, GameObject tower)
         {
             var kind = random.Next(16);
             if (teammate.Rows.Count == 0) kind = 0;
@@ -428,6 +468,12 @@ namespace EunSung.TeamForge.Tests
             var target = ids.Length == 0 ? string.Empty : ids[random.Next(ids.Length)];
             var other = ids.Length == 0 || random.Next(3) == 0 ? string.Empty : ids[random.Next(ids.Length)];
             string NameOf(string id) => teammate.Rows.TryGetValue(id, out var row) ? row.name : string.Empty;
+            if (tower != null && random.Next(12) == 0)
+            {
+                teammate.Place("Their tower " + step, tower);
+                return $"place 'Their tower {step}'";
+            }
+            if ((kind == 5 || kind == 6) && target.Length != 0 && teammate.Rows[target].prefabPart) kind = 7;
             switch (kind)
             {
                 case 0:
