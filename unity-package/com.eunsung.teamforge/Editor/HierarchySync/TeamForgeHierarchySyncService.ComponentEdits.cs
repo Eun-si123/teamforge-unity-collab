@@ -17,6 +17,7 @@ namespace EunSung.TeamForge
         private const double SameObjectIntervalSeconds = 0.1;
         private const double RetrySeconds = 0.5;
         private const double TickBudgetSeconds = 0.004;
+        private const double FirstRecordBudgetSeconds = 0.05;
         private const int MinimumRecordsPerTick = 16;
 
         // Its state, cleared as one.
@@ -259,8 +260,6 @@ namespace EunSung.TeamForge
             if (!TracksComponentEdits || TeamForgeAnimationPreview.IsOn) return;
             var now = EditorApplication.timeSinceStartup;
             var end = now + TickBudgetSeconds;
-            // Some each time, or a slow Editor would not know what was removed.
-            RecordQueuedComponents(MinimumRecordsPerTick, 0);
             if (ComponentEdits.ToApply.Count != 0)
                 foreach (var key in new List<string>(ComponentEdits.ToApply))
                 {
@@ -292,6 +291,8 @@ namespace EunSung.TeamForge
             ComponentEdits.ToRecord.Clear();
             if (!TracksComponentEdits) return;
             foreach (var key in LocalObjectByKey.Keys) ComponentEdits.ToRecord.Enqueue(key);
+            // Most Scenes at once, and the rest little by little.
+            RecordQueuedComponents(0, EditorApplication.timeSinceStartup + FirstRecordBudgetSeconds);
         }
 
         // False when there was no time for all of them.
