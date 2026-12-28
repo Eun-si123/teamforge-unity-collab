@@ -88,7 +88,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("ShiftedDelete", "clean")]
         [TestCase("ShiftedDelete", "other")]
         [TestCase("Name", "other")]
-        [Category("Trial")] public void LiveReceiptBeforeReopenUpdateUsesTheSameUnsavedEditPreflight(string field, string edit) =>
+        public void LiveReceiptBeforeReopenUpdateUsesTheSameUnsavedEditPreflight(string field, string edit) =>
             CheckReopenedInspectorSource(field, false, duringReopen: edit);
 
         [TestCase("local")]
@@ -106,7 +106,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("otherRoot")]
         [TestCase("nestedLocal")]
         [TestCase("prefix")]
-        [Category("Trial")] public void ReopenedChildDeletionChecksTheSavedSiblingGroupBeforeAnyWrite(string edit) =>
+        public void ReopenedChildDeletionChecksTheSavedSiblingGroupBeforeAnyWrite(string edit) =>
             CheckReopenedInspectorSource("ChildDelete", false, duringReopen: edit);
 
         private static void CheckPendingReceipt(string field, string edit, string path,

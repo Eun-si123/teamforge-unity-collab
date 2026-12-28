@@ -148,10 +148,13 @@ namespace EunSung.TeamForge
         {
             // A normal rename also changes only its own target. Keep reviewed
             // recovery submissions on the original path.
+            // What is new here concerns no other object, unless one is moved.
             var ordinaryRename = pending.Kind == "rename_object" && _renamePending == null;
-            return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings" || ordinaryRename) &&
-                !pending.AuthorityBeforeLocalMutation &&
-                pending.ObjectId != message.objectId && pending.OperationId != message.operationId;
+            var ordinaryCreation = pending.Kind == "create_object" && message.kind != "reparent_object";
+            // The same object can get a name from one and a Tag from the other.
+            return (pending.Kind == "set_active_state" || pending.Kind == "set_object_settings" || ordinaryRename || ordinaryCreation) &&
+                !pending.AuthorityBeforeLocalMutation && pending.OperationId != message.operationId &&
+                (pending.ObjectId != message.objectId || (pending.Kind != message.kind && message.kind != "reparent_object"));
         }
 
         // Revisions are session-wide. The pending Inspector edit can be in a
@@ -167,11 +170,10 @@ namespace EunSung.TeamForge
 
         private static bool CanIsolateLiveEdit(HierarchyAppliedMessage message)
         {
-            var pending = _pendingOperation;
-            if (pending == null) return true;
-            if (!CanIsolatePendingScene(pending, message)) return false;
-            return IndependentPendingObjectEdit(pending, message) &&
-                (message.kind == "set_active_state" || message.kind == "set_object_settings" ||
+            if (_pendingOperation == null) return true;
+            foreach (var pending in AllPending())
+                if (!CanIsolatePendingScene(pending, message) || !IndependentPendingObjectEdit(pending, message)) return false;
+            return (message.kind == "set_active_state" || message.kind == "set_object_settings" ||
                     message.kind == "rename_object" || message.kind == "reparent_object") &&
                 _wasConnected && SnapshotReady && !EditorApplication.isPlayingOrWillChangePlaymode &&
                 AuthoritativeSceneIds.Contains(message.sceneId) && !ReopenedSceneIds.Contains(message.sceneId) &&
@@ -482,7 +484,7 @@ namespace EunSung.TeamForge
                 AuthoritativeSceneIds.Contains(state.SceneId) && !ReopenedSceneIds.Contains(state.SceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
             // For an Inspector receipt, IsolatedObjectEditBaseline already proved
-            // that any pending request edits another object. Leave its send slot alone.
+            // that any pending request edits another object, or something else of this one. Leave its send slot alone.
             // Hierarchy rows carry localPosition but not the authored UI layout.
             // A different Game view or a local Rect edit must not erase a separate
             // Inspector choice. This receipt applies neither a pose nor a rename.

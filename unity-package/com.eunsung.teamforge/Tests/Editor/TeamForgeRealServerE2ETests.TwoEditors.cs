@@ -681,7 +681,7 @@ namespace EunSung.TeamForge.Tests
                         type = "hello", protocolVersion = TeamForgeProtocol.Version, requestId = _userId, userName = _userId, userId = _userId,
                         userColor = "#64B5F6", projectId = projectId, sessionId = sessionId,
                         supportsPresence = true, supportsTransformSync = true, supportsHierarchySync = true,
-                        supportsMessageParts = false, supportsRealtimeBatch = false,
+                        supportsMessageParts = true, supportsRealtimeBatch = false,
                     }));
                 }
             }
@@ -942,11 +942,17 @@ namespace EunSung.TeamForge.Tests
                 catch (Exception) when (_stop.IsCancellationRequested || _socket.State != WebSocketState.Open) { }
             }
 
+            // As a real Editor, whose Scene can be larger than one message.
+            private readonly TeamForgeMessagePartAssembler _parts = new TeamForgeMessagePartAssembler(TeamForgeMessageParts.MaximumAssembledBytes);
+
             private void Receive(string json)
             {
                 if (!TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _)) return;
                 switch (envelope.type)
                 {
+                    case TeamForgeMessageParts.PartType:
+                        if (_parts.TryAccept(TeamForgeProtocol.Deserialize<MessagePartMessage>(json), out var whole, out _) && whole != null) Receive(whole);
+                        break;
                     case "hierarchy_snapshot":
                         var snapshot = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(json);
                         Rows.Clear();

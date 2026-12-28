@@ -144,11 +144,12 @@ namespace EunSung.TeamForge
             }
             if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
                 LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
-            if (_pendingOperation is { Edit: { } edit } && LastShared.SceneIds.Contains(edit.sceneId)) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
-            if (_pendingOperation is { Kind: "create_object", AuthorityBeforeLocalMutation: false } creating && LastShared.SceneIds.Contains(creating.SceneId))
+            foreach (var pending in AllPending())
             {
-                LastShared.OwnCreation.Add(Key(creating.SceneId, creating.ObjectId));
-                foreach (var partId in creating.PartIds) LastShared.OwnCreation.Add(Key(creating.SceneId, partId));
+                if (pending.Edit is { } edit && LastShared.SceneIds.Contains(edit.sceneId)) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
+                if (pending.Kind != "create_object" || pending.AuthorityBeforeLocalMutation || !LastShared.SceneIds.Contains(pending.SceneId)) continue;
+                LastShared.OwnCreation.Add(Key(pending.SceneId, pending.ObjectId));
+                foreach (var partId in pending.PartIds) LastShared.OwnCreation.Add(Key(pending.SceneId, partId));
             }
         }
 
@@ -236,8 +237,10 @@ namespace EunSung.TeamForge
                     (state.ParentObjectId.Length == 0 || local.ContainsKey(state.ParentObjectId))) before = null;
                 if (local.TryGetValue(state.ObjectId, out var target)) rows.Add(state.ObjectId, RejoinRow(before, state, target, idOf));
                 // A teammate made it meanwhile. A shared primitive is only
-                // deleted from TeamForge's own menu.
-                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId))) || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
+                // deleted from TeamForge's own menu. What was dragged out of a Scene
+                // that was opened from its file since was here too.
+                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId)) && !IsInOtherScene(state, out _)) ||
+                    !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
             TakeOutParts(sceneId, rows, gone, local, idOf);
@@ -258,6 +261,29 @@ namespace EunSung.TeamForge
             plan.SceneIds.Add(sceneId);
             error = string.Empty;
             return true;
+        }
+
+        private static bool IsInOtherScene(TeamForgeHierarchyState state, out GameObject target)
+        {
+            target = null;
+            return TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && TryFindLoadedScene(state.SceneId, out _) &&
+                TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target) && target != null &&
+                (!TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId);
+        }
+
+        // The Session has these in their Scene again. What was dragged to
+        // another one meanwhile is a new object there.
+        private static void RenewInOtherScenes(List<TeamForgeHierarchyState> rows)
+        {
+            var renewed = new HashSet<GameObject>();
+            foreach (var row in rows)
+            {
+                if (!IsInOtherScene(row, out var target)) continue;
+                TeamForgeHierarchyIdentityRegistry.Forget(row.ObjectId);
+                TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
+                renewed.Add(target);
+            }
+            if (renewed.Count != 0) NoteReferencesTo(renewed);
         }
 
         // My last change got there and its answer did not. What I did after it is newer.

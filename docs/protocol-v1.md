@@ -175,12 +175,12 @@ lockState는 sceneId, objectId, ownerUserId, ownerConnectionId, ownerDisplayName
 
 Hello의 optional `supportsRealtimeBatch: true`를 Transform Sync와 함께 보낸 Client에게 `hello_ack`은 `realtimeBatchEnabled: true`, `maxRealtimeBatchItems`(연결 Lock 상한의 2배, 최소 16), `maxLocksPerConnection`(이 연결이 동시에 잡을 수 있는 Lock 수)을 알린다. 이 변경 이후 Server는 `realtimeBatchItemsPerRateUnit`(빈도 단위 1개가 덮는 배치 항목 수)와 `rateLimitPerSecond`(이 연결의 초당 빈도 단위)도 함께 보낸다. 둘은 함께 오거나 함께 빠지며, 이전 Server에는 없다. 요청하지 않은 Client의 `hello_ack` 모양은 바뀌지 않는다.
 
-협상한 Client는 `lock_request`, `lock_release`, `transform_update`를 `realtime_batch` 한 메시지에 담아 보낼 수 있다.
+협상한 Client는 `lock_request`, `lock_release`, `transform_update`를 `realtime_batch` 한 메시지에 담아 보낼 수 있다. Server가 Hierarchy Sync도 협상한 Client에게 `realtimeBatchHierarchy: true`를 알리면 `kind`가 `create_object`, `rename_object` 또는 `set_`으로 시작하는 `hierarchy_operation`도 담을 수 있다(`primitiveTemplate`이나 `expectedHierarchyRevision`이 있는 것은 제외). 붙여넣기처럼 한꺼번에 생긴 오브젝트는 부모부터 순서대로 담으며, 모두 같은 `baseRevision`을 써도 된다. 같은 배치의 앞선 생성은 보낸 Client가 이미 아는 변경으로 보고, 그 사이에 다른 Client가 같은 부모의 자식 목록을 바꿨으면 그 부모 밑의 생성만 `stale_revision`으로 거부한다.
 
 | 필드 | 형식 | 설명 |
 | --- | --- | --- |
 | `requestId` | string ≤128 | 배치 자체의 오류 응답에만 쓰인다 |
-| `messages` | object array | 1~`maxRealtimeBatchItems`개의 위 세 type 메시지. 각 항목은 단독 메시지와 같은 모양이고 자기 `requestId`를 가진다 |
+| `messages` | object array | 1~`maxRealtimeBatchItems`개의 위 메시지. 각 항목은 단독 메시지와 같은 모양이고 자기 `requestId`를 가진다 |
 
 Server는 각 항목을 단독 프레임으로 온 것처럼 주어진 순서대로 처리한다. 검증, 권한 검사, 영속 커밋, 응답이 모두 같고, 배치는 원자적이지 않다. 한 항목의 거부는 그 항목의 `requestId`로만 응답하고 나머지 항목은 계속 처리된다. 반면 항목 중 하나라도 Envelope가 잘못됐거나 허용되지 않은 type(중첩 배치 포함)이거나 개수가 범위를 벗어나면 어떤 항목도 처리하지 않고 `invalid_realtime_batch`로 답한다. 협상하지 않은 연결의 배치는 `realtime_batch_not_negotiated`로 답하고 처리하지 않는다. 빈도 제한에는 항목 16개마다 1개로 계산된다(16개 이하 배치는 1개). 이전 Server는 8개마다 1개로 계산했으므로, 8개 기준으로 보내는 Client는 두 Server 모두에서 허용 범위 안에 있다.
 

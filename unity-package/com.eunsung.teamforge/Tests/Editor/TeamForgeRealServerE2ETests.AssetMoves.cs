@@ -256,7 +256,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AFolderWithAnUnknownFileInItIsNotMovedByHalf()
+        public void AFolderWithAnUnknownFileInItIsNotMovedByHalf()
         {
             using (var folder = new MovesFolder())
             {

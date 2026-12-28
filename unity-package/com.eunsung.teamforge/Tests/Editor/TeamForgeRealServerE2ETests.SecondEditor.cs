@@ -113,6 +113,7 @@ namespace EunSung.TeamForge.Tests
                 _second.Say("settle");
                 yield return UseTheirPlaces(scene);
                 if (round.HasTwoScenes) yield return UseTheirPlaces(CaveOf(round));
+                yield return _second.Reach("picture", 120);
                 Debug.Log($"~ {seed}: both are done.");
 
                 var (mine, theirs) = (string.Empty, string.Empty);

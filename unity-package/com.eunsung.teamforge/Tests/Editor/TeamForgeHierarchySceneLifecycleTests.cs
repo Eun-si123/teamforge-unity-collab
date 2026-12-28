@@ -656,7 +656,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        [Category("Trial")] public void ReopenedChildExchangeRespectsLocalSiblingsBeforeAnyMove(bool extraLocalSibling)
+        public void ReopenedChildExchangeRespectsLocalSiblingsBeforeAnyMove(bool extraLocalSibling)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -687,7 +687,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void MissingLogicalParentRefusesBeforeAnyReopenedRename()
+        public void MissingLogicalParentRefusesBeforeAnyReopenedRename()
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -844,7 +844,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, false, false)]
         [TestCase(false, true, false)]
         [TestCase(true, false, true)]
-        [Category("Trial")] public void MovingSharedRootBetweenScenesKeepsTheOldOneUntilTheNewOneIsShared(
+        public void MovingSharedRootBetweenScenesKeepsTheOldOneUntilTheNewOneIsShared(
             bool originAwaitingAdmission, bool unsavedDestination, bool reopenOrigin)
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -2910,7 +2910,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("matching", true)]
         [TestCase("unpacked", false)]
         [TestCase("different-source", true)]
-        [Category("Trial")] public void ReopenedBoundPrefabChecksSourceBeforeUnrelatedLeafDeletion(string localState, bool witnessed) =>
+        public void ReopenedBoundPrefabChecksSourceBeforeUnrelatedLeafDeletion(string localState, bool witnessed) =>
             CheckBoundPrefabSourceAndTombstone(localState, witnessed, mixedTombstone: true, reopen: true);
 
         private static void CheckBoundPrefabSourceAndTombstone(string localState, bool witnessed, bool mixedTombstone, bool reopen)

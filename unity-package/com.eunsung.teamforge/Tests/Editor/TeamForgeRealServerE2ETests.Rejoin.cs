@@ -223,8 +223,6 @@ namespace EunSung.TeamForge.Tests
         }
 
 
-        // Delete and then Undo, as everyone does. The objects are saved in the
-        // Scene, which still knows them by the identity that was deleted.
         // Someone looks into another Scene for a while. With the packaged Host,
         // the first one has the Colliders that a Session can share apart.
         [UnityTest]
@@ -296,6 +294,8 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 NameFile(file);
                 yield return Open();
+                // Its file still has the name before, and both are brought together first.
+                yield return Until(() => Crate().name == "Basket" && TeamForgeHierarchySyncService.SnapshotReady, "the name that everyone has");
                 yield return Rename("Tub");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(1));
                 Assert.That(teammate.Refusals, Is.Empty);
@@ -424,6 +424,8 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Delete and then Undo, as everyone does. The objects are saved in the
+        // Scene, which still knows them by the identity that was deleted.
         [UnityTest]
         public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
         {
