@@ -672,6 +672,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath).frameRate, Is.EqualTo(12f), "Everyone has the same.");
                 var copyPath = clipPath.Insert(clipPath.LastIndexOf('.'), " (mine)");
                 Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath).frameRate, Is.EqualTo(24f), "Nothing is lost.");
+                Assert.That(File.ReadAllText(copyPath), Does.Contain(" (mine)"), "Its name in the file is its own.");
                 Assert.That(teammate.Files.Exists(file => file.path == copyPath), Is.False);
                 // One that this user goes on with is an asset like any other.
                 var goesOn = AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath);
