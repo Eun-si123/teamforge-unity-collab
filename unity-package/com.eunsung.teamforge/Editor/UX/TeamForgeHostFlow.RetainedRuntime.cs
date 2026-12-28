@@ -478,6 +478,7 @@ namespace EunSung.TeamForge
                 : record.ownershipState;
             _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
             _consecutiveHealthFailures = 0;
+            _detailBeforeHealthFailed = null;
             _nextHealthCheckAt = EditorApplication.timeSinceStartup + HostHealthIntervalSeconds;
             _runningLanServerAddress = record.serverAddress;
             _runningLanListenHost = record.coordinatorListenHost;

@@ -86,6 +86,16 @@ public static class RecoveryUx
                 actions.Add(RecoveryActionKind.PasteNewInvite);
                 AddExistingAction(actions, state);
                 break;
+            case "access_code_missing":
+                title = "This Host needs an access code";
+                message = "Ask the Host for the access code, which is not part of the invite, and enter it above.";
+                actions.Add(RecoveryActionKind.EnterAccessCodeAgain);
+                actions.Add(RecoveryActionKind.Retry);
+                break;
+            case "project_already_open":
+                title = "This project is already open in Unity";
+                message = "Save your work and close that Unity, then open the project from here again. The received project and the access code are kept.";
+                break;
             case "access_code_incorrect":
             case "invalid_authentication_token":
                 title = "Access code is incorrect";

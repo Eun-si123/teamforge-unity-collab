@@ -2,6 +2,9 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A Host whose PC slept goes on by itself. Its files are read again after that, and before, the Editor gave up after some seconds, left its own Session, and Start Collaboration was refused until Stop was pressed. Now it waits, says what it is doing, and Start stops the old Host itself. Physical two-PC checks NOT RUN.
+- A large Project has 20 minutes, not 30 seconds, for its files to be read before the publish review, so it no longer ends with a timeout.
+- With a VPN or another network adapter on, the first question about the Host address lists all addresses of this PC and says where to choose another. What the Host, a Guest without the access code and a Guest who left read says what to do next in the order that works: close Unity before the Launcher opens the same Project.
 - The Host's own Editor shares right after publishing the Project. Before, it went on with the Project file from before the publication, and the first start after each one was rejected as another Project until the Host stopped and started again. Seen on two PCs with r12; physical two-PC checks of the fix NOT RUN. (#1628)
 - Connecting again to a Session you left says what is missing. Leaving removes the access code of the invitation, so the Host refuses, but the window said "Unable to connect to the remote server" and tried again and again. Now it asks to open the invitation again or to enter the code. Physical two-PC checks NOT RUN. (#1628)
 - The Hierarchy window is drawn again as soon as a teammate's change arrives. In the two-PC run of r12 a deleted object stayed visible for a while. Whether this is gone on two PCs is NOT CHECKED. (#1628)

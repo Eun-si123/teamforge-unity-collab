@@ -1307,7 +1307,9 @@ public partial class MainWindow : Window
         {
             ApplyBridgeDiagnostics(diagnostics);
         }
-        ShowFailure(exception.UserMessage, exception.Code, exception.AdvancedDetail);
+        if (exception.Code == "access_code_incorrect" && _pendingAccessCode is null)
+            ShowFailure("This Host needs an access code.", "access_code_missing", exception.AdvancedDetail);
+        else ShowFailure(exception.UserMessage, exception.Code, exception.AdvancedDetail);
     }
 
     private void SetFailure(string userMessage, string code, string advancedDetail)
