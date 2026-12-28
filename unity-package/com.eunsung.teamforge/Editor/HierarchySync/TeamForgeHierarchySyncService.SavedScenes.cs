@@ -112,7 +112,7 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static bool HasUnsentComponents =>
+        internal static bool HasUnsentComponents =>
             ComponentEdits.InFlight.Count != 0 || ComponentEdits.Tracker.Changed.Count != 0 || ComponentEdits.StructureChanged.Count != 0;
 
         // With what teammates did since, the Scene shows more than its file. What the file has was
@@ -140,9 +140,13 @@ namespace EunSung.TeamForge
             // What was made before it was saved got its shared identity only since.
             for (var index = 0; index < file.fileIds.Count; index++)
                 if (idOf.TryGetValue(file.fileIds[index], out var id)) file.ids[index] = id;
-            var rows = open.rows.FindAll(row => file.ids.Contains(row.shared.objectId));
+            var inFile = new HashSet<string>(file.ids, StringComparer.Ordinal);
+            var rows = open.rows.FindAll(row => inFile.Contains(row.shared.objectId));
+            var links = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var old in file.rows)
+                if (old.hasLink) links[old.shared.objectId] = old.link;
             foreach (var row in rows)
-                if (file.rows.Find(old => old.shared.objectId == row.shared.objectId) is { hasLink: true } known) (row.hasLink, row.link) = (true, known.link);
+                if (links.TryGetValue(row.shared.objectId, out var link)) (row.hasLink, row.link) = (true, link);
             (file.rows, file.isUnrecorded) = (rows, open.isUnrecorded);
             file.broughtBack.Clear();
             current.scenes[0] = file;

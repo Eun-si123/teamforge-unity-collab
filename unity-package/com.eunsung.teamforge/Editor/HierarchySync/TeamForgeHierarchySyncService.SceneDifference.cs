@@ -463,7 +463,14 @@ namespace EunSung.TeamForge
                         {
                             return true;
                         }
-                        SendOperation(CreateOperation("reparent_object", currentState, previousState));
+                        var moved = currentState;
+                        // It can be somewhere else by now.
+                        if (_goesOn && _objects.TryGetValue(Key(_sceneId, moved.ObjectId), out var target) && target != null)
+                        {
+                            moved = moved.Clone();
+                            moved.Transform = OwnPose(target, previousState);
+                        }
+                        SendOperation(CreateOperation("reparent_object", moved, previousState));
                         return true;
                     }
                 }
