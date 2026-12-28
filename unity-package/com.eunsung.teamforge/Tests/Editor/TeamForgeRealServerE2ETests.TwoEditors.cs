@@ -245,7 +245,7 @@ namespace EunSung.TeamForge.Tests
 
         // Neither can be in the other at once: the first one at the Server counts.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_TwoObjectsPutIntoEachOtherEndWithTheSameScene()
+        public IEnumerator RealServer_TwoObjectsPutIntoEachOtherEndWithTheSameScene()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -321,7 +321,7 @@ namespace EunSung.TeamForge.Tests
         // The teammate moves an object and deletes the group it is being put in,
         // and selects the Prefab instance another one is being taken out of.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsMovedWhileATeammateChangesItsParentEndsWithTheSameScene()
+        public IEnumerator RealServer_WhatIsMovedWhileATeammateChangesItsParentEndsWithTheSameScene()
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>

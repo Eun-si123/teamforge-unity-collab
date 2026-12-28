@@ -1643,7 +1643,7 @@ namespace EunSung.TeamForge.Tests
         // An older Editor's row does not say an object has a Rigidbody. That
         // is not a removal, and the one here is not an edit until it changes.
         [Test]
-        [Category("Trial")] public void RigidbodyTheSharedRowDoesNotMentionStaysUntilSomeoneChangesIt()
+        public void RigidbodyTheSharedRowDoesNotMentionStaysUntilSomeoneChangesIt()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new NegotiatedCapability("RigidbodyAvailable"))

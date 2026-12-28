@@ -309,7 +309,7 @@ namespace EunSung.TeamForge.Tests
         // The Scene shows what the teammate did since, so the file stays as it was saved. Its values are
         // only older, and what this user does in it after that is still an edit.
         [UnityTest]
-        public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
+        [Category("Trial")] public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -355,7 +355,7 @@ namespace EunSung.TeamForge.Tests
 
         // Teammates cannot open that Scene, so for them nothing may be deleted.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsDraggedToASceneOfMyOwnWithoutAConnectionStaysForTeammates()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsDraggedToASceneOfMyOwnWithoutAConnectionStaysForTeammates()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -393,7 +393,7 @@ namespace EunSung.TeamForge.Tests
 
         // The first attempt to come back fails before the shared Scene is here, and then Unity is closed.
         [UnityTest]
-        public IEnumerator RealServer_WhatWasNotSentIsKeptWhenAConnectionFailsAtItsStart()
+        [Category("Trial")] public IEnumerator RealServer_WhatWasNotSentIsKeptWhenAConnectionFailsAtItsStart()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
             {
@@ -478,7 +478,7 @@ namespace EunSung.TeamForge.Tests
 
         // How its instance there changes is not known without the Scene, so the Prefab waits for it.
         [UnityTest]
-        public IEnumerator RealServer_APrefabEditedWhileItsSceneWasClosedIsSharedOnceItIsOpened()
+        [Category("Trial")] public IEnumerator RealServer_APrefabEditedWhileItsSceneWasClosedIsSharedOnceItIsOpened()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
