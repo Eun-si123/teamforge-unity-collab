@@ -341,7 +341,7 @@ namespace EunSung.TeamForge
                 RefreshAndPersist();
                 return;
             }
-            TeamForgeSavedIdentityOwners.SceneRead(scene);
+            TeamForgeSavedIdentityOwners.SceneSaved(scene);
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())
             {

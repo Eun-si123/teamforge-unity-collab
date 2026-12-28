@@ -87,17 +87,28 @@ namespace EunSung.TeamForge
         internal static void NoteReused(Scene scene, Func<string, bool> isShared)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || WasSceneReadAgain(AssetDatabase.AssetPathToGUID(scene.path))) return;
+            foreach (var (target, id) in IdsIn(scene))
+                if (ById.TryGetValue(id.ToString(), out var owner) && owner.Entity != target.GetEntityId() && isShared(id.ToString())) Reused.Add(id.ToString());
+        }
+
+        // Each has its identity from the file now, and no new object gets it before the next look.
+        internal static void SceneSaved(Scene scene)
+        {
+            SceneRead(scene);
+            foreach (var (target, id) in IdsIn(scene)) ById[id.ToString()] = new Owner(target, id.assetGUID.ToString());
+        }
+
+        private static List<(GameObject Target, GlobalObjectId Id)> IdsIn(Scene scene)
+        {
             var targets = new List<GameObject>();
             foreach (var root in scene.GetRootGameObjects())
                 foreach (var item in root.GetComponentsInChildren<Transform>(true)) targets.Add(item.gameObject);
             var ids = new GlobalObjectId[targets.Count];
             GlobalObjectId.GetGlobalObjectIdsSlow(targets.ToArray(), ids);
+            var found = new List<(GameObject, GlobalObjectId)>();
             for (var index = 0; index < ids.Length; index++)
-            {
-                if (!Applies(ids[index])) continue;
-                var objectId = ids[index].ToString();
-                if (ById.TryGetValue(objectId, out var owner) && owner.Entity != targets[index].GetEntityId() && isShared(objectId)) Reused.Add(objectId);
-            }
+                if (Applies(ids[index])) found.Add((targets[index], ids[index]));
+            return found;
         }
 
         // What is in the file has an identity of its own: after saving it, and
