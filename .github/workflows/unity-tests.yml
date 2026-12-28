@@ -285,8 +285,6 @@ jobs:
         env:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-          # Unity 6000.6 takes 1 GiB of shared memory for each Editor, and a test starts a second one.
-          GAME_CI_DOCKER_SHM_SIZE: 2100m
         with:
           projectPath: unity-project
           unityVersion: ${{ matrix.editor }}
