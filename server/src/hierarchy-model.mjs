@@ -523,6 +523,11 @@ function wireRecord(record) {
   return withoutComponentValueFields(cloneRecord(record));
 }
 
+export function differOnlyInPlace(left, right) {
+  const inOnePlace = record => JSON.stringify({ ...wireRecord(record), siblingIndex: 0, hierarchyRevision: 0 });
+  return inOnePlace(left) === inOnePlace(right);
+}
+
 function projectHierarchySnapshot(session, requestId, timestamp, ordered,
     projectRecord = wireRecord, projectTombstone = cloneTombstone) {
   const sceneIds = Array.from(session.hierarchySceneIds ?? []);
@@ -1097,6 +1102,9 @@ function changedRecords(objects, changedKeys) {
 /** The edits that change which objects exist or how they are parented and ordered. */
 const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delete_object", "reparent_object", "reorder_sibling"]));
 
+const changesLength = edits => Array.isArray(edits) &&
+  edits.some(edit => !edit.whole && edit.values.some(value => value.path.endsWith(".Array.size")));
+
 // The Session revision also advances for every confirmed Transform, so while
 // someone drags an object an Editor is always a few revisions behind. An edit
 // is stale only when something it depends on changed since: the object itself,
@@ -1108,9 +1116,11 @@ const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delet
 function hasSeenWhatItEdits(session, message, key) {
   const seen = message.baseRevision;
   if (seen === session.revision) return true;
-  // Each value it carries stands for itself, and the last writer has it.
-  if (componentValueOfKind(message.kind)?.combine) return seen < session.revision;
   const target = session.hierarchyObjects.get(key);
+  // Each value it carries stands for itself, and the last writer has it. The elements of a
+  // list that someone made longer or shorter stand for that list as it was.
+  if (componentValueOfKind(message.kind)?.combine)
+    return seen < session.revision && !(target?.hierarchyRevision > seen && changesLength(message.componentEdits));
   if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
   if (!hasSeenChildrenItEdits(session, message, seen, target)) return false;

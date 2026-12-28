@@ -282,7 +282,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
                     10, "Disconnect after saving native aliases");
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
-                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                scene = ReopenWithoutBase(scenePath);
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(objectId, out owner), Is.True);
                 Assert.That(AssetDatabase.AssetPathToGUID(scene.path), Is.EqualTo(sceneId));
                 TeamForgeConnectionService.Connect();
@@ -387,7 +387,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Wait(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected,
                     10, "Last peer disconnect with an empty catalog");
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
-                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                scene = ReopenWithoutBase(scenePath);
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(objectId, out owner), Is.True);
                 Assert.That(owner.GetComponents<Collider>(), Is.Empty,
                     "Saving and reopening must preserve the exact removals.");
@@ -1001,7 +1001,7 @@ namespace EunSung.TeamForge.Tests
             TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(remote.quadId);
             TeamForgeColliderComponentBindings.ClearContext();
             var aliasAfterClearingLiveHints = TeamForgeHierarchyIdentityRegistry.SavedAliasFor(cubeId);
-            scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            scene = ReopenWithoutBase(scenePath);
             Assert.That(AssetDatabase.AssetPathToGUID(scene.path), Is.EqualTo(sceneId));
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(originalOwnerId, out originalOwner), Is.True);
             if (_durableHierarchyEnabled)
@@ -1320,7 +1320,7 @@ namespace EunSung.TeamForge.Tests
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
                 TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(row.objectId);
                 TeamForgeColliderComponentBindings.ClearContext();
-                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                scene = ReopenWithoutBase(scenePath);
                 Assert.That(AssetDatabase.AssetPathToGUID(scene.path), Is.EqualTo(sceneId));
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(originalOwnerId, out originalOwner), Is.True);
                 Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(savedNativeId, out var reopened), Is.True);
@@ -1480,7 +1480,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(shared, Is.EqualTo(result.name).And.Not.EqualTo(previous.name));
             Assert.That(revision, Is.EqualTo(result.serverRevision));
 
-            var reopened = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            var reopened = ReopenWithoutBase(scenePath);
             Assert.That(TeamForgeHierarchySyncService.IsAwaitingReopenTransform(sceneId), Is.True);
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(id, out var current), Is.True);
             Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(current, out var currentId), Is.True);
@@ -2754,7 +2754,7 @@ namespace EunSung.TeamForge.Tests
             CollectionAssert.AreEqual(sharedOrder, onDisk.beforeOrder.Select(member => member.objectId));
             CollectionAssert.AreEqual(draftOrder, onDisk.desiredOrder.Select(member => member.objectId));
             using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
-            scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            scene = ReopenWithoutBase(scenePath);
             CollectionAssert.AreEqual(draftOrder, RootIds(scene), "The local Scene retained the native draft order.");
             TeamForgeConnectionService.Connect();
             yield return Wait(ConnectionReady, 30, "Rejoin the same durable Session with a pending sibling order");
@@ -2883,7 +2883,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
 
             using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
-            EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            ReopenWithoutBase(scenePath);
             TeamForgeConnectionService.Connect();
             yield return Wait(ConnectionReady, 30, "Reconnect with an offline deletion preserved");
             Assert.That(TeamForgeColliderSyncService.JoinActiveScene(out error), Is.True, error);
@@ -2956,7 +2956,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(replacementBox.GetEntityId(), Is.Not.EqualTo(originalEntityId));
             Assert.That(TeamForgeHierarchySyncService.MatchesReviewedColliders(saved, cube, out _), Is.False);
             // Discard only these unsaved edits to the disposable fixture by reopening the saved Scene.
-            EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            ReopenWithoutBase(scenePath);
             Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(cubeId, out cube), Is.True);
             Assert.That(TeamForgeHierarchySyncService.MatchesReviewedColliders(saved, cube, out error), Is.True, error);
 
@@ -2966,7 +2966,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(EditorSceneManager.SaveScene(SceneManager.GetActiveScene(), scenePath), Is.True);
                 var localId = GlobalObjectId.GetGlobalObjectIdSlow(localWork);
                 using (TeamForgeTransformSyncService.SuppressSelectionLock()) Selection.activeObject = null;
-                EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                ReopenWithoutBase(scenePath);
                 if (localType == typeof(BoxCollider))
                 {
                     Assert.That(TeamForgeConnectionService.PrimitiveTemplateSyncAvailable, Is.False);
@@ -3073,6 +3073,15 @@ namespace EunSung.TeamForge.Tests
             foreach (var row in TeamForgeColliderSyncService.RecoveryRows())
                 if (row.ComponentId == componentId && row.Path == propertyPath) return row;
             return null;
+        }
+
+        // As one saved by an older TeamForge: with what TeamForge writes down
+        // beside a saved Scene, it is merged at once, which has tests of its
+        // own. Without it, everything unconfirmed waits in Session Recovery.
+        private static Scene ReopenWithoutBase(string scenePath)
+        {
+            File.Delete("Library/TeamForge/saved-scenes/" + AssetDatabase.AssetPathToGUID(scenePath) + ".json");
+            return EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
         }
 
         private static TeamForgeTransformRecoveryRow FindTransformRecovery(string sceneId, string objectId)

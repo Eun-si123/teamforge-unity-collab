@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -167,6 +168,108 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_WhatTheLightsOfASceneWereBakedToIsShared()
+        {
+            LightingSettings fast = null, fine = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                fast = NewAsset(new LightingSettings { lightmapResolution = 1f, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Fast.lighting");
+                fine = NewAsset(new LightingSettings { lightmapResolution = 2f, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Fine.lighting");
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-baked");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                var id = AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path) + ":3";
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Assets, Is.Empty, "Nobody changed anything yet.");
+
+                Lightmapping.lightingSettings = fast;
+                yield return Until(() => teammate.AssetValue(id, "m_LightingSettings") == "asset:" + TeamForgeAssetReference.Of(fast), "the settings");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingSettings", TeamForgeComponentEdits.Reference, "asset:" + TeamForgeAssetReference.Of(fine)));
+                yield return Until(() => Lightmapping.TryGetLightingSettings(out var used) && used == fine, "the teammate's settings");
+
+                Assert.That(Lightmapping.Bake(), Is.True);
+                var baked = Lightmapping.lightingDataAsset;
+                Assert.That(baked != null, Is.True, "the baked data");
+                var reference = TeamForgeAssetReference.Of(baked);
+                yield return Until(() => teammate.AssetValue(id, "m_LightingDataAsset") == "asset:" + reference &&
+                    teammate.ContentsOf(reference.Substring(0, 32)) != null, "what was baked");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingDataAsset", TeamForgeComponentEdits.Reference, string.Empty));
+                yield return Until(() => Lightmapping.lightingDataAsset == null, "the teammate to clear it");
+                teammate.EditAsset(id, typeof(LightmapSettings), ("m_LightingDataAsset", TeamForgeComponentEdits.Reference, "asset:" + reference));
+                yield return Until(() => Lightmapping.lightingDataAsset == baked, "the teammate to bring it back");
+                Assert.That(teammate.Refusals, Is.Empty);
+                var folder = AssetDatabase.GetAssetPath(baked);
+                AssetDatabase.DeleteAsset(folder.Substring(0, folder.LastIndexOf('/')));
+                foreach (var made in new[] { fast, fine }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(made));
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsBakedAgainShowsInTheOpenScene()
+        {
+            LightingSettings few = null, many = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                few = NewAsset(new LightingSettings { lightmapResolution = 1f, lightmapMaxSize = 64, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Few.lighting");
+                many = NewAsset(new LightingSettings { lightmapResolution = 6f, lightmapMaxSize = 64, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Many.lighting");
+                for (var index = 0; index < 3; index++)
+                {
+                    var wall = GameObject.CreatePrimitive(PrimitiveType.Plane);
+                    wall.name = "Wall " + index;
+                    wall.transform.position = Vector3.right * index * 20f;
+                    wall.transform.localScale = Vector3.one * (1 + index);
+                    GameObjectUtility.SetStaticEditorFlags(wall, StaticEditorFlags.ContributeGI | StaticEditorFlags.OccluderStatic | StaticEditorFlags.OccludeeStatic);
+                }
+                new GameObject("Sun", typeof(Light)).GetComponent<Light>().lightmapBakeType = LightmapBakeType.Baked;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-baked-again");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall 0")) != null, "the Session");
+                var sceneGuid = AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path);
+                Vector4 PlaceOf(string name) => GameObject.Find(name).GetComponent<MeshRenderer>().lightmapScaleOffset;
+
+                Lightmapping.lightingSettings = few;
+                Assert.That(Lightmapping.Bake(), Is.True);
+                var reference = TeamForgeAssetReference.Of(Lightmapping.lightingDataAsset);
+                var guid = reference.Substring(0, 32);
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                var first = File.ReadAllBytes(path);
+                var (firstHash, place) = (TeamForgeMediaFiles.Read(path).Hash, PlaceOf("Wall 0"));
+                yield return Until(() => teammate.ContentsOf(guid) != null, "what was baked");
+                Lightmapping.lightingSettings = many;
+                Assert.That(Lightmapping.Bake(), Is.True);
+                Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(guid));
+                Assert.That(PlaceOf("Wall 0"), Is.Not.EqualTo(place), "The other size has another place for it.");
+                yield return Until(() => teammate.ContentsOf(guid)?.SequenceEqual(first) == false, "what was baked again");
+                teammate.MakeMedia(guid, path, first, TeamForgeMediaFiles.ReadMeta(path), TeamForgeMediaFiles.Read(path).Hash);
+                yield return Until(() => TeamForgeMediaFiles.Read(path)?.Hash == firstHash && PlaceOf("Wall 0") == place, "what the teammate baked to show");
+
+                // Unity computes this in a process of its own.
+                var id = sceneGuid + ":1";
+                Assert.That(StaticOcclusionCulling.Compute(), Is.True);
+                yield return Until(() => teammate.AssetValue(id, "m_OcclusionCullingData")?.StartsWith("asset:") == true, "the occlusion culling: " +
+                    string.Join(", ", TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _)).Select(pair => $"{pair.Key} {pair.Value.Kind} {pair.Value.Text}")));
+                var culling = teammate.AssetValue(id, "m_OcclusionCullingData");
+                var cullingGuid = culling.Substring(6, 32);
+                yield return Until(() => teammate.ContentsOf(cullingGuid) != null, "its data, a " + AssetDatabase.GetMainAssetTypeAtPath(AssetDatabase.GUIDToAssetPath(cullingGuid)));
+                teammate.EditAsset(id, typeof(UnityEngine.Object), ("m_OcclusionCullingData", TeamForgeComponentEdits.Reference, string.Empty));
+                yield return Until(() => TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _))["m_OcclusionCullingData"].Text.Length == 0, "the teammate to clear it");
+                teammate.EditAsset(id, typeof(UnityEngine.Object), ("m_OcclusionCullingData", TeamForgeComponentEdits.Reference, culling));
+                yield return Until(() => TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _))["m_OcclusionCullingData"].Text == culling, "the teammate to bring it back");
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path.Substring(0, path.LastIndexOf('/')));
+                AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(cullingGuid));
+                foreach (var made in new[] { few, many }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(made));
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_TheNameOfANewLayerIsShared()
         {
             using (var layers = new EmptyLayers())
@@ -194,6 +297,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(layers.NameOf(2), Is.EqualTo("TeamForge Own"));
                 for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.AssetValue(id, layers.Path(2)), Is.EqualTo("TeamForge Theirs"), "Mine is not sent over it.");
+
+                // Of Rendering Layers there are as many as someone added.
+                var next = RenderingLayerMask.GetRenderingLayerCount();
+                teammate.EditAsset(id, type, (TeamForgeLayerNames.PathOf(next, true), Text, "TeamForge Lit"));
+                yield return Until(() => RenderingLayerMask.NameToRenderingLayer("TeamForge Lit") == next, "the teammate's Rendering Layer");
+                Assert.That(UnityEditor.Rendering.RenderPipelineEditorUtility.TryAddRenderingLayerName("TeamForge Dark"), Is.True);
+                yield return Until(() => teammate.AssetValue(id, TeamForgeLayerNames.PathOf(next + 1, true)) == "TeamForge Dark", "mine to be shared");
+                Assert.That(UnityEditor.Rendering.RenderPipelineEditorUtility.TryRemoveLastRenderingLayerName() && UnityEditor.Rendering.RenderPipelineEditorUtility.TryRemoveLastRenderingLayerName(), Is.True);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
@@ -280,7 +391,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("0 Default\n5 A\n6 B", "6 Mine\n0 Default", "0 Default\n6 Theirs\n5 A", ExpectedResult = "0 Default\n6 Mine")]
         [TestCase("0 Default", "5 First\n0 Default", "0 Default", ExpectedResult = "5 First\n0 Default")]
         [TestCase("0 Default\n5 A\n6 B", "6 B\n0 Default\n5 A", "0 Default\n5 A\n6 B\n7 New", ExpectedResult = "6 B\n7 New\n0 Default\n5 A")]
-        public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSortingLayers.Merge(before, mine, theirs);
+        public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSharedList.Merge(before, mine, theirs, TeamForgeSortingLayers.Split);
 
         [UnityTest]
         public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()
@@ -476,6 +587,120 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
+        {
+            TeamForgeAssetEditProbe tuning = null;
+            var cleanup = new List<string>();
+            try
+            {
+                using (var live = new SavedSceneSession(() =>
+                {
+                    tuning = NewAsset(ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(), "RetentionSettings.asset");
+                    cleanup.Add(AssetDatabase.GetAssetPath(tuning));
+                    new GameObject("Ground");
+                }, delayMilliseconds: 60))
+                {
+                    var peer = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-retention-author");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                    var tuningPath = AssetDatabase.GetAssetPath(tuning);
+                    var tuningId = TeamForgeAssetReference.Of(tuning);
+                    var baselineSettings = File.ReadAllText(tuningPath);
+                    var paint = NewAsset(new Material(Shader.Find("Standard")), "RetentionPaint.mat");
+                    var paintPath = AssetDatabase.GetAssetPath(paint);
+                    cleanup.Add(paintPath);
+                    var spare = NewAsset(new Material(Shader.Find("Standard")), "RetentionSpare.mat");
+                    var sparePath = AssetDatabase.GetAssetPath(spare);
+                    cleanup.Add(sparePath);
+                    var paintId = TeamForgeAssetReference.Of(paint);
+                    var spareId = TeamForgeAssetReference.Of(spare);
+                    var reference = "asset:" + paintId;
+                    var original = File.ReadAllText(paintPath);
+                    yield return Until(() => peer.Files.Exists(file => file.asset == paintId) &&
+                        peer.Files.Exists(file => file.asset == spareId) && !TeamForgeNewAssets.HasUnsent, "both new files");
+                    peer.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe),
+                        ("material", TeamForgeComponentEdits.Reference, reference));
+                    yield return Until(() => tuning.material == paint && peer.IsAnswered, "the teammate's Material reference");
+
+                    // Ordinary deletion of these local copies, not deletion of the teammate's edit.
+                    string kept = null, removed = null;
+                    void Observe(string type, string json)
+                    {
+                        if (type != "asset_file_applied") return;
+                        var reply = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
+                        if (reply.connectionId != TeamForgeConnectionService.ConnectionId || reply.data != "") return;
+                        if (reply.asset == paintId) kept = reply.outcome;
+                        if (reply.asset == spareId) removed = reply.outcome;
+                    }
+                    TeamForgeConnectionService.AssetMessageReceived += Observe;
+                    try
+                    {
+                        Assert.That(AssetDatabase.DeleteAsset(paintPath), Is.True);
+                        Assert.That(AssetDatabase.DeleteAsset(sparePath), Is.True);
+                        yield return Until(() => kept != null && removed != null, "both withdrawal receipts");
+                        Assert.That(kept, Is.EqualTo("kept"));
+                        Assert.That(removed, Is.EqualTo("removed"));
+                        Assert.That(File.Exists(paintPath) || File.Exists(sparePath), Is.False);
+                        Assert.That(peer.AssetValue(tuningId, "material"), Is.EqualTo(reference));
+                    }
+                    finally { TeamForgeConnectionService.AssetMessageReceived -= Observe; }
+
+                    // Reuse the test Editor with a clean baseline and a different participant identity.
+                    // A distinct loopback proxy to the same Coordinator exercises the normal session-cache reset.
+                    yield return live.LeaveAndReopen();
+                    // Reset the serialized settings to the same bytes a clean Project would have.
+                    EditorUtility.ClearDirty(tuning);
+                    File.WriteAllText(tuningPath, baselineSettings);
+                    AssetDatabase.ImportAsset(tuningPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                    Assert.That(AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(tuningPath).material == null, Is.True);
+                    var files = new List<string>();
+                    bool receivedReference = false, receivedFinalEdits = false;
+                    void ObserveSnapshot(string type, string json)
+                    {
+                        if (type == "asset_files_snapshot")
+                            foreach (var file in TeamForgeProtocol.Deserialize<AssetFilesSnapshotMessage>(json).files) files.Add(file.asset);
+                        else if (type == "asset_edits_snapshot")
+                        {
+                            var snapshot = TeamForgeProtocol.Deserialize<AssetEditsSnapshotMessage>(json);
+                            foreach (var edit in snapshot.assets)
+                                if (edit.asset == tuningId && Array.Exists(edit.values, value => value.path == "material" &&
+                                    value.kind == TeamForgeComponentEdits.Reference && value.value == reference)) receivedReference = true;
+                            if (!snapshot.more) receivedFinalEdits = true;
+                        }
+                    }
+                    using (var lateLink = new SlowLink(60))
+                    {
+                        TeamForgeConnectionService.AssetMessageReceived += ObserveSnapshot;
+                        try
+                        {
+                            yield return live.Connect("ci-retention-late", lateLink.Address);
+                            yield return Until(() => receivedFinalEdits && receivedReference && files.Contains(paintId) &&
+                                TeamForgeAssetEditService.IsReady && AssetDatabase.LoadAssetAtPath<Material>(paintPath) != null &&
+                                AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(tuningPath).material != null,
+                                "the retained snapshot file and its actual Unity reference");
+                            Assert.That(files, Does.Not.Contain(spareId));
+                            Assert.That(peer.AssetValue(tuningId, "material"), Is.EqualTo(reference));
+                            yield return live.Leave();
+                        }
+                        finally { TeamForgeConnectionService.AssetMessageReceived -= ObserveSnapshot; }
+                    }
+                    var restored = AssetDatabase.LoadAssetAtPath<Material>(paintPath);
+                    Assert.That(TeamForgeAssetReference.Of(restored), Is.EqualTo(paintId));
+                    Assert.That(File.ReadAllText(paintPath).Replace("\r\n", "\n"), Is.EqualTo(original.Replace("\r\n", "\n")));
+                    Assert.That(AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(tuningPath).material, Is.EqualTo(restored));
+                    Assert.That(File.Exists(sparePath), Is.False);
+                    Assert.That(peer.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                foreach (var path in cleanup) AssetDatabase.DeleteAsset(path);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
@@ -517,7 +742,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath).frameRate, Is.EqualTo(12f), "Everyone has the same.");
                 var copyPath = clipPath.Insert(clipPath.LastIndexOf('.'), " (mine)");
                 Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath).frameRate, Is.EqualTo(24f), "Nothing is lost.");
+                Assert.That(File.ReadAllText(copyPath), Does.Contain(" (mine)"), "Its name in the file is its own.");
                 Assert.That(teammate.Files.Exists(file => file.path == copyPath), Is.False);
+                // One that this user goes on with is an asset like any other.
+                var goesOn = AssetDatabase.LoadAssetAtPath<AnimationClip>(copyPath);
+                goesOn.frameRate = 25f;
+                EditorUtility.SetDirty(goesOn);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => teammate.Files.Exists(file => file.path == copyPath), "the copy that was changed since");
                 Assert.That(TeammatesText(clipId), Is.EqualTo(shared), "What the teammate did is not replaced unseen.");
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var path in new[] { controllerPath, clipPath, copyPath }) AssetDatabase.DeleteAsset(path);
@@ -604,6 +836,49 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var path in new[] { towerPath, hutPath, $"{live.Folder}/Fresh.mat" }) AssetDatabase.DeleteAsset(path);
             }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_AnAssetPackIsSharedWhole()
+        {
+            const int materials = 60;
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-asset-pack");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                // Unity imports them together, as it does with a package.
+                var folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(live.Folder, "Pack"));
+                AssetDatabase.StartAssetEditing();
+                try
+                {
+                    for (var index = 0; index < materials; index++)
+                        AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")) { color = new Color(index / 100f, 0f, 0f) }, $"{folder}/Paint {index}.mat");
+                }
+                finally { AssetDatabase.StopAssetEditing(); }
+                yield return Until(() => teammate.Files.Count == materials && !TeamForgeNewAssets.HasUnsent, "every Material of the pack");
+                for (var index = 0; index < materials; index++)
+                    Assert.That(teammate.Files.Exists(file => file.path == $"{folder}/Paint {index}.mat"), Is.True, $"Paint {index}");
+                Assert.That(teammate.Refusals, Is.Empty);
+
+                // Who joins later gets all of them, too.
+                yield return live.LeaveAndReopen();
+                AssetDatabase.DeleteAsset(folder);
+                TeamForgeNewAssets.Clear();
+                yield return live.Connect("ci-asset-pack-late");
+                yield return Until(() => AssetDatabase.IsValidFolder(folder) && AssetDatabase.FindAssets("t:Material", new[] { folder }).Length == materials, "the pack");
+                Assert.That(AssetDatabase.LoadAssetAtPath<Material>($"{folder}/Paint 59.mat").color.r, Is.EqualTo(0.59f).Within(0.001f));
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [Test]
+        public void TooManyFilesAtOnceSaysWhatToDo()
+        {
+            Assert.That(TeamForgeNewAssets.TooMany(812, true), Does.StartWith("파일 812개").And.Contain("500개 이하"));
+            Assert.That(TeamForgeNewAssets.TooMany(812, false), Does.StartWith("812 files").And.Contain("500 or fewer"));
         }
 
         // The Coordinator checks the same.

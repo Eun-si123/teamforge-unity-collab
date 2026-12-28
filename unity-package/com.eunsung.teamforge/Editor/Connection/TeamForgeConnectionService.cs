@@ -210,6 +210,8 @@ namespace EunSung.TeamForge
         internal static bool AssetMediaAvailable { get; private set; }
         internal static bool AssetScriptsAvailable { get; private set; }
         internal static bool AssetMovesAvailable { get; private set; }
+        internal static bool AssetDeletesAvailable { get; private set; }
+        internal static bool AssetPackagesAvailable { get; private set; }
         internal static long MaxAssetMediaFileBytes { get; private set; }
         internal static int MaxAssetMediaChunkBytes { get; private set; }
         // A Hierarchy larger than one message travels in parts (#1143).
@@ -687,6 +689,10 @@ namespace EunSung.TeamForge
                     case "asset_file_applied":
                     case "asset_moves_snapshot":
                     case "asset_moves_applied":
+                    case "asset_deletes_snapshot":
+                    case "asset_deletes_applied":
+                    case "asset_packages_snapshot":
+                    case "asset_packages_applied":
                     case "asset_media_snapshot":
                     case "asset_media_applied":
                     case "asset_media_wanted":
@@ -882,6 +888,8 @@ namespace EunSung.TeamForge
             AssetMediaAvailable = AssetFilesAvailable && acknowledgement.assetMediaEnabled && acknowledgement.maxAssetMediaChunkBytes > 0;
             AssetScriptsAvailable = AssetMediaAvailable && acknowledgement.assetScriptsEnabled;
             AssetMovesAvailable = AssetFilesAvailable && acknowledgement.assetMovesEnabled;
+            AssetDeletesAvailable = AssetFilesAvailable && acknowledgement.assetDeletesEnabled;
+            AssetPackagesAvailable = AssetFilesAvailable && acknowledgement.assetPackagesEnabled;
             MaxAssetMediaFileBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaFileBytes : 0;
             MaxAssetMediaChunkBytes = AssetMediaAvailable ? acknowledgement.maxAssetMediaChunkBytes : 0;
             _maxRealtimeBatchItems = RealtimeBatchAvailable ? acknowledgement.maxRealtimeBatchItems : 0;
@@ -1048,10 +1056,11 @@ namespace EunSung.TeamForge
                     "A stale edit targeted an object that was already deleted. " +
                     "The authoritative deletion was kept and the stale edit was discarded.");
             }
-            else if (protocolError != null && (protocolError.code == "asset_file_outdated" ||
-                (protocolError.code != null && (protocolError.code.Contains("asset_media") || protocolError.code.Contains("asset_moves")))))
+            else if (protocolError != null && (protocolError.code == "asset_file_outdated" || protocolError.code == "asset_list_outdated" ||
+                (protocolError.code != null && (protocolError.code.Contains("asset_media") || protocolError.code.Contains("asset_moves") ||
+                    protocolError.code.Contains("asset_deletes") || protocolError.code.Contains("asset_packages")))))
             {
-                // For a media file, TeamForgeMediaAssets says what it means, and TeamForgeAssetMoves for a move.
+                // For a media file, TeamForgeMediaAssets says what it means, and TeamForgeAssetMoves for a move, and so on.
                 // Two people changed one file at once. The user hears of it
                 // with the teammate's file, which is on its way or here already.
                 TeamForgeDiagnostics.Info(protocolError.message);
@@ -1196,6 +1205,12 @@ namespace EunSung.TeamForge
         internal static bool SendAssetMoves(AssetMovesMessage message) => State == TeamForgeConnectionState.Connected &&
             AssetMovesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Moved assets");
 
+        internal static bool SendAssetDeletes(AssetDeletesMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetDeletesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Deleted assets");
+
+        internal static bool SendAssetPackages(AssetPackagesMessage message) => State == TeamForgeConnectionState.Connected &&
+            AssetPackagesAvailable && TrySendPreparedMessage(message, _connectionEpoch, "Packages");
+
         // A shared object can be an instance of a model, or of a Prefab with one
         // in it, that is still on its way here. What the Hierarchy does from
         // then on waits for it, in order. Moves of other objects go on.
@@ -1299,6 +1314,8 @@ namespace EunSung.TeamForge
             AssetMediaAvailable = false;
             AssetScriptsAvailable = false;
             AssetMovesAvailable = false;
+            AssetDeletesAvailable = false;
+            AssetPackagesAvailable = false;
             MaxAssetMediaFileBytes = 0;
             MaxAssetMediaChunkBytes = 0;
             HeldForAssets.Messages.Clear();

@@ -102,6 +102,8 @@ namespace EunSung.TeamForge
         public bool supportsPrefabChildActive = true;
         // Whatever an instance changes, and the objects of its asset it lacks.
         public bool supportsPrefabOverrides = true;
+        // Be told how far siblings moved up or down, not each of their rows (#1143).
+        public bool supportsSiblingShifts = true;
         // Inspector values of Materials and other Project assets (#1143).
         public bool supportsAssetEdits = true;
         public bool supportsAssetFiles = true;
@@ -111,6 +113,10 @@ namespace EunSung.TeamForge
         public bool supportsAssetScripts = true;
         // Rename and move assets in the Project window for everyone (#1143).
         public bool supportsAssetMoves = true;
+        // Tell the user which files a teammate deleted, and delete none by itself (#1143).
+        public bool supportsAssetDeletes = true;
+        // Tell the user which Unity packages a teammate installed, and install none by itself (#1143).
+        public bool supportsAssetPackages = true;
         // Receive a Hierarchy snapshot larger than one message in parts (#1143).
         public bool supportsMessageParts = true;
         // Send many objects' lock and Transform messages in one frame (#1143).
@@ -182,6 +188,8 @@ namespace EunSung.TeamForge
         public bool assetEditsEnabled;
         public bool assetFilesEnabled;
         public bool assetMovesEnabled;
+        public bool assetDeletesEnabled;
+        public bool assetPackagesEnabled;
         // The two limits are sent only with assetMediaEnabled.
         public bool assetMediaEnabled;
         public long maxAssetMediaFileBytes;
@@ -812,8 +820,22 @@ namespace EunSung.TeamForge
         public long baseRevision;
         public long serverRevision;
         public TeamForgeHierarchyObjectRecord[] changedObjects;
+        // Siblings that only have another place now, or null.
+        public TeamForgeSiblingShiftDto[] siblingShifts;
+        // Those of `changedObjects` that stand for them here, or null.
+        [NonSerialized] internal HashSet<string> Shifted;
         public string[] deletedObjectIds;
         public long serverTimestampUnixMs;
+    }
+
+    // `count` siblings, from the one that was at `first`, are `by` places further.
+    [Serializable]
+    public sealed class TeamForgeSiblingShiftDto
+    {
+        public string parentObjectId;
+        public int first;
+        public int count;
+        public int by;
     }
 
     [Serializable]
@@ -845,6 +867,8 @@ namespace EunSung.TeamForge
         public string asset;
         public string assetType;
         public TeamForgeComponentValueDto[] values;
+        // How long the lists that this changes were for its sender.
+        public TeamForgeComponentValueDto[] listSizes;
     }
 
     [Serializable]
@@ -927,6 +951,64 @@ namespace EunSung.TeamForge
     public sealed class AssetMovesSnapshotMessage : ProtocolEnvelope
     {
         public TeamForgeAssetMoveDto[] moves;
+    }
+
+    // A file that `by` deleted. An empty path takes it off the list: it is back.
+    [Serializable]
+    public sealed class TeamForgeAssetDeleteDto
+    {
+        public string asset;
+        public string path;
+        public string by;
+    }
+
+    [Serializable]
+    public class AssetDeletesMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public TeamForgeAssetDeleteDto[] deletes;
+    }
+
+    [Serializable]
+    public sealed class AssetDeletesAppliedMessage : AssetDeletesMessage
+    {
+        public string connectionId;
+        public string outcome;
+    }
+
+    [Serializable]
+    public sealed class AssetDeletesSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetDeleteDto[] deletes;
+    }
+
+    // A Unity package that `by` installed or changed, or removed when the version is empty.
+    [Serializable]
+    public sealed class TeamForgeAssetPackageDto
+    {
+        public string name;
+        public string version;
+        public string by;
+    }
+
+    [Serializable]
+    public class AssetPackagesMessage : ProtocolEnvelope
+    {
+        public string userId;
+        public TeamForgeAssetPackageDto[] packages;
+    }
+
+    [Serializable]
+    public sealed class AssetPackagesAppliedMessage : AssetPackagesMessage
+    {
+        public string connectionId;
+        public string outcome;
+    }
+
+    [Serializable]
+    public sealed class AssetPackagesSnapshotMessage : ProtocolEnvelope
+    {
+        public TeamForgeAssetPackageDto[] packages;
     }
 
     // An image, sound, model, font or script: what it is, without its contents. An

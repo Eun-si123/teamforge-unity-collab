@@ -19,8 +19,8 @@ export const MAXIMUM_ASSET_FILE_BYTES = 4_194_304;
 const MAXIMUM_PATH_LENGTH = 200;
 const MAXIMUM_REPLACED = 32;
 // Those whose values change one by one, and those that change as a whole.
-const VALUES = /\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting)$/i;
-const WHOLE = /\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture)$/i;
+const VALUES = /\.(?:mat|asset|physicMaterial|physicsMaterial2D|terrainlayer|lighting|signal|guiskin|brush|scenetemplate)$/i;
+const WHOLE = /\.(?:prefab|anim|controller|overrideController|mask|playable|mixer|renderTexture|preset|shadervariants|flare|fontsettings|giparams)$/i;
 // One made here goes with the objects it was first shared with. What changes in it
 // after that is shared as those objects change.
 const SCENE = /\.unity$/i;
@@ -81,6 +81,23 @@ const copyOf = ({ asset, path, data, replaces }) => Object.freeze({ asset, path,
 // `changedFrom` names the file a changed one was made from.
 const fileOf = message => copyOf({ ...message, replaces: !message.changedFrom ? undefined : [message.changedFrom] });
 
+// Retain sources that current, canonical live edits still depend on. A
+// local withdrawal is not a shared deletion. Saved-file dependency discovery
+// is separate; do not guess references from arbitrary text.
+function stillReferenced(session, guid) {
+  const slotPrefix = guid + ":";
+  const refPrefix = "asset:" + slotPrefix;
+  const isReference = v => v.kind === "reference" && v.value.startsWith(refPrefix);
+  for (const row of session.hierarchyObjects.values()) {
+    if (row.prefabAssetGuid === guid ||
+        row.materials?.some(slot => slot.startsWith(slotPrefix)) ||
+        row.componentEdits?.some(edit => edit.values.some(isReference))) return true;
+  }
+  for (const entry of session.assetEdits.values())
+    if (guidOf(entry.asset) !== guid && entry.values.some(isReference)) return true;
+  return false;
+}
+
 /** Empty data requests withdrawal from future joins. */
 export function validateAssetFile(message) {
   return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ?? validateText(message.userId, "userId", 128) ??
@@ -106,6 +123,9 @@ export function commitAssetFile(session, message) {
     // Removing a local copy does not retire the shared Hierarchy. A late
     // joiner still needs its original Scene to resolve saved object IDs.
     if (!prior || (isScenePath(prior.path) && session.hierarchySceneIds.has(guid))) return "kept";
+    // Of what it was before a teammate changed it. Nobody deleted this one.
+    if (message.changedFrom && WHOLE.test(prior.path) && message.changedFrom !== assetFileHash(prior.data)) return "asset_file_outdated";
+    if (stillReferenced(session, guid)) return "kept";
     session.assetFiles.delete(guid);
     session.assetFileBytes -= bytesOf(prior);
     return "removed";

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -10,6 +11,43 @@ namespace EunSung.TeamForge
     // became for everyone, and brings this Scene to it (#1143).
     public static partial class TeamForgeHierarchySyncService
     {
+        // As if the Coordinator had sent the row of each sibling that has another place now.
+        private static bool TryAddShiftedRows(HierarchyAppliedMessage message)
+        {
+            var rows = new List<TeamForgeHierarchyObjectRecord>(message.changedObjects);
+            message.Shifted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var shift in message.siblingShifts)
+            {
+                var count = 0;
+                foreach (var sibling in Authoritative.PeekChildren(message.sceneId, shift.parentObjectId ?? string.Empty))
+                {
+                    if (sibling.SiblingIndex < shift.first || sibling.SiblingIndex >= shift.first + shift.count) continue;
+                    var row = sibling.ToRecord();
+                    row.siblingIndex += shift.by;
+                    row.hierarchyRevision = message.serverRevision;
+                    rows.Add(row);
+                    message.Shifted.Add(row.objectId);
+                    count++;
+                }
+                if (count == shift.count) continue;
+                TeamForgeDiagnostics.Warning($"The Session has {shift.count} objects that moved among their siblings, and here there are {count}.");
+                return false;
+            }
+            message.changedObjects = rows.ToArray();
+            return true;
+        }
+
+        // Siblings go along by themselves when one before them comes, goes or moves.
+        private static bool WentAlong(HierarchyAppliedMessage message, TeamForgeHierarchyState row, Scene scene)
+        {
+            if (message.Shifted == null || !message.Shifted.Contains(row.ObjectId) ||
+                !LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var here) || here == null || here.scene != scene) return false;
+            var parent = here.transform.parent;
+            return (row.ParentObjectId.Length == 0 ? parent == null
+                    : parent != null && LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ParentObjectId), out var shared) && shared == parent.gameObject) &&
+                SiblingIndexOf(here.transform) == row.SiblingIndex;
+        }
+
         // The Coordinator confirmed someone's Component values, ours included.
         // Nothing else of the row can have changed.
         private static void HandleComponentEditsApplied(HierarchyAppliedMessage message)
@@ -140,9 +178,13 @@ namespace EunSung.TeamForge
             foreach (var shared in state.ComponentEdits)
                 if (shared.whole && !pending.Contains(shared.type)) counts[shared.type] = shared.count;
             if (counts.Count == 0 || TeamForgeComponentStructure.Matches(target, counts)) return new Dictionary<string, string>();
+            var hadLayout = target.transform is RectTransform;
             return ApplyRemotely(() =>
             {
                 var failed = TeamForgeComponentStructure.Build(target, counts);
+                // Its shared place in the UI had nothing to go into before.
+                if (!hadLayout && target.transform is RectTransform && state.Transform?.HasRectLayout == true)
+                    TeamForgeTransformState.ApplyRemote(target, state.Transform);
                 // One added for another that requires it is not an edit either.
                 var known = ComponentEdits.Structure.ChangedTypes(key, target);
                 known.ExceptWith(pending);
@@ -177,12 +219,16 @@ namespace EunSung.TeamForge
         }
 
         private static Dictionary<string, string> WriteSharedComponentEdits(Component component, TeamForgeComponentEditDto shared) =>
-            ApplyRemotely(() => ComponentEdits.Tracker.Apply(component, shared, BeforeSharedWrite));
+            ApplyRemotely(() => ComponentEdits.Tracker.Apply(component, shared, AfterSharedWrite));
 
-        private static void BeforeSharedWrite(Component component)
+        private static void AfterSharedWrite(Component component)
         {
+            // A serialized write can invoke OnValidate, which may remove its target.
+            if (component == null) return;
+            if (TeamForgeProBuilder.Is(component)) TeamForgeProBuilder.MakeMesh(component);
             Undo.ClearUndo(component);
-            EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
+            var scene = component.gameObject.scene;
+            if (scene.IsValid() && scene.isLoaded) EditorSceneManager.MarkSceneDirty(scene);
         }
 
         private static void MergeWhileSent(string key, TeamForgeHierarchyState shared)
@@ -193,7 +239,7 @@ namespace EunSung.TeamForge
                         if (Array.Find(shared.ComponentEdits, other => other.type == edit.Values.type && other.index == edit.Values.index) is { } theirs)
                             ApplyRemotely(() =>
                             {
-                                ComponentEdits.Tracker.MergeWhileSent(edit, theirs, BeforeSharedWrite);
+                                ComponentEdits.Tracker.MergeWhileSent(edit, theirs, AfterSharedWrite);
                                 return true;
                             });
         }

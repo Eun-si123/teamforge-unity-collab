@@ -62,8 +62,9 @@ export function rateLimitWaitMs(headers, now = Date.now()) {
 // runner address, so PR observations were often not scanned at all. The job's
 // own read-only token raises that to the repository's quota. It is sent only
 // to the fixed api.github.com endpoints above, never to Git or the scanner.
+// Since October 2026 it is about 520 characters (ghs_APPID_JWT) and may grow.
 export function trustedToken(value) {
-  return typeof value === 'string' && /^[A-Za-z0-9_.-]{20,255}$/u.test(value) ? value : undefined;
+  return typeof value === 'string' && /^[A-Za-z0-9_.-]{20,4096}$/u.test(value) ? value : undefined;
 }
 
 async function publicJsonOnce(path, fetchImpl, token) {
@@ -264,11 +265,12 @@ function report(result) {
 async function main() {
   const [eventPath, binary] = process.argv.slice(2);
   let outcome;
+  const token = trustedToken(process.env.GITHUB_TOKEN);
+  if (!token) process.stdout.write('Gitleaks observation: no usable job token; reading anonymously at 60 requests an hour per runner address.\n');
   try {
     if (!eventPath || !binary || (await stat(eventPath)).size > limit) throw Error();
     const event = JSON.parse(await readFile(eventPath, 'utf8'));
-    outcome = await observe(event, { scan: target => scanRepository(target, binary),
-      token: trustedToken(process.env.GITHUB_TOKEN) });
+    outcome = await observe(event, { scan: target => scanRepository(target, binary), token });
   } catch { outcome = skipped('observer-input-unavailable'); }
   const message = report(outcome);
   process.stdout.write(message);

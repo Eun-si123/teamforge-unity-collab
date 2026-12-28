@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -23,11 +24,16 @@ namespace EunSung.TeamForge
             internal static readonly Dictionary<string, TeamForgeHierarchyState> Rows =
                 new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             internal static readonly HashSet<string> SceneIds = new HashSet<string>(StringComparer.Ordinal);
+            // Those of them that were read with their file, perhaps days later.
+            internal static readonly HashSet<string> FromFile = new HashSet<string>(StringComparer.Ordinal);
             // The Session of the current or last connection.
             internal static string Session = string.Empty;
             internal static RejoinPlan Plan;
             // What this Editor was deleting when the connection ended.
             internal static (string SceneId, string ObjectId)? OwnDeletion;
+            // And what it was creating, with every part of an instance. The Session can have
+            // it, and what of that is not here any more was deleted here.
+            internal static readonly HashSet<string> OwnCreation = new HashSet<string>(StringComparer.Ordinal);
             // Its undo came before the answer: these are new objects now.
             internal static readonly HashSet<GameObject> BroughtBack = new HashSet<GameObject>();
             // Taken out of what a teammate deleted, not moved by this user.
@@ -37,9 +43,11 @@ namespace EunSung.TeamForge
             {
                 Rows.Clear();
                 SceneIds.Clear();
+                FromFile.Clear();
                 MovedOut.Clear();
                 Plan = null;
                 OwnDeletion = null;
+                OwnCreation.Clear();
             }
         }
 
@@ -65,14 +73,34 @@ namespace EunSung.TeamForge
             }
         }
 
+        private static bool RejoinsScene(string sceneId) => !_receivedSnapshot &&
+            (LastShared.SceneIds.Contains(sceneId) || LastShared.Plan?.SceneIds.Contains(sceneId) == true);
+
         private static string SessionOfSettings()
         {
             var settings = TeamForgeConnectionService.Settings;
             return settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
         }
 
+        private const double SecondsBetweenMissedChanges = 10d;
+        private static bool _missesChange;
+        private static double _nextRejoinForMissedChangeAt;
+
+        // What a teammate did cannot be done here beside an edit that is still
+        // on its way, such as one object put into the other by each. Once that
+        // is answered, joining again merges both.
+        private static void RejoinForMissedChange()
+        {
+            if (!_missesChange || _pendingOperation != null || PendingSeeds.Count != 0 || _recoveryBlocked || IsPlayScene ||
+                EditorApplication.timeSinceStartup < _nextRejoinForMissedChangeAt) return;
+            _missesChange = false;
+            _nextRejoinForMissedChangeAt = EditorApplication.timeSinceStartup + SecondsBetweenMissedChanges;
+            TeamForgeConnectionService.Reconnect("A teammate's change could not be made here at once. The shared Scene is brought up to date.");
+        }
+
         private static void CarryLastShared(bool connected)
         {
+            _missesChange = false;
             if (connected)
             {
                 RestoreKeptScenes();
@@ -85,10 +113,12 @@ namespace EunSung.TeamForge
                     Held.Clear();
                 }
                 LastShared.Session = session;
+                TakeSavedScenes();
                 return;
             }
             // A connection that ended before its snapshot agreed on nothing.
             if (!_receivedSnapshot) return;
+            NoteReferencesToRenewed();
             LastShared.Clear();
             // Play Mode's objects are not those of the Scene. What was agreed on
             // before it is kept until it ends.
@@ -110,6 +140,11 @@ namespace EunSung.TeamForge
             }
             if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
                 LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
+            if (_pendingOperation is { Kind: "create_object", AuthorityBeforeLocalMutation: false } creating && LastShared.SceneIds.Contains(creating.SceneId))
+            {
+                LastShared.OwnCreation.Add(Key(creating.SceneId, creating.ObjectId));
+                foreach (var partId in creating.PartIds) LastShared.OwnCreation.Add(Key(creating.SceneId, partId));
+            }
         }
 
         // Undoing a deletion while its answer was still on its way leaves an
@@ -144,6 +179,7 @@ namespace EunSung.TeamForge
         {
             KeptScenes.Kept?.scenes.RemoveAll(scene => scene.sceneId == sceneId);
             Held.ForgetScene(sceneId);
+            LastShared.FromFile.Remove(sceneId);
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);
@@ -188,11 +224,11 @@ namespace EunSung.TeamForge
                 if (local.TryGetValue(state.ObjectId, out var target)) rows.Add(state.ObjectId, RejoinRow(before, state, target, idOf));
                 // A teammate made it meanwhile. A shared primitive is only
                 // deleted from TeamForge's own menu.
-                else if (before == null || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
+                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId))) || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
             KeepDeletions(sceneId, rows, gone, local, idOf);
-            foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state);
+            foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state, idOf);
 
             var rowsBefore = new List<TeamForgeHierarchyState>();
             foreach (var row in LastShared.Rows.Values)
@@ -254,6 +290,7 @@ namespace EunSung.TeamForge
 
             var parentId = ParentIdOf(target, idOf);
             var pose = OwnPose(target, before);
+            var (poseBefore, sharedPose) = (SharedPoseFor(before, target), SharedPoseFor(state, target));
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
                 // Its new place is shared together with where it is there.
@@ -262,12 +299,12 @@ namespace EunSung.TeamForge
             }
             else if (state.ParentObjectId != before.ParentObjectId)
                 overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId && !LastShared.MovedOut.Contains(target);
-            else if (parentId == state.ParentObjectId && pose != null && before.Transform != null && state.Transform != null &&
-                !pose.ApproximatelyEquals(before.Transform) && !pose.ApproximatelyEquals(state.Transform))
+            else if (parentId == state.ParentObjectId && pose != null && poseBefore != null && sharedPose != null &&
+                !pose.ApproximatelyEquals(poseBefore) && !pose.ApproximatelyEquals(sharedPose))
             {
                 // Moved by both: the Transform snapshot that follows asks which one to keep.
                 row.Transform = pose;
-                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, before.Transform, state.Transform))
+                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose))
                     LastShared.Plan.Poses.Add((state, target));
             }
             if (overruled) LastShared.Plan.Overruled.Add(target.name);
@@ -320,13 +357,16 @@ namespace EunSung.TeamForge
         }
 
         // Two moves can each be fine and together put an object inside itself.
-        private static void KeepParentUnlessCircular(Dictionary<string, TeamForgeHierarchyState> rows, TeamForgeHierarchyState state)
+        private static void KeepParentUnlessCircular(Dictionary<string, TeamForgeHierarchyState> rows, TeamForgeHierarchyState state, Dictionary<GameObject, string> idOf)
         {
             if (!rows.TryGetValue(state.ObjectId, out var row) || row.ParentObjectId == state.ParentObjectId) return;
-            var steps = rows.Count;
+            // A group that is not shared yet is above it too, and stays where it is.
+            string ParentOf(string id) => rows.TryGetValue(id, out var above) ? above.ParentObjectId
+                : TeamForgeObjectIdentity.TryResolveGameObject(id, out var own) && own != null ? ParentIdOf(own, idOf) : string.Empty;
+            var passed = new HashSet<string>(StringComparer.Ordinal);
             var id = row.ParentObjectId;
-            while (rows.TryGetValue(id, out var above) && id != state.ObjectId && steps-- > 0) id = above.ParentObjectId;
-            if (id != state.ObjectId && steps > 0) return;
+            while (id.Length != 0 && id != state.ObjectId && passed.Add(id)) id = ParentOf(id);
+            if (id.Length == 0) return;
             row.ParentObjectId = state.ParentObjectId;
             row.Transform = state.Transform?.Clone();
             LastShared.Plan.Overruled.Add(state.Name);
@@ -339,6 +379,8 @@ namespace EunSung.TeamForge
         private static void KeepPlaceUntilArranged(TeamForgeHierarchyState row)
         {
             var parent = ResolveParent(row);
+            // A part is found by its place in the instance.
+            if (row.PrefabPart && !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _)) return;
             row.SiblingIndex = TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) && target.transform.parent == parent
                 ? SiblingIndexOf(target.transform)
                 : LocalObjectByKey.Count + LastShared.Plan.Rows.Count;

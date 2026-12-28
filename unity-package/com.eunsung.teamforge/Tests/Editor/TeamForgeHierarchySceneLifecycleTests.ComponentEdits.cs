@@ -78,6 +78,33 @@ namespace EunSung.TeamForge.Tests
         private static string[] Sent(HierarchyOperationMessage message) =>
             message.componentEdits.Single().values.Select(value => value.path + "=" + value.value).ToArray();
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ComponentRemovedDuringSharedWriteIsNotReadAgain(bool mixed)
+        {
+            var owner = new GameObject("Owner");
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+                tracker.Observe(probe);
+                var valid = Value("speed", "number", "7");
+                var row = mixed ? ProbeEdit(valid, Value("removedField", "number", "2")).Single() : ProbeEdit(valid).Single();
+                var callbacks = 0;
+                var refused = tracker.Apply(probe, row, component =>
+                {
+                    Assert.That(probe.speed, Is.EqualTo(7f));
+                    callbacks++;
+                    Object.DestroyImmediate(component);
+                });
+                Assert.That(callbacks, Is.EqualTo(1));
+                Assert.That(probe == null, Is.True);
+                if (mixed) Assert.That(refused.Keys, Is.EquivalentTo(new[] { "removedField" }));
+                else Assert.That(refused, Is.Null);
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
         [Test]
         public void EveryKindOfSerializedValueTravelsToAnotherComponent()
         {
@@ -608,17 +635,15 @@ namespace EunSung.TeamForge.Tests
                 EditTracker.Observe(probe);
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "d" });
                 EditTracker.NoteChanged(probe);
-                // A teammate removed the last two meanwhile. The longer list goes
-                // out next, and nobody else has its third element any more.
+                // A teammate removed the last two meanwhile.
                 ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "1"));
-                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "b", "c", "d" }));
-                Assert.That(new[] { "items.Array.size=4", "items.Array.data[1].name=b", "items.Array.data[2].name=c", "items.Array.data[3].name=d" },
-                    Is.SubsetOf(Sent(scenario.SentOperations.Single())));
+                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "d" }));
+                Assert.That(new[] { "items.Array.size=2", "items.Array.data[1].name=d" }, Is.SubsetOf(Sent(scenario.SentOperations.Single())));
             }
         }
 
         [Test]
-        public void AnElementBothAddedAtTheSamePlaceIsTheLaterOneForEveryone()
+        public void WhatBothAddedToOneListStays()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -628,9 +653,12 @@ namespace EunSung.TeamForge.Tests
                 EditTracker.Observe(probe);
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "mine" });
                 EditTracker.NoteChanged(probe);
-                ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "2"), Value("items.Array.data[1].name", "text", "theirs"));
-                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "mine" }));
-                Assert.That(Sent(scenario.SentOperations.Single()), Has.Member("items.Array.data[1].name=mine"));
+                ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "2"), Value("items.Array.data[1].name", "text", "theirs"),
+                    Value("items.Array.data[1].counts.Array.size", "integer", "0"));
+                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "theirs", "mine" }));
+                var sent = Sent(scenario.SentOperations.Single());
+                Assert.That(new[] { "items.Array.size=3", "items.Array.data[2].name=mine" }, Is.SubsetOf(sent));
+                Assert.That(sent, Has.None.StartsWith("items.Array.data[1]"));
             }
         }
 
@@ -672,8 +700,6 @@ namespace EunSung.TeamForge.Tests
                 root.AddComponent<TeamForgeComponentEditOther>();
                 NoteStructure(root);
                 body.mass = 7f;
-                // The shared row says nothing about one yet.
-                root.AddComponent<AudioSource>();
                 Field(EditState, "Session").SetValue(null, "session");
                 try
                 {
@@ -681,7 +707,6 @@ namespace EunSung.TeamForge.Tests
                     InvokeHierarchy("KeepEditsForReload");
                     using (new ComponentEditScope())
                     using (new NegotiatedCapability("RigidbodyAvailable"))
-                    using (new NegotiatedCapability("AudioSourceAvailable"))
                     {
                         var kept = Field(EditState, "Kept");
                         kept.SetValue(null, JsonUtility.FromJson(SessionState.GetString(saved, string.Empty), kept.FieldType));
@@ -690,7 +715,7 @@ namespace EunSung.TeamForge.Tests
                         InvokeHierarchy("ApplySharedComponentValues", arrived, root, true);
                         Assert.That(body.mass, Is.EqualTo(7f), "an unsent value is not put back");
                         arrived.Rigidbody = TeamForgeRigidbodyValues.Read(root);
-                        Assert.That(InvokeHierarchy("ComponentValueEditKind", arrived, root), Is.EqualTo("set_audio_source"));
+                        Assert.That(InvokeHierarchy("ComponentValueEditKind", arrived, root), Is.Null);
                         scenario.Registry.Upsert(arrived);
                         InvokeHierarchy("RestoreKeptEdits", key, root);
                         kept.SetValue(null, null);
@@ -754,6 +779,79 @@ namespace EunSung.TeamForge.Tests
                 InvokeHierarchy("TickComponentEdits");
                 Assert.That(Sent(scenario.SentOperations.Single()), Is.EqualTo(new[] { "speed=8" }));
                 Assert.That(probe.target, Is.Not.Null);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RefusedOrUnchangedTeammateValueKeepsSavedSceneAndNativeUndo(bool refused)
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(probe, "Change local title");
+                probe.title = "mine";
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                Assert.That(probe.gameObject.scene.isDirty, Is.False);
+                EditTracker.Observe(probe);
+
+                var result = (Dictionary<string, string>)InvokeHierarchy("WriteSharedComponentEdits", probe,
+                    ProbeEdit(refused ? Value("removedField", "number", "4") : Value("speed", "number", "1")).Single());
+                if (refused) Assert.That(result.Keys, Is.EquivalentTo(new[] { "removedField" }));
+                else Assert.That(result, Is.Null);
+                Assert.That(probe.gameObject.scene.isDirty, Is.False);
+                Undo.PerformUndo();
+                Assert.That(probe.title, Is.Empty, "The local edit must still be undoable.");
+            }
+        }
+
+        [Test]
+        public void MixedTeammateValuesApplyValidFieldAndRetryDoesNotDirtySavedScene()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                EditTracker.Observe(probe);
+                var batch = ProbeEdit(Value("removedField", "number", "2"), Value("speed", "number", "7")).Single();
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var result = (Dictionary<string, string>)InvokeHierarchy("WriteSharedComponentEdits", probe, batch);
+                    Assert.That(result.Keys, Is.EquivalentTo(new[] { "removedField" }));
+                    Assert.That(probe.speed, Is.EqualTo(7f));
+                    Assert.That(probe.gameObject.scene.isDirty, Is.EqualTo(attempt == 0));
+                    if (attempt == 0) Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                }
+            }
+        }
+
+        [Test]
+        public void ACommittedTeammateValueKeepsUnrelatedNativeUndo()
+        {
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var probe = scenario.FirstRoot.AddComponent<TeamForgeComponentEditProbe>();
+                var other = scenario.FirstRoot.transform.GetChild(0).gameObject.AddComponent<TeamForgeComponentEditProbe>();
+                Undo.IncrementCurrentGroup();
+                Undo.RecordObject(other, "Unrelated local title");
+                other.title = "mine";
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                Assert.That(EditorSceneManager.SaveScene(probe.gameObject.scene), Is.True);
+                EditTracker.Observe(probe);
+                Assert.That(InvokeHierarchy("WriteSharedComponentEdits", probe,
+                    ProbeEdit(Value("speed", "number", "7")).Single()), Is.Null);
+                Assert.That(probe.speed, Is.EqualTo(7f));
+                Assert.That(probe.gameObject.scene.isDirty, Is.True);
+                Undo.PerformUndo();
+                Assert.That(other.title, Is.Empty);
+                Assert.That(probe.speed, Is.EqualTo(7f));
             }
         }
 
@@ -826,7 +924,7 @@ namespace EunSung.TeamForge.Tests
             try
             {
                 foreach (var component in target.GetComponents<Component>())
-                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(!(component is Transform) && !(component is Rigidbody)), component.GetType().Name);
+                    Assert.That(TeamForgeComponentProperties.IsShareable(component), Is.EqualTo(!(component is Transform)), component.GetType().Name);
                 var values = TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null, materials: false);
                 Assert.That(values.Keys, Has.None.StartsWith("m_Materials"));
                 Assert.That(TeamForgeComponentProperties.Read(target.GetComponent<MeshRenderer>(), _ => null).Keys,
@@ -935,7 +1033,7 @@ namespace EunSung.TeamForge.Tests
                 var physics = Whole(typeof(Rigidbody), 0, 1);
                 ReceiveComponentEdits(scenario, new[] { unknown, physics, Whole(typeof(TeamForgeComponentEditOther), 0, 1) });
                 Assert.That(scenario.FirstRoot.GetComponent<TeamForgeComponentEditOther>(), Is.Not.Null);
-                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Null, "shared another way");
+                Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Not.Null);
                 var notices = (HashSet<string>)Field(EditState, "Notices").GetValue(null);
                 Assert.That(notices, Has.Some.Contain("Game.NotHere"));
             }

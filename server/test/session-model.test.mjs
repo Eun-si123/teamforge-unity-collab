@@ -4,6 +4,7 @@ import { DEFAULTS } from "../src/config.mjs";
 import { HELLO_CAPABILITIES } from "../src/hello-negotiation.mjs";
 import { hierarchySnapshotAdmissionByteLength, hierarchySnapshotMessage, snapshotAdmissionByteLength } from "../src/hierarchy-model.mjs";
 import { captureRealtimeCheckpoint, createSessionAuthority, makeSessionKey, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
+import { shiftedRows } from "../test-support/shifted-rows.mjs";
 
 // Three Editors make random edits, some of them late, and leave, return and
 // find the Coordinator restarted (#1143). After every step an Editor that only
@@ -43,8 +44,9 @@ function run(seed) {
       if (message.type === "lock_released") replica.locks.delete(key(message));
       if (!["hierarchy_applied", "transform_applied"].includes(message.type)) continue;
       assert.equal(message.serverRevision, ++replica.revision, "no revision is skipped or repeated");
+      const shifted = shiftedRows(replica.rows.values(), message);
       for (const objectId of message.deletedObjectIds ?? []) replica.rows.delete(key({ ...message, objectId }));
-      for (const row of message.changedObjects ?? []) replica.rows.set(key(row), row);
+      for (const row of [...shifted, ...message.changedObjects ?? []]) replica.rows.set(key(row), row);
       const moved = message.type === "transform_applied" && replica.rows.get(key(message));
       if (!moved) continue;
       const { localPosition, localRotation, localScale, hasRectLayout, rectLayout } = message;
@@ -53,7 +55,9 @@ function run(seed) {
     }
   }
   function join(editor) {
-    Object.assign(editor, Object.fromEntries(HELLO_CAPABILITIES.map(name => [name, true])), { connectionId: `${editor.userId}-${++count}`,
+    // Older Editors, which are refused more, are in some of the Sessions.
+    const isWhole = seed % 3 !== 0 || editor.userId === "observer";
+    Object.assign(editor, Object.fromEntries(HELLO_CAPABILITIES.map(name => [name, isWhole || name === "supportsHierarchySync" || next(100) < 93])), { connectionId: `${editor.userId}-${++count}`,
       userName: editor.userId, userColor: "#336699", projectId: "project", sessionId: "session", sessionKey });
     deliver(authority.dispatch({ type: "register_presence", connection: editor, requestId: "hello", nowUnixMs: now }).effects);
   }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
-// Images, sounds, models, fonts, text and shaders someone puts into the Project
+// Images, sounds, videos, models, fonts, Sprite Atlases, text and shaders someone puts into the Project
 // during this Session, and Terrain and NavMesh data someone paints or bakes, with
 // the import settings Unity keeps beside each in its .meta file (#1143). The Session holds only what a file is: its GUID, path, SHA-256,
 // size and .meta text. The contents are in the MediaStore and travel in chunks
@@ -38,18 +38,29 @@ const isTga = head => head.length > 18 && head[1] <= 1 && [1, 2, 3, 9, 10, 11].i
 const isMp3 = head => startsWith("ID3")(head) || head.some((byte, index) => byte === 0xff && (head[index + 1] & 0xe0) === 0xe0);
 const isSound = head => chunkFile(["RIFF", "RF64"], "WAVE")(head) || chunkFile(["FORM"], "AIFF", "AIFC")(head) || startsWith("OggS", "fLaC")(head);
 
-// Unity's own file of a Terrain, NavMesh, Mesh, texture or, when it is too large
+// Unity's own file of a Terrain, NavMesh, Mesh, texture, baked lighting or occlusion or, when it is too large
 // for an asset file, a ScriptableObject: as text, or binary, where the version of
 // Unity follows a header of one of two lengths.
-const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238) &/;
+const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|363|1120) &/;
 const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
 const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
   (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
+
+// A Sprite Atlas, which only names the images in it.
+const ATLAS_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:612988286|687078895) &/;
+const isAtlas = head => ATLAS_TEXT.test(head.toString("latin1", 0, 128));
+const isVideo = head => ["ftyp", "moov", "mdat", "wide", "free", "skip"].includes(head.toString("latin1", 4, 8)) || startsWith("\x1a\x45\xdf\xa3")(head) ||
+  chunkFile(["RIFF"], "AVI ")(head);
 
 // The importers that Unity has in C#, each named by its script and never by one of the Project.
 const SCRIPTED = "ScriptedImporter";
 const madeBy = (fileId, guid, type) => `  script: {fileID: ${fileId}, guid: ${guid}, type: ${type}}`;
 const isAny = () => true;
+// With this setting Unity writes a C# script from it, to a place under Assets
+// that is given from there or from the folder of the file.
+const ACTIONS = /\.inputactions$/i;
+const WRITES_CODE = "  generateWrapperCode: 1";
+const WRITTEN = /^ {2}wrapperCodePath:(?: (?:(?!.*\.\.)[^\s/\\:"'][^\\:"'\p{C}]*\.cs)?)?$/iu;
 const isPlainText = head => !head.includes(0);
 
 // Unity reads a picture or sound by its contents, whatever its name says, so
@@ -60,8 +71,11 @@ const KINDS = [
   { path: /\.(?:wav|ogg|aiff?|flac)$/i, importer: "AudioImporter", isKind: isSound },
   { path: /\.mp3$/i, importer: "AudioImporter", isKind: head => isSound(head) || isMp3(head) },
   { path: /\.fbx$/i, importer: "ModelImporter", isKind: startsWith("Kaydara FBX Binary", "; FBX") },
+  { path: /\.(?:mp4|m4v|mov|webm|avi)$/i, importer: "VideoClipImporter", isKind: isVideo },
+  { path: /\.spriteatlasv2$/i, importer: "SpriteAtlasImporter", isKind: isAtlas },
+  { path: /\.spriteatlas$/i, importer: "NativeFormatImporter", isKind: isAtlas },
   // Lines of plain text, with nothing they have to begin with.
-  { path: /\.obj$/i, importer: "ModelImporter", isKind: isPlainText },
+  { path: /\.(?:obj|dae)$/i, importer: "ModelImporter", isKind: isPlainText },
   { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
   { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
   // Whatever is in these is only read, by the Project's own scripts or for the graphics card.
@@ -73,9 +87,13 @@ const KINDS = [
   { path: /\.shadersubgraph$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(11500000, "60072b568d64c40a485e0fc55012dc9f", 3)] },
   { path: /\.uxml$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(13804, "0000000000000000e000000000000000", 0)] },
   { path: /\.uss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12385, "0000000000000000e000000000000000", 0)] },
-  // With other settings it writes a C# script.
-  { path: /\.inputactions$/i, importer: SCRIPTED, isKind: isAny,
-    settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), "  generateWrapperCode: 0"] },
+  { path: /\.tss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12388, "0000000000000000e000000000000000", 0)] },
+  // Drawn in layers, for the 2D packages, which make a Prefab of the Sprites in one.
+  { path: /\.ase(?:prite)?$/i, importer: SCRIPTED, isKind: head => startsWith("\xe0\xa5")(head.subarray(4)), settings: [madeBy(11500000, "62a9f0aa5b59740cfbadc7e5f9823bb0", 3)] },
+  { path: /\.psb$/i, importer: SCRIPTED, isKind: startsWith("8BPS\0\x02"), settings: [madeBy(11500000, "b2a9591990af98743ba3ff7cf1000886", 3)] },
+  { path: /\.vfx$/i, importer: "VisualEffectImporter", isKind: isPlainText },
+  { path: ACTIONS, importer: SCRIPTED, isKind: isAny,
+    settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), ["  generateWrapperCode: 0", WRITES_CODE]] },
   { path: /\.cs$/i, importer: "MonoImporter", isKind: isPlainText, isCode: true },
   { path: /\.asmdef$/i, importer: "AssemblyDefinitionImporter", isKind: isPlainText, isCode: true },
   { path: /\.asmref$/i, importer: "AssemblyDefinitionReferenceImporter", isKind: isPlainText, isCode: true },
@@ -92,6 +110,10 @@ export const isMediaPath = path => isAssetPath(path) && isPortablePath(path) && 
 /** Whether this is code that runs on the computer of everyone who takes it. */
 export const isCodePath = path => typeof path === "string" && kindOf(path)?.isCode === true;
 
+/** Whether whoever takes this file gets code with it, also when Unity writes that from the file. */
+export const isCode = ({ path, meta }) => isCodePath(path) ||
+  (typeof path === "string" && ACTIONS.test(path) && metaTextOf(meta)?.split("\n").includes(WRITES_CODE) === true);
+
 /** Whether a file that begins like this is what its extension says. */
 export const isMediaContent = (path, head) => kindOf(path).isKind(head);
 
@@ -105,15 +127,20 @@ const metaTextOf = meta => textOf(meta)?.replaceAll("\r\n", "\n") ?? null;
 
 // One importer that only holds settings: the one Unity has for this extension.
 function isMeta(text, asset, path) {
-  const { importer, settings = [], isCode } = COPIED.test(path) ? { importer: "DefaultImporter" } : kindOf(path);
+  const { importer, settings = [], isCode: isScript } = COPIED.test(path) ? { importer: "DefaultImporter" } : kindOf(path);
   if (!text || UNPRINTABLE.test(text)) return false;
   const [version, guid, ...lines] = text.split("\n");
   const top = lines.filter(line => line !== "" && !line.startsWith(" "));
   // Unity writes none for a script that has the settings of a new one.
-  if (isCode && lines.every(line => line === "")) top.push(`${importer}:`);
+  if (isScript && lines.every(line => line === "")) top.push(`${importer}:`);
   return version === "fileFormatVersion: 2" && guid === `guid: ${asset}` && top.pop() === `${importer}:` &&
     (settings.length === 0 || lines.slice(lines.indexOf(`${importer}:`) + 1).every((line, index) => line === "" || (SETTING.test(line) && (index > 0 || line[2] !== " ")))) &&
-    settings.every(setting => lines.includes(setting) && lines.filter(line => line.startsWith(setting.slice(0, setting.indexOf(":") + 1))).length === 1) &&
+    settings.every(setting => {
+      const allowed = [setting].flat();
+      const given = lines.filter(line => line.startsWith(allowed[0].slice(0, allowed[0].indexOf(":") + 1)));
+      return given.length === 1 && allowed.includes(given[0]);
+    }) &&
+    (!lines.includes(WRITES_CODE) || lines.every(line => !line.startsWith("  wrapperCodePath:") || WRITTEN.test(line))) &&
     top.every(line => /^(?:timeCreated: [0-9]{1,13}|licenseType: [A-Za-z]{1,16})$/.test(line));
 }
 
@@ -127,7 +154,7 @@ const copyOf = ({ asset, path, sha256, size, meta, replaces, by }) =>
 
 function mediaError(file) {
   if (typeof file.asset !== "string" || !ASSET_GUID.test(file.asset)) return "asset must be the GUID of a Project asset.";
-  if (!isMediaPath(file.path)) return "path must be an image, sound, model, font, text, shader, script or .asset file under Assets.";
+  if (!isMediaPath(file.path)) return "path must be an image, sound, video, model, font, Sprite Atlas, text, shader, script or .asset file under Assets.";
   if (typeof file.sha256 !== "string" || !SHA256.test(file.sha256)) return "sha256 must be 64 lowercase hexadecimal characters.";
   if (!Number.isSafeInteger(file.size) || file.size < 1) return "size must be the number of bytes in the file.";
   if (typeof file.meta !== "string" || bytesOf({ ...file, replaces: undefined, by: undefined }) > MAXIMUM_FILE_BYTES)
@@ -160,10 +187,12 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
   const prior = session.assetMedia.get(message.asset);
   if (isRemoval(message)) {
     if (!prior) return "kept";
+    // Of what it was before a teammate changed it. Nobody deleted this one.
+    if (message.changedFrom && message.changedFrom !== assetMediaHash(prior)) return "asset_media_outdated";
     if (commit) put(session, message.asset, prior, null);
     return "removed";
   }
-  const by = isCodePath(message.path) ? session.members.get(message.userId)?.presence.displayName : undefined;
+  const by = isCode(message) ? session.members.get(message.userId)?.presence.displayName : undefined;
   let file = copyOf({ ...message, by, replaces: message.changedFrom ? [message.changedFrom] : undefined });
   if (prior) {
     const was = assetMediaHash(prior);

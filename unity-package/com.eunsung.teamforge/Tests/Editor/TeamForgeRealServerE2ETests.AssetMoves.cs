@@ -51,8 +51,16 @@ namespace EunSung.TeamForge.Tests
                 var clipId = TeamForgeAssetReference.Of(clip);
                 var clipGuid = clipId.Substring(0, 32);
                 string TeammatesClip() => teammate.Files.FindLast(file => file.asset == clipId) is { } last ? TeamForgeNewAssets.Unpack(last.data) : string.Empty;
-                yield return Until(() => TeammatesClip().Contains("m_SampleRate: 60"), "the new clip");
+                yield return Until(() => TeammatesClip().Contains("m_SampleRate: 60") && !TeamForgeNewAssets.HasUnsent, "the new clip");
                 Assert.That(AssetDatabase.MoveAsset(PlaceOf(clipGuid), newFolder + "/Run.anim"), Is.Empty);
+                yield return Until(() => SharedPlaceOf(clipGuid) == newFolder + "/Run.anim" && !TeamForgeNewAssets.HasUnsent, "the clip under its new name");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Files, Has.Count.EqualTo(1), "The name that Unity writes into the file goes with the move.");
+                // What a teammate changed at the same moment is no conflict with that.
+                teammate.MakeAsset(clipId, SharedPlaceOf(clipGuid), TeammatesClip().Replace("m_SampleRate: 60", "m_SampleRate: 48"), TeamForgeNewAssets.HashOf(TeammatesClip()));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<AnimationClip>(PlaceOf(clipGuid)).frameRate == 48f, "the teammate's change");
+                Assert.That(File.ReadAllText(PlaceOf(clipGuid)).Replace("\r\n", "\n"), Does.Contain("\n  m_Name: Run\n"), "The text was from before the new name.");
+                Assert.That(File.Exists(newFolder + "/Run (mine).anim"), Is.False);
                 SetRate(clipGuid, 30f);
                 yield return Until(() => TeammatesClip().Contains("m_SampleRate: 30") && !TeamForgeNewAssets.HasUnsent, "the changed clip");
                 Assert.That(SharedPlaceOf(clipGuid), Is.EqualTo(newFolder + "/Run.anim"));
@@ -117,13 +125,31 @@ namespace EunSung.TeamForge.Tests
             AssetDatabase.SaveAssets();
         }
 
+        [TestCase("Walk", "Run", ExpectedResult = "Run")]
+        [TestCase("Walk", "Run (1)", ExpectedResult = "Run (1)")]
+        [TestCase("Walk", "\uAC77\uAE30", ExpectedResult = "\"\\uAC77\\uAE30\"")]
+        [TestCase("\"\\uAC77\\uAE30\"", "Walk", ExpectedResult = "Walk")]
+        [TestCase("'a: b'", "Walk", ExpectedResult = "Walk")]
+        [TestCase("\"goes", "Walk", ExpectedResult = "\"goes")]
+        public string AFileGetsItsOwnNameInTextFromBeforeIt(string written, string name)
+        {
+            const string Other = "--- !u!206 &11\nBlendTree:\n  m_Name: Walk\n";
+            string TextOf(string main) => $"%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n{Other}--- !u!91 &9100000\nAnimatorController:\n  m_Name: {main}\n  m_SerializedVersion: 5\n";
+            var text = TeamForgeNewAssets.Named(TextOf(written), "0123456789abcdef0123456789abcdef:9100000", $"Assets/{name}.controller");
+            Assert.That(text, Does.Contain(Other));
+            var start = text.LastIndexOf("m_Name: ", StringComparison.Ordinal) + 8;
+            var now = text.Substring(start, text.IndexOf('\n', start) - start);
+            Assert.That(text, Is.EqualTo(TextOf(now)));
+            return now;
+        }
+
         // The Coordinator checks the same.
         [TestCase("Assets/a.mat", ExpectedResult = true)]
         [TestCase("Assets/\uC18C\uB9AC/a.PNG", ExpectedResult = true)]
         [TestCase("Assets/a b/c.txt", ExpectedResult = true)]
         [TestCase("Assets/a.shadergraph", ExpectedResult = true)]
-        [TestCase("Assets/a.cs", ExpectedResult = false)]
-        [TestCase("Assets/a.asmdef", ExpectedResult = false)]
+        [TestCase("Assets/a.cs", ExpectedResult = true)]
+        [TestCase("Assets/a.asmdef", ExpectedResult = true)]
         [TestCase("Assets/a.dll", ExpectedResult = false)]
         [TestCase("Assets/a.shader", ExpectedResult = true)]
         [TestCase("Assets/a.unity", ExpectedResult = false)]
@@ -163,14 +189,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AFolderWithAScriptInItIsNotMovedByHalf()
+        public void AFolderWithASceneInItIsNotMovedByHalf()
         {
             using (var folder = new MovesFolder())
             {
                 var red = folder.Material("Red");
                 var path = AssetDatabase.GUIDToAssetPath(red);
-                var script = folder.Path + "/Run.cs";
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, script }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.cs" });
+                var scene = folder.Path + "/Run.unity";
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.Empty);
                 TeamForgeAssetMoves.Note(new[] { folder.Path, path }, new[] { "Assets/Before", "Assets/Before/Red.mat" });
@@ -186,7 +212,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(MovesField<List<string>>("ToSend"), Is.EqualTo(new[] { red }));
 
                 // Whoever joins later must not get the shared place back into a folder that is not shared.
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, script }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.cs" });
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.EqualTo(new[] { red }));
             }

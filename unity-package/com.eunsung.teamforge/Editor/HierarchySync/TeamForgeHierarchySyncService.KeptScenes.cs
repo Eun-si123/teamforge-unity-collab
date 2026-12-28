@@ -55,6 +55,10 @@ namespace EunSung.TeamForge
             // By object. An identity from the Session is nowhere in the Scene.
             public List<string> ids = new List<string>();
             public List<int> broughtBack = new List<int>();
+            // Only for a Scene that was saved: what its file calls each object, and which ones a
+            // Prefab puts there. A Prefab that changes since gives the same file other objects.
+            public List<string> fileIds = new List<string>();
+            public List<int> parts = new List<int>();
             public List<KeptSharedRow> rows = new List<KeptSharedRow>();
         }
 
@@ -116,6 +120,7 @@ namespace EunSung.TeamForge
         {
             if (state == PlayModeStateChange.ExitingEditMode)
             {
+                NoteReferencesToRenewed();
                 KeptScenes.Kept = CaptureKeptScenes();
                 // An object that no file has is another one afterwards, and
                 // only its place tells whose identity it had.
@@ -144,15 +149,7 @@ namespace EunSung.TeamForge
             var references = new List<GameObject>();
             foreach (var sceneId in LastShared.SceneIds)
             {
-                if (!TryFindLoadedScene(sceneId, out var scene)) continue;
-                var objects = ObjectsOf(scene, out var saved);
-                var entry = new KeptScene { sceneId = sceneId, first = references.Count, saved = saved, structure = StructureOf(objects, saved) };
-                for (var index = 0; index < objects.Count; index++)
-                {
-                    entry.ids.Add(LastSharedIdOf(sceneId, objects[index]));
-                    if (LastShared.BroughtBack.Contains(objects[index])) entry.broughtBack.Add(index);
-                }
-                if (!TryKeepRows(entry, scene)) continue;
+                if (!TryFindLoadedScene(sceneId, out var scene) || !(CaptureKeptScene(sceneId, scene, references.Count, out var objects) is { } entry)) continue;
                 kept.scenes.Add(entry);
                 references.AddRange(objects);
             }
@@ -171,6 +168,18 @@ namespace EunSung.TeamForge
             return kept.scenes.Count == 0 ? null : kept;
         }
 
+        private static KeptScene CaptureKeptScene(string sceneId, Scene scene, int first, out List<GameObject> objects)
+        {
+            objects = ObjectsOf(scene, out var saved);
+            var entry = new KeptScene { sceneId = sceneId, first = first, saved = saved, structure = StructureOf(objects, saved) };
+            for (var index = 0; index < objects.Count; index++)
+            {
+                entry.ids.Add(LastSharedIdOf(sceneId, objects[index]));
+                if (LastShared.BroughtBack.Contains(objects[index])) entry.broughtBack.Add(index);
+            }
+            return TryKeepRows(entry, scene) ? entry : null;
+        }
+
         private static bool TryKeepRows(KeptScene kept, Scene scene)
         {
             var known = new HashSet<string>(kept.ids, StringComparer.Ordinal);
@@ -179,8 +188,11 @@ namespace EunSung.TeamForge
                 if (row.SceneId != kept.sceneId) continue;
                 var key = Key(row.SceneId, row.ObjectId);
                 // A row without an object counts as deleted here, so this one
-                // must not lose its object.
-                if (!known.Contains(row.ObjectId) && LocalObjectByKey.TryGetValue(key, out var target) && target != null && target.scene == scene) return false;
+                // must not lose its object. One that was unpacked has another ID in
+                // the file and is a new object.
+                if (!known.Contains(row.ObjectId) && LocalObjectByKey.TryGetValue(key, out var target) && target != null && target.scene == scene &&
+                    (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
+                     !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) || savedId == row.ObjectId)) return false;
                 var hasLink = PrefabLinks.ByKey.TryGetValue(key, out var link);
                 kept.rows.Add(new KeptSharedRow { shared = row.ToRecord(), hasLink = hasLink, link = link ?? string.Empty,
                     isMissed = Held.Missed.TryGetValue(key, out var wasNeverHere), wasNeverHere = wasNeverHere });
@@ -256,7 +268,8 @@ namespace EunSung.TeamForge
         }
 
         // All or nothing: an object that is not found again would look deleted.
-        private static void RestoreKeptScene(KeptScene kept, List<GameObject> references, bool compiled)
+        // `isOlder` is what was written down for a file, and more can have been shared since.
+        private static void RestoreKeptScene(KeptScene kept, List<GameObject> references, bool compiled, bool isOlder = false)
         {
             if (!TryFindLoadedScene(kept.sceneId, out var scene)) return;
             var rows = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
@@ -279,14 +292,16 @@ namespace EunSung.TeamForge
                 // After Play Mode these are other objects, in the same places.
                 targets = ObjectsOf(scene, out var saved);
                 targets.RemoveRange(saved, targets.Count - saved);
-                if (saved != kept.saved || StructureOf(targets, saved) != kept.structure || !HasAll(targets)) return;
+                if ((saved != kept.saved || StructureOf(targets, saved) != kept.structure || !HasAll(targets)) &&
+                    !TryFindByFileId(kept, rows, ref targets)) return;
             }
 
             var isComplete = true;
             for (var index = 0; index < targets.Count; index++)
             {
                 var id = kept.ids[index];
-                if (id.Length == 0 || targets[index] == null) continue;
+                if (id.Length == 0 || targets[index] == null ||
+                    (isOlder && !rows.ContainsKey(id) && TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(targets[index], out _))) continue;
                 var isBack = TeamForgeHierarchyIdentityRegistry.IsLogicalId(id)
                     ? TeamForgeHierarchyIdentityRegistry.BindAgain(id, targets[index])
                     : TeamForgeObjectIdentity.TryGetGlobalObjectId(targets[index], out var savedId) && savedId == id;
@@ -307,6 +322,26 @@ namespace EunSung.TeamForge
             if (!compiled) return;
             for (var index = 0; index < targets.Count; index++)
                 if (targets[index] != null && rows.TryGetValue(kept.ids[index], out var shared)) RememberKeptValues(shared, targets[index]);
+        }
+
+        // Leaves out of `rows` what a Prefab does not put there any more: nobody deleted that.
+        private static bool TryFindByFileId(KeptScene kept, Dictionary<string, TeamForgeHierarchyState> rows, ref List<GameObject> targets)
+        {
+            if (kept.fileIds.Count == 0) return false;
+            var byId = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            foreach (var target in targets)
+                if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var id)) byId[id] = target;
+            var found = new List<GameObject>();
+            for (var index = 0; index < kept.ids.Count; index++)
+            {
+                byId.TryGetValue(index < kept.fileIds.Count ? kept.fileIds[index] : string.Empty, out var target);
+                found.Add(target);
+                if (target != null || !rows.ContainsKey(kept.ids[index])) continue;
+                if (!kept.parts.Contains(index)) return false;
+                rows.Remove(kept.ids[index]);
+            }
+            targets = found;
+            return true;
         }
 
         // Values other than the shared ones that were not written down as an

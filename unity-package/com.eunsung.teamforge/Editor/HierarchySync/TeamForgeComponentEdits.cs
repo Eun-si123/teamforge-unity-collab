@@ -16,7 +16,7 @@ namespace EunSung.TeamForge
         internal const int MaximumComponents = 64;
         internal const int MaximumPathLength = 256;
         internal const int MaximumValueLength = 16384;
-        internal const int MaximumRowBytes = 65536;
+        internal const int MaximumRowBytes = 262144;
 
         internal const string Boolean = "boolean";
         internal const string Integer = "integer";

@@ -80,6 +80,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(AssetDatabase.AssetPathToGUID(copyPath), Is.Not.EqualTo(oldGuid));
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.Media.Keys, Is.EqualTo(new[] { freshGuid }), "What a teammate made is not sent back, and the copy stays here.");
+                AssetDatabase.RenameAsset(copyPath, "Kept");
+                copyPath = copyPath.Substring(0, copyPath.LastIndexOf('/')) + "/Kept" + Path.GetExtension(copyPath);
+                yield return Until(() => teammate.Media.ContainsKey(AssetDatabase.AssetPathToGUID(copyPath)), "the copy under a name of its own");
 
                 // Someone else joins later, without any of them.
                 AssetDatabase.SaveAssets();
@@ -88,12 +91,12 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeNewAssets.Clear();
                 yield return live.Connect("ci-media-late");
                 yield return Until(() => AssetDatabase.AssetPathToGUID(freshPath) == freshGuid && AssetDatabase.AssetPathToGUID(path) == guid &&
-                    AssetDatabase.AssetPathToGUID(oldPath) == oldGuid && File.Exists(freshPath) && File.Exists(path) && File.Exists(oldPath), "all images again");
+                    AssetDatabase.AssetPathToGUID(oldPath) == oldGuid && File.Exists(freshPath) && File.Exists(path) && File.Exists(oldPath) && File.Exists(copyPath), "all images again");
                 Assert.That(File.ReadAllBytes(freshPath), Is.EqualTo(bytes));
                 Assert.That(File.ReadAllBytes(oldPath), Is.EqualTo(second));
                 Assert.That(((TextureImporter)AssetImporter.GetAtPath(freshPath)).maxTextureSize, Is.EqualTo(64));
                 Assert.That(teammate.Refusals, Is.Empty);
-                foreach (var made in new[] { Path.GetDirectoryName(path).Replace('\\', '/'), freshPath, oldPath, AssetDatabase.GetAssetPath(paint) }) AssetDatabase.DeleteAsset(made);
+                foreach (var made in new[] { Path.GetDirectoryName(path).Replace('\\', '/'), freshPath, oldPath, copyPath, AssetDatabase.GetAssetPath(paint) }) AssetDatabase.DeleteAsset(made);
             }
         }
 
@@ -132,6 +135,8 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/\uC18C\uB9AC/step 1.wav", ExpectedResult = true)]
         [TestCase("Assets/a.fbx", ExpectedResult = true)]
         [TestCase("Assets/a.otf", ExpectedResult = true)]
+        [TestCase("Assets/a.psb", ExpectedResult = true)]
+        [TestCase("Assets/a.ase", ExpectedResult = true)]
         [TestCase("Assets/a.blend", ExpectedResult = false)]
         [TestCase("Assets/a.png.meta", ExpectedResult = false)]
         [TestCase("Assets/a.cs", ExpectedResult = true)]
@@ -176,16 +181,20 @@ namespace EunSung.TeamForge.Tests
             const string input = "ScriptedImporter:\n  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n  generateWrapperCode: ";
             bool IsValid(string path, string settings) => TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path);
             foreach (var (path, settings) in new[] { ("Assets/a.json", "TextScriptImporter:\n"), ("Assets/a.shader", "ShaderImporter:\n"), ("Assets/a.ShaderGraph", graph),
-                ("Assets/a.inputactions", input + "0\n"), ("Assets/StreamingAssets/a.json", "DefaultImporter:\n") })
+                ("Assets/a.inputactions", input + "0\n"), ("Assets/StreamingAssets/a.json", "DefaultImporter:\n"),
+                ("Assets/a.inputactions", input + "1\n  wrapperCodePath: \n"), ("Assets/a.inputactions", input + "1\n  wrapperCodePath: Assets/Editor/a.cs\n") })
                 Assert.That(IsValid(path, settings), Is.True, path);
             foreach (var (path, settings) in new[] { ("Assets/a.json", graph), ("Assets/a.json", "DefaultImporter:\n"), ("Assets/a.shadergraph", "ScriptedImporter:\n"),
-                ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "1\n"),
+                ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "2\n"),
+                ("Assets/a.inputactions", input + "1\n  wrapperCodePath: ../a.cs\n"), ("Assets/a.inputactions", input + "1\n  wrapperCodePath: C:/a.cs\n"),
                 // None of these is what Unity itself writes, and it would read another importer or a script to write.
                 ("Assets/a.inputactions", "ScriptedImporter:\n generateWrapperCode: 1\n userData:\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
                 ("Assets/a.inputactions", "ScriptedImporter:\n    generateWrapperCode: 1\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
                 ("Assets/a.inputactions", input + "0\n  \"generateWrapperCode\": 1\n"), ("Assets/a.inputactions", input + "0\u2028  generateWrapperCode: 1\n"),
                 ("Assets/StreamingAssets/a.json", "TextScriptImporter:\n") })
                 Assert.That(IsValid(path, settings), Is.False, path + " " + settings);
+            Assert.That(TeamForgeMediaFiles.IsCode("Assets/a.InputActions", start + input + "1\n"), Is.True, "Unity writes a script from it.");
+            Assert.That(TeamForgeMediaFiles.IsCode("Assets/a.inputactions", start + input + "0\n"), Is.False);
         }
 
         // Unity's own of each kind that this Project can import.
@@ -195,13 +204,20 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Table.csv", "a,b")]
         [TestCase("Tint.shader", TintShader)]
         [TestCase("Tint.hlsl", "#define TINT 1")]
+        [TestCase("Intro.mp4", "\0\0\0\u0018ftypmp42\0\0\0\0mp42isom")]
+        [TestCase("Chair.dae", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\"/>\n")]
         [TestCase("Tint.compute", "#pragma kernel Main\n[numthreads(1,1,1)] void Main() {}\n")]
+        [TestCase("Theme.tss", "@import url(\"unity-theme://default\");\nVisualElement {}\n")]
+        [TestCase("Look.uss", "VisualElement { color: red; }\n")]
+        [TestCase("Panel.uxml", "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Hi\" /></ui:UXML>\n")]
         public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
         {
             string path = null;
             try
             {
                 EnsureTemporaryFolder();
+                // There is no picture in this video and nothing in this model, and Unity says so.
+                LogAssert.ignoreFailingMessages = name.EndsWith(".mp4") || name.EndsWith(".dae");
                 path = NewFile(name, Encoding.ASCII.GetBytes(text));
                 var version = TeamForgeMediaFiles.Read(path);
                 Assert.That(version.IsKind, Is.True);
@@ -210,6 +226,43 @@ namespace EunSung.TeamForge.Tests
             finally
             {
                 if (path != null) AssetDatabase.DeleteAsset(path);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        // Unity's own of each kind that only its Editor can make.
+        [TestCase(".shadervariants")]
+        [TestCase(".fontsettings")]
+        [TestCase(".flare")]
+        [TestCase(".giparams")]
+        [TestCase(".preset")]
+        [TestCase(".guiskin")]
+        [TestCase(".signal")]
+        public void AnAssetUnityWritesIsOneThatTeammatesTake(string extension)
+        {
+            EnsureTemporaryFolder();
+            var path = $"{TemporaryFolder}/{Guid.NewGuid():N}{extension}";
+            var material = new Material(Shader.Find("Hidden/InternalErrorShader"));
+            try
+            {
+                AssetDatabase.CreateAsset(extension switch
+                {
+                    ".shadervariants" => new ShaderVariantCollection(),
+                    ".fontsettings" => new Font(),
+                    ".flare" => new Flare(),
+                    ".giparams" => new LightmapParameters(),
+                    ".preset" => new UnityEditor.Presets.Preset(material),
+                    ".guiskin" => ScriptableObject.CreateInstance<GUISkin>(),
+                    _ => (UnityEngine.Object)ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(),
+                }, path);
+                AssetDatabase.SaveAssets();
+                Assert.That(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(AssetDatabase.LoadMainAssetAtPath(path), out var guid, out long id), Is.True);
+                Assert.That(TeamForgeNewAssets.IsValid($"{guid}:{id}", path, TeamForgeNewAssets.Pack(File.ReadAllText(path)), out _), Is.True, File.ReadAllText(path));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(material);
+                AssetDatabase.DeleteAsset(path);
                 RemoveTemporaryFolderIfEmpty();
             }
         }
@@ -257,6 +310,35 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void ASpriteAtlasHasTheSettingsThatTeammatesTake()
+        {
+            string path = null;
+            try
+            {
+                EnsureTemporaryFolder();
+                path = AssetDatabase.GenerateUniqueAssetPath($"{TemporaryFolder}/Icons.spriteatlasv2");
+                UnityEditor.U2D.SpriteAtlasAsset.Save(new UnityEditor.U2D.SpriteAtlasAsset(), path);
+                AssetDatabase.ImportAsset(path);
+                var version = TeamForgeMediaFiles.Read(path);
+                Assert.That(version.IsKind, Is.True, "What Unity writes: " + File.ReadAllText(path));
+                Assert.That(TeamForgeMediaFiles.IsValidMeta(version.Meta, AssetDatabase.AssetPathToGUID(path), path), Is.True, "What Unity writes: " + version.Meta);
+            }
+            finally
+            {
+                if (path != null) AssetDatabase.DeleteAsset(path);
+                RemoveTemporaryFolderIfEmpty();
+            }
+        }
+
+        [Test]
+        public void AFileOfAnotherKindIsNotPassedOverInSilence()
+        {
+            foreach (var path in new[] { "Assets/a.dll", "Assets/a.blend", "Assets/a.preset" }) Assert.That(TeamForgeMediaFiles.IsMedia(path), Is.False, path);
+            Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", true), Does.StartWith("'Assets/a.dll'").And.Contain("팀원"));
+            Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", false), Does.Contain("not sent to teammates"));
+        }
+
+        [Test]
         public void AScriptIsCodeWhateverItsSettings()
         {
             const string start = "fileFormatVersion: 2\nguid: " + MediaGuid;
@@ -265,7 +347,7 @@ namespace EunSung.TeamForge.Tests
             {
                 Assert.That(TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path), Is.True, path + settings);
                 Assert.That(TeamForgeMediaFiles.IsCode(path), Is.True, path);
-                Assert.That(TeamForgeAssetMoves.IsMovedPath(path), Is.False, "Nobody else moves a script here: " + path);
+                Assert.That(TeamForgeAssetMoves.IsMovedPath(path), Is.True, path);
                 Assert.That(TeamForgeMediaFiles.IsKind(path, new byte[] { 0x4d, 0x5a, 0 }), Is.False, path);
             }
             foreach (var (path, settings) in new[] { ("Assets/a.cs", "\nTextScriptImporter:\n"), ("Assets/a.cs", "\n  executionOrder: 0\n"), ("Assets/a.txt", "\n"),
@@ -374,6 +456,19 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && !TeamForgeSharedScripts.Offers[0].IsBlocked, "the name to be free");
                     TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
                     yield return Until(() => AssetDatabase.AssetPathToGUID(ownPath) == other && File.Exists(ownPath), "the other script");
+
+                    // A teammate moves one: it stays here until the user takes that too. Mine go out.
+                    var moved = folder + "/Heroes/Hero.cs";
+                    teammate.MoveAssets((guid, moved));
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].MovedFrom == renamed, "the move to be offered");
+                    yield return Wait(1.5);
+                    Assert.That(File.Exists(renamed) && !File.Exists(moved), Is.True);
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                    yield return Until(() => AssetDatabase.GUIDToAssetPath(guid) == moved && File.Exists(moved), "the script at its new place");
+                    Assert.That(File.ReadAllBytes(moved), Is.EqualTo(Version(3)));
+                    Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
+                    Assert.That(AssetDatabase.RenameAsset(folder + "/Heroes", "People"), Is.Empty);
+                    yield return Until(() => teammate.Moves.TryGetValue(guid, out var there) && there == folder + "/People/Hero.cs", "my folder with a script in it");
                     Assert.That(teammate.Refusals, Is.Empty);
                 }
                 finally { AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets"); }
@@ -385,9 +480,11 @@ namespace EunSung.TeamForge.Tests
         {
             bool Fits(string path, string head) => TeamForgeMediaFiles.IsKind(path, Array.ConvertAll(head.ToCharArray(), letter => (byte)letter));
             foreach (var (path, head) in new[] { ("a.png", "\u0089PNG\r\n\u001a\n"), ("a.png", "\u00ff\u00d8\u00ff"), ("a.tif", "II*\0"), ("a.wav", "RIFF1234WAVE"),
-                ("a.aif", "FORM1234AIFF"), ("a.mp3", "ID3"), ("a.mp3", "\0\u00ff\u00fb"), ("a.fbx", "Kaydara FBX Binary"), ("a.obj", "v 0 0 0"), ("a.ttf", "\0\u0001\0\0") })
+                ("a.aif", "FORM1234AIFF"), ("a.mp3", "ID3"), ("a.mp3", "\0\u00ff\u00fb"), ("a.fbx", "Kaydara FBX Binary"), ("a.obj", "v 0 0 0"), ("a.ttf", "\0\u0001\0\0"),
+                ("a.mp4", "\0\0\0\u0018ftypmp42"), ("a.webm", "\u001a\u0045\u00df\u00a3"), ("a.avi", "RIFF1234AVI "), ("a.dae", "<COLLADA"), ("a.psb", "8BPS\0\u0002"), ("a.aseprite", "1234\u00e0\u00a5") })
                 Assert.That(Fits(path, head), Is.True, path);
-            foreach (var (path, head) in new[] { ("a.png", "MZ"), ("a.wav", "RIFF1234AVI "), ("a.fbx", "BLENDER"), ("a.obj", "MZ\0"), ("a.ttf", "PK"), ("a.tga", "MZ") })
+            foreach (var (path, head) in new[] { ("a.png", "MZ"), ("a.wav", "RIFF1234AVI "), ("a.fbx", "BLENDER"), ("a.obj", "MZ\0"), ("a.ttf", "PK"), ("a.tga", "MZ"),
+                ("a.mp4", "MZ123456"), ("a.avi", "RIFF1234WAVE"), ("a.spriteatlasv2", "MZ"), ("a.spriteatlas", "MZ"), ("a.psb", "8BPS\0\u0001"), ("a.ase", "MZ") })
                 Assert.That(Fits(path, head), Is.False, path);
         }
 

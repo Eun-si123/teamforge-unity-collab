@@ -150,7 +150,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ApplyRemoteSetsTheLayoutOnAUiObjectAndPositionOnAPlainOne()
+        public void ApplyRemoteSetsTheLayoutAndMakesAPlainObjectUi()
         {
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var canvas = new GameObject("Canvas", typeof(RectTransform));
@@ -174,7 +174,8 @@ namespace EunSung.TeamForge.Tests
                 "Once applied, the UI object reads as the shared pose, so nothing is sent back.");
 
             Assert.That(TeamForgeTransformState.ApplyRemote(plain, state), Is.True);
-            Assert.That(plain.transform.localPosition, Is.EqualTo(state.LocalPosition));
+            Assert.That(plain.transform, Is.InstanceOf<RectTransform>(), "Only its layout tells that a teammate made it UI.");
+            Assert.That(TeamForgeTransformState.Capture(plain.transform).ApproximatelyEquals(state), Is.True);
 
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         }

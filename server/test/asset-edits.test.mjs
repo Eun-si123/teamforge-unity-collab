@@ -19,8 +19,9 @@ test("an edit names a Project asset and values that no Scene is needed for (#114
   for (const [changes, expected] of [[{ asset: "Assets/Red.mat" }, /GUID/], [{ assetType: "Material" }, /assetType/], [{ values: [] }, /empty/],
     [{ values: [value("a", "1"), value("a", "2")] }, /twice/], [{ values: [value("a", "object:tf:1", "reference")] }, /other assets/],
     [{ values: [value("a", "x", "gone")] }, /other assets/], [{ values: [value("a", "x", "code")] }, /kind/],
-    [{ values: ["a", "b", "c", "d"].map(name => value(name, "x".repeat(16_000), "text")) }, /49152/]])
+    [{ values: Array.from({ length: 33 }, (_, index) => value(`v${index}`, "x".repeat(16_000), "text")) }, /524288/]])
     assert.match(errorOf(changes), expected);
+  assert.equal(errorOf({ values: Array.from({ length: 5_000 }, (_, index) => value(`items.Array.data[${index}].price`, "12.5")) }), null, "a large list");
 });
 
 test("a Session keeps the last value of each property and comes back from disk with them", () => {
@@ -37,6 +38,24 @@ test("a Session keeps the last value of each property and comes back from disk w
   assert.equal("assetEdits" in captureRealtimeCheckpoint(createSessionState()), false);
 });
 
+test("what is meant for a list as it was before a teammate's change is not taken (#1143)", () => {
+  const session = createSessionState();
+  const size = (count, path = "items.Array.size") => value(path, String(count), "integer");
+  const add = (from, price) => ({ ...edit(1, size(from + 1), value(`items.Array.data[${from}].price`, price)), listSizes: [size(from)] });
+  assert.equal(validateAssetEdit(add(2, "5")), null);
+  assert.equal(commitAssetEdit(session, add(2, "5")), null, "nobody changed the list in this Session");
+  assert.equal(commitAssetEdit(session, add(2, "7")), "asset_list_outdated");
+  assert.equal(commitAssetEdit(session, { ...edit(1, value("items.Array.data[2].price", "7")), listSizes: [size(2)] }), "asset_list_outdated");
+  assert.equal(commitAssetEdit(session, add(3, "7")), null);
+  assert.deepEqual(session.assetEdits.get(asset(1)).values, [size(4), value("items.Array.data[2].price", "5"), value("items.Array.data[3].price", "7")]);
+  assert.equal(commitAssetEdit(session, { ...edit(1, value("name", "1")), listSizes: [size(9, "others.Array.size")] }), null);
+  assert.equal(commitAssetEdit(session, edit(1, size(1))), null, "from an Editor that does not say");
+  assert.equal(validateAssetEdit({ ...add(2, "5"), listSizes: [] }), null);
+  for (const listSizes of [null, {}, [null], [value("items.Array.data[0]", "1", "integer")], [value("items.Array.size", "1", "text")], [size(1), size(1)],
+    Array.from({ length: 8_193 }, (_, at) => size(1, `l${at}.Array.size`))])
+    assert.match(validateAssetEdit({ ...add(2, "5"), listSizes }), /listSizes/);
+});
+
 test("a joining Editor gets everything in lists that fit a message, and a Session has a limit", () => {
   const session = createSessionState();
   const long = value("text", "x".repeat(16_000), "text");
@@ -46,6 +65,9 @@ test("a joining Editor gets everything in lists that fit a message, and a Sessio
   const lists = assetEditLists(session);
   assert.deepEqual(lists.flat(), [...session.assetEdits.values()]);
   assert.ok(lists.every(list => Buffer.byteLength(JSON.stringify(list)) < 50_000));
+  const large = createSessionState();
+  for (const index of [1, 2, 3]) commitAssetEdit(large, edit(index, ...(index === 2 ? Array.from({ length: 5_000 }, (_, at) => value(`v${at}`, "1")) : [value("a", "1")])));
+  assert.deepEqual(assetEditLists(large).map(list => list.length), [1, 1, 1], "a large asset travels by itself");
   assert.equal(commitAssetEdit(session, edit(1, value("text", "", "text"))), null, "a value that shrinks makes room");
   assert.equal(commitAssetEdit(session, edit(count + 1, long)), null);
 });

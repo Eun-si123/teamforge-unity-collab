@@ -10,7 +10,10 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // Editor took out again, such as an override of a Material Variant, is "gone".
 
 const MAXIMUM_ASSETS = 1_024;
-const MAXIMUM_ASSET_BYTES = 49_152;
+// A list of a thousand items has some thousand values, and one put in front changes them all.
+const MAXIMUM_ASSET_BYTES = 524_288;
+const LIST_BYTES = 49_152;
+const MAXIMUM_LISTS = 8_192;
 export const MAXIMUM_ASSET_EDIT_BYTES = 4_194_304;
 const KIND_IS_FINE = value => value.kind === "gone" ? value.value === ""
   : value.kind !== "reference" || value.value === "" || value.value.startsWith("asset:");
@@ -28,16 +31,31 @@ function entryError(entry) {
 
 export function validateAssetEdit(message) {
   return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ??
-    validateText(message.userId, "userId", 128) ?? entryError(message);
+    validateText(message.userId, "userId", 128) ?? entryError(message) ?? listSizesError(message.listSizes);
+}
+
+function listSizesError(sizes) {
+  if (sizes === undefined) return null;
+  if (!Array.isArray(sizes) || sizes.length > MAXIMUM_LISTS) return `listSizes must be an array of at most ${MAXIMUM_LISTS} sizes.`;
+  return valuesError(sizes, "listSizes") ?? (sizes.every(size => size.kind === "integer" && size.path.endsWith(".Array.size"))
+    ? null : "listSizes must hold the sizes of lists.");
+}
+
+// What comes for a list that a teammate made longer or shorter meanwhile
+// names other elements than its sender means.
+function isOfAnotherList(values, sizes = []) {
+  const known = new Map(sizes.map(size => [size.path, size.value]));
+  return known.size > 0 && values.some(({ path, value }) => known.has(path) && known.get(path) !== value);
 }
 
 const frozen = (asset, assetType, values) => Object.freeze({ asset, assetType,
   values: Object.freeze(values.map(({ path, kind, value }) => Object.freeze({ path, kind, value }))) });
 
 /** Takes an edit into the Session's assets. Text says why it cannot. */
-export function commitAssetEdit(session, { asset, assetType, values }) {
+export function commitAssetEdit(session, { asset, assetType, values, listSizes }) {
   const prior = session.assetEdits.get(asset);
   if (prior && prior.assetType !== assetType) return "asset_type_changed";
+  if (prior && isOfAnotherList(prior.values, listSizes)) return "asset_list_outdated";
   const next = frozen(asset, assetType, prior ? mergedValues(prior.values, values) : values);
   const bytes = session.assetEditBytes - (prior ? bytesOf(prior) : 0) + bytesOf(next);
   if (bytesOf(next.values) > MAXIMUM_ASSET_BYTES || bytes > MAXIMUM_ASSET_EDIT_BYTES || (!prior && session.assetEdits.size >= MAXIMUM_ASSETS))
@@ -50,7 +68,7 @@ export function commitAssetEdit(session, { asset, assetType, values }) {
 /** What a joining Editor needs, in lists that each fit a message. */
 export const assetEditLists = session => listsOf(session.assetEdits.values());
 
-/** Splits entries into lists that each fit a message. */
+/** Splits entries into lists that each fit a message. A large one has a list of its own. */
 export function listsOf(entries) {
   const lists = [];
   let room = 0;
@@ -58,7 +76,7 @@ export function listsOf(entries) {
     const bytes = bytesOf(entry);
     if (lists.length === 0 || bytes > room) {
       lists.push([]);
-      room = MAXIMUM_ASSET_BYTES;
+      room = LIST_BYTES;
     }
     lists.at(-1).push(entry);
     room -= bytes;

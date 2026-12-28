@@ -570,5 +570,7 @@ namespace EunSung.TeamForge
         public string Kind { get; }
         public bool AuthorityBeforeLocalMutation { get; }
         public long BaseRevision { get; }
+        // The objects that a placed Prefab instance brings along.
+        internal string[] PartIds { get; set; } = Array.Empty<string>();
     }
 }

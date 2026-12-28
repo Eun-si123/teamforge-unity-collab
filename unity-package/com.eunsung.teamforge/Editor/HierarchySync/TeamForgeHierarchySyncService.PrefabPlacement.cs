@@ -368,6 +368,36 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // Someone here applied an instance to its Prefab, with this object that was added to it,
+        // while a teammate moved the object somewhere else. The Prefab keeps its part, and what
+        // moves is an object like that one: for the Session it never was a part.
+        private static GameObject TakenOutOfPrefab(TeamForgeHierarchyState row, GameObject target)
+        {
+            if (row.PrefabPart || !string.IsNullOrEmpty(row.PrefabAssetGuid) || IsPrefabModeObject(target) || !HasPrefabDefinedPlacement(target)) return target;
+            var moved = new List<(string id, int index)>();
+            var parts = target.GetComponentsInChildren<Transform>(true);
+            for (var index = 0; index < parts.Length; index++)
+            {
+                if (!TeamForgeObjectIdentity.TryGetCollaborativeObjectId(parts[index].gameObject, out var id) ||
+                    !Authoritative.TryPeekByKey(Key(row.SceneId, id), out var shared)) continue;
+                // A copy is no instance of the Prefab that one of these may be.
+                if (shared.PrefabPart || !string.IsNullOrEmpty(shared.PrefabAssetGuid) || !TeamForgeHierarchyIdentityRegistry.IsLogicalId(id)) return target;
+                moved.Add((id, index));
+            }
+            var copy = UnityEngine.Object.Instantiate(target);
+            copy.name = target.name;
+            SceneManager.MoveGameObjectToScene(copy, target.scene);
+            var copies = copy.GetComponentsInChildren<Transform>(true);
+            foreach (var (id, index) in moved)
+            {
+                TeamForgeHierarchyIdentityRegistry.Forget(id);
+                TeamForgeHierarchyIdentityRegistry.BindLogical(id, copies[index].gameObject);
+                if (LocalObjectByKey.ContainsKey(Key(row.SceneId, id))) LocalObjectByKey[Key(row.SceneId, id)] = copies[index].gameObject;
+            }
+            EditorSceneManager.MarkSceneDirty(copy.scene);
+            return copy;
+        }
+
         // After a teammate's change: everything a Prefab defines is where the
         // rows say, not counting what is still only in this Scene.
         private static bool KeepsPrefabOrder(List<TeamForgeHierarchyState> changed, out string error)
@@ -377,7 +407,7 @@ namespace EunSung.TeamForge
             {
                 if (!LocalObjectByKey.TryGetValue(Key(row.SceneId, row.ObjectId), out var target) || target == null ||
                     target.transform.parent == null || SiblingIndexOf(target.transform) == row.SiblingIndex ||
-                    !HasPrefabDefinedPlacement(target) || IsHeldGroup(row.SceneId, row.ParentObjectId)) continue;
+                    PrefabParts.Outdated.Contains(Key(row.SceneId, row.ObjectId)) || !HasPrefabDefinedPlacement(target) || IsHeldGroup(row.SceneId, row.ParentObjectId)) continue;
                 var before = 0;
                 for (var index = 0; index < SiblingIndexOf(target.transform); index++)
                     if (TeamForgeObjectIdentity.TryGetCollaborativeObjectId(ChildOf(target.transform.parent, index).gameObject, out var id) &&
@@ -496,7 +526,8 @@ namespace EunSung.TeamForge
             PrefabUtility.GetPrefabInstanceStatus(parent) == PrefabInstanceStatus.Connected;
 
         private static void NoticeChangedPrefab() => SetStatus("A Prefab asset has other parts here than for your teammates. " +
-            "Those parts stay local in every instance until you publish a saved Project baseline; everything else is shared.");
+            (TeamForgeConnectionService.AssetFilesAvailable ? "They come to every instance once the Prefab is shared; everything else is shared."
+                : "Those parts stay local in every instance until you publish a saved Project baseline; everything else is shared."));
 
         // Unity takes an object out of an instance as an override of its own.
         private static bool CanDeleteAlone(GameObject target) => !HasPrefabDefinedPlacement(target) ||
@@ -613,6 +644,7 @@ namespace EunSung.TeamForge
         {
             error = string.Empty;
             PrefabParts.Sources.Clear();
+            PrefabParts.Built.Clear();
             foreach (var row in rows)
                 if (!string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
                     PrefabSourceOrderHash(AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid))) != row.PrefabSourceOrderHash &&
@@ -659,6 +691,9 @@ namespace EunSung.TeamForge
                     // still uses the shared asset (including legacy rows).
                     var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
                         ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
+                    // Unpacked here, or given another Prefab, without a connection:
+                    // it is shared anew as soon as the Scene is merged.
+                    if (RejoinsScene(root.SceneId) && PrefabLinkOf(existing) is { } link && IsAnotherPrefab(root, link)) continue;
                     if (string.IsNullOrEmpty(existingPath) ||
                         !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
                     {
@@ -670,14 +705,22 @@ namespace EunSung.TeamForge
                     // from placement, so a same-GUID reorder still fails closed.
                     if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
                     var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+                    if (existingAsset != null && PrefabSourceOrderHash(existingAsset) == root.PrefabSourceOrderHash)
+                    {
+                        // The file of the Scene may not know yet which of its parts is which.
+                        partsByParent ??= PartsByParent(rows);
+                        PrefabShapeMatches(existingAsset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty);
+                        continue;
+                    }
                     // One changed during this Session is about to be renewed.
-                    if (existingAsset == null ||
-                        (PrefabSourceOrderHash(existingAsset) != root.PrefabSourceOrderHash && !TeamForgeNewAssets.IsChangedInSession(existingPath)))
+                    if (existingAsset == null || !TeamForgeNewAssets.IsChangedInSession(existingPath))
                     {
                         error = $"The source order of the shared Prefab '{existing.name}' differs in this Project. " +
                             "Keep a copy of local edits, then restore the matching Prefab before rejoining.";
                         return false;
                     }
+                    partsByParent ??= PartsByParent(rows);
+                    NoteOutdated(root, partsByParent, null);
                     continue;
                 }
                 partsByParent ??= PartsByParent(rows);
@@ -694,12 +737,76 @@ namespace EunSung.TeamForge
                     (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
                      PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash))
                 {
+                    // Someone changed the Prefab while a teammate placed it. What is
+                    // built from it here is renewed for everyone, as the others are.
+                    if (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) && TeamForgeNewAssets.IsChangedInSession(path))
+                    {
+                        NoteOutdated(root, partsByParent, asset.transform);
+                        continue;
+                    }
                     error = $"This Project's copy of Prefab '{asset.name}' differs from the one a teammate placed. " +
                         "Update the Project to the Session's version before rejoining.";
                     return false;
                 }
             }
             return true;
+        }
+
+        // The rows of an instance of the Prefab as it was before. Its parts are found by their
+        // names in `asset`, or in the instance that is here already when there is none.
+        private static void NoteOutdated(TeamForgeHierarchyState root, Dictionary<string, List<TeamForgeHierarchyState>> partsByParent, Transform asset)
+        {
+            void Visit(TeamForgeHierarchyState row, Transform node)
+            {
+                var key = Key(row.SceneId, row.ObjectId);
+                PrefabParts.Missing.Remove(key);
+                PrefabParts.Outdated.Add(key);
+                if (!partsByParent.TryGetValue(row.ObjectId, out var parts)) return;
+                var taken = new HashSet<Transform>();
+                foreach (var part in parts)
+                {
+                    Transform source = null;
+                    if (node != null)
+                        foreach (Transform child in node)
+                            if (child.name == part.Name && taken.Add(child))
+                            {
+                                source = child;
+                                break;
+                            }
+                    if (source != null) PrefabParts.Sources[part.ObjectId] = source.gameObject;
+                    else PrefabParts.Sources.Remove(part.ObjectId);
+                    if (source != null || (node == null && TeamForgeObjectIdentity.TryResolveGameObject(part.ObjectId, out _))) Visit(part, source);
+                    else PrefabParts.Missing.Add(Key(part.SceneId, part.ObjectId));
+                }
+            }
+            Visit(root, asset);
+        }
+
+        // An instance of the Prefab as it was before has rows for which there is nothing
+        // here. They go when it is renewed, and with them what someone put into those.
+        private static List<TeamForgeHierarchyState> WithoutMissingParts(List<TeamForgeHierarchyState> rows)
+        {
+            if (PrefabParts.Outdated.Count == 0) return rows;
+            for (var changed = true; changed;)
+            {
+                changed = false;
+                foreach (var row in rows)
+                {
+                    var (key, parent) = (Key(row.SceneId, row.ObjectId), Key(row.SceneId, row.ParentObjectId));
+                    var isInside = !string.IsNullOrEmpty(row.ParentObjectId);
+                    if (isInside && PrefabParts.Missing.Contains(parent)) changed |= PrefabParts.Missing.Add(key);
+                    // Someone took it out again.
+                    else if (!row.PrefabPart) changed |= PrefabParts.Missing.Remove(key);
+                    if (isInside && PrefabParts.Outdated.Contains(parent)) changed |= PrefabParts.Outdated.Add(key);
+                }
+            }
+            return rows.FindAll(row =>
+            {
+                var key = Key(row.SceneId, row.ObjectId);
+                if (!PrefabParts.Missing.Contains(key)) return true;
+                LocalObjectByKey[key] = null;
+                return false;
+            });
         }
 
         // In sibling order, without the objects someone added between them.
@@ -721,6 +828,20 @@ namespace EunSung.TeamForge
         {
             // The object of the asset that each part still to be built comes from.
             internal static readonly Dictionary<string, GameObject> Sources = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            // The objects in an instance that was built just now. Until the
+            // Scene is saved, Unity can give them the ID that those of an
+            // instance deleted before had, so an identity found by it is not theirs.
+            internal static readonly HashSet<GameObject> Built = new HashSet<GameObject>();
+            // Rows of instances that are about to be renewed, because their Prefab changed since. The
+            // order of what is in them is that of the Prefab now, and the missing have no object here.
+            internal static readonly HashSet<string> Outdated = new HashSet<string>(StringComparer.Ordinal);
+            internal static readonly HashSet<string> Missing = new HashSet<string>(StringComparer.Ordinal);
+
+            internal static void ForgetOutdated()
+            {
+                Outdated.Clear();
+                Missing.Clear();
+            }
         }
 
         // A marked child override must belong to the exact witnessed regular
@@ -778,10 +899,15 @@ namespace EunSung.TeamForge
                 {
                     var path = AssetDatabase.GUIDToAssetPath(root.PrefabAssetGuid);
                     var asset = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
-                    if (asset == null || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular ||
-                        PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash) return false;
+                    if (asset == null || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular) return false;
+                    if (PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash)
+                    {
+                        if (!TeamForgeNewAssets.IsChangedInSession(path)) return false;
+                        continue;
+                    }
                     Transform local = null;
-                    if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
+                    // What was changed here without a connection is merged.
+                    if (!RejoinsScene(root.SceneId) && TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
                     {
                         if (existing == null || !PrefabUtility.IsOutermostPrefabInstanceRoot(existing) ||
                             PrefabUtility.GetCorrespondingObjectFromSource(existing) != asset) return false;
@@ -806,7 +932,7 @@ namespace EunSung.TeamForge
                     if (native != null && (native = PartFrom(native, source.gameObject)) == null) return false;
                 }
                 if (source is RectTransform || native is RectTransform) return false;
-                if (TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var bound) &&
+                if (!RejoinsScene(row.SceneId) && TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var bound) &&
                     (native == null || bound != native.gameObject)) return false;
             }
             error = string.Empty;
@@ -854,13 +980,15 @@ namespace EunSung.TeamForge
                     error = $"Prefab {ShortId(state.PrefabAssetGuid)} could not be placed from this Project.";
                     return false;
                 }
-                if (!TryRemoveFromInstance(target, state.PrefabRemoved))
+                if (!PrefabParts.Outdated.Contains(Key(state.SceneId, state.ObjectId)) && !TryRemoveFromInstance(target, state.PrefabRemoved))
                 {
                     UnityEngine.Object.DestroyImmediate(target);
                     target = null;
                     error = $"Prefab {ShortId(state.PrefabAssetGuid)} could not be changed the way the shared one was.";
                     return false;
                 }
+                foreach (var built in target.GetComponentsInChildren<Transform>(true)) PrefabParts.Built.Add(built.gameObject);
+                NotePrefabLink(state, target);
             }
             else
             {
@@ -874,7 +1002,7 @@ namespace EunSung.TeamForge
                 }
                 target = part.gameObject;
                 if (!PrefabUtility.IsPartOfPrefabInstance(target) || PrefabUtility.IsOutermostPrefabInstanceRoot(target) ||
-                    (TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out var bound) && bound != state.ObjectId))
+                    (!PrefabParts.Built.Remove(target) && TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out var bound) && bound != state.ObjectId))
                 {
                     target = null;
                     error = $"Prefab part {ShortId(state.ObjectId)} does not match the instance this Editor built.";

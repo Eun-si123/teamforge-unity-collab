@@ -17,6 +17,7 @@ namespace EunSung.TeamForge
         private const double SameObjectIntervalSeconds = 0.1;
         private const double RetrySeconds = 0.5;
         private const double TickBudgetSeconds = 0.004;
+        private const double FirstRecordBudgetSeconds = 0.05;
         private const int MinimumRecordsPerTick = 16;
 
         // Its state, cleared as one.
@@ -114,9 +115,8 @@ namespace EunSung.TeamForge
         }
 
         // Without a connection, only a change to what this Editor saw before it
-        // can be told from what teammates did meanwhile.
-        private static bool CanTellChange(Component component) => _wasConnected || ComponentEdits.Tracker.IsKnown(component);
-
+        // can be told from what teammates did meanwhile. The values of a Component
+        // need no such record: those that teammates changed win when it is sent.
         private static bool CanTellStructure(GameObject target) => _wasConnected ||
             (TryFindSharedRow(target, out var state) && ComponentEdits.Structure.IsRecorded(Key(state.SceneId, state.ObjectId), target));
 
@@ -143,7 +143,7 @@ namespace EunSung.TeamForge
                 {
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-                        if (ObjectOf(change) is Component component && CanTellChange(component)) ComponentEdits.Tracker.NoteChanged(component);
+                        if (ObjectOf(change) is Component component) ComponentEdits.Tracker.NoteChanged(component);
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         stream.GetChangeGameObjectStructureEvent(index, out var structure);
@@ -203,16 +203,19 @@ namespace EunSung.TeamForge
                     if (TeamForgeTilemapValues.Is(component)) ComponentEdits.ToObserve.Enqueue(component.gameObject);
                 }
             // Every Editor's copy of the asset has what this one gained or lost.
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(instance);
             if (PrefabUtility.GetRemovedComponents(instance).Count == 0)
                 foreach (var transform in instance.GetComponentsInChildren<Transform>(true))
-                    if (TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
+                    // An object that was only put in there has nothing from the asset.
+                    if (PrefabUtility.GetOutermostPrefabInstanceRoot(transform.gameObject) == root &&
+                        TryFindSharedRow(transform.gameObject, out var state) && Key(state.SceneId, state.ObjectId) is var key &&
                         ComponentEdits.Structure.IsRecorded(key, transform.gameObject))
                         ComponentEdits.Structure.Record(key, transform.gameObject, component =>
                             ComponentEdits.Structure.Contains(key, component) || !PrefabUtility.IsAddedComponentOverride(component));
             ObserveSelectedComponents();
         }
 
-        // True for a Light or Camera whose values are in the row's own field, and
+        // True for a Component whose values are in the row's own field, and
         // for Colliders of Collider collaboration, which gives each its own
         // identity: those of a shared primitive, and Box, Sphere and Capsule
         // Colliders saved in the one Scene that a Session can have it for. Every
@@ -220,8 +223,10 @@ namespace EunSung.TeamForge
         internal static bool IsSharedApart(GameObject target, Type type)
         {
             var isCollider = typeof(Collider).IsAssignableFrom(type);
-            if ((!isCollider && type != typeof(Light) && type != typeof(Camera)) || !TryFindSharedRow(target, out var row)) return false;
-            if (!isCollider) return type == typeof(Light) ? row.Light != null : row.Camera != null;
+            var hasField = type == typeof(Light) || type == typeof(Camera) || type == typeof(Rigidbody) || type == typeof(AudioSource);
+            if ((!isCollider && !hasField) || !TryFindSharedRow(target, out var row)) return false;
+            if (hasField)
+                return (type == typeof(Light) ? row.Light : type == typeof(Camera) ? row.Camera : type == typeof(Rigidbody) ? row.Rigidbody : (object)row.AudioSource) != null;
             if (!string.IsNullOrEmpty(row.PrimitiveTemplate)) return true;
             return TeamForgeConnectionService.ComponentPropertySyncAvailable && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) &&
                 TeamForgeConnectionService.RequiredComponentSceneId == row.SceneId &&
@@ -259,8 +264,6 @@ namespace EunSung.TeamForge
             if (!TracksComponentEdits || TeamForgeAnimationPreview.IsOn) return;
             var now = EditorApplication.timeSinceStartup;
             var end = now + TickBudgetSeconds;
-            // Some each time, or a slow Editor would not know what was removed.
-            RecordQueuedComponents(MinimumRecordsPerTick, 0);
             if (ComponentEdits.ToApply.Count != 0)
                 foreach (var key in new List<string>(ComponentEdits.ToApply))
                 {
@@ -292,6 +295,8 @@ namespace EunSung.TeamForge
             ComponentEdits.ToRecord.Clear();
             if (!TracksComponentEdits) return;
             foreach (var key in LocalObjectByKey.Keys) ComponentEdits.ToRecord.Enqueue(key);
+            // Most Scenes at once, and the rest little by little.
+            RecordQueuedComponents(0, EditorApplication.timeSinceStartup + FirstRecordBudgetSeconds);
         }
 
         // False when there was no time for all of them.
@@ -317,10 +322,11 @@ namespace EunSung.TeamForge
             if ((ComponentEdits.Tracker.Changed.Count == 0 && ComponentEdits.StructureChanged.Count == 0) || now < ComponentEdits.NextSend ||
                 ComponentEdits.InFlight.Count >= MaximumEditsInFlight) return;
             var end = EditorApplication.timeSinceStartup + TickBudgetSeconds;
-            var targets = new List<GameObject>(ComponentEdits.StructureChanged);
+            var targets = new List<GameObject>();
+            foreach (var target in ComponentEdits.StructureChanged) targets.Add(TeamForgeComponentEditTracker.Living(target) ?? target);
             foreach (var component in new List<Component>(ComponentEdits.Tracker.Changed))
-                if (component == null) ComponentEdits.Tracker.ForgetChange(component);
-                else targets.Add(component.gameObject);
+                if (TeamForgeComponentEditTracker.Living(component) is { } living) targets.Add(living.gameObject);
+                else ComponentEdits.Tracker.ForgetChange(component);
             var seen = new HashSet<GameObject>();
             foreach (var target in targets)
             {
@@ -476,7 +482,14 @@ namespace EunSung.TeamForge
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
             // Of a placed Prefab, only what this instance overrides is sent.
             if (state.PrefabPart || !string.IsNullOrEmpty(state.PrefabAssetGuid))
-                foreach (var component in target.GetComponents<Component>()) ComponentEdits.Tracker.NoteChanged(component);
+                foreach (var component in target.GetComponents<Component>())
+                {
+                    // Its script is not in this Project.
+                    if (component == null) continue;
+                    // Whatever teammates knew of it was of the object it was before.
+                    ComponentEdits.Tracker.ForgetAll(component);
+                    ComponentEdits.Tracker.NoteChanged(component);
+                }
             ComponentEdits.Tracker.RetryLocalValues();
         }
 

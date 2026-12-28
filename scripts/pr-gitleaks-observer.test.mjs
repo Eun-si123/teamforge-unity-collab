@@ -38,7 +38,9 @@ test('the job token authenticates only the fixed metadata reads', async () => {
   assert.equal((await result).status, 'pass');
   assert.deepEqual(calls, ['pulls/12', 'branches/main', 'scan', 'pulls/12', 'branches/main']);
   assert.equal(trustedToken(token), token);
-  for (const unsafe of [undefined, '', 'short', 'ghs_' + 'x'.repeat(36) + '\nX-Injected: 1', 'a b'.repeat(10), 7])
+  const stateless = 'ghs_1234567_' + ['h'.repeat(40), 'p'.repeat(380), 's'.repeat(86)].join('.');
+  assert.equal(trustedToken(stateless), stateless, 'the job token has been about 520 characters since October 2026');
+  for (const unsafe of [undefined, '', 'short', 'ghs_' + 'x'.repeat(36) + '\nX-Injected: 1', 'x'.repeat(4097), 'a b'.repeat(10), 7])
     assert.equal(trustedToken(unsafe), undefined, 'anything else reads anonymously, as before');
 });
 

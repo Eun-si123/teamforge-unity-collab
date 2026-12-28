@@ -1,5 +1,7 @@
 import { MAXIMUM_ASSET_EDIT_BYTES } from "./asset-edits.mjs";
 import { MAXIMUM_ASSET_FILE_BYTES } from "./asset-files.mjs";
+import { MAXIMUM_ASSET_DELETE_BYTES } from "./asset-deletes.mjs";
+import { MAXIMUM_ASSET_PACKAGE_BYTES } from "./asset-packages.mjs";
 import { MAXIMUM_ASSET_MOVE_BYTES } from "./asset-moves.mjs";
 import { MAXIMUM_ASSET_MEDIA_STATE_BYTES, assetMediaOutcome, isMediaContent, mediaChunkBytes, mediaContents } from "./asset-media.mjs";
 import { MediaStore, mediaFolderOf } from "./media-store.mjs";
@@ -73,14 +75,14 @@ const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
 const GOODBYE_MILLISECONDS = 300;
 const MAX_STORED_RESULT_BYTES = 4096;
-const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves"]);
+const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves", "asset_deletes", "asset_packages"]);
 // Requests that would change shared realtime state, acquire edit authority or
 // seed a signed Scene into the local ledger. A connection whose announced
 // signed Project Baseline is not the published one is refused these while it
 // still keeps its local work (#652). lock_release, snapshots, reports and
 // presence stay allowed so an outdated Editor can always let go of its locks
 // and see how to recover.
-const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves",
+const REALTIME_MUTATION_TYPES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves", "asset_deletes", "asset_packages",
   "asset_media_chunk", "lock_request",
   "component_scene_join", "component_property_set", "component_structure_set"]);
 const DURABLE_EPOCH_COMMANDS = new Set([...DURABLE_REALTIME_WRITES, "lock_request", "lock_release", "component_scene_join"]);
@@ -762,7 +764,7 @@ export function createTeamForgeServer(options = {}) {
     const group = durableGroup;
     if (session && (session.revision !== revisionBefore || result.effects.some(effect =>
         effect.message?.type === "asset_edit_applied" ||
-        (["asset_file_applied", "asset_media_applied", "asset_moves_applied"].includes(effect.message?.type) && effect.message.outcome !== "kept") ||
+        (["asset_file_applied", "asset_media_applied", "asset_moves_applied", "asset_deletes_applied", "asset_packages_applied"].includes(effect.message?.type) && effect.message.outcome !== "kept") ||
         (effect.message?.type === "hierarchy_seed_accepted" && !effect.message.idempotent)))) {
       const receipts = session.revision !== revisionBefore
         ? [receiptOf(command.connection, session, command.message.operationId.trim())] : [];
@@ -977,7 +979,7 @@ export function createTeamForgeServer(options = {}) {
     }));
   }
 
-  // "asset_edit", "asset_file" and "asset_moves"
+  // "asset_edit", "asset_file", "asset_moves", "asset_deletes" and "asset_packages"
   function handleAsset(socket, state, message) {
     const run = () => executeAuthorityCommand({ type: message.type, connection: state, message, nowUnixMs: Date.now() });
     withDurableSource(socket, state, message, message.type === "asset_edit" ? () => inDurableGroup(state, run) : run);
@@ -1372,6 +1374,8 @@ export function createTeamForgeServer(options = {}) {
     ["asset_edit", handleAsset],
     ["asset_file", handleAsset],
     ["asset_moves", handleAsset],
+    ["asset_deletes", handleAsset],
+    ["asset_packages", handleAsset],
     ["asset_media", handleAssetMedia],
     ["asset_media_chunk", handleAssetMediaChunk],
     ["asset_media_get", handleAssetMediaGet],
@@ -1575,12 +1579,15 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
     state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
     state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
+    state.supportsSiblingShifts = wants.supportsHierarchySync && wants.supportsSiblingShifts;
     state.supportsAssetEdits = wants.supportsPresence && wants.supportsAssetEdits;
     state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
     state.mediaChunkBytes = mediaChunkBytes(inboundMessageBudget(config), socket[MAX_OUTBOUND_BYTES]);
     state.supportsAssetMedia = state.supportsAssetFiles && wants.supportsAssetMedia && config.maxAssetMediaFileBytes > 0 && state.mediaChunkBytes > 0;
     state.supportsAssetScripts = state.supportsAssetMedia && wants.supportsAssetScripts;
     state.supportsAssetMoves = state.supportsAssetFiles && wants.supportsAssetMoves;
+    state.supportsAssetDeletes = state.supportsAssetFiles && wants.supportsAssetDeletes;
+    state.supportsAssetPackages = state.supportsAssetFiles && wants.supportsAssetPackages;
     // Like message parts, the flag is ignored where it cannot apply.
     state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
     // Only Hierarchy snapshots and seeds and the late-join Transform
@@ -1597,6 +1604,8 @@ export function createTeamForgeServer(options = {}) {
     }
     if (wants.supportsAssetEdits) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_EDIT_BYTES + MAXIMUM_ASSET_FILE_BYTES;
     if (state.supportsAssetMoves) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_MOVE_BYTES;
+    if (state.supportsAssetDeletes) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_DELETE_BYTES;
+    if (state.supportsAssetPackages) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_PACKAGE_BYTES;
     if (state.supportsAssetMedia) socket[MAX_BUFFERED_BYTES] += MAXIMUM_ASSET_MEDIA_STATE_BYTES + 2 * state.mediaChunkBytes;
     const projectBeforeHierarchy = state.supportsHierarchyRenameRecovery || state.supportsHierarchyReparentRecovery ||
       state.supportsHierarchySiblingRecovery;
@@ -1690,6 +1699,8 @@ export function createTeamForgeServer(options = {}) {
       ...(state.supportsAssetEdits ? { assetEditsEnabled: true } : {}),
       ...(state.supportsAssetFiles ? { assetFilesEnabled: true } : {}),
       ...(state.supportsAssetMoves ? { assetMovesEnabled: true } : {}),
+      ...(state.supportsAssetDeletes ? { assetDeletesEnabled: true } : {}),
+      ...(state.supportsAssetPackages ? { assetPackagesEnabled: true } : {}),
       ...(state.supportsAssetMedia ? { assetMediaEnabled: true, maxAssetMediaFileBytes: config.maxAssetMediaFileBytes,
         maxAssetMediaChunkBytes: state.mediaChunkBytes } : {}),
       ...(state.supportsAssetScripts ? { assetScriptsEnabled: true } : {}),
@@ -1834,11 +1845,14 @@ export function createTeamForgeServer(options = {}) {
       supportsPrefabChildScale: false,
       supportsPrefabChildActive: false,
       supportsPrefabOverrides: false,
+      supportsSiblingShifts: false,
       supportsAssetEdits: false,
       supportsAssetFiles: false,
       supportsAssetMedia: false,
       supportsAssetScripts: false,
       supportsAssetMoves: false,
+      supportsAssetDeletes: false,
+      supportsAssetPackages: false,
       mediaChunkBytes: 0,
       mediaUpload: null,
       mediaStoring: null,

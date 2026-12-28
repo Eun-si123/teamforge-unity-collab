@@ -59,12 +59,12 @@ namespace EunSung.TeamForge
 
         // Unity has the change at once and writes it when the Project is saved,
         // which version control can prevent.
-        internal static void TellChanged(string message)
+        internal static void TellChanged(string message, string path = AssetPath)
         {
-            if (AssetDatabase.IsOpenForEdit(AssetPath) && !(File.Exists(AssetPath) && new FileInfo(AssetPath).IsReadOnly))
+            if (AssetDatabase.IsOpenForEdit(path) && !(File.Exists(path) && new FileInfo(path).IsReadOnly))
                 TeamForgeDiagnostics.Info(message);
             else
-                TeamForgeDiagnostics.Warning($"{message} {AssetPath} is read-only here: check it out or make it writable, then save the Project to keep this.");
+                TeamForgeDiagnostics.Warning($"{message} {path} is read-only here: check it out or make it writable, then save the Project to keep this.");
         }
     }
 }

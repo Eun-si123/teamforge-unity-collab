@@ -33,7 +33,16 @@ namespace EunSung.TeamForge
                 ? shared.Transform.Clone() : TeamForgeTransformState.Capture(target.transform);
 
         internal static TeamForgeTransformState SharedPoseOf(string sceneId, string objectId) =>
-            Authoritative.TryPeekByKey(Key(sceneId, objectId), out var row) ? row.Transform?.Clone() : null;
+            Authoritative.TryPeekByKey(Key(sceneId, objectId), out var row)
+                ? SharedPoseFor(row, TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) ? target : null) : null;
+
+        // An object gets a UI layout along with its first UI Component. Until someone changes
+        // that, it is the one that Unity gives it.
+        internal static TeamForgeTransformState SharedPoseFor(TeamForgeHierarchyState row, GameObject target) => SharedPoseFor(row.Transform, target);
+
+        internal static TeamForgeTransformState SharedPoseFor(TeamForgeTransformState shared, GameObject target) =>
+            target != null && target.transform is RectTransform && shared?.HasRectLayout == false && TeamForgeConnectionService.RectTransformLayoutAvailable
+                ? shared.WithNewLayout() : shared?.Clone();
 
         internal static bool HoldsPoseForPreview(string sceneId, string objectId) => Previewed.Before.ContainsKey(Key(sceneId, objectId)) &&
             TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) && TeamForgeAnimationPreview.DrivesPose(target);

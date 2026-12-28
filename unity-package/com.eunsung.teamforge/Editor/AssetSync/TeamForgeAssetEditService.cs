@@ -28,6 +28,11 @@ namespace EunSung.TeamForge
             // What everyone has, as far as this Editor knows. Null until seen.
             internal Values Shared;
             internal bool Changed;
+            // Added to its file since, or taken out of it, which its type then says.
+            internal bool IsMade;
+            internal string Gone;
+            // Sizes of lists with which the Coordinator did not take the last edit.
+            internal Values OutdatedSizes;
         }
 
         private sealed class Sent
@@ -35,6 +40,9 @@ namespace EunSung.TeamForge
             internal string RequestId;
             internal string Reference;
             internal Dictionary<string, TeamForgeComponentValueDto> Values;
+            internal TeamForgeComponentValueDto[] ListSizes;
+            // Teammates' values of the same properties, which came before the answer.
+            internal readonly List<TeamForgeComponentValueDto> Theirs = new List<TeamForgeComponentValueDto>();
         }
 
         private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
@@ -52,10 +60,13 @@ namespace EunSung.TeamForge
         // Since the settings were last looked at.
         private static bool _hasPlayed;
         private static Sent _inFlight;
+        // The connection was lost before the answer. The next snapshot says whether it arrived.
+        private static Sent _unanswered;
         private static double _notBefore;
         private static double _nextEnvironmentCheck;
-        private static Object _environment;
-        private static string _environmentReference;
+        // By local file id: the settings of the active Scene.
+        private static readonly Dictionary<string, (Object Asset, string Reference)> OfScene =
+            new Dictionary<string, (Object, string)>(StringComparer.Ordinal);
 
         static TeamForgeAssetEditService()
         {
@@ -74,6 +85,7 @@ namespace EunSung.TeamForge
             };
             EditorApplication.update += Update;
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
+            EditorApplication.quitting += KeepForRestart;
             RestoreAfterReload();
         }
 
@@ -83,9 +95,13 @@ namespace EunSung.TeamForge
         private sealed class Kept
         {
             public string session;
+            public bool isRestarted;
             public List<KeptEntry> entries = new List<KeptEntry>();
             public List<string> notices = new List<string>();
+            public List<TeamForgeComponentValueDto> lists = new List<TeamForgeComponentValueDto>();
             public TeamForgeNewAssets.Kept files;
+            public string unanswered;
+            public List<TeamForgeComponentValueDto> unansweredValues = new List<TeamForgeComponentValueDto>();
         }
 
         [Serializable]
@@ -94,42 +110,100 @@ namespace EunSung.TeamForge
             public string reference;
             public bool changed;
             public bool isKnown;
+            public bool isMade;
+            public string gone;
             public List<TeamForgeComponentValueDto> shared = new List<TeamForgeComponentValueDto>();
         }
 
         private const string KeptKey = "TeamForge.AssetEdits.Kept";
+        private const string KeptFile = "Library/TeamForge/shared-assets.json";
+        // Unity was closed since this was the Session.
+        private static bool _isRestarted;
 
         private static void KeepForReload()
         {
+            if (_session.Length != 0) SessionState.SetString(KeptKey, JsonUtility.ToJson(Keep(_isRestarted)));
+        }
+
+        // The same for when Unity is opened again.
+        private static void KeepForRestart()
+        {
             if (_session.Length == 0) return;
+            try
+            {
+                // Or the files would be older than what is written down here.
+                foreach (var entry in Entries.Values)
+                {
+                    if (entry.Asset == null || !EditorUtility.IsDirty(entry.Asset) || !EditorUtility.IsPersistent(entry.Asset)) continue;
+                    AssetDatabase.SaveAssets();
+                    break;
+                }
+                var kept = Keep(true);
+                // An Environment is in its Scene, which nobody has to save.
+                kept.entries.RemoveAll(entry => TeamForgeSceneEnvironment.IsReference(entry.reference));
+                Directory.CreateDirectory(Path.GetDirectoryName(KeptFile));
+                File.WriteAllText(KeptFile, JsonUtility.ToJson(kept));
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                TeamForgeDiagnostics.Warning($"What was shared of the Project could not be written down: {exception.Message}");
+            }
+        }
+
+        // Read only once: when Unity ends in another way next time, the files are newer than this.
+        private static string TakeKeptFile()
+        {
+            try
+            {
+                if (!File.Exists(KeptFile)) return string.Empty;
+                var text = File.ReadAllText(KeptFile);
+                File.Delete(KeptFile);
+                return text;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return string.Empty; }
+        }
+
+        private static Kept Keep(bool isRestarted)
+        {
             if (_inFlight != null) MarkChanged(_inFlight.Reference);
-            var kept = new Kept { session = _session, files = TeamForgeNewAssets.Keep() };
+            var kept = new Kept { session = _session, isRestarted = isRestarted, files = TeamForgeNewAssets.Keep(), lists = TeamForgeSharedList.Keep() };
             kept.notices.AddRange(Notices);
+            if ((_inFlight ?? _unanswered) is { } sent)
+            {
+                kept.unanswered = sent.Reference;
+                kept.unansweredValues.AddRange(sent.Values.Values);
+            }
             foreach (var pair in Entries)
             {
                 if (pair.Value.Shared == null && !pair.Value.Changed) continue;
-                var entry = new KeptEntry { reference = pair.Key, changed = pair.Value.Changed, isKnown = pair.Value.Shared != null };
+                var entry = new KeptEntry { reference = pair.Key, changed = pair.Value.Changed, isKnown = pair.Value.Shared != null,
+                    isMade = pair.Value.IsMade, gone = pair.Value.Gone };
                 if (entry.isKnown) foreach (var value in pair.Value.Shared)
                     entry.shared.Add(new TeamForgeComponentValueDto { path = value.Key, kind = value.Value.Kind, value = value.Value.Text });
                 kept.entries.Add(entry);
             }
-            SessionState.SetString(KeptKey, JsonUtility.ToJson(kept));
+            return kept;
         }
 
         private static void RestoreAfterReload()
         {
             var text = SessionState.GetString(KeptKey, string.Empty);
             SessionState.EraseString(KeptKey);
+            if (text.Length == 0) text = TakeKeptFile();
             if (text.Length == 0 || !(JsonUtility.FromJson<Kept>(text) is { } kept) || string.IsNullOrEmpty(kept.session)) return;
             _session = kept.session;
+            _isRestarted = kept.isRestarted;
             Notices.UnionWith(kept.notices);
+            if (!string.IsNullOrEmpty(kept.unanswered)) _unanswered = new Sent { Reference = kept.unanswered, Values = ByPath(kept.unansweredValues) };
+            TeamForgeSharedList.Restore(kept.lists);
             TeamForgeNewAssets.Restore(kept.files);
             foreach (var entry in kept.entries)
             {
                 var values = new Values(StringComparer.Ordinal);
                 foreach (var value in entry.shared) values[value.path] = new TeamForgePropertyValue(value.kind, value.value);
                 // The asset is found when it is needed.
-                Entries[entry.reference] = new Entry { Shared = entry.isKnown ? values : null, Changed = entry.changed };
+                Entries[entry.reference] = new Entry { Shared = entry.isKnown ? values : null, Changed = entry.changed, IsMade = entry.isMade,
+                    Gone = string.IsNullOrEmpty(entry.gone) ? null : entry.gone };
                 _anyChanged |= entry.changed;
             }
         }
@@ -146,23 +220,31 @@ namespace EunSung.TeamForge
             if (connection == _connection) return;
             _connection = connection;
             _ready = false;
-            // Whether it arrived shows in the snapshot of the next connection.
-            if (_inFlight != null) MarkChanged(_inFlight.Reference);
+            if (_inFlight != null)
+            {
+                MarkChanged(_inFlight.Reference);
+                _unanswered = _inFlight;
+            }
             _inFlight = null;
             TeamForgeNewAssets.Lost();
             if (connection.Length == 0) return;
             var settings = TeamForgeConnectionService.Settings;
             var session = settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
-            if (session == _session) return;
+            // By then the same Host can have another address.
+            var isSame = session == _session || (_isRestarted && _session.EndsWith("\n" + settings.ProjectId + "\n" + settings.SessionId, StringComparison.Ordinal));
+            _session = session;
+            _isRestarted = false;
+            if (isSame) return;
             Entries.Clear();
+            _unanswered = null;
             Waiting.Clear();
             Environments.Clear();
             Notices.Clear();
             TeamForgeLayerNames.Clear();
-            _environment = null;
+            TeamForgeSharedList.Clear();
+            OfScene.Clear();
             TeamForgeNewAssets.Clear();
             _anyChanged = false;
-            _session = session;
         }
 
         private static void MarkChanged(string reference)
@@ -187,9 +269,12 @@ namespace EunSung.TeamForge
                 if (!TeamForgeAssetEdits.IsShareable(asset)) NoteBaseline(AssetDatabase.GetAssetPath(asset), DateTime.MinValue);
                 if (!TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) continue;
                 var entry = EntryOf(reference, asset);
-                // Without a connection, only a change to what this Editor saw
-                // before can be told from what teammates did meanwhile.
+                // Without a connection, only a change to what this Editor saw before can be told from what
+                // teammates did meanwhile. A tool changes one that nobody selected, and its file has what it was.
+                if (_connection.Length == 0) entry.Shared ??= TeamForgeAssetEdits.ReadSaved(asset);
                 if (entry.Shared != null || _connection.Length != 0) MarkChanged(reference);
+                else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
+                    "Teammates get it with the next Project Baseline.");
             }
         }
 
@@ -201,7 +286,7 @@ namespace EunSung.TeamForge
         internal static void NoteBaseline(string path, DateTime changedSince)
         {
             if (_connection.Length == 0 || string.IsNullOrEmpty(path) || Notices.Contains(path) ||
-                !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) || !BaselineTypes.Contains(type.Name) ||
+                !BaselineTypes.Contains(TeamForgeMediaAssets.TypeNameOf(path)) ||
                 // Unity also imports a file again that nobody changed.
                 (changedSince != DateTime.MinValue && File.GetLastWriteTimeUtc(path) <= changedSince)) return;
             if (TeamForgeConnectionService.AssetMediaAvailable && TeamForgeMediaAssets.IsData(path))
@@ -223,7 +308,8 @@ namespace EunSung.TeamForge
         // shows an asset, or a Renderer's Materials, only when selected.
         private static void ObserveSelected()
         {
-            if (!_ready) return;
+            // Without a connection, what is here is still what everyone had when it ended.
+            if (!_ready && (_session.Length == 0 || _connection.Length != 0)) return;
             var left = MaximumObserved;
             foreach (var selected in Selection.objects)
             {
@@ -237,6 +323,7 @@ namespace EunSung.TeamForge
         private static void Observe(Object asset)
         {
             if (!TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) return;
+            TeamForgeSharedParts.ReadNow(asset);
             var entry = EntryOf(reference, asset);
             if (!entry.Changed && _inFlight?.Reference != reference) entry.Shared = TeamForgeAssetEdits.Read(asset);
         }
@@ -244,12 +331,17 @@ namespace EunSung.TeamForge
         // Unity does not say that an Environment changed, so it is compared.
         private static void NoteEnvironment()
         {
+            foreach (var id in TeamForgeSceneEnvironment.LocalFileIds) NoteEnvironment(id);
+        }
+
+        private static void NoteEnvironment(string localFileId)
+        {
             string reference = null;
-            var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(out reference);
-            if (environment != _environment || reference != _environmentReference)
+            var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(localFileId, out reference);
+            OfScene.TryGetValue(localFileId, out var before);
+            if (environment != before.Asset || reference != before.Reference)
             {
-                _environment = environment;
-                _environmentReference = reference;
+                OfScene[localFileId] = (environment, reference);
                 if (environment == null) return;
                 // Before scripts were compiled, it was the same one.
                 if (Entries.TryGetValue(reference, out var known) && known.Asset is null) known.Asset = environment;
@@ -285,7 +377,8 @@ namespace EunSung.TeamForge
             if (settings == null) return;
             var entry = EntryOf(reference, settings);
             entry.Shared ??= TeamForgeAssetEdits.Read(settings);
-            if (!entry.Changed && _inFlight?.Reference != reference) NoteDifference(reference, entry);
+            if (entry.Changed || _inFlight?.Reference == reference) return;
+            if (!TeamForgeProjectSettings.IsReference(reference) || TeamForgeProjectSettings.IsWorthALook(reference, settings)) NoteDifference(reference, entry);
         }
 
         // A change since the last look, before something else changes them.
@@ -311,6 +404,8 @@ namespace EunSung.TeamForge
             if (_ready && !IsPlaying) TeamForgeNewAssets.Update();
             if (_connection.Length != 0) TeamForgeMediaAssets.Update();
             TeamForgeSharedScripts.Update();
+            TeamForgeSharedDeletes.Refresh();
+            TeamForgeSharedPackages.Refresh();
             if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
@@ -318,23 +413,56 @@ namespace EunSung.TeamForge
                 NoteSettings();
             }
             if (!_anyChanged || !_ready || _inFlight != null || IsPlaying || EditorApplication.timeSinceStartup < _notBefore) return;
+            // A new part first: what it is in refers to it.
+            if (SendChanged(true) || SendChanged(false)) return;
+            _anyChanged = false;
+        }
+
+        private static bool SendChanged(bool made)
+        {
             foreach (var pair in Entries)
             {
-                if (!pair.Value.Changed) continue;
+                if (!pair.Value.Changed || (made && !pair.Value.IsMade)) continue;
                 pair.Value.Changed = false;
-                if (TrySend(pair.Key, pair.Value)) return;
+                if (TrySend(pair.Key, pair.Value)) return true;
             }
-            _anyChanged = false;
+            return false;
+        }
+
+        // An object that this user added to a file that everyone has.
+        internal static void ShareMade(string reference, Object part)
+        {
+            var entry = EntryOf(reference, part);
+            entry.Gone = null;
+            entry.IsMade = true;
+            entry.Shared = new Values(StringComparer.Ordinal);
+            MarkChanged(reference);
+        }
+
+        // One that this user took out of it. The type is null when its script is gone too.
+        internal static void ShareGone(string reference, string type)
+        {
+            Entries.TryGetValue(reference, out var entry);
+            // Unity's part of a destroyed object is gone, and its C# object is not.
+            type = entry?.Asset is { } was ? TeamForgeComponentProperties.TypeNameOf(was.GetType()) : type;
+            Waiting.Remove(reference);
+            if (type == null) return;
+            Entries[reference] = new Entry { Gone = type };
+            MarkChanged(reference);
         }
 
         // False when there is nothing to send.
         private static bool TrySend(string reference, Entry entry)
         {
-            if (entry.Asset is null && TryLoad(reference, out Object asset)) entry.Asset = asset;
-            if (entry.Asset == null) return false;
-            var now = TeamForgeAssetEdits.Read(entry.Asset);
-            var values = now == null ? null : ChangedValues(entry, now);
+            if (entry.Asset == null && entry.Gone == null && TryLoad(reference, out Object asset)) entry.Asset = asset;
+            if (entry.Asset == null && entry.Gone == null) return false;
+            var now = entry.Gone != null ? null : TeamForgeAssetEdits.Read(entry.Asset);
+            var values = entry.Gone != null ? new List<TeamForgeComponentValueDto> { TeamForgeSharedParts.GoneValue() } : now == null ? null : ChangedValues(entry, now);
+            if (values != null && entry.IsMade) TeamForgeSharedParts.AddBeside(entry.Asset, values);
             if (values != null && values.Count == 0) return false;
+            if (values != null && entry.Gone == null) TeamForgeSharedList.AddBeside(reference, values, entry.Shared);
+            var sizes = values == null || entry.Shared == null ? Array.Empty<TeamForgeComponentValueDto>()
+                : TeamForgeListAdditions.SizesOf(values, entry.Shared, entry.OutdatedSizes);
             var message = new AssetEditMessage
             {
                 type = "asset_edit",
@@ -342,12 +470,14 @@ namespace EunSung.TeamForge
                 requestId = Guid.NewGuid().ToString("N"),
                 userId = TeamForgeConnectionService.Settings.UserId.Trim(),
                 asset = reference,
-                assetType = TeamForgeComponentProperties.TypeNameOf(entry.Asset.GetType()),
+                assetType = entry.Gone ?? TeamForgeComponentProperties.TypeNameOf(entry.Asset.GetType()),
                 values = values?.ToArray(),
+                listSizes = sizes,
             };
             if (values == null || Encoding.UTF8.GetByteCount(JsonUtility.ToJson(message)) > TeamForgeAssetEdits.MaximumAssetBytes)
             {
                 entry.Shared = now;
+                entry.IsMade = false;
                 Notice(reference, $"'{entry.Asset.name}' has more values than TeamForge can share while it is edited. Share the file instead.");
                 return false;
             }
@@ -356,7 +486,7 @@ namespace EunSung.TeamForge
                 entry.Changed = true;
                 return true;
             }
-            _inFlight = new Sent { RequestId = message.requestId, Reference = reference, Values = ByPath(values) };
+            _inFlight = new Sent { RequestId = message.requestId, Reference = reference, Values = ByPath(values), ListSizes = sizes };
             // Mine is later than a teammate's value that could not be written here.
             Forget(reference, _inFlight.Values);
             _notBefore = EditorApplication.timeSinceStartup + IntervalSeconds;
@@ -399,6 +529,16 @@ namespace EunSung.TeamForge
                 TeamForgeAssetMoves.OnMessage(type, json, _connection);
                 return;
             }
+            if (type.StartsWith("asset_deletes", StringComparison.Ordinal))
+            {
+                TeamForgeSharedDeletes.OnMessage(type, json, _connection);
+                return;
+            }
+            if (type.StartsWith("asset_packages", StringComparison.Ordinal))
+            {
+                TeamForgeSharedPackages.OnMessage(type, json, _connection);
+                return;
+            }
             if (type.StartsWith("asset_file", StringComparison.Ordinal))
             {
                 TeamForgeNewAssets.OnMessage(type, json, _connection);
@@ -407,8 +547,13 @@ namespace EunSung.TeamForge
             if (type == "asset_edits_snapshot")
             {
                 var snapshot = TeamForgeProtocol.Deserialize<AssetEditsSnapshotMessage>(json);
-                foreach (var edit in snapshot?.assets ?? Array.Empty<TeamForgeAssetEditDto>()) Apply(edit, true);
+                var edits = snapshot?.assets ?? Array.Empty<TeamForgeAssetEditDto>();
+                if (_unanswered != null && Array.Find(edits, edit => edit.asset == _unanswered.Reference) is { values: { } } last && HasArrived(_unanswered, last.values))
+                    SettleTaken(_unanswered);
+                MakeParts(edits);
+                foreach (var edit in edits) Apply(edit, true);
                 if (snapshot == null || snapshot.more) return;
+                _unanswered = null;
                 _ready = true;
                 if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start();
                 ObserveSelected();
@@ -416,7 +561,11 @@ namespace EunSung.TeamForge
             }
             var applied = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
             if (applied == null) return;
-            if (_inFlight != null && applied.requestId == _inFlight.RequestId && applied.connectionId == _connection) Settle();
+            if (_inFlight != null && applied.requestId == _inFlight.RequestId && applied.connectionId == _connection)
+            {
+                SettleTaken(_inFlight);
+                _inFlight = null;
+            }
             else if (applied.connectionId != _connection)
                 Apply(new TeamForgeAssetEditDto { asset = applied.asset, assetType = applied.assetType, values = applied.values }, false);
         }
@@ -424,23 +573,71 @@ namespace EunSung.TeamForge
         private static void OnRefused(ProtocolErrorMessage error)
         {
             TeamForgeNewAssets.OnRefused(error);
-            // The edit stays in this Project; it is not sent again by itself.
             if (_inFlight == null || error == null || error.requestId != _inFlight.RequestId) return;
+            if (error.code == "asset_list_outdated")
+            {
+                SendAgain();
+                return;
+            }
+            // The edit stays in this Project; it is not sent again by itself.
             var name = Entries.TryGetValue(_inFlight.Reference, out var entry) && entry.Asset != null ? entry.Asset.name : _inFlight.Reference;
             Notice("refused " + _inFlight.Reference, $"What you changed in '{name}' is not shared: {error.message} Teammates get it with the next Project Baseline.");
-            Settle();
+            Settle(_inFlight);
+            _inFlight = null;
         }
 
-        private static void Settle()
+        // A teammate changed the list first, which is here already. What differs from it now goes out.
+        private static void SendAgain()
         {
-            if (Entries.TryGetValue(_inFlight.Reference, out var entry) && entry.Shared != null)
-            {
-                foreach (var value in _inFlight.Values.Values) Put(entry.Shared, value);
-                if (entry.Asset is RenderSettings)
-                    Merge(Environments, _inFlight.Reference, TeamForgeComponentProperties.TypeNameOf(typeof(RenderSettings)), _inFlight.Values.Values);
-            }
-            if (_inFlight.Reference == TeamForgeLayerNames.Reference) TeamForgeLayerNames.NoteShared(_inFlight.Values.Values);
+            var sent = _inFlight;
             _inFlight = null;
+            if (!Entries.TryGetValue(sent.Reference, out var entry)) return;
+            if (entry.Shared != null)
+            {
+                foreach (var value in sent.Theirs) TeamForgeListAdditions.ForgetPastEnd(entry.Shared, value);
+                foreach (var value in sent.Theirs) Put(entry.Shared, value);
+            }
+            // Where the teammate's size could not be written here, the next edit would be refused again and again.
+            entry.OutdatedSizes = new Values(StringComparer.Ordinal);
+            foreach (var size in sent.ListSizes) Put(entry.OutdatedSizes, size);
+            MarkChanged(sent.Reference);
+        }
+
+        private static bool HasArrived(Sent sent, IEnumerable<TeamForgeComponentValueDto> now)
+        {
+            // Of an object that was added or taken out, all is sent again.
+            if (sent.Values.ContainsKey(TeamForgeSharedParts.Made)) return false;
+            var values = ByPath(now);
+            foreach (var value in sent.Values.Values)
+                if (!values.TryGetValue(value.path, out var there) || there.kind != value.kind ||
+                    (there.value != value.value && !TeamForgeListAdditions.IsLonger(there, value))) return false;
+            return true;
+        }
+
+        private static void Settle(Sent sent)
+        {
+            if (Entries.TryGetValue(sent.Reference, out var entry) && sent.Values.TryGetValue(TeamForgeSharedParts.Made, out var part))
+            {
+                if (part.kind != TeamForgeAssetEdits.Gone) entry.IsMade = false;
+                else if (entry.Gone != null) Entries.Remove(sent.Reference);
+            }
+            if (entry?.Shared != null)
+            {
+                entry.OutdatedSizes = null;
+                foreach (var value in sent.Values.Values) TeamForgeListAdditions.ForgetPastEnd(entry.Shared, value);
+                foreach (var value in sent.Values.Values) Put(entry.Shared, value);
+                if (TeamForgeSceneEnvironment.Is(entry.Asset))
+                    Merge(Environments, sent.Reference, TeamForgeComponentProperties.TypeNameOf(entry.Asset.GetType()), sent.Values.Values);
+            }
+            if (sent.Reference == TeamForgeLayerNames.Reference) TeamForgeLayerNames.NoteShared(sent.Values.Values);
+            TeamForgeSharedList.NoteShared(sent.Reference, sent.Values.Values);
+        }
+
+        private static void SettleTaken(Sent sent)
+        {
+            Settle(sent);
+            // It replaced what a teammate had changed before and could not be written here yet.
+            Forget(sent.Reference, sent.Values);
         }
 
         private static void Put(Values values, TeamForgeComponentValueDto value)
@@ -451,6 +648,15 @@ namespace EunSung.TeamForge
 
         private static bool Has(Values values, TeamForgeComponentValueDto value) => values.TryGetValue(value.path, out var own)
             ? own.Equals(new TeamForgePropertyValue(value.kind, value.value)) : value.kind == TeamForgeAssetEdits.Gone;
+
+        private static void MakeParts(IReadOnlyCollection<TeamForgeAssetEditDto> edits)
+        {
+            if (IsPlaying || EditorApplication.isUpdating) return;
+            var wanted = new List<TeamForgeAssetEditDto>();
+            foreach (var edit in edits)
+                if (TeamForgeAssetEdits.AreValid(edit) && !(Entries.TryGetValue(edit.asset, out var entry) && entry.Gone != null)) wanted.Add(edit);
+            foreach (var made in TeamForgeSharedParts.Make(wanted)) Entries.Remove(made);
+        }
 
         private static void Apply(TeamForgeAssetEditDto edit, bool snapshot)
         {
@@ -468,6 +674,26 @@ namespace EunSung.TeamForge
                 values = Waiting[edit.asset].values;
             }
             Forget(edit.asset, ByPath(values));
+            // A part of a file that was added to it or taken out.
+            if (Array.Find(values, value => value.path == TeamForgeSharedParts.Made) is { } part)
+            {
+                var isGone = part.kind == TeamForgeAssetEdits.Gone;
+                if (isGone) Waiting.Remove(edit.asset);
+                if (IsPlaying || EditorApplication.isUpdating)
+                {
+                    Merge(Waiting, edit.asset, edit.assetType, isGone ? new[] { part } : values);
+                    return;
+                }
+                // What this user did to it meanwhile goes out next.
+                if (Entries.TryGetValue(edit.asset, out var mine) && (isGone ? mine.IsMade : mine.Gone != null)) return;
+                if (isGone)
+                {
+                    TeamForgeSharedParts.Remove(edit.asset);
+                    if (!TeamForgeAssetReference.TryLoad(edit.asset, out Object _)) Entries.Remove(edit.asset);
+                    return;
+                }
+                MakeParts(new[] { edit });
+            }
             Object asset;
             if (TeamForgeSceneEnvironment.IsReference(edit.asset))
             {
@@ -475,8 +701,9 @@ namespace EunSung.TeamForge
                 // What was changed here since the last look is an edit as well.
                 NoteEnvironment();
                 // Applied once its Scene is the active one.
-                if (edit.asset != _environmentReference || _environment == null) return;
-                asset = _environment;
+                asset = null;
+                foreach (var one in OfScene.Values) if (one.Reference == edit.asset) asset = one.Asset;
+                if (asset == null) return;
             }
             else if (IsPlaying || !TryLoad(edit.asset, out asset) || asset == null)
             {
@@ -505,24 +732,29 @@ namespace EunSung.TeamForge
                     ? entry.Shared.TryGetValue(value.path, out var shared) && shared.Equals(own) : !entry.Shared.ContainsKey(value.path)) &&
                 (!snapshot || Has(entry.Shared, value));
             TeamForgeComponentValueDto unsentTo = null;
+            var additions = TeamForgeListAdditions.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null);
             var objects = TeamForgeManagedReferences.Plan.Of(values, now, entry.Changed || _inFlight?.Reference == edit.asset ? entry.Shared : null, value => IsSent(value) || IsLater(value));
+            if (entry.Shared != null) foreach (var value in values) TeamForgeListAdditions.ForgetPastEnd(entry.Shared, value);
             foreach (var value in values)
             {
-                if (isLayers && value.path == TeamForgeSortingLayers.Path)
+                if (TeamForgeSharedList.IsBeside(edit.asset, value.path) || TeamForgeSharedParts.IsBeside(value.path) || additions.Has(value.path)) continue;
+                if (TeamForgeSharedList.Is(edit.asset, value.path))
                 {
                     if (!now.TryGetValue(value.path, out var mine))
                     {
-                        Notice(value.path, "The Sorting Layers of your Project are not shared, because one has a name that cannot be, such as one that ends with a space. Your list was kept.");
+                        Notice(value.path, TeamForgeSharedList.WhyNotShared(value.path));
                         continue;
                     }
                     // What each of two people did to the list counts, whoever was later.
                     if (IsSent(value) || (entry.Shared != null && entry.Shared.TryGetValue(value.path, out var had) && !had.Equals(mine))) unsentTo = value;
-                    var both = TeamForgeSortingLayers.Merge(TeamForgeLayerNames.LastOfSession(value.path), mine.Text, value.value);
+                    var both = TeamForgeSharedList.Merge(edit, value, mine.Text, entry.Shared != null && entry.Shared.TryGetValue(value.path, out var known) ? known.Text : null);
                     if (both != mine.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
+                    if (both != mine.Text && Array.Find(values, other => other.path == value.path + TeamForgeSharedList.Places) is { } places) write.Add(places);
                     continue;
                 }
                 if (IsSent(value) || objects.IsKept(value.path))
                 {
+                    if (IsSent(value)) _inFlight.Theirs.Add(value);
                     // Of a new object, also what this Editor sent before.
                     if (IsSent(value) && objects.IsMade(value.path)) write.Add(_inFlight.Values[value.path]);
                     continue;
@@ -533,10 +765,18 @@ namespace EunSung.TeamForge
                 if (objects.IsMade(value.path) || (!Has(now, value) && !isLater)) write.Add(value);
             }
             objects.AddShared(write);
+            write.AddRange(additions.Write);
             if (write.Count != 0) Write(edit, entry, now, write);
+            if (additions.Any && TeamForgeAssetEdits.Read(asset) is { } together)
+            {
+                additions.SetShared(entry.Shared, together);
+                _inFlight?.Theirs.RemoveAll(value => _inFlight.Reference == edit.asset && additions.Has(value.path));
+                MarkChanged(edit.asset);
+            }
             // The list with both goes out next. One that only had more all along does not.
             if (unsentTo != null && entry.Shared != null) Put(entry.Shared, unsentTo);
             if (isLayers) TeamForgeLayerNames.NoteShared(values);
+            TeamForgeSharedList.NoteShared(edit.asset, values);
             if (!entry.Changed) entry.Shared ??= TeamForgeAssetEdits.Read(asset);
         }
 
@@ -591,7 +831,9 @@ namespace EunSung.TeamForge
         private static void RetryWaiting()
         {
             if (Waiting.Count == 0 || IsPlaying) return;
-            foreach (var edit in new List<TeamForgeAssetEditDto>(Waiting.Values)) Apply(edit, false);
+            var edits = new List<TeamForgeAssetEditDto>(Waiting.Values);
+            MakeParts(edits);
+            foreach (var edit in edits) Apply(edit, false);
         }
 
         // Once in a Session.

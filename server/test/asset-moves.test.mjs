@@ -11,16 +11,16 @@ const guid = index => index.toString(16).padStart(32, "0");
 const move = (index, path = `Assets/New/${index}.mat`) => ({ asset: guid(index), path });
 const message = (moves, changes = {}) => ({ type: "asset_moves", protocolVersion: 1, requestId: "r", userId: "a", moves, ...changes });
 
-test("an asset is only moved to a place under Assets that every computer has, and code never (#1143)", () => {
+test("an asset is only moved to a place under Assets that every computer has (#1143)", () => {
   assert.equal(validateAssetMoves(message([move(1), move(2, "Assets/\uC18C\uB9AC/a.PNG"), move(3, "")])), null);
-  for (const path of ["Assets/a.fbx", "Assets/a.prefab", "Assets/a.shadergraph", "Assets/a b/c.txt", "Assets/a.spriteatlasv2", "Assets/a.shader", "Assets/a.hlsl"])
+  for (const path of ["Assets/a.fbx", "Assets/a.prefab", "Assets/a.shadergraph", "Assets/a b/c.txt", "Assets/a.spriteatlasv2", "Assets/a.shader", "Assets/a.hlsl", "Assets/a.cs", "Assets/a.asmdef"])
     assert.equal(isMovedPath(path), true, path);
-  for (const path of ["Assets", "Assets/a", "Assets/a.cs", "Assets/a.asmdef", "Assets/a.dll", "Assets/a.rsp", "Assets/a.unity",
+  for (const path of ["Assets", "Assets/a", "Assets/a.dll", "Assets/a.rsp", "Assets/a.unity",
     "Assets/a.mat.meta", "Assets/../a.mat", "Assets/./a.mat", "Assets//a.mat", "/Assets/a.mat", "C:/Assets/a.mat", "Assets/a\\..\\b.mat", "Packages/a.mat",
     "ProjectSettings/a.asset", "assets/a.mat", "Assets/.git/a.mat", "Assets/a~/a.mat", "Assets/con/a.mat", "Assets/nul.mat", "Assets/a /b.mat", "Assets/a./b.mat",
     "Assets/e\u0301.mat", "Assets/secrets/a.mat", "Assets/a\0.mat", `Assets/${"x".repeat(200)}.mat`, null, 1])
     assert.equal(isMovedPath(path), false, String(path));
-  for (const moves of [undefined, {}, [], [null], [{}], [move(1, "Assets/a.cs")], [{ path: "Assets/a.mat" }], [{ asset: guid(0), path: "Assets/a.mat" }],
+  for (const moves of [undefined, {}, [], [null], [{}], [move(1, "Assets/a.dll")], [{ path: "Assets/a.mat" }], [{ asset: guid(0), path: "Assets/a.mat" }],
     [{ asset: "../../x", path: "" }], [{ asset: guid(1).toUpperCase().replace("0", "G"), path: "" }], [move(1), move(1, "Assets/b.mat")],
     Array.from({ length: 51 }, (_, index) => move(index + 1))])
     assert.match(validateAssetMoves(message(moves)), /1-50 different assets/);
@@ -92,8 +92,10 @@ test("everyone hears of a move in the same order, and who joins later before any
   a.send(message([a.replies.at(-1).moves.find(({ asset }) => asset === guid(1))]));
   assert.deepEqual((await a.settle()).map(reply => reply.outcome), ["kept"]);
   assert.deepEqual(await b.settle(), []);
-  a.send(message([move(1, "Assets/Editor/a.cs")]));
-  assert.equal((await a.settle())[0].code, "invalid_asset_moves");
+  a.send(message([move(1, "Assets/Editor/a.dll")]));
+  a.send(message([move(1), move(3, "Assets/a.cs")]));
+  a.send(message([move(3, "Assets/a.cs")]));
+  assert.deepEqual((await a.settle()).map(reply => reply.code), ["invalid_asset_moves", "invalid_asset_moves", "asset_scripts_not_negotiated"]);
   a.send(message([move(1)], { userId: "b" }));
   await a.settle();
   assert.deepEqual(await older.settle(), []);
@@ -106,4 +108,41 @@ test("everyone hears of a move in the same order, and who joins later before any
   assert.deepEqual(late.joined.map(reply => reply.type), ["asset_moves_snapshot", "asset_files_snapshot", "asset_edits_snapshot"]);
   assert.deepEqual(late.joined[0].moves.map(({ asset }) => asset).sort(), [guid(1), guid(2)]);
   assert.deepEqual((await connect("older-late", false)).joined.map(reply => reply.type), ["asset_files_snapshot", "asset_edits_snapshot"]);
+});
+
+test("a moved script is told only to Editors that ask first, also later", async t => {
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const endpoint = await server.start();
+  t.after(() => server.stop());
+  const connect = async (userId, supportsAssetScripts) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`);
+    const received = [];
+    socket.on("message", data => received.push(JSON.parse(data)));
+    t.after(() => socket.terminate());
+    await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+    const send = sent => socket.send(JSON.stringify({ ...sent, userId }));
+    const settle = async () => {
+      const requestId = `ping-${userId}-${Math.random()}`;
+      send({ type: "ping", protocolVersion: 1, requestId, clientTimestampUnixMs: 1 });
+      for (let tries = 0; !received.some(reply => reply.requestId === requestId); tries++) {
+        assert.ok(tries < 500, JSON.stringify(received));
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return received.splice(0).filter(reply => /^(?:asset_moves|error)/.test(reply.type)).map(reply => [reply.type, reply.moves]);
+    };
+    send({ type: "hello", protocolVersion: 1, requestId: "hello", userName: userId, userColor: "#12ABEF", projectId: "p", sessionId: "s",
+      supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles: true, supportsAssetMedia: true, supportsAssetScripts, supportsAssetMoves: true });
+    return { send, settle, joined: await settle() };
+  };
+  const a = await connect("a", true);
+  const b = await connect("b", true);
+  const older = await connect("older", false);
+  const script = move(3, "Assets/New/a.cs");
+  a.send(message([script]));
+  a.send(message([move(1)]));
+  await a.settle();
+  assert.deepEqual(await b.settle(), [["asset_moves_applied", [script]], ["asset_moves_applied", [move(1)]]]);
+  assert.deepEqual(await older.settle(), [["asset_moves_applied", [move(1)]]]);
+  assert.deepEqual((await connect("late", true)).joined, [["asset_moves_snapshot", [script, move(1)]]]);
+  assert.deepEqual((await connect("older-late", false)).joined, [["asset_moves_snapshot", [move(1)]]]);
 });

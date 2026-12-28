@@ -903,14 +903,13 @@ const unityConnectionCompositionTests = await readFile(
 // TeamForgeTransformSyncService is split across partial files; source
 // contracts below apply to the whole class.
 const unityTransformSyncDirectory = join(root, "unity-package/com.eunsung.teamforge/Editor/TransformSync");
-const unityTransformService = (
+const readService = async (directory, name) => (
   await Promise.all(
-    (await readdir(unityTransformSyncDirectory))
-      .filter((name) => /^TeamForgeTransformSyncService(?:\.[A-Za-z]+)?\.cs$/u.test(name))
-      .sort()
-      .map((name) => readFile(join(unityTransformSyncDirectory, name), "utf8")),
+    (await readdir(directory)).filter((file) => file.startsWith(`${name}.`) && file.endsWith(".cs")).sort()
+      .map((file) => readFile(join(directory, file), "utf8")),
   )
 ).join("\n");
+const unityTransformService = await readService(unityTransformSyncDirectory, "TeamForgeTransformSyncService");
 const unityEditorAssemblyInfo = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Editor/AssemblyInfo.cs"),
   "utf8",
@@ -927,9 +926,8 @@ const unityAuthorityViewTests = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeAuthorityViewTests.cs"),
   "utf8",
 );
-const unityHierarchyService = await readFile(
-  join(root, "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchySyncService.cs"),
-  "utf8",
+const unityHierarchyService = await readService(
+  join(root, "unity-package/com.eunsung.teamforge/Editor/HierarchySync"), "TeamForgeHierarchySyncService",
 );
 const unityHierarchyIdentity = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchyIdentityRegistry.cs"),
