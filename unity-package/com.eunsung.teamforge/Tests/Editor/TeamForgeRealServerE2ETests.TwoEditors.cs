@@ -282,7 +282,7 @@ namespace EunSung.TeamForge.Tests
 
         // A new group that nobody else knows is in what the teammate puts into the object in it.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectInANewGroupIsNotPutInsideItself([Values] bool isAway)
+        public IEnumerator RealServer_AnObjectInANewGroupIsNotPutInsideItself([Values] bool isAway)
         {
             using (var live = new SavedSceneSession(() =>
             {

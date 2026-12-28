@@ -50,7 +50,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 100005, 101001, 104002, 106202)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(100005, 101001, 104002, 100017, 100131)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it, though not all at its start. CI gives its container enough for two.
@@ -143,6 +143,8 @@ namespace EunSung.TeamForge.Tests
         private static GameObject[] AllIn(Scene scene) => scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
             .Where(item => item.gameObject.hideFlags != HideFlags.DontSave).Select(item => item.gameObject).ToArray();
 
+        private const string OpenedScene = "open the other Scene";
+
         private static string WorkOnScenesHere(Scene scene, System.Random random, Round round, ref int done)
         {
             var cave = CaveOf(round);
@@ -155,7 +157,7 @@ namespace EunSung.TeamForge.Tests
                 if (!cave.isLoaded)
                 {
                     EditorSceneManager.OpenScene(round.cave, OpenSceneMode.Additive);
-                    return "open the other Scene";
+                    return OpenedScene;
                 }
                 SceneManager.SetActiveScene(scene);
                 var isSaved = random.Next(2) == 0;
@@ -224,6 +226,8 @@ namespace EunSung.TeamForge.Tests
                 // Unity tells of a changed file at the end of the frame.
                 if (isFile) yield return null;
                 Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} {what}");
+                // Nobody sees and changes a Scene in the moment that it opens.
+                if (what == OpenedScene && away == 0) yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene as it is now");
                 for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
             }
             Selection.activeObject = null;
