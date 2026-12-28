@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -476,6 +477,12 @@ namespace EunSung.TeamForge.Tests
 
             // Nothing is on its way any more, and this Scene, the teammate and
             // someone who joins now all have the same Hierarchy.
+            private static Dictionary<string, TeamForgeHierarchyObjectRecord> RowsOf(ProtocolTeammate teammate, UnityEngine.SceneManagement.Scene scene)
+            {
+                var sceneId = AssetDatabase.AssetPathToGUID(scene.path);
+                return teammate.Rows.Where(pair => pair.Value.sceneId == sceneId).ToDictionary(pair => pair.Key, pair => pair.Value);
+            }
+
             internal IEnumerator UntilSameAsServer(UnityEngine.SceneManagement.Scene scene)
             {
                 var deadline = EditorApplication.timeSinceStartup + 40.0;
@@ -485,7 +492,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     yield return null;
                     difference = !Teammate.IsAnswered ? "the teammate waits for an answer"
-                        : TeamForgeHierarchySyncService.HasPendingOperation ? "this Editor waits for an answer" : DifferenceFrom(Teammate.Rows, scene);
+                        : TeamForgeHierarchySyncService.HasPendingOperation ? "this Editor waits for an answer" : DifferenceFrom(RowsOf(Teammate, scene), scene);
                     if (difference != null) since = EditorApplication.timeSinceStartup;
                 }
                 Assert.That(difference, Is.Null, $"{TeamForgeConnectionService.State} {TeamForgeHierarchySyncService.Status}");
