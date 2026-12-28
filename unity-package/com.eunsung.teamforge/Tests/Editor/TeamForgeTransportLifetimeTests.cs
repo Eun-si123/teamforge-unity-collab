@@ -63,7 +63,7 @@ namespace EunSung.TeamForge.Tests
             listener.Start();
             try
             {
-                var answer = Task.Run(async () =>
+                async Task<string> Answer()
                 {
                     using var client = await listener.AcceptTcpClientAsync();
                     var stream = client.GetStream();
@@ -72,14 +72,17 @@ namespace EunSung.TeamForge.Tests
                     while (!request.EndsWith("\r\n\r\n", StringComparison.Ordinal))
                     {
                         var read = await stream.ReadAsync(buffer, 0, buffer.Length);
-                        if (read == 0) return;
+                        if (read == 0) return request;
                         request += Encoding.ASCII.GetString(buffer, 0, read);
                     }
                     var response = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     await stream.WriteAsync(response, 0, response.Length);
-                });
+                    return request;
+                }
+                // Where the first answer is not told, it is asked for.
+                var answers = Task.Run(async () => (await Answer(), await Answer()));
                 using var transport = new ClientWebSocketTransport(
-                    new Uri($"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/realtime"), new ClientWebSocket());
+                    new Uri($"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/realtime"), new ClientWebSocket(), "a code");
                 Exception refusal = null;
                 try
                 {
@@ -90,11 +93,12 @@ namespace EunSung.TeamForge.Tests
                 {
                     refusal = exception;
                 }
-                await Within(answer);
                 Assert.That(refusal, Is.Not.Null);
                 var reason = TeamForgeQuickStartUtility.ConnectFailureOf(refusal);
                 Assert.That(TeamForgeQuickStartUtility.IsAnswerOfAHost(reason), Is.True, refusal.ToString());
                 Assert.That(TeamForgeQuickStartUtility.IsUnauthorized(reason), Is.EqualTo(unauthorized), refusal.ToString());
+                if (answers.IsCompleted) Assert.That((await answers).Item2, Does.StartWith("GET /realtime ").And.Contain("Authorization: Bearer a code\r\n"));
+                else _ = answers.ContinueWith(ended => ended.Exception);
             }
             finally
             {

@@ -517,6 +517,10 @@ test("optional bearer token rejects unauthorized upgrades", async () => {
   try {
     const statusCode = await rejectedUpgradeStatus(url);
     assert.equal(statusCode, 401);
+    // An Editor whose WebSocket hides that asks again without one.
+    const asked = async (token) => (await fetch(url.replace("ws:", "http:"), { headers: { Authorization: `Bearer ${token}` } })).status;
+    assert.equal(await asked("another"), 401);
+    assert.equal(await asked("test-secret"), 426);
 
     const authorizedSocket = await openWebSocket(url, {
       headers: { Authorization: "Bearer test-secret" },
