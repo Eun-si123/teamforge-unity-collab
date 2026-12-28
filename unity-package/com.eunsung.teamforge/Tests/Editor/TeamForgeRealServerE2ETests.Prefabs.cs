@@ -99,7 +99,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnInstanceUnpackedAndPackedAgainAtOnceIsOneForEveryone()
+        public IEnumerator RealServer_AnInstanceUnpackedAndPackedAgainAtOnceIsOneForEveryone()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
