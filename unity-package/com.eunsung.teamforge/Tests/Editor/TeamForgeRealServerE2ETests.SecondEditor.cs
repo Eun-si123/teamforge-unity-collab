@@ -147,6 +147,10 @@ namespace EunSung.TeamForge.Tests
                 var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
                     : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(scene, random, number, round, ref done)
                     : WorkHere(scene, random, number, round.Work, tower, ref done);
+                // Unity works out where a moved UI object is anchored when that is read, or later in
+                // the frame. Until then it sees no change to it.
+                foreach (var root in scene.GetRootGameObjects())
+                    foreach (var rect in root.GetComponentsInChildren<RectTransform>(true)) _ = rect.anchoredPosition;
                 Undo.FlushUndoRecordObjects();
                 // Unity tells of a changed file at the end of the frame.
                 if (isFile) yield return null;
