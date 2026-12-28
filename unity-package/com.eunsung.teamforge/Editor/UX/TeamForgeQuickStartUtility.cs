@@ -55,11 +55,6 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        public static bool TryJoinFromClipboard(out string error)
-        {
-            return TryJoinCode(EditorGUIUtility.systemCopyBuffer, true, out error);
-        }
-
         public static bool TryJoinCode(string code, bool allowOpenExpectedScene, out string error)
         {
             return TryJoinCode(code, allowOpenExpectedScene, out error, out _);

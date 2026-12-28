@@ -1972,20 +1972,6 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        internal static bool SendProject(object message, string operation)
-        {
-            if (message == null ||
-                State != TeamForgeConnectionState.Connected ||
-                !ProjectTransferAvailable ||
-                _transport == null)
-            {
-                return false;
-            }
-
-            SendMessage(message, _connectionEpoch, operation);
-            return true;
-        }
-
         internal static void CancelAutomaticResumeForConfigurationChange()
         {
             ClearPendingReloadResume();

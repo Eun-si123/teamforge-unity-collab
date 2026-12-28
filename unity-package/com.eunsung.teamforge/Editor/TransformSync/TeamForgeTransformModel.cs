@@ -482,8 +482,6 @@ namespace EunSung.TeamForge
         private readonly Dictionary<string, Dictionary<string, string>> _objectsByScene =
             new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
 
-        public int SceneCount => _objectsByScene.Count;
-
         public bool RegisterCleanSceneIfMissing(Scene scene, out string error)
         {
             if (scene.IsValid() && !string.IsNullOrWhiteSpace(scene.path))
