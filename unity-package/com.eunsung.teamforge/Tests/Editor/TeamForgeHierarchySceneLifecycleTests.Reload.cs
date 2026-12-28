@@ -217,6 +217,26 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [Test]
+        public void TheIdentityASavedSceneHasForAnObjectIsKnownAfterCompiling()
+        {
+            const string key = "TeamForge.HierarchyIds.Retired";
+            var registry = typeof(TeamForgeHierarchyIdentityRegistry);
+            var retired = (Dictionary<string, string>)Field(registry, "RetiredByGlobal").GetValue(null);
+            var before = SessionState.GetString(key, string.Empty);
+            retired["Rock-in-its-file"] = "tf:rock";
+            try
+            {
+                Invoke(registry, "KeepRetired");
+                Assert.That(registry.GetMethod("LoadRetired", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null), Is.EquivalentTo(retired));
+            }
+            finally
+            {
+                retired.Remove("Rock-in-its-file");
+                SessionState.SetString(key, before);
+            }
+        }
+
         private static GameObject MadeByTeammate(SceneLifecycleScenario scenario, string name, int siblingIndex, out string id)
         {
             ReceiveTeammateCreate(scenario, name, siblingIndex);
