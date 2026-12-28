@@ -155,6 +155,8 @@ class AgentOpsTests(unittest.TestCase):
     def test_own_branch_is_not_foreign_lease(self):
         result = self.preflight_for_source({'full_name': 'Example/Repo'}, remote_sha=ops.git('rev-parse', 'HEAD'), local_branch=True)
         self.assertEqual(result['result'], 'NO_CONFLICT_OBSERVED_NOT_A_LOCK')
+        self.assertIn('PRs only', result['warning'])
+        self.assertIn('non-PR branches', result['warning'])
 
     def test_same_repo_and_branch_without_local_ref_still_overlaps(self):
         result = self.preflight_for_source({'full_name': 'Example/Repo'})

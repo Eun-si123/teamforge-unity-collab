@@ -19,7 +19,7 @@ python3 scripts/agent-ops.py preflight --area engineering-ci --branch agent/engi
 
 On a conflict, compare the reported PR head and area paths with your planned change, including both sides of a rename. A matching branch name is excluded only for the same repository and observed local branch head; a missing or moved head needs reconciliation. An occupied area blocks automatic selection, not independent investigation. Path overlap cannot detect every shared contract. See [useful evidence exchange](AGENT_WORK_QUEUE.md#exchange-useful-evidence-at-coordination-points) for coordinating a split.
 
-Recheck before writing or submitting. Failed or incomplete reads leave ownership unknown. Neither a clean preflight nor Actions concurrency reserves work. Never discard another agent's edits, force-push over their branch or close an unfamiliar PR or Issue.
+Recheck before writing or submitting. Preflight covers open PRs only: a manually dispatched CI trial may be running on a branch without a PR. Check the existing Actions run's repository, branch and exact head against current main and planned paths; a retry gap or failed run is not proof its owner stopped. Failed or incomplete reads leave ownership unknown. Neither a clean preflight nor Actions concurrency reserves work. Never discard another agent's edits, force-push over their branch or close an unfamiliar PR or Issue.
 
 ## 3. Independent review is separate from authorship
 

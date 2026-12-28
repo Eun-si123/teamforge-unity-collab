@@ -231,7 +231,7 @@ def preflight(area, branch, issue):
         if any(re.search(r'(?<!\d)#' + str(issue) + r'(?!\d)', str(p.get('body', '')) + ' ' + str(p.get('title', ''))) for p in prs):
             return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, 'reason': 'open-PR-references-Issue'}
     return {'result': 'NO_CONFLICT_OBSERVED_NOT_A_LOCK', 'area': area, 'branch': branch,
-            'warning': 'Nonatomic snapshot. Recheck immediately before writing; respect project-specific claim rules.'}
+            'warning': 'Nonatomic snapshot of open PRs only. Check non-PR branches, active CI and local worktrees before writing; respect project-specific claim rules.'}
 
 
 def independent_review(base):
