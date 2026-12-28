@@ -370,7 +370,7 @@ namespace EunSung.TeamForge
             // A script's OnValidate can change more than was written.
             var after = Read(component, shared: shared);
             if (after == null) return refused.Count == 0 ? null : refused;
-            var now = additions == null ? null : new Dictionary<string, TeamForgePropertyValue>(after, StringComparer.Ordinal);
+            var written = additions == null ? null : new Dictionary<string, TeamForgePropertyValue>(after, StringComparer.Ordinal);
             if (baseline != null)
                 foreach (var pair in baseline)
                     if (current.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value) && objects?.IsMade(pair.Key) != true) after[pair.Key] = pair.Value;
@@ -381,7 +381,7 @@ namespace EunSung.TeamForge
             _baselines[component] = after;
             if (additions != null)
             {
-                additions.SetShared(after, now);
+                additions.SetShared(after, written);
                 NoteChanged(component);
             }
             return refused.Count == 0 ? null : refused;
