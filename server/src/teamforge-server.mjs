@@ -1150,7 +1150,11 @@ export function createTeamForgeServer(options = {}) {
       socket.close(1008, "rate_limited");
       return;
     }
-    const batch = { revisions: new Set() };
+    // One paste can take several frames, which all start from the same revision.
+    const batch = state.hierarchyBatch ??= { revisions: new Set(), refused: new Map() };
+    const seen = message.messages.find(item => item.type === "hierarchy_operation")?.baseRevision;
+    for (const revision of batch.revisions) if (revision <= seen) batch.revisions.delete(revision);
+    for (const [objectId, revision] of batch.refused) if (revision < seen) batch.refused.delete(objectId);
     inDurableGroup(state, () => {
       for (const item of message.messages) {
         if (socket.readyState !== WebSocket.OPEN) break;

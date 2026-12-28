@@ -1206,7 +1206,8 @@ export class SessionAuthority {
     return { effects };
   }
 
-  // `batch` has the revisions that the creations before this one, in the same frame, made.
+  // `batch` has what this connection sent before it without waiting for the answers:
+  // the revisions that this made, and the new objects that were refused.
   #handleHierarchyOperation(connection, message, timestamp, batch) {
     const missingCapability = this.#requireCapability(connection, "supportsHierarchySync", message.requestId);
     if (missingCapability) return { effects: [missingCapability] };
@@ -1257,8 +1258,12 @@ export class SessionAuthority {
     const existing = session.hierarchyObjects.get(objectKey) ?? null;
     const conflict = (code, reason, authoritative = existing) => {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(session, message, code, reason, authoritative, timestamp)));
+      if (message.kind === "create_object") batch?.refused.set(objectId, session.revision);
       return { effects };
     };
+    // Nobody has the object that this one was made in, and its sender does not know that yet.
+    if (message.kind === "create_object" && batch?.refused.has(message.parentObjectId?.trim()))
+      return conflict("stale_revision", "The new parent of this object was not accepted.");
     const lockState = session.locks.get(objectKey);
     const isLockedByOther = key => (session.locks.get(key)?.ownerConnectionId ?? connection.connectionId) !== connection.connectionId;
     const targetLockedByOther = isLockedByOther(objectKey);
@@ -1340,6 +1345,7 @@ export class SessionAuthority {
       session.revision = prepared.serverRevision;
       noteHierarchyStructureChange(session, message.kind, sceneId, prepared);
       batch?.revisions.add(prepared.serverRevision);
+      batch?.refused.delete(objectId);
       const released = [];
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);

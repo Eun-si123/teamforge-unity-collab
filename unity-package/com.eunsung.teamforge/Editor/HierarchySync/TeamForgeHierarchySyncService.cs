@@ -45,6 +45,8 @@ namespace EunSung.TeamForge
         // Those with an edit in the Inspector since the last comparison, and whether to compare all others too.
         private static readonly HashSet<GameObject> EditedObjects = new HashSet<GameObject>();
         private static bool _comparesAllObjects;
+        private const double SecondsBetweenFullComparisons = 5.0;
+        private static double _nextFullComparisonAt;
         private static bool _colliderSceneReady = true;
         private static bool _suppressLocalChanges;
         private static bool _recoveryBlocked;
@@ -135,6 +137,13 @@ namespace EunSung.TeamForge
             if (_pendingOperation == null) return;
             PendingByRequestId.Remove(_pendingOperation.RequestId);
             _pendingOperation = PendingAfter.Count != 0 ? PendingAfter.Dequeue() : null;
+        }
+
+        // Answers of another kind do not wait for a teammate's asset, so this one was not the oldest.
+        private static void ForgetPending(TeamForgePendingHierarchyOperation answered)
+        {
+            for (var count = PendingAfter.Count; count > 0; count--)
+                if (PendingAfter.Dequeue() is var pending && pending != answered) PendingAfter.Enqueue(pending);
         }
 
         internal static bool IsReconciliationPendingFor(
@@ -472,8 +481,12 @@ namespace EunSung.TeamForge
                     target.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(target)) ||
                 (definedTags != null && state.ObjectSettingsDiffer(target, definedTags)) ||
                 (!TeamForgeAnimationPreview.IsOn && ComponentValueEditKind(state, target) != null);
-            // Dragging a value in the Inspector comes here again and again.
-            if (!_comparesAllObjects)
+            // Dragging a value in the Inspector comes here again and again. A tool
+            // can change others without telling, which is noticed now and then.
+            var now = EditorApplication.timeSinceStartup;
+            if (now >= _nextFullComparisonAt) _comparesAllObjects = true;
+            if (_comparesAllObjects) _nextFullComparisonAt = now + SecondsBetweenFullComparisons;
+            else
             {
                 foreach (var target in EditedObjects)
                     if (TryFindSharedRow(target, out var row) && Differs(row, target)) return true;

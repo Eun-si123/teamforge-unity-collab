@@ -285,6 +285,18 @@ test("one frame makes all the objects of a paste, each shared and answered as if
       edits.push(await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict"));
     assert.deepEqual(edits.map(message => message.reason ?? "applied"), ["stale_revision", "applied", "applied", "applied"]);
 
+    // A teammate has just selected the parent of a whole tree. All of it can be sent again, also when nothing else changed.
+    const now = base + 12;
+    teammate.send(lock(0, { requestId: "their-lock", userId: "editor-b", sceneId, objectId: saved }));
+    await teammate.next(forRequest("their-lock"));
+    editor.send(batch([create(30, now, saved), create(31, now, madeId(30)), create(32, now, madeId(31)), create(33, now, "", 3)]));
+    // And one paste can take more than one frame.
+    editor.send(batch([create(34, now, madeId(30), 1), create(35, now, madeId(33)), create(36, now, "", 4)], "second"));
+    const reasons = [];
+    for (let index = 0; index < 7; index += 1)
+      reasons.push((await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict")).reason ?? "applied");
+    assert.deepEqual(reasons, ["parent_locked_by_other_user", "stale_revision", "stale_revision", "applied", "stale_revision", "applied", "applied"]);
+
     // What gives others another place, and what a Collider belongs to, comes alone.
     editor.send(batch([create(20, base + 8), { ...create(5, base + 8), kind: "delete_object" }], "mixed"));
     assert.equal((await editor.next(forRequest("mixed"))).code, "invalid_realtime_batch");

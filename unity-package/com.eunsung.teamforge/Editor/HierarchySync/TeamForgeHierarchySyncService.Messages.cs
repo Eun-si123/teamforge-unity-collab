@@ -553,6 +553,8 @@ namespace EunSung.TeamForge
                 RaiseChanged();
                 return true;
             }
+            // Or closed its Scene, which is compared with the shared one when it is opened again.
+            if (!_recoveryBlocked && !rejected.AuthorityBeforeLocalMutation && !IsReviewed(rejected) && !TryFindLoadedScene(rejected.SceneId, out _)) return true;
             // Or a teammate selected something just before, and it waits for that.
             var taken = IsSelectedByTeammate(message.reason);
             // Only when there was something newer to see, or it would go on forever.
@@ -637,8 +639,9 @@ namespace EunSung.TeamForge
             if (RefuseComponentEdits(message.requestId, message.code, message.message)) return;
             if (PendingByRequestId.TryGetValue(message.requestId, out var pending))
             {
+                PendingByRequestId.Remove(message.requestId);
                 if (_pendingOperation == pending) FinishPending();
-                else PendingByRequestId.Remove(message.requestId);
+                else ForgetPending(pending);
                 _conflictCount += 1;
                 if (MarkRenameForReview(pending, "The Coordinator rejected the rename (" + message.code + ").") ||
                     MarkReparentForReview(pending, "The Coordinator rejected the reparent (" + message.code + ").") ||
