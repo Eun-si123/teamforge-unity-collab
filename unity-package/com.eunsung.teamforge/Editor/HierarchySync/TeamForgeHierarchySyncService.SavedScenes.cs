@@ -145,6 +145,8 @@ namespace EunSung.TeamForge
                 shared.scenes.Add(kept);
                 shared.undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses.FindAll(key => key.Contains(sceneId));
                 if (LastShared.OwnDeletion is { } own && own.SceneId == sceneId) (shared.deletingSceneId, shared.deletingObjectId) = own;
+                foreach (var key in LastShared.OwnCreation)
+                    if (key.StartsWith(sceneId + "\n", StringComparison.Ordinal)) shared.creating.Add(key);
                 var edits = new KeptEdits { session = ComponentEdits.Session };
                 if (ComponentEdits.Session.Length != 0)
                 {
@@ -290,33 +292,39 @@ namespace EunSung.TeamForge
                     foreach (var key in saved.inOtherScene)
                         if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(SplitKey(key).Item2)) LastShared.Rows.Remove(key);
                 if (shared.deletingSceneId.Length != 0) LastShared.OwnDeletion = (shared.deletingSceneId, shared.deletingObjectId);
+                LastShared.OwnCreation.UnionWith(shared.creating);
                 var poses = TeamForgeTransformSyncService.UndecidedPoses;
                 poses.AddRange(shared.undecidedPoses);
                 TeamForgeTransformSyncService.UndecidedPoses = poses;
 
-                // And from here on as if the connection had just ended.
-                if (ComponentEdits.Session != session) ComponentEdits.Clear();
-                ComponentEdits.Session = session;
-                foreach (var old in Authoritative.SceneSnapshot(sceneId)) Authoritative.Remove(sceneId, old.ObjectId, false);
-                foreach (var row in LastShared.Rows.Values)
-                {
-                    if (row.SceneId != sceneId) continue;
-                    var key = Key(sceneId, row.ObjectId);
-                    Authoritative.Upsert(row.Clone());
-                    if (!TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) || target == null || target.scene != scene) continue;
-                    LocalObjectByKey[key] = target;
-                    RestoreKeptEdits(key, target);
-                    // What is added or removed from here on is an edit, also before there is a connection.
-                    if (ComponentEdits.Structure.IsRecorded(key, target) || ComponentEdits.StructureChanged.Contains(target)) continue;
-                    if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId)) RecordAsInRow(key, row, target);
-                    else ComponentEdits.Structure.Record(key, target);
-                }
+                GoOnWithoutConnection(sceneId, scene);
             }
             finally
             {
                 ComponentEdits.Kept = before;
             }
             ObserveSelectedComponents();
+        }
+
+        // From here on as if the connection had just ended.
+        private static void GoOnWithoutConnection(string sceneId, Scene scene)
+        {
+            if (ComponentEdits.Session != LastShared.Session) ComponentEdits.Clear();
+            ComponentEdits.Session = LastShared.Session;
+            foreach (var old in Authoritative.SceneSnapshot(sceneId)) Authoritative.Remove(sceneId, old.ObjectId, false);
+            foreach (var row in LastShared.Rows.Values)
+            {
+                if (row.SceneId != sceneId) continue;
+                var key = Key(sceneId, row.ObjectId);
+                Authoritative.Upsert(row.Clone());
+                if (!TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) || target == null || target.scene != scene) continue;
+                LocalObjectByKey[key] = target;
+                RestoreKeptEdits(key, target);
+                // What is added or removed from here on is an edit, also before there is a connection.
+                if (ComponentEdits.Structure.IsRecorded(key, target) || ComponentEdits.StructureChanged.Contains(target)) continue;
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId)) RecordAsInRow(key, row, target);
+                else ComponentEdits.Structure.Record(key, target);
+            }
         }
 
         // The same names can be of another Session by now, whose rows say

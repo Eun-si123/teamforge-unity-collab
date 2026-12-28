@@ -311,7 +311,7 @@ namespace EunSung.TeamForge.Tests
 
         // Neither the new Component nor those of the new object are sent yet when the Scene closes.
         [UnityTest]
-        public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
+        [Category("Trial")] public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
