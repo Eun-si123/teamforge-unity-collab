@@ -111,11 +111,13 @@ test("current Unity release source contract controls exercise all audited invari
   const contracts = await import("./release-source-contract.mjs");
   const read = p => readFileSync(resolve(root, p), "utf8");
   const editor = "unity-package/com.eunsung.teamforge/Editor/";
-  const transformDir = editor + "TransformSync";
+  // A service is one class in several files.
+  const all = (dir, name) => readdirSync(resolve(root, editor + dir)).filter(n => n.startsWith(name + ".") && n.endsWith(".cs")).sort()
+    .map(n => read(`${editor}${dir}/${n}`)).join("\n");
   const sources = {
     unityConnectionService: read(editor + "Connection/TeamForgeConnectionService.cs"),
-    unityHierarchyService: read(editor + "HierarchySync/TeamForgeHierarchySyncService.cs"),
-    unityTransformService: readdirSync(resolve(root, transformDir)).filter(n => /^TeamForgeTransformSyncService(?:\.[A-Za-z]+)?\.cs$/.test(n)).sort().map(n => read(transformDir + "/" + n)).join("\n"),
+    unityHierarchyService: all("HierarchySync", "TeamForgeHierarchySyncService"),
+    unityTransformService: all("TransformSync", "TeamForgeTransformSyncService"),
     unityPresenceService: read(editor + "Presence/TeamForgePresenceService.cs"),
     unityJoinCode: read(editor + "UX/TeamForgeJoinCode.cs"),
     unityHomeWindow: read(editor + "UX/TeamForgeHomeWindow.cs"),
