@@ -42,7 +42,9 @@ namespace EunSung.TeamForge
         private static bool _newSceneSaved;
         private static bool _newSceneWaits;
         private static bool _seedReplyDelayed;
-        private static bool _activeStateCheckScheduled;
+        // Those with an edit in the Inspector since the last comparison, and whether to compare all others too.
+        private static readonly HashSet<GameObject> EditedObjects = new HashSet<GameObject>();
+        private static bool _comparesAllObjects;
         private static bool _colliderSceneReady = true;
         private static bool _suppressLocalChanges;
         private static bool _recoveryBlocked;
@@ -293,7 +295,9 @@ namespace EunSung.TeamForge
                         return;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Someone added or removed a Component.
-                        if (AnyComponentCanBeAdded) _activeStateCheckScheduled = true;
+                        if (!AnyComponentCanBeAdded) break;
+                        stream.GetChangeGameObjectStructureEvent(index, out var structure);
+                        NoteEdited(ObjectOf(structure));
                         break;
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         // The active checkbox, Tag, Layer and Static flags and a
@@ -301,15 +305,12 @@ namespace EunSung.TeamForge
                         // Property edits are frequent, so Update first compares only those values,
                         // and a move, the most frequent of all, changes none of them.
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-#if UNITY_6000_6_OR_NEWER
-                        if (Resources.EntityIdToObject(change.entityId) is Transform) break;
-#else
-                        if (EditorUtility.InstanceIDToObject(change.instanceId) is Transform) break;
-#endif
+                        var edited = ObjectOf(change);
+                        if (edited is Transform) break;
                         if (TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                             TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
                             AnyComponentValueEditAvailable)
-                            _activeStateCheckScheduled = true;
+                            NoteEdited(edited);
                         break;
                 }
             }
@@ -426,10 +427,11 @@ namespace EunSung.TeamForge
             }
             if (PlayEdits.Count != 0 || !ReconcileReopenedScenes()) return;
             TickExpectedValues();
-            if (_activeStateCheckScheduled)
+            if (_comparesAllObjects || EditedObjects.Count != 0)
             {
-                _activeStateCheckScheduled = false;
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
+                _comparesAllObjects = false;
+                EditedObjects.Clear();
             }
             if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
             if ((!_scanScheduled && !LastLook.GoesOn) || EditorApplication.timeSinceStartup < LastLook.NextAt)
@@ -465,16 +467,29 @@ namespace EunSung.TeamForge
             var activeAvailable = TeamForgeConnectionService.HierarchyActiveStateAvailable;
             var definedTags = TeamForgeConnectionService.HierarchyObjectSettingsAvailable
                 ? TeamForgeHierarchyState.DefinedTags() : null;
-            foreach (var pair in LocalObjectByKey)
+            bool Differs(TeamForgeHierarchyState state, GameObject target) =>
+                (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
+                    target.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(target)) ||
+                (definedTags != null && state.ObjectSettingsDiffer(target, definedTags)) ||
+                (!TeamForgeAnimationPreview.IsOn && ComponentValueEditKind(state, target) != null);
+            // Dragging a value in the Inspector comes here again and again.
+            if (!_comparesAllObjects)
             {
-                if (pair.Value == null || !Authoritative.TryPeekByKey(pair.Key, out var state)) continue;
-                if (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
-                    pair.Value.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(pair.Value))
-                    return true;
-                if (definedTags != null && state.ObjectSettingsDiffer(pair.Value, definedTags)) return true;
-                if (!TeamForgeAnimationPreview.IsOn && ComponentValueEditKind(state, pair.Value) != null) return true;
+                foreach (var target in EditedObjects)
+                    if (TryFindSharedRow(target, out var row) && Differs(row, target)) return true;
+                return false;
             }
+            foreach (var pair in LocalObjectByKey)
+                if (pair.Value != null && Authoritative.TryPeekByKey(pair.Key, out var state) && Differs(state, pair.Value)) return true;
             return false;
+        }
+
+        // One that is not in an open Scene can be a Prefab, whose instances change with it.
+        private static void NoteEdited(UnityEngine.Object edited)
+        {
+            var target = edited as GameObject ?? (edited as Component)?.gameObject;
+            if (target != null && target.scene.IsValid() && !IsPrefabModeObject(target)) EditedObjects.Add(target);
+            else _comparesAllObjects = true;
         }
 
         // With `goesOn`, by what the last look at the Scenes found.

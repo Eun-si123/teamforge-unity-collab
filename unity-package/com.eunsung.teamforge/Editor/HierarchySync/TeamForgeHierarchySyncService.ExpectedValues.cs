@@ -138,7 +138,7 @@ namespace EunSung.TeamForge
         {
             if (_materialDragUntil == 0) return;
             _materialDragUntil = 0;
-            _activeStateCheckScheduled = true;
+            _comparesAllObjects = true;
         }
     }
 }
