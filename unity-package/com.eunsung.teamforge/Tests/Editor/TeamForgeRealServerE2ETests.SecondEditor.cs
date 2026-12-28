@@ -1,0 +1,678 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
+using Debug = UnityEngine.Debug;
+
+namespace EunSung.TeamForge.Tests
+{
+    // The other tests play the teammate. Here the teammate is a second Unity with its
+    // own copy of the Project, so what one of them sends has to work in the other. Both do
+    // one thing after another at random, and in the end every value of every
+    // Component has to be the same in both. Above 2000 they change files too,
+    // and above 4000 whatever Components have to set. Above 100000 there are two Scenes, which
+    // they close and open again, with objects that go from one to the other.
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        private const string SecondArgument = "-teamforgeSecondEditor";
+        private const int StepsOfTwo = 50;
+        private static SecondEditor _second;
+        private static bool _isSecondEditor;
+
+        [Serializable]
+        private sealed class Round
+        {
+            public string scene, cave = string.Empty, prefab, folder, project, session;
+            public int seed;
+            internal int Work => seed % 2000;
+            internal bool HasFiles => seed / 2000 % 2 != 0;
+            internal bool HasComponents => seed % 100000 >= 4000;
+            internal bool HasTwoScenes => seed >= 100000;
+        }
+
+        [OneTimeTearDown]
+        public void CloseSecondEditor()
+        {
+            // Then a test failed, and this tells what the other one did.
+            if (_second?.IsWaiting == false) Debug.Log(_second.Log());
+            _second?.Dispose();
+            _second = null;
+        }
+
+        [UnityTest, Timeout(900000)]
+        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 1001, 6202)] int seed)
+        {
+#if UNITY_6000_6_OR_NEWER
+            // Each Editor takes 1 GiB of it, though not all at its start. CI gives its container enough for two.
+            if (new DriveInfo("/dev/shm").TotalSize < 2L << 30) Assert.Ignore("There is not enough shared memory for a second Editor.");
+#endif
+            GameObject tower = null;
+            var folder = string.Empty;
+            using (var live = new SavedSceneSession(() =>
+            {
+                BuildSceneOfTwo();
+                if (new Round { seed = seed }.HasFiles)
+                {
+                    folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Work"));
+                    for (var index = 0; index < 2; index++)
+                        foreach (var kind in new[] { ".mat", ".asset", ".txt", ".anim" }) NewWorkFile($"{folder}/First {index}{kind}", index);
+                    AssetDatabase.SaveAssets();
+                }
+                if (seed % 2000 <= 200) return;
+                tower = SaveTower();
+                PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
+            }, delayMilliseconds: 60))
+            {
+                var scene = SceneManager.GetActiveScene();
+                var cave = seed >= 100000 ? BuildCaveOfTwo(scene, live.Folder + "/Cave.unity") : string.Empty;
+                var round = new Round { scene = scene.path, cave = cave, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), folder = folder, project = live.ProjectId, session = live.SessionId, seed = seed };
+                // Unity says so when a Component cannot be added or gets a value it does not take.
+                LogAssert.ignoreFailingMessages = round.HasComponents;
+                // One that a failed test left in the middle of its round never gets to this one.
+                if (_second?.IsWaiting == false) CloseSecondEditor();
+                _second ??= new SecondEditor();
+                _second.Begin(round);
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-first");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Lamp 0")) != null && live.Teammate.Rows.Count == (tower == null ? 9 : 15) + (round.HasTwoScenes ? 6 : 0), "the saved Scene to be shared");
+                _second.Say("begin");
+                yield return _second.Reach("ready", 600);
+                _second.Say("go");
+                yield return WorkOfOne(round, scene, live.Drop, () => live.Connect("ci-first"));
+                yield return _second.Reach("worked", 120);
+                _second.Say("settle");
+                yield return UseTheirPlaces(scene);
+                if (round.HasTwoScenes) yield return UseTheirPlaces(CaveOf(round));
+                Debug.Log($"~ {seed}: both are done.");
+
+                var (mine, theirs) = (string.Empty, string.Empty);
+                var since = EditorApplication.timeSinceStartup;
+                for (var end = since + 60; EditorApplication.timeSinceStartup < end && EditorApplication.timeSinceStartup < since + 2;)
+                {
+                    for (var next = EditorApplication.timeSinceStartup + 0.25; EditorApplication.timeSinceStartup < next;) yield return null;
+                    (mine, theirs) = (PictureOf(scene, round), _second.Read("picture"));
+                    if (mine != theirs) since = EditorApplication.timeSinceStartup;
+                }
+                if (mine != theirs) Debug.Log($"DIFFERENT\n{mine}\nTHEIRS\n{theirs}\nSECOND\nSERVER\n{string.Join("\n", live.Teammate.Rows.Values.Select(row => JsonUtility.ToJson(row)))}");
+                Assert.That(DifferenceOf(mine, theirs), Is.Null, $"{seed}: the first lines that are not the same");
+                yield return live.UntilSameAsServer(scene);
+                if (round.HasTwoScenes) yield return live.UntilSameAsServer(CaveOf(round));
+                _second.Say("end");
+                yield return _second.Reach("left", 60);
+                if (tower != null) AssetDatabase.DeleteAsset(round.prefab);
+                if (folder.Length != 0) AssetDatabase.DeleteAsset(folder);
+                if (!round.HasTwoScenes) yield break;
+                EditorSceneManager.CloseScene(CaveOf(round), true);
+                AssetDatabase.DeleteAsset(round.cave);
+            }
+        }
+
+        private static void BuildSceneOfTwo()
+        {
+            for (var index = 0; index < 3; index++)
+            {
+                var group = new GameObject("Group " + index).transform;
+                new GameObject("Child " + index).transform.SetParent(group, false);
+                new GameObject("Lamp " + index, typeof(TeamForgeComponentEditProbe));
+            }
+        }
+
+        private static string BuildCaveOfTwo(Scene scene, string path)
+        {
+            var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            SceneManager.SetActiveScene(cave);
+            for (var index = 0; index < 3; index++)
+                new GameObject("Bat " + index, typeof(TeamForgeComponentEditProbe)).transform.SetParent(new GameObject("Stone " + index).transform, false);
+            SceneManager.SetActiveScene(scene);
+            Assert.That(EditorSceneManager.SaveScene(cave, path), Is.True);
+            return path;
+        }
+
+        private static Scene CaveOf(Round round) => SceneManager.GetSceneByPath(round.cave);
+
+        private static GameObject[] AllIn(Scene scene) => scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
+            .Where(item => item.gameObject.hideFlags != HideFlags.DontSave).Select(item => item.gameObject).ToArray();
+
+        private const string OpenedScene = "open the other Scene";
+
+        private static string WorkOnScenesHere(Scene scene, System.Random random, Round round, ref int done)
+        {
+            var cave = CaveOf(round);
+            var kind = random.Next(8);
+            if (!cave.isLoaded || kind > 5)
+            {
+                done = 0;
+                // What was taken back would be of a Scene that is no longer there.
+                Undo.ClearAll();
+                if (!cave.isLoaded)
+                {
+                    EditorSceneManager.OpenScene(round.cave, OpenSceneMode.Additive);
+                    return OpenedScene;
+                }
+                SceneManager.SetActiveScene(scene);
+                var isSaved = random.Next(2) == 0;
+                if (isSaved) Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                EditorSceneManager.CloseScene(cave, true);
+                return isSaved ? "save and close the other Scene" : "close the other Scene";
+            }
+            var (from, to) = random.Next(2) == 0 ? (scene, cave) : (cave, scene);
+            if (kind == 5)
+            {
+                SceneManager.SetActiveScene(to);
+                return $"go on in '{to.name}'";
+            }
+            var target = AllIn(from).Where(item => !IsPart(item)).OrderBy(_ => random.Next()).FirstOrDefault();
+            if (target == null) return "nothing";
+            done++;
+            var above = kind < 2 ? AllIn(to).OrderBy(_ => random.Next()).FirstOrDefault() : null;
+            if (above != null) Undo.SetTransformParent(target.transform, above.transform, "Move");
+            else
+            {
+                if (target.transform.parent != null) Undo.SetTransformParent(target.transform, null, "Move");
+                Undo.MoveGameObjectToScene(target, to, "Move");
+            }
+            return $"put '{target.name}' of '{from.name}' in '{above?.name}' of '{to.name}'";
+        }
+
+        private static IEnumerator WorkOfOne(Round round, Scene scene, Func<IEnumerator> drop, Func<IEnumerator> connect)
+        {
+            Undo.ClearAll();
+            var random = new System.Random(_isSecondEditor ? round.seed * 31 + 7 : round.seed);
+            var tower = round.prefab.Length == 0 ? null : AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab);
+            var (done, away) = (0, 0);
+            for (var step = 0; step < StepsOfTwo; step++)
+            {
+                if (away == 0 && random.Next(25) == 0)
+                {
+                    Debug.Log($"~ {round.seed}.{step}: connection lost");
+                    yield return drop();
+                    away = 1 + random.Next(6);
+                }
+                else if (away > 0 && --away == 0)
+                {
+                    Debug.Log($"~ {round.seed}.{step}: connected again");
+                    yield return connect();
+                }
+                Undo.IncrementCurrentGroup();
+                // Names tell who made what.
+                var number = _isSecondEditor ? 1000 + step : step;
+                var isFile = round.folder.Length != 0 && random.Next(2) == 0;
+                // What Undo takes back can be either kind of work, so neither counts on it.
+                if (isFile) done = 0;
+                var isCave = round.HasTwoScenes && random.Next(2) == 0 && CaveOf(round).isLoaded;
+                var place = isCave ? CaveOf(round) : scene;
+                var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
+                    : round.HasTwoScenes && random.Next(5) == 0 ? WorkOnScenesHere(scene, random, round, ref done)
+                    : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(place, random, number, round, ref done)
+                    : WorkHere(place, random, number, round.Work, tower, ref done);
+                if (isCave) what += " in the other Scene";
+                // Unity works out where a moved UI object is anchored when that is read, or later in
+                // the frame. Until then it sees no change to it.
+                for (var index = 0; index < SceneManager.sceneCount; index++)
+                    if (SceneManager.GetSceneAt(index) is { isLoaded: true } open)
+                        foreach (var root in open.GetRootGameObjects())
+                            foreach (var rect in root.GetComponentsInChildren<RectTransform>(true)) _ = rect.anchoredPosition;
+                Undo.FlushUndoRecordObjects();
+                // Unity tells of a changed file at the end of the frame.
+                if (isFile) yield return null;
+                Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} {what}");
+                // Nobody sees and changes a Scene in the moment that it opens.
+                if (what == OpenedScene && away == 0) yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene as it is now");
+                for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
+            }
+            Selection.activeObject = null;
+            if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.cave, OpenSceneMode.Additive);
+            if (away > 0) yield return connect();
+        }
+
+        // Without what 2D physics has: Unity allows it and that of 3D on one object only when
+        // two people add them at once, and then both can only keep their own.
+        private static readonly string[] AddedTypes =
+        {
+            "UnityEngine.BoxCollider, UnityEngine.PhysicsModule", "UnityEngine.CapsuleCollider, UnityEngine.PhysicsModule", "UnityEngine.Rigidbody, UnityEngine.PhysicsModule",
+            "UnityEngine.HingeJoint, UnityEngine.PhysicsModule", "UnityEngine.Light, UnityEngine.CoreModule", "UnityEngine.Camera, UnityEngine.CoreModule",
+            "UnityEngine.LineRenderer, UnityEngine.CoreModule", "UnityEngine.MeshRenderer, UnityEngine.CoreModule", "UnityEngine.LODGroup, UnityEngine.CoreModule",
+            "UnityEngine.ReflectionProbe, UnityEngine.CoreModule", "UnityEngine.AudioSource, UnityEngine.AudioModule", "UnityEngine.AudioReverbZone, UnityEngine.AudioModule",
+            "UnityEngine.Animator, UnityEngine.AnimationModule", "UnityEngine.ParticleSystem, UnityEngine.ParticleSystemModule", "UnityEngine.Canvas, UnityEngine.UIModule",
+            "UnityEngine.CanvasGroup, UnityEngine.UIModule", "UnityEngine.UI.Image, UnityEngine.UI", "UnityEngine.UI.Button, UnityEngine.UI", "UnityEngine.UI.VerticalLayoutGroup, UnityEngine.UI",
+            "UnityEngine.SpriteRenderer, UnityEngine.CoreModule", "UnityEngine.TrailRenderer, UnityEngine.CoreModule", "UnityEngine.SkinnedMeshRenderer, UnityEngine.CoreModule",
+            "UnityEngine.Grid, UnityEngine.GridModule", "UnityEngine.Rendering.SortingGroup, UnityEngine.CoreModule",
+            "UnityEngine.TextMesh, UnityEngine.TextRenderingModule", "UnityEngine.WindZone, UnityEngine.WindModule", "UnityEngine.Playables.PlayableDirector, UnityEngine.DirectorModule",
+            "UnityEngine.AI.NavMeshAgent, UnityEngine.AIModule", "UnityEngine.Video.VideoPlayer, UnityEngine.VideoModule", "UnityEngine.UI.Text, UnityEngine.UI",
+            "UnityEngine.UI.ScrollRect, UnityEngine.UI", "UnityEngine.EventSystems.EventTrigger, UnityEngine.UI", "UnityEngine.ConfigurableJoint, UnityEngine.PhysicsModule",
+        };
+
+        // As in the Inspector: any Component, and any value that it shows.
+        private static string WorkOnComponentsHere(Scene scene, System.Random random, int number, Round round, ref int done)
+        {
+            var all = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true)).Select(item => item.gameObject).ToArray();
+            if (all.Length == 0) return "nothing";
+            var target = all[random.Next(all.Length)];
+            var components = target.GetComponents<Component>().Where(one => one != null).ToArray();
+            done++;
+            switch (random.Next(8))
+            {
+                case 0:
+                case 1:
+                    // A module that this Project is without has none of its types.
+                    var type = Type.GetType(AddedTypes[random.Next(AddedTypes.Length)]);
+                    if (type == null || (target.GetComponent(type) != null && random.Next(2) == 0)) break;
+                    var isUi = target.transform is RectTransform;
+                    var added = Undo.AddComponent(target, type);
+                    // Undoing the first UI Component of an object that was put somewhere else just
+                    // before breaks the Scene in Unity itself (6000.6), and can close Unity.
+                    if (!isUi && target.transform is RectTransform)
+                    {
+                        Undo.ClearAll();
+                        done = 0;
+                    }
+                    return $"add {type.Name} to '{target.name}'{(added == null ? ", which Unity refuses" : "")}";
+                case 2:
+                    var last = components[components.Length - 1];
+                    // The Inspector shows no such Component apart from its Particle System.
+                    if (last is Transform || last is ParticleSystemRenderer || components.Any(one => one != last && RequiredBy(one).Any(required => required.IsInstanceOfType(last)))) break;
+                    var removed = last.GetType().Name;
+                    Undo.DestroyObjectImmediate(last);
+                    return $"take {removed} from '{target.name}'";
+                case 3:
+                    Undo.RecordObject(target.transform, "Turn");
+                    target.transform.localRotation = Quaternion.Euler(random.Next(360), random.Next(360), 0f);
+                    target.transform.localScale = new Vector3(1f + random.Next(5), 1f, 0.5f);
+                    return $"turn '{target.name}'";
+            }
+            var component = components[random.Next(components.Length)];
+            if (component is Transform && !(component is RectTransform))
+            {
+                done--;
+                return "nothing";
+            }
+            using (var serialized = new SerializedObject(component))
+            {
+                var paths = new List<string>();
+                var value = serialized.GetIterator();
+                for (var enter = true; value.NextVisible(enter) && paths.Count < 400; enter = value.propertyType == SerializedPropertyType.Generic)
+                    if (value.name != "m_Script" && value.editable && !value.propertyPath.Contains("m_CullingMatrixOverride")) paths.Add(value.propertyPath);
+                if (paths.Count == 0) return $"nothing on {component.GetType().Name}";
+                var chosen = serialized.FindProperty(paths[random.Next(paths.Count)]);
+                switch (chosen.propertyType)
+                {
+                    case SerializedPropertyType.Float:
+                        chosen.floatValue = random.Next(1, 40) / 8f;
+                        break;
+                    case SerializedPropertyType.Integer:
+                    case SerializedPropertyType.LayerMask:
+                        chosen.intValue = random.Next(4);
+                        break;
+                    case SerializedPropertyType.Boolean:
+                        chosen.boolValue = !chosen.boolValue;
+                        break;
+                    case SerializedPropertyType.String:
+                        chosen.stringValue = "text " + number;
+                        break;
+                    case SerializedPropertyType.Color:
+                        chosen.colorValue = new Color(random.Next(5) / 4f, random.Next(5) / 4f, random.Next(5) / 4f, 1f);
+                        break;
+                    case SerializedPropertyType.Vector2:
+                        chosen.vector2Value = new Vector2(random.Next(9), random.Next(9));
+                        break;
+                    case SerializedPropertyType.Vector3:
+                        chosen.vector3Value = new Vector3(random.Next(9), random.Next(9), random.Next(9));
+                        break;
+                    case SerializedPropertyType.Vector4:
+                        chosen.vector4Value = new Vector4(random.Next(9), random.Next(9), random.Next(9), 1f);
+                        break;
+                    case SerializedPropertyType.Vector2Int:
+                        chosen.vector2IntValue = new Vector2Int(random.Next(9), random.Next(9));
+                        break;
+                    case SerializedPropertyType.Vector3Int:
+                        chosen.vector3IntValue = new Vector3Int(random.Next(9), random.Next(9), random.Next(9));
+                        break;
+                    case SerializedPropertyType.Quaternion:
+                        chosen.quaternionValue = Quaternion.Euler(random.Next(360), 0f, 0f);
+                        break;
+                    case SerializedPropertyType.Rect:
+                        chosen.rectValue = new Rect(random.Next(3) / 4f, 0f, 0.5f, 1f / (1 + random.Next(3)));
+                        break;
+                    case SerializedPropertyType.Bounds:
+                        chosen.boundsValue = new Bounds(new Vector3(random.Next(9), 0f, 0f), Vector3.one * (1 + random.Next(4)));
+                        break;
+                    case SerializedPropertyType.Gradient:
+                        chosen.gradientValue = new Gradient
+                        {
+                            colorKeys = new[] { new GradientColorKey(Color.red, 0f), new GradientColorKey(Color.blue, random.Next(1, 5) / 4f) },
+                            alphaKeys = new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(random.Next(5) / 4f, 1f) },
+                        };
+                        break;
+                    case SerializedPropertyType.Enum when chosen.enumNames.Length != 0:
+                        chosen.enumValueIndex = random.Next(chosen.enumNames.Length);
+                        break;
+                    case SerializedPropertyType.ArraySize:
+                        chosen.intValue = random.Next(4);
+                        break;
+                    case SerializedPropertyType.AnimationCurve:
+                        chosen.animationCurveValue = AnimationCurve.Linear(0f, 0f, 1f, 1f + random.Next(4));
+                        break;
+                    case SerializedPropertyType.ObjectReference when chosen.type == "PPtr<$GameObject>" || chosen.type == "PPtr<GameObject>":
+                        chosen.objectReferenceValue = all[random.Next(all.Length)];
+                        break;
+                    case SerializedPropertyType.ObjectReference when chosen.type == "PPtr<$Transform>" || chosen.type == "PPtr<Transform>":
+                        chosen.objectReferenceValue = all[random.Next(all.Length)].transform;
+                        break;
+                    case SerializedPropertyType.ObjectReference when round.folder.Length != 0 && chosen.type.Contains("Material"):
+                        chosen.objectReferenceValue = WorkFiles(round.folder).Where(path => path.EndsWith(".mat")).Select(AssetDatabase.LoadAssetAtPath<Material>).FirstOrDefault();
+                        break;
+                    default:
+                        done--;
+                        return $"nothing with {chosen.propertyPath} of {component.GetType().Name}";
+                }
+                var what = $"set {chosen.propertyPath} of the {component.GetType().Name} of '{target.name}'";
+                if (serialized.ApplyModifiedProperties()) return what;
+                done--;
+                return what + " to what it is";
+            }
+        }
+
+        private static IEnumerable<Type> RequiredBy(Component component) => component.GetType().GetCustomAttributes(typeof(RequireComponent), true).Cast<RequireComponent>()
+            .SelectMany(one => new[] { one.m_Type0, one.m_Type1, one.m_Type2 }).Where(type => type != null);
+
+        // What -executeMethod starts in the second Unity.
+        public static void RunSecondEditor()
+        {
+            _isSecondEditor = true;
+            var arguments = Environment.GetCommandLineArgs();
+            var folder = arguments[Array.IndexOf(arguments, SecondArgument) + 1];
+            var running = new Stack<IEnumerator>();
+            running.Push(RoundsOfSecondEditor(folder));
+            EditorApplication.update += () =>
+            {
+                try
+                {
+                    while (running.Count != 0)
+                    {
+                        if (!running.Peek().MoveNext()) running.Pop();
+                        else if (running.Peek().Current is IEnumerator inner) running.Push(inner);
+                        else return;
+                    }
+                    EditorApplication.Exit(0);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogException(exception);
+                    WriteWhole(Path.Combine(folder, "failed"), exception.ToString());
+                    EditorApplication.Exit(1);
+                }
+            };
+        }
+
+        private static IEnumerator RoundsOfSecondEditor(string folder)
+        {
+            WriteWhole(Path.Combine(folder, "started"), string.Empty);
+            for (var number = 1; ; number++)
+            {
+                bool Heard(string word) => File.Exists(Path.Combine(folder, $"{number}-{word}"));
+                void Say(string word, string text = "") => WriteWhole(Path.Combine(folder, $"{number}-{word}"), text);
+                IEnumerator Hear(string word)
+                {
+                    for (var end = EditorApplication.timeSinceStartup + 600; !Heard(word);)
+                    {
+                        if (EditorApplication.timeSinceStartup > end) throw new TimeoutException($"Nobody said '{word}'.");
+                        yield return null;
+                    }
+                }
+
+                yield return Hear("round");
+                var round = JsonUtility.FromJson<Round>(File.ReadAllText(Path.Combine(folder, $"{number}-round")));
+                AssetDatabase.Refresh();
+                TeamForgeProjectService.ReloadDescriptor();
+                var scene = EditorSceneManager.OpenScene(round.scene, OpenSceneMode.Single);
+                if (round.HasTwoScenes) EditorSceneManager.OpenScene(round.cave, OpenSceneMode.Additive);
+                using (var link = new SlowLink(60))
+                {
+                    IEnumerator Connect() => SavedSceneSession.ConnectTo(link.Address, round.project, round.session, "ci-second");
+                    IEnumerator Drop()
+                    {
+                        link.Break();
+                        yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to be gone");
+                    }
+
+                    // The first one shares the Scene.
+                    yield return Hear("begin");
+                    yield return Connect();
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Lamp 0")) != null, "the Session");
+                    Say("ready");
+                    yield return Hear("go");
+                    yield return WorkOfOne(round, scene, Drop, Connect);
+                    Say("worked");
+                    yield return Hear("settle");
+                    yield return UseTheirPlaces(scene);
+                    if (round.HasTwoScenes) yield return UseTheirPlaces(CaveOf(round));
+                    while (!Heard("end"))
+                    {
+                        Say("picture", PictureOf(scene, round));
+                        for (var next = EditorApplication.timeSinceStartup + 0.25; EditorApplication.timeSinceStartup < next;) yield return null;
+                    }
+                    TeamForgeConnectionService.Disconnect();
+                    yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "this Editor to leave");
+                }
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Say("left");
+            }
+        }
+
+        private static void WriteWhole(string path, string text)
+        {
+            File.WriteAllText(path + ".new", text);
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(path + ".new", path);
+        }
+
+        private static string DifferenceOf(string mine, string theirs)
+        {
+            if (mine == theirs) return null;
+            var (here, there) = (mine.Split('\n'), theirs.Split('\n'));
+            var first = 0;
+            while (first < here.Length && first < there.Length && here[first] == there[first]) first++;
+            return $"here:\n{string.Join("\n", here.Skip(first).Take(4))}\nthere:\n{string.Join("\n", there.Skip(first).Take(4))}";
+        }
+
+        // Everything that the Inspector or the file of the Scene would show, one Component to a line.
+        private static string PictureOf(Scene scene, Round round)
+        {
+            // Each is asked before a file goes that a teammate deleted. Here both agree.
+            if (TeamForgeSharedDeletes.Offers.Count != 0)
+            {
+                // One with unsaved changes stays.
+                AssetDatabase.SaveAssets();
+                TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
+            }
+            var text = new StringBuilder();
+            void Add(Transform item, string indent)
+            {
+                var target = item.gameObject;
+                if ((target.hideFlags & HideFlags.DontSaveInEditor) != 0) return;
+                text.Append($"{indent}'{target.name}' {(target.activeSelf ? "on" : "off")} {target.tag} {target.layer} {(int)GameObjectUtility.GetStaticEditorFlags(target)} " +
+                    $"{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(target)}{(PrefabUtility.IsAnyPrefabInstanceRoot(target) ? " root" : "")}\n");
+                // Their order is not shared.
+                foreach (var line in target.GetComponents<Component>().Select(ValuesOf).OrderBy(line => line, StringComparer.Ordinal)) text.Append($"{indent}  - {line}\n");
+                foreach (Transform child in item) Add(child, indent + "    ");
+            }
+
+            foreach (var root in scene.GetRootGameObjects()) Add(root.transform, string.Empty);
+            if (round.HasTwoScenes)
+            {
+                text.Append("Cave\n");
+                foreach (var root in CaveOf(round).GetRootGameObjects()) Add(root.transform, "    ");
+            }
+            if (round.prefab.Length != 0 && AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab) is { } asset)
+            {
+                text.Append("Prefab\n");
+                Add(asset.transform, "    ");
+            }
+            if (round.folder.Length != 0 && AssetDatabase.IsValidFolder(round.folder))
+                foreach (var path in WorkFiles(round.folder))
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    // One that was set aside for whoever changed the same file.
+                    if (!TeamForgeNewAssets.IsCopy(guid)) text.Append($"{path} {guid} {(path.EndsWith(".txt") ? File.ReadAllText(path) : ValuesOf(AssetDatabase.LoadMainAssetAtPath(path)))}\n");
+                }
+            return text.ToString();
+        }
+
+        private static readonly HashSet<string> OfOneEditor = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "m_ObjectHideFlags", "m_CorrespondingSourceObject", "m_PrefabInstance", "m_PrefabAsset", "m_GameObject", "m_Father", "m_Children", "m_RootOrder",
+            "m_LocalEulerAnglesHint", "m_EditorHideFlags", "m_EditorClassIdentifier",
+            // The chain beside the scale, which is how one person likes to type.
+            "m_ConstrainProportionsScale",
+        };
+
+        private static string ValuesOf(UnityEngine.Object component)
+        {
+            if (component == null) return "missing";
+            var isPlaced = component is RectTransform rect && TeamForgeTransformState.Capture(rect) is { } pose && pose.SameAuthoredLayout(pose.WithNewLayout());
+            var text = new StringBuilder(isPlaced ? "Transform" : component.GetType().Name);
+            using (var serialized = new SerializedObject(component))
+            {
+                var value = serialized.GetIterator();
+                for (var enter = true; value.Next(enter);)
+                {
+                    enter = false;
+                    if (value.depth == 0 && OfOneEditor.Contains(value.name)) continue;
+                    // The layout Unity gives an object with its first UI Component is no news to anyone
+                    // whose object is not UI, as when that Component went before it was shared.
+                    if (isPlaced && value.depth == 0 && value.name is "m_AnchorMin" or "m_AnchorMax" or "m_AnchoredPosition" or "m_SizeDelta" or "m_Pivot") continue;
+                    // Only a script can set it, and the Inspector does not show it.
+                    if (value.name == "m_CullingMatrixOverride") continue;
+                    // What baking left on a Light of this Editor.
+                    if (value.name == "m_BakingOutput") continue;
+                    string shown = null;
+                    switch (value.propertyType)
+                    {
+                        case SerializedPropertyType.Integer:
+                        case SerializedPropertyType.LayerMask:
+                        case SerializedPropertyType.ArraySize:
+                        case SerializedPropertyType.Character:
+                            shown = value.longValue.ToString(CultureInfo.InvariantCulture);
+                            break;
+                        case SerializedPropertyType.Enum:
+                            shown = value.intValue.ToString(CultureInfo.InvariantCulture);
+                            break;
+                        case SerializedPropertyType.Boolean:
+                            shown = value.boolValue ? "yes" : "no";
+                            break;
+                        case SerializedPropertyType.Float:
+                            shown = (Math.Round(value.doubleValue, 3) + 0.0).ToString(CultureInfo.InvariantCulture);
+                            break;
+                        case SerializedPropertyType.String:
+                            shown = value.stringValue;
+                            break;
+                        case SerializedPropertyType.ObjectReference:
+                            shown = value.objectReferenceValue is { } other && other != null ? $"{other.GetType().Name} '{other.name}' {AssetDatabase.GetAssetPath(other)}" : "none";
+                            break;
+                        default:
+                            enter = true;
+                            break;
+                    }
+                    if (shown != null) text.Append($" {value.propertyPath}={shown}");
+                }
+            }
+            return text.ToString();
+        }
+
+        // The second Unity as the first one sees it: a process, and a folder with a
+        // file for each thing that one tells the other.
+        private sealed class SecondEditor : IDisposable
+        {
+            private readonly string _project = Path.GetFullPath(Path.Combine("..", "unity-project-second"));
+            private readonly string _folder = Path.Combine(Path.GetTempPath(), "teamforge-second-" + Guid.NewGuid().ToString("N"));
+            private Process _process;
+            private int _round;
+
+            internal bool IsWaiting => File.Exists(Path.Combine(_folder, $"{_round}-left"));
+
+            private string LogPath => Path.Combine(_folder, "Editor.log");
+
+            internal void Begin(Round round)
+            {
+                AssetDatabase.SaveAssets();
+                if (_process == null) Open();
+                else
+                {
+                    if (Directory.Exists($"{_project}/{TemporaryFolder}")) Directory.Delete($"{_project}/{TemporaryFolder}", true);
+                    Run("cp", $"-a \"{TemporaryFolder}\" \"{_project}/{TemporaryFolder}\"");
+                    Run("cp", $"-a ProjectSettings/. \"{_project}/ProjectSettings/\"");
+                }
+                _round++;
+                Say("round", JsonUtility.ToJson(round));
+            }
+
+            private void Open()
+            {
+                var watch = Stopwatch.StartNew();
+                Directory.CreateDirectory(_folder);
+                if (Directory.Exists(_project)) Directory.Delete(_project, true);
+                Directory.CreateDirectory(_project);
+                // What this Editor knows of its own Sessions stays here.
+                Run("bash", "-c \"tar --exclude=./Temp --exclude=./Logs --exclude=./UserSettings --exclude='./Library/TeamForge*' -cf - . | tar -xf - -C '" + _project + "'\"");
+                var arguments = new List<string> { "-batchmode", "-nographics", "-projectPath", $"\"{_project}\"", "-logFile", $"\"{LogPath}\"",
+                    "-executeMethod", typeof(TeamForgeRealServerE2ETests).FullName + "." + nameof(RunSecondEditor), "-teamforgeCiE2E", SecondArgument, $"\"{_folder}\"" };
+                if (IsPackagedHost) arguments.Add("-teamforgePackagedHostE2E");
+                _process = Process.Start(new ProcessStartInfo(EditorApplication.applicationPath, string.Join(" ", arguments)) { UseShellExecute = false });
+                Debug.Log($"~ The second Unity starts {watch.Elapsed.TotalSeconds:0} s after its Project was to be copied.");
+            }
+
+            private static void Run(string program, string arguments)
+            {
+                using (var process = Process.Start(new ProcessStartInfo(program, arguments) { UseShellExecute = false }))
+                    Assert.That(process.WaitForExit(240000), Is.True, program);
+            }
+
+            internal void Say(string word, string text = "") => WriteWhole(Path.Combine(_folder, $"{_round}-{word}"), text);
+
+            internal string Read(string word)
+            {
+                try { return File.ReadAllText(Path.Combine(_folder, $"{_round}-{word}")); }
+                catch (IOException) { return string.Empty; }
+            }
+
+            internal IEnumerator Reach(string word, double seconds)
+            {
+                var path = Path.Combine(_folder, $"{_round}-{word}");
+                for (var end = EditorApplication.timeSinceStartup + seconds; !File.Exists(path) && !_process.HasExited && EditorApplication.timeSinceStartup < end;) yield return null;
+                if (File.Exists(path)) yield break;
+                var failure = Path.Combine(_folder, "failed");
+                Assert.Fail($"The second Unity did not get to '{word}'. " + (File.Exists(failure) ? File.ReadAllText(failure) : _process.HasExited ? "It ended with " + _process.ExitCode : "It still runs."));
+            }
+
+            // What it did and what TeamForge said, without all that Unity writes.
+            internal string Log()
+            {
+                if (!File.Exists(LogPath)) return "The second Unity wrote no log.";
+                string[] lines;
+                using (var reader = new StreamReader(new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) lines = reader.ReadToEnd().Split('\n');
+                var told = lines.Where(line => line.StartsWith("~ ") || line.StartsWith("[TeamForge]") || line.Contains("Exception") || line.Contains("error CS")).ToArray();
+                return "SECOND\n" + string.Join("\n", told.Skip(told.Length - 150)) + "\nIts last lines\n" + string.Join("\n", lines.Skip(lines.Length - 40));
+            }
+
+            public void Dispose()
+            {
+                if (_process != null && !_process.HasExited)
+                {
+                    _process.Kill();
+                    _process.WaitForExit(10000);
+                }
+                _process?.Dispose();
+            }
+        }
+    }
+}

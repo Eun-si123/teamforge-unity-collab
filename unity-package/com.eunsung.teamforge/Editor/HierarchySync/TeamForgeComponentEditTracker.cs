@@ -66,6 +66,11 @@ namespace EunSung.TeamForge
 
         internal bool IsChanged(Component component) => _isChanged.Contains(component);
 
+        // Undo of a deletion brings the same object back, but not what this
+        // Editor held of it. Null when it is still gone.
+        internal static T Living<T>(T held) where T : UnityEngine.Object =>
+            held is null ? null : held != null ? held : Resources.EntityIdToObject(held.GetEntityId()) as T;
+
         internal bool IsKnown(Component component) => _baselines.ContainsKey(component);
 
         internal void NoteChanged(Component component)
@@ -114,10 +119,10 @@ namespace EunSung.TeamForge
         private void Trim()
         {
             foreach (var component in new List<Component>(_baselines.Keys))
-                if (component == null || (!Selection.Contains(component.gameObject) && !_isChanged.Contains(component)))
+                if (!(Living(component) is { } living) || (!Selection.Contains(living.gameObject) && !_isChanged.Contains(component)))
                     _baselines.Remove(component);
             foreach (var component in new List<Component>(_refused.Keys))
-                if (component == null) _refused.Remove(component);
+                if (Living(component) == null) _refused.Remove(component);
         }
 
         private Dictionary<string, TeamForgePropertyValue> Read(Component component, bool onlyOverrides = false, TeamForgeComponentEditDto shared = null)
@@ -132,7 +137,7 @@ namespace EunSung.TeamForge
         // Another object is shared now, and a value may refer to it.
         internal void RetryLocalValues()
         {
-            foreach (var component in _withLocalValues) NoteChanged(component);
+            foreach (var component in _withLocalValues) NoteChanged(Living(component));
             _withLocalValues.Clear();
         }
 
@@ -175,7 +180,13 @@ namespace EunSung.TeamForge
                 if (wasKnown && before.Equals(pair.Value)) continue;
                 if (pair.Value.IsLocal)
                 {
-                    if (known || whole) local ??= pair.Key;
+                    // Not when what it referred to was deleted, which everyone has.
+                    if ((known || whole) && !(wasKnown && before.Kind == TeamForgeComponentEdits.Reference && pair.Value.Text == TeamForgeComponentProperties.Missing))
+                        local ??= pair.Key;
+                    // Teammates go on with what this was, or with nothing. That comes back with
+                    // every later value of the Component, and is no reason to lose it here.
+                    if (pair.Value.Text != TeamForgeComponentProperties.Missing && (wasKnown ? !before.IsLocal : defaults?.TryGetValue(pair.Key, out before) == true))
+                        NoteNotShared(component, pair.Key, before);
                     continue;
                 }
                 edit.Before[pair.Key] = wasKnown ? before : (TeamForgePropertyValue?)null;
@@ -200,6 +211,7 @@ namespace EunSung.TeamForge
         // The Coordinator did not take these now; they are unsent again.
         internal void PutBack(Edit edit)
         {
+            edit.Component = Living(edit.Component);
             if (edit.Component == null || !_baselines.TryGetValue(edit.Component, out var baseline)) return;
             if (edit.Renamed != null) NoteRenamed(edit.Component, edit.Renamed);
             if (!edit.HadBaseline)
@@ -220,15 +232,20 @@ namespace EunSung.TeamForge
             NoteChanged(edit.Component);
         }
 
+        private void NoteNotShared(Component component, string path, TeamForgePropertyValue? others)
+        {
+            if (!_refused.TryGetValue(component, out var refused))
+                _refused[component] = refused = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
+            refused[path] = others;
+        }
+
         internal void Refuse(Edit edit, TeamForgeComponentEditDto shared)
         {
             if (edit.Component == null) return;
-            if (!_refused.TryGetValue(edit.Component, out var refused))
-                _refused[edit.Component] = refused = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
             // What was shared when this was sent; a value that arrived since is newer.
             foreach (var value in edit.Values.values)
-                refused[value.path] = edit.Before[value.path] ?? (shared != null && Array.Find(shared.values, other => other.path == value.path) is { } known
-                    ? new TeamForgePropertyValue(known.kind, known.value) : (TeamForgePropertyValue?)null);
+                NoteNotShared(edit.Component, value.path, edit.Before[value.path] ?? (shared != null && Array.Find(shared.values, other => other.path == value.path) is { } known
+                    ? new TeamForgePropertyValue(known.kind, known.value) : (TeamForgePropertyValue?)null));
         }
 
         // What a changed Component has to be compared with once scripts have
@@ -268,7 +285,7 @@ namespace EunSung.TeamForge
         // Brings a Component to the shared values, except where this Editor has
         // an unsent change of its own: that stays and is sent next. Returns what
         // could not be written, by path, or null when nothing was missing.
-        internal Dictionary<string, string> Apply(Component component, TeamForgeComponentEditDto shared, Action<Component> beforeWrite)
+        internal Dictionary<string, string> Apply(Component component, TeamForgeComponentEditDto shared, Action<Component> afterWrite)
         {
             _baselines.TryGetValue(component, out var baseline);
             _refused.TryGetValue(component, out var refusedHere);
@@ -293,6 +310,8 @@ namespace EunSung.TeamForge
                             theirs.Equals(new TeamForgePropertyValue(value.kind, value.value))) ||
                         (baseline != null && (current.TryGetValue(value.path, out var now)
                             ? !(baseline.TryGetValue(value.path, out var known) && known.Equals(now)) : baseline.ContainsKey(value.path)))) : null;
+            var additions = baseline != null && IsChanged(component) && (current ??= Read(component, shared: shared)) != null
+                ? TeamForgeListAdditions.Of(values, current, baseline) : null;
             foreach (var value in values)
             {
                 if (TeamForgeComponentProperties.IsDerived(component, value.path)) continue;
@@ -305,6 +324,11 @@ namespace EunSung.TeamForge
                     continue;
                 }
                 if (objects?.IsKept(value.path) == true) continue;
+                if (additions?.Has(value.path) == true)
+                {
+                    refusedHere?.Remove(value.path);
+                    continue;
+                }
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
                 if (refusedHere != null && refusedHere.TryGetValue(value.path, out var others))
                 {
@@ -335,7 +359,9 @@ namespace EunSung.TeamForge
                 write.Add(value);
             }
             objects?.AddShared(write);
-            if (write.Count == 0)
+            if (additions?.Any == true) write.AddRange(additions.Write);
+            else additions = null;
+            if (write.Count == 0 && additions == null)
             {
                 // It shows what is shared, so a later edit can be told from it.
                 if (baseline == null && current != null)
@@ -346,11 +372,14 @@ namespace EunSung.TeamForge
                 return null;
             }
 
-            beforeWrite(component);
-            var refused = TeamForgeComponentProperties.Write(component, write, _objectOf);
+            var refused = TeamForgeComponentProperties.Write(component, write, _objectOf, out var changed);
+            if (changed) afterWrite(component);
+            // Applying serialized values may remove this Component during validation.
+            if (component == null) return refused.Count == 0 ? null : refused;
             // A script's OnValidate can change more than was written.
             var after = Read(component, shared: shared);
             if (after == null) return refused.Count == 0 ? null : refused;
+            var written = additions == null ? null : new Dictionary<string, TeamForgePropertyValue>(after, StringComparer.Ordinal);
             if (baseline != null)
                 foreach (var pair in baseline)
                     if (current.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value) && objects?.IsMade(pair.Key) != true) after[pair.Key] = pair.Value;
@@ -359,13 +388,18 @@ namespace EunSung.TeamForge
                 foreach (var path in current.Keys)
                     if (!baseline.ContainsKey(path) && !write.Exists(value => value.path == path) && objects?.IsMade(path) != true) after.Remove(path);
             _baselines[component] = after;
+            if (additions != null)
+            {
+                additions.SetShared(after, written);
+                NoteChanged(component);
+            }
             return refused.Count == 0 ? null : refused;
         }
 
         // Someone painted in a square of a Tilemap that this Editor has sent and
         // that will replace it for everyone. Theirs is taken in here, and goes
         // out again with the next edit.
-        internal void MergeWhileSent(Edit edit, TeamForgeComponentEditDto shared, Action<Component> beforeWrite)
+        internal void MergeWhileSent(Edit edit, TeamForgeComponentEditDto shared, Action<Component> afterWrite)
         {
             if (edit.Component == null || edit.Values.whole || !TeamForgeTilemapValues.Is(edit.Component)) return;
             Dictionary<string, TeamForgePropertyValue> current = null;
@@ -386,8 +420,8 @@ namespace EunSung.TeamForge
                 if (both != now.Text) write.Add(new TeamForgeComponentValueDto { path = value.path, kind = value.kind, value = both });
             }
             if (write.Count == 0) return;
-            beforeWrite(edit.Component);
-            TeamForgeComponentProperties.Write(edit.Component, write, _objectOf);
+            TeamForgeComponentProperties.Write(edit.Component, write, _objectOf, out var changed);
+            if (changed) afterWrite(edit.Component);
             NoteChanged(edit.Component);
         }
 

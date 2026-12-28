@@ -78,7 +78,7 @@ namespace EunSung.TeamForge
             // One that is shared another way now was not removed, or that way says so.
             var before = ByType(IsRecorded(key, target) ? Array.FindAll(_shared[key].Components,
                 component => component != null ? IsKnown(component)
-                    : !(component is Collider) || !TeamForgeHierarchySyncService.IsSharedApart(target, component.GetType())) : Array.Empty<Component>());
+                    : !(component is Collider || component is Rigidbody || component is AudioSource) || !TeamForgeHierarchySyncService.IsSharedApart(target, component.GetType())) : Array.Empty<Component>());
             var now = ByType(KnownOn(target));
             var changed = _differing.TryGetValue(key, out var differing) ? new HashSet<string>(differing.Keys) : new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in before)

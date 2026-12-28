@@ -26,9 +26,11 @@ namespace EunSung.TeamForge
         // More at once is another branch, or a new order of the whole Project.
         private const int MaximumAtOnce = 1000;
         private const double CheckSeconds = 0.5;
+        // Whoever deleted it takes that back when a newer version was on its way to them.
+        private const double OfferAfterSeconds = 1.0;
 
-        // By GUID: what someone deleted, as the Session has it.
-        private static readonly Dictionary<string, TeamForgeAssetDeleteDto> Deleted = new Dictionary<string, TeamForgeAssetDeleteDto>(StringComparer.Ordinal);
+        // By GUID: what someone deleted, as the Session has it, and when that came.
+        private static readonly Dictionary<string, (TeamForgeAssetDeleteDto File, double At)> Deleted = new Dictionary<string, (TeamForgeAssetDeleteDto, double)>(StringComparer.Ordinal);
         // By GUID: the path one had, or nothing when it is back.
         private static readonly Dictionary<string, string> ToSend = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly List<TeamForgeAssetDeleteDto> InFlight = new List<TeamForgeAssetDeleteDto>();
@@ -200,16 +202,17 @@ namespace EunSung.TeamForge
             if (!TeamForgeMediaFiles.IsGuid(file?.asset) || file.path == null || (file.path.Length != 0 && !IsDeletedPath(file.path)))
                 TeamForgeDiagnostics.Warning("Rejected an invalid deletion of an asset.");
             else if (file.path.Length == 0) Forget(file.asset);
-            else Deleted[file.asset] = file;
+            else Deleted[file.asset] = (file, EditorApplication.timeSinceStartup);
         }
 
         internal static void Refresh()
         {
-            if (EditorApplication.timeSinceStartup < _nextCheck) return;
-            _nextCheck = EditorApplication.timeSinceStartup + CheckSeconds;
+            var now = EditorApplication.timeSinceStartup;
+            if (now < _nextCheck) return;
+            _nextCheck = now + CheckSeconds;
             var offers = new List<Offer>();
-            foreach (var file in Deleted.Values)
-                if (!KeptHere.Contains(file.asset) && TeamForgeNewAssets.IsHere(file.asset) && AssetDatabase.GUIDToAssetPath(file.asset) is var path && IsDeletedPath(path))
+            foreach (var (file, at) in Deleted.Values)
+                if (now >= at + OfferAfterSeconds && !KeptHere.Contains(file.asset) && TeamForgeNewAssets.IsHere(file.asset) && !IsOnItsWay(file.asset) && AssetDatabase.GUIDToAssetPath(file.asset) is var path && IsDeletedPath(path))
                     offers.Add(new Offer { Asset = file.asset, Path = path, By = file.by ?? string.Empty });
             offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
             if (IsSame(offers)) return;
@@ -220,6 +223,9 @@ namespace EunSung.TeamForge
             if (!isAnyNew) return;
             TeamForgeTeammateNews.Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
         }
+
+        // Changed here since. Once that is shared, everyone has the file again.
+        private static bool IsOnItsWay(string guid) => TeamForgeNewAssets.IsOnItsWay(guid) || TeamForgeMediaAssets.IsOnItsWay(guid);
 
         internal static string Summary(IReadOnlyList<Offer> offers, bool isKorean)
         {
@@ -245,8 +251,8 @@ namespace EunSung.TeamForge
             var paths = new List<string>();
             var held = new List<string>();
             foreach (var offer in offers)
-                if (Deleted.ContainsKey(offer.Asset) && AssetDatabase.GUIDToAssetPath(offer.Asset) == offer.Path && TeamForgeNewAssets.IsHere(offer.Asset))
-                    (TeamForgeNewAssets.IsBeingEdited(offer.Asset, offer.Path) ? held : paths).Add(offer.Path);
+                if (Deleted.ContainsKey(offer.Asset) && AssetDatabase.GUIDToAssetPath(offer.Asset) == offer.Path && TeamForgeNewAssets.IsHere(offer.Asset) && !IsOnItsWay(offer.Asset))
+                    (HasUnsavedChanges(offer.Asset, offer.Path) ? held : paths).Add(offer.Path);
             var failed = new List<string>();
             if (paths.Count != 0 && isToTrash) AssetDatabase.MoveAssetsToTrash(paths.ToArray(), failed);
             else if (paths.Count != 0) AssetDatabase.DeleteAssets(paths.ToArray(), failed);
@@ -255,6 +261,16 @@ namespace EunSung.TeamForge
             if (failed.Count != 0) TeamForgeDiagnostics.Warning($"Unity could not delete: {string.Join(", ", failed)}");
             _nextCheck = 0;
             Refresh();
+        }
+
+        // Deletion is not limited to whole-file assets: an unsaved Material,
+        // ScriptableObject, subasset or importer change must also be preserved.
+        internal static bool HasUnsavedChanges(string guid, string path)
+        {
+            if (TeamForgeNewAssets.IsDirtyPrefabStage(guid)) return true;
+            if (Array.Exists(AssetDatabase.LoadAllAssetsAtPath(path), asset => asset != null && EditorUtility.IsDirty(asset))) return true;
+            var importer = AssetImporter.GetAtPath(path);
+            return importer != null && EditorUtility.IsDirty(importer);
         }
 
         private static bool IsSame(List<Offer> offers)

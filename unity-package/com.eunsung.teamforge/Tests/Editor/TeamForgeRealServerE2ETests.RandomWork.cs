@@ -352,8 +352,18 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Rows.Count == 1, "the teammate to hear of the deletion");
                 Undo.PerformUndo();
                 yield return live.Drop();
+                // An unsent edit outlives a deletion that was called off, and so does one of the same Component after it.
+                Edit(GameObject.Find("Manager").GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "Kept");
+                yield return null;
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(GameObject.Find("Manager"));
+                yield return null;
+                Undo.PerformUndo();
+                yield return null;
+                Edit(GameObject.Find("Manager").GetComponent<TeamForgeComponentEditProbe>(), "speed", property => property.floatValue = 7f);
                 yield return live.Connect("ci-undone-deletion");
                 yield return Until(() => teammate.Rows.Count == 2, "the Rock to be back");
+                yield return Until(() => HasShared(manager.SceneId, manager.ObjectId, "title", "Kept") && HasShared(manager.SceneId, manager.ObjectId, "speed", "7"), "both edits");
                 yield return Until(() => HasShared(manager.SceneId, manager.ObjectId, "target", "object:" + SharedRow(GameObject.Find("Rock"))?.ObjectId), "the reference to it");
                 yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
                 Assert.That(teammate.Refusals, Is.Empty);
@@ -490,14 +500,15 @@ namespace EunSung.TeamForge.Tests
                     if (done == 0) return "nothing";
                     // What Undo puts back can name an object as a child that a teammate moved
                     // since. Unity leaves that one where it is, and says so as an error.
-                    LogAssert.ignoreFailingMessages = true;
+                    var ignores = _isSecondEditor || LogAssert.ignoreFailingMessages;
+                    if (!ignores) LogAssert.ignoreFailingMessages = true;
                     if (kind == 19) Undo.PerformRedo();
                     else
                     {
                         done--;
                         Undo.PerformUndo();
                     }
-                    LogAssert.ignoreFailingMessages = false;
+                    if (!ignores) LogAssert.ignoreFailingMessages = false;
                     return kind == 19 ? "redo" : "undo";
             }
         }
@@ -542,8 +553,9 @@ namespace EunSung.TeamForge.Tests
                     placed.name = "Tower " + step;
                     if (target != null && random.Next(2) == 0) placed.transform.SetParent(target.transform, false);
                     // Changed before it is shared.
-                    if (step % 3 == 0) placed.transform.GetChild(0).localScale = new Vector3(2f, 1f, 1f);
-                    if (step % 4 == 0) placed.transform.GetChild(placed.transform.childCount - 1).gameObject.SetActive(false);
+                    var hasParts = placed.transform.childCount != 0;
+                    if (hasParts && step % 3 == 0) placed.transform.GetChild(0).localScale = new Vector3(2f, 1f, 1f);
+                    if (hasParts && step % 4 == 0) placed.transform.GetChild(placed.transform.childCount - 1).gameObject.SetActive(false);
                     Undo.RegisterCreatedObjectUndo(placed, "Place");
                     return $"place '{placed.name}' in '{placed.transform.parent?.name}'";
                 case 2:

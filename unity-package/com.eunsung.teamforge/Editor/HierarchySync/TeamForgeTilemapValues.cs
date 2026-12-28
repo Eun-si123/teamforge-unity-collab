@@ -35,6 +35,9 @@ namespace EunSung.TeamForge
             "m_TileObjectToInstantiateArray", "m_Origin", "m_Size",
         };
 
+        internal static bool TryWrite(Object component, TeamForgeComponentValueDto value, out string reason) =>
+            TryWrite(component, value, out reason, out _);
+
         internal static bool IsCells(string path) => path.StartsWith(Prefix, StringComparison.Ordinal);
 
         internal static bool IsDerived(string root) => Derived.Contains(root);
@@ -186,8 +189,9 @@ namespace EunSung.TeamForge
         }
 
         // Writes nothing when a part of it cannot be.
-        internal static bool TryWrite(Object component, TeamForgeComponentValueDto value, out string reason)
+        internal static bool TryWrite(Object component, TeamForgeComponentValueDto value, out string reason, out bool changed)
         {
+            changed = false;
             reason = "is not a value this Tilemap has here";
             if (value.kind != TeamForgeComponentEdits.Text || !TryPlace(value.path, out var origin)) return false;
             if (!TrySplit(value.value, out var cells)) return false;
@@ -208,7 +212,11 @@ namespace EunSung.TeamForge
             for (var index = 0; index < cells.Length; index++)
             {
                 var asset = cells[index] == null ? null : tiles[cells[index]].Asset;
-                if (map.GetTile(At(index)) != asset || (asset == null && map.HasTile(At(index)))) map.SetTile(At(index), asset);
+                if (map.GetTile(At(index)) != asset || (asset == null && map.HasTile(At(index))))
+                {
+                    map.SetTile(At(index), asset);
+                    changed = true;
+                }
             }
             // A tile can change those around it as it comes, so what the cells have besides is last.
             for (var index = 0; index < cells.Length; index++)
@@ -216,13 +224,17 @@ namespace EunSung.TeamForge
                 if (cells[index] == null) continue;
                 var (at, tile) = (At(index), tiles[cells[index]]);
                 if (map.GetTileFlags(at) == tile.Flags && map.GetColor(at).Equals(tile.Color) && map.GetTransformMatrix(at).Equals(tile.Pose)) continue;
+                changed = true;
                 map.SetTileFlags(at, TileFlags.None);
                 map.SetColor(at, tile.Color);
                 map.SetTransformMatrix(at, tile.Pose);
                 map.SetTileFlags(at, tile.Flags);
             }
-            EditorUtility.SetDirty(map);
-            PrefabUtility.RecordPrefabInstancePropertyModifications(map);
+            if (changed)
+            {
+                EditorUtility.SetDirty(map);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(map);
+            }
             return true;
         }
 
@@ -292,8 +304,9 @@ namespace EunSung.TeamForge
         internal static void Listen(Action<Component> changed) { }
         internal static Component On(GameObject target) => null;
         internal static bool Read(Object component, Dictionary<string, TeamForgePropertyValue> values) => true;
-        internal static bool TryWrite(Object component, TeamForgeComponentValueDto value, out string reason)
+        internal static bool TryWrite(Object component, TeamForgeComponentValueDto value, out string reason, out bool changed)
         {
+            changed = false;
             reason = "is part of a Tilemap, which this Project has no module for";
             return false;
         }

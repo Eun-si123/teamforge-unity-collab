@@ -51,6 +51,8 @@ namespace EunSung.TeamForge
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             internal static readonly Regex YamlObject = new Regex(@"^--- !u!(\S*)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
             internal static readonly Regex Use = new Regex("guid: ([0-9a-f]{32})", RegexOptions.CultureInvariant);
+            internal static readonly Regex PlainName = new Regex(@"\A[A-Za-z0-9_](?:[A-Za-z0-9_ ().+-]*[A-Za-z0-9_)])?\z", RegexOptions.CultureInvariant);
+            internal static readonly Regex YamlName = new Regex(@"\A(?:[A-Za-z0-9_][^""']*|""(?:[^""\\]|\\.)*""|'[^']*'|)\z", RegexOptions.CultureInvariant);
             // Components of any type, but no code.
             internal static readonly Regex WholeClass = new Regex(@"\A(?!115\z)[0-9]{1,10}\z", RegexOptions.CultureInvariant);
         }
@@ -67,6 +69,11 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, string> Copies = new Dictionary<string, string>(StringComparer.Ordinal);
         // New assets, and Prefabs changed since, that teammates do not have like this.
         private static readonly HashSet<string> OnlyHere = new HashSet<string>(StringComparer.Ordinal);
+        // Those of a large import, which are not sent until the user picks them.
+        private static readonly HashSet<string> DeferredText = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> DeferredMedia = new HashSet<string>(StringComparer.Ordinal);
+        private static double _nextQueuedFile;
+        private const string ShareSelectedMenu = "Assets/TeamForge/Share Selected Bulk Imports";
         // By GUID, in the order they were made.
         private static readonly List<string> ToSend = new List<string>();
         private static readonly List<TeamForgeAssetFileDto> ToMake = new List<TeamForgeAssetFileDto>();
@@ -101,6 +108,9 @@ namespace EunSung.TeamForge
             _known = null;
             Copies.Clear();
             OnlyHere.Clear();
+            DeferredText.Clear();
+            DeferredMedia.Clear();
+            _nextQueuedFile = 0;
             ToSend.Clear();
             ToMake.Clear();
             Offered.Clear();
@@ -138,6 +148,8 @@ namespace EunSung.TeamForge
             public List<string> onlyHere = new List<string>();
             public List<string> copies = new List<string>();
             public List<string> copiesAsMade = new List<string>();
+            public List<string> deferredText = new List<string>();
+            public List<string> deferredMedia = new List<string>();
             public List<string> toSend = new List<string>();
             public List<string> toRead = new List<string>();
             public List<string> shared = new List<string>();
@@ -163,6 +175,8 @@ namespace EunSung.TeamForge
             kept.onlyHere.AddRange(OnlyHere);
             kept.copies.AddRange(Copies.Keys);
             kept.copiesAsMade.AddRange(Copies.Values);
+            kept.deferredText.AddRange(DeferredText);
+            kept.deferredMedia.AddRange(DeferredMedia);
             foreach (var sent in SentByRequest.Values) kept.toSend.Add(sent.Guid);
             kept.toSend.AddRange(ToSend);
             kept.toSend.AddRange(AfterMedia);
@@ -194,6 +208,8 @@ namespace EunSung.TeamForge
             _startedUtc = new DateTime(kept.startedUtcTicks, DateTimeKind.Utc);
             OnlyHere.UnionWith(kept.onlyHere);
             for (var index = 0; index < kept.copies.Count; index++) Copies[kept.copies[index]] = kept.copiesAsMade[index];
+            if (kept.deferredText != null) DeferredText.UnionWith(kept.deferredText);
+            if (kept.deferredMedia != null) DeferredMedia.UnionWith(kept.deferredMedia);
             ToSend.AddRange(kept.toSend);
             foreach (var guid in kept.toRead) ToRead.Enqueue(guid);
             for (var index = 0; index < kept.shared.Count; index++) Shared[kept.shared[index]] = kept.hashes[index];
@@ -275,6 +291,9 @@ namespace EunSung.TeamForge
 
         internal static bool IsFollowing => _known != null;
 
+        internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) ||
+            new List<(string Guid, string Text)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
+
         internal static bool IsOnlyHere(string guid) => OnlyHere.Contains(guid);
 
         // What this user had, next to a teammate's version of it.
@@ -319,7 +338,11 @@ namespace EunSung.TeamForge
         internal static void SetOnlyHere(string guid, bool isOnlyHere)
         {
             if (isOnlyHere) OnlyHere.Add(guid);
-            else if (!OnlyHere.Remove(guid)) return;
+            else
+            {
+                ForgetDeferred(guid);
+                if (!OnlyHere.Remove(guid)) return;
+            }
             TeamForgeHierarchySyncService.NotePrefabsChanged();
         }
 
@@ -398,7 +421,7 @@ namespace EunSung.TeamForge
                 else if (Shared.TryGetValue(guid, out var shared))
                 {
                     // Unity also imports a file again when something it uses changed.
-                    if (VersionOf(guid, path) == shared) { OnlyHere.Remove(guid); continue; }
+                    if (VersionOf(guid, path) == shared) { ForgetDeferred(guid); OnlyHere.Remove(guid); continue; }
                     OnlyHere.Add(guid);
                     made.Add(guid);
                 }
@@ -406,13 +429,20 @@ namespace EunSung.TeamForge
                 else if (AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(GameObject) && File.GetLastWriteTimeUtc(path) > _startedUtc) OnlyHere.Add(guid);
             }
             TeamForgeMediaAssets.SendNoted();
-            if (made.Count > MaximumAtOnce)
-                NoteTooMany(made.Count);
-            else foreach (var guid in made)
-                if (!ToSend.Contains(guid)) ToSend.Add(guid);
+            AddUnique(ToSend, AdmitImports(made, MaximumAtOnce, Shared.ContainsKey, DeferredText));
 
             NoteDeleted(deleted);
-            if (deleted.Length != 0) TeamForgeMediaAssets.NoteDeleted();
+            if (deleted.Length != 0)
+            {
+                foreach (var path in deleted)
+                {
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    if (guid.Length == 0 || IsHere(guid)) continue;
+                    ForgetDeferred(guid);
+                    TeamForgeMediaAssets.StopGetting(guid);
+                }
+                TeamForgeMediaAssets.NoteDeleted();
+            }
             if (deleted.Length != 0) TakeBackDeleted();
         }
 
@@ -451,6 +481,98 @@ namespace EunSung.TeamForge
             if (IsHere(guid) || !TeamForgeConnectionService.AssetDeletesAvailable || !TeamForgeSharedDeletes.IsDeletedPath(path)) return;
             TeamForgeSharedDeletes.Note(new List<(string Guid, string Path)> { (guid, path) });
             TakeBackDeleted();
+        }
+
+        // Count only new candidates. Already shared files keep updating even in a package import.
+        // A deferred GUID stays deferred on a later, smaller reimport; the user chooses it explicitly.
+        internal static List<string> AdmitImports(List<string> files, int limit, Predicate<string> tracked, HashSet<string> deferred)
+        {
+            var fresh = 0;
+            foreach (var guid in files) if (!tracked(guid) && ++fresh > limit) break;
+            var bulk = fresh > limit;
+            var newlyDeferred = 0;
+            var admitted = new List<string>();
+            foreach (var guid in files)
+            {
+                if (tracked(guid)) { deferred.Remove(guid); admitted.Add(guid); }
+                else if (bulk) { if (deferred.Add(guid)) newlyDeferred++; }
+                else if (!deferred.Contains(guid)) admitted.Add(guid);
+            }
+            if (newlyDeferred != 0) NoteTooMany(newlyDeferred);
+            return admitted;
+        }
+
+        internal static List<string> AdmitMediaImports(List<string> files, int limit, Predicate<string> tracked) =>
+            AdmitImports(files, limit, tracked, DeferredMedia);
+
+        private static void AddUnique(List<string> queue, List<string> items)
+        {
+            if (items.Count == 0) return;
+            if (items.Count == 1) { if (!queue.Contains(items[0])) queue.Add(items[0]); return; }
+            var queued = new HashSet<string>(queue, StringComparer.Ordinal);
+            foreach (var item in items) if (queued.Add(item)) queue.Add(item);
+        }
+
+        [MenuItem(ShareSelectedMenu, true)]
+        private static bool CanShareSelected() => _known != null && Deferred(Selection.assetGUIDs).Exists(guid =>
+            OnlyHere.Contains(guid) && ((TeamForgeConnectionService.AssetFilesAvailable && DeferredText.Contains(guid)) ||
+            (TeamForgeConnectionService.AssetMediaAvailable && DeferredMedia.Contains(guid))));
+
+        // Of what is selected and what is in a selected folder, as a whole asset pack is.
+        private static List<string> Deferred(string[] selected)
+        {
+            var deferred = new List<string>();
+            var folders = new List<string>();
+            foreach (var guid in selected)
+                if (AssetDatabase.GUIDToAssetPath(guid) is var path && AssetDatabase.IsValidFolder(path)) folders.Add(path + "/");
+            foreach (var held in new[] { DeferredText, DeferredMedia })
+                foreach (var guid in held)
+                    if (Array.IndexOf(selected, guid) >= 0 || (folders.Count != 0 && AssetDatabase.GUIDToAssetPath(guid) is var path &&
+                        folders.Exists(folder => path.StartsWith(folder, StringComparison.Ordinal)))) deferred.Add(guid);
+            return deferred;
+        }
+
+        [MenuItem(ShareSelectedMenu)]
+        private static void ShareSelected()
+        {
+            var count = QueueSelectedImports(Selection.assetGUIDs);
+            if (count != 0) TeamForgeDiagnostics.Info($"Queued {count} selected bulk import(s) for sharing. Other imports stay local.");
+            else TeamForgeDiagnostics.Warning("No selected bulk import is ready to share. Select the files or their folder in the Project window.");
+        }
+
+        private static void ForgetDeferred(string guid)
+        {
+            DeferredText.Remove(guid);
+            DeferredMedia.Remove(guid);
+        }
+
+        internal static int QueueSelectedImports(string[] selected)
+        {
+            if (_known == null) return 0;
+            var text = new List<string>();
+            var media = new List<string>();
+            // Do not turn a delayed incoming text asset into an outgoing local
+            // version while the ordinary conflict/import path still owns it.
+            var incoming = new HashSet<string>(ToMake.ConvertAll(file => GuidOf(file.asset)), StringComparer.Ordinal);
+            // Retain the held marker until a successful share, so refusal or
+            // local validation failure can be retried explicitly without auto-sharing.
+            var queued = new HashSet<string>(ToSend, StringComparer.Ordinal);
+            queued.UnionWith(AfterMedia);
+            foreach (var sent in SentByRequest.Values) queued.Add(sent.Guid);
+            TeamForgeMediaAssets.CollectPendingGuids(queued);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var guid in Deferred(selected))
+            {
+                if (!seen.Add(guid) || queued.Contains(guid) || !OnlyHere.Contains(guid) || !IsHere(guid)) continue;
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (TeamForgeConnectionService.AssetFilesAvailable && DeferredText.Contains(guid) && !incoming.Contains(guid) &&
+                    IsNewAssetPath(path) && !IsScene(path)) text.Add(guid);
+                if (TeamForgeConnectionService.AssetMediaAvailable && DeferredMedia.Contains(guid) &&
+                    TeamForgeMediaAssets.CanQueueDeferred(guid, path)) media.Add(guid);
+            }
+            AddUnique(ToSend, text);
+            TeamForgeMediaAssets.QueueImports(media);
+            return text.Count + media.Count;
         }
 
         // Whichever line endings version control gave the file.
@@ -500,10 +622,41 @@ namespace EunSung.TeamForge
             {
                 if (new FileInfo(path).Length > MaximumTextBytes) return;
                 var text = ReadText(path);
-                var old = HashOf(text.Replace($"m_Name: {name}\n", $"m_Name: {before}\n"));
+                var old = HashOf(text.Replace($"m_Name: {YamlOf(name)}\n", $"m_Name: {YamlOf(before)}\n"));
                 if (old == shared || (Renamed.TryGetValue(guid, out var renamed) && renamed == (old, shared))) Renamed[guid] = (HashOf(text), shared);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        // A teammate wrote this before the file got its present name, which Unity keeps in the
+        // file too. That name is not theirs to change, so the text gets it here.
+        internal static string Named(string text, string asset, string path)
+        {
+            if (IsPrefab(path) || IsScene(path)) return text;
+            var start = text.IndexOf($" &{asset.Substring(33)}\n", StringComparison.Ordinal);
+            if (start < 0) return text;
+            const string Key = "\n  m_Name: ";
+            var at = text.IndexOf(Key, start, StringComparison.Ordinal);
+            var next = text.IndexOf("\n--- ", start, StringComparison.Ordinal);
+            if (at < 0 || (next >= 0 && next < at)) return text;
+            at += Key.Length;
+            var end = text.IndexOf('\n', at);
+            var name = YamlOf(Path.GetFileNameWithoutExtension(path));
+            // One that goes on in the next line, or is written in another way, stays.
+            if (end < 0 || !Patterns.YamlName.IsMatch(text.Substring(at, end - at)) || string.CompareOrdinal(text, at, name, 0, Math.Max(end - at, name.Length)) == 0) return text;
+            return text.Substring(0, at) + name + text.Substring(end);
+        }
+
+        // As Unity writes a name.
+        internal static string YamlOf(string name)
+        {
+            if (Patterns.PlainName.IsMatch(name)) return name;
+            var quoted = new StringBuilder("\"");
+            foreach (var letter in name)
+                if (letter == '"' || letter == '\\') quoted.Append('\\').Append(letter);
+                else if (letter < ' ' || letter > '~') quoted.Append("\\u").Append(((int)letter).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                else quoted.Append(letter);
+            return quoted.Append('"').ToString();
         }
 
         internal static bool IsHere(string guid)
@@ -523,6 +676,16 @@ namespace EunSung.TeamForge
             data = data,
         };
 
+        // Keep ordinary small edits unchanged. Once a large text queue starts, pace it until it drains;
+        // there is still only one outstanding file request, regardless of frame rate.
+        internal static bool CanStartNextFile(int queued, double now, int limit, ref double next)
+        {
+            if (queued <= MaximumAtOnce && next == 0) return true;
+            if (now < next) return false;
+            next = now + (limit > 0 ? Math.Max(0.05, 6.0 / limit) : 0.1);
+            return true;
+        }
+
         // Outside Play Mode, once this Session's files are known.
         internal static void Update()
         {
@@ -536,7 +699,9 @@ namespace EunSung.TeamForge
             if (ToMake.Count != 0) Make();
             if (!TeamForgeConnectionService.AssetFilesAvailable) ToSend.Clear();
             // Each can be used by the next, such as a Material by a Prefab.
-            if (ToSend.Count == 0 || SentByRequest.Count != 0) return;
+            if (ToSend.Count == 0) { _nextQueuedFile = 0; return; }
+            if (SentByRequest.Count != 0 || !CanStartNextFile(ToSend.Count, EditorApplication.timeSinceStartup,
+                TeamForgeConnectionService.ServerRateLimitPerSecond, ref _nextQueuedFile)) return;
             var guid = ToSend[0];
             ToSend.RemoveAt(0);
             // Deleted again before it was sent.
@@ -589,8 +754,8 @@ namespace EunSung.TeamForge
         internal static void NoteTooMany(int count) => TeamForgeTeammateNews.Tell(TooMany(count, TeamForgeEditorLanguage.UseKorean()), true);
 
         internal static string TooMany(int count, bool korean) => korean
-            ? $"파일 {count}개를 한꺼번에 가져와 팀원에게 보내지 않았습니다. {MaximumAtOnce}개 이하로 나누어 가져오거나 Host가 Project를 다시 올리면 전달됩니다."
-            : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or have the Host upload the Project again.";
+            ? $"파일 {count}개를 한꺼번에 가져와 팀원에게 보내지 않았습니다. {MaximumAtOnce}개 이하로 나누어 가져오거나 Project 창에서 공유할 파일이나 폴더를 선택한 뒤 Assets > TeamForge > Share Selected Bulk Imports를 실행하세요. Host가 Project를 다시 올릴 수도 있습니다."
+            : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or select the files or their folder in the Project window and choose Assets > TeamForge > Share Selected Bulk Imports. The Host can also upload the Project again.";
 
         // Such as a library or a file that only another program can open. Once for each kind.
         private static void NoteOtherKind(string path)
@@ -624,6 +789,7 @@ namespace EunSung.TeamForge
                 else if (SentByRequest.TryGetValue(applied.requestId, out var sent))
                 {
                     SentByRequest.Remove(applied.requestId);
+                    ForgetDeferred(sent.Guid);
                     Offered[sent.Guid] = applied.asset;
                     Scenes.Remove(sent.Guid);
                     if (IsWhole(applied.path)) Shared[sent.Guid] = sent.Text;
@@ -715,12 +881,13 @@ namespace EunSung.TeamForge
                         if (own != hash && !isNews) continue;
                         var version = VersionOf(guid, here);
                         Renamed.Remove(guid);
+                        ForgetDeferred(guid);
                         OnlyHere.Remove(guid);
                         ToSend.Remove(guid);
                         var isEdited = IsBeingEdited(guid, here);
                         if (own == hash && !isEdited) continue;
                         if (isEdited || Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0) KeepCopy(here, isEdited);
-                        File.WriteAllText(here, text);
+                        WriteNamed(here, file.asset, text, hash);
                         paths.Add(here);
                         replaced |= IsPrefab(here);
                         continue;
@@ -737,7 +904,7 @@ namespace EunSung.TeamForge
                         : $"NativeFormatImporter:\n  externalObjects: {{}}\n  mainObjectFileID: {file.asset.Substring(33)}\n";
                     File.WriteAllText(path + ".meta", $"fileFormatVersion: 2\nguid: {guid}\n{importer}");
                     TeamForgeSharedParts.NoteFile(guid, path, text);
-                    File.WriteAllText(path, text);
+                    WriteNamed(path, file.asset, text, hash);
                     paths.Add(path);
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
@@ -751,6 +918,13 @@ namespace EunSung.TeamForge
             finally { AssetDatabase.StopAssetEditing(); }
             if (replaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        private static void WriteNamed(string path, string asset, string text, string hash)
+        {
+            var named = Named(text, asset, path);
+            File.WriteAllText(path, named);
+            if (IsWhole(path) && named != text) Renamed[GuidOf(asset)] = (HashOf(named), hash);
         }
 
         // Everyone has the teammate's file then, and what was changed here is
@@ -769,6 +943,9 @@ namespace EunSung.TeamForge
                 {
                     if (isEdited) AssetDatabase.SaveAssetIfDirty(new GUID(AssetDatabase.AssetPathToGUID(path)));
                     File.Copy(path, copy);
+                    // Unity keeps the name in the file too, and does not correct it for a copy.
+                    if (IsWhole(path) && AssetDatabase.LoadMainAssetAtPath(path) is { } main && TeamForgeAssetReference.Of(main) is { } asset)
+                        File.WriteAllText(copy, Named(ReadText(path), asset, copy));
                     AssetDatabase.ImportAsset(copy);
                 }
             });
@@ -798,11 +975,14 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        internal static bool IsDirtyPrefabStage(string guid) =>
+            PrefabStageUtility.GetCurrentPrefabStage() is { } stage && stage.scene.isDirty &&
+            AssetDatabase.AssetPathToGUID(stage.assetPath) == guid;
+
         // Unity would ask what to do with the unsaved changes.
         internal static bool IsBeingEdited(string guid, string path)
         {
-            if (PrefabStageUtility.GetCurrentPrefabStage() is { } stage && stage.scene.isDirty &&
-                AssetDatabase.AssetPathToGUID(stage.assetPath) == guid) return true;
+            if (IsDirtyPrefabStage(guid)) return true;
             var here = AssetDatabase.GUIDToAssetPath(guid);
             return IsWhole(path) && !IsPrefab(path) && !string.IsNullOrEmpty(here) &&
                 Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part));

@@ -19,7 +19,8 @@ namespace EunSung.TeamForge
         private static readonly SavedAliasFile AliasFile = new SavedAliasFile(PersistencePath);
         private static readonly Dictionary<string, string> GlobalByLogical;
         private static readonly Dictionary<string, string> LogicalByGlobal;
-        private static readonly Dictionary<string, string> RetiredByGlobal = new Dictionary<string, string>(StringComparer.Ordinal);
+        private const string RetiredKey = "TeamForge.HierarchyIds.Retired";
+        private static readonly Dictionary<string, string> RetiredByGlobal = LoadRetired();
         // Since the file was read or written.
         private static bool _aliasesChanged;
         private static readonly HashSet<string> SessionCanonicalLogicalIds = new HashSet<string>(StringComparer.Ordinal);
@@ -40,6 +41,7 @@ namespace EunSung.TeamForge
                     : "Hierarchy identity cache could not be loaded. TeamForge will not overwrite it before Unity reloads the cache.");
             }
             AssemblyReloadEvents.beforeAssemblyReload += Persist;
+            AssemblyReloadEvents.beforeAssemblyReload += KeepRetired;
             EditorApplication.quitting += Persist;
         }
 
@@ -272,6 +274,22 @@ namespace EunSung.TeamForge
         {
             if (GlobalByLogical.TryGetValue(logicalId, out var globalObjectId)) RetiredByGlobal[globalObjectId] = logicalId;
             Forget(logicalId);
+        }
+
+        // Compiling a script changes nothing about that. Neither ID has a space.
+        private static void KeepRetired()
+        {
+            var kept = new StringBuilder();
+            foreach (var pair in RetiredByGlobal) kept.Append(pair.Key).Append(' ').Append(pair.Value).Append('\n');
+            SessionState.SetString(RetiredKey, kept.ToString());
+        }
+
+        private static Dictionary<string, string> LoadRetired()
+        {
+            var retired = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in SessionState.GetString(RetiredKey, string.Empty).Split('\n'))
+                if (line.IndexOf(' ') is var space && space > 0) retired[line.Substring(0, space)] = line.Substring(space + 1);
+            return retired;
         }
 
         internal static void TakeBackRetired(GameObject target, HashSet<string> shared)

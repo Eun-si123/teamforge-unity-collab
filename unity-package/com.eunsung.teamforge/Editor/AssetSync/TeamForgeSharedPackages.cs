@@ -168,6 +168,14 @@ namespace EunSung.TeamForge
             if (before == null) return;
             foreach (var pair in now)
             {
+                if (pair.Value.Length == 0)
+                {
+                    // An empty manifest entry means a direct dependency from
+                    // a local source, not removal. Cancel pending announcements
+                    // of the earlier registry version, including lost receipts.
+                    ToSend.Remove(pair.Key);
+                    InFlight.Remove(pair.Key);
+                }
                 if (before.TryGetValue(pair.Key, out var version) && version == pair.Value) continue;
                 if (pair.Value.Length != 0) ToSend.Add(pair.Key);
                 else TeamForgeAssetEditService.Notice("package " + pair.Key, $"Teammates are not told of the package '{pair.Key}', because it comes from a folder, a file or an address. " +
@@ -228,9 +236,10 @@ namespace EunSung.TeamForge
         internal static void OnRefused(ProtocolErrorMessage error)
         {
             if (error?.requestId == null || error.requestId != _requestId) return;
-            var name = InFlight[0];
+            var name = InFlight.Count == 0 ? null : InFlight[0];
             InFlight.Clear();
             _requestId = null;
+            if (name == null) return;
             TeamForgeAssetEditService.Notice("packages refused", $"Teammates are not told of the package '{name}': " +
                 (error.code == "asset_packages_limit" ? "this Session cannot hold more packages." : "the Coordinator did not take it."));
         }

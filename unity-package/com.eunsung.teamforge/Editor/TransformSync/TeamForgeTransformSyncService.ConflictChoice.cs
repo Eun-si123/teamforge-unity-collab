@@ -48,7 +48,7 @@ namespace EunSung.TeamForge
             var objectKey = ObjectKey(sceneId, objectId);
             var wasProtected = ProtectedConflictKeys.Remove(objectKey);
             RecoverableTransformConflicts.Remove(sceneId, objectId);
-            if (!ApplyAuthoritativeTransform(shared, state, false, null))
+            if (!ApplyAuthoritativeTransform(shared, TeamForgeHierarchySyncService.SharedPoseFor(state, Selection.activeGameObject), false, null))
             {
                 // The object no longer matches the shared state's identity or
                 // parent, so it stays blocked like any other protected conflict.
@@ -133,8 +133,8 @@ namespace EunSung.TeamForge
                     out var shared) &&
                 TryValidateApplied(shared, out var state, out _))
             {
-                _lastConfirmedState = state.Clone();
-                _lastObservedState = state.Clone();
+                _lastConfirmedState = TeamForgeHierarchySyncService.SharedPoseFor(state, _selectedObject);
+                _lastObservedState = _lastConfirmedState.Clone();
             }
             RecoverableTransformConflicts.Remove(_selectedSceneId, _selectedObjectId);
         }
