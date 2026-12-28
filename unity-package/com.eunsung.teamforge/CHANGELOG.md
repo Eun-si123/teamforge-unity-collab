@@ -13,6 +13,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- A Prefab instance that you unpack and pack again at once with Undo is an instance for your teammates too. Before, they could be left with an empty object. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Shapes made with the ProBuilder package are shared: teammates see one that you make and every point you pull, and nobody gets what another person has selected of it. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When you and a teammate each add an item to the same list of a Component, both items are there, as with a list of an asset: at the same moment, and also when one of you was in Play Mode, compiled a script or had no connection. Before, the later one took the place of the other. Server tests and Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - The names of Rendering Layers are shared as those of Layers are, also of ones that you add. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

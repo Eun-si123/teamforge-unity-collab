@@ -34,14 +34,13 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeComponentEditDto Shared() => SharedRow(made.gameObject) is { } mine && teammate.Rows.TryGetValue(mine.ObjectId, out var row)
                     ? row.componentEdits?.FirstOrDefault(edit => edit.type.Contains("ProBuilderMesh,")) : null;
                 yield return Until(() => Shared() != null, "the shape to be shared");
-                using (var serialized = new SerializedObject(made))
-                    Assert.That(Shared().values.Select(value => value.path.Split('.')[0]).Distinct().Where(root => root.Contains("elected")), Is.Empty,
-                        "All of it: " + string.Join(", ", Shared().values.Select(value => value.path.Split('.')[0]).Distinct()));
+                Assert.That(Shared().values.Select(value => value.path.Split('.')[0]).Distinct().Where(root => root.Contains("elected")), Is.Empty,
+                    "All of it: " + string.Join(", ", Shared().values.Select(value => value.path.Split('.')[0]).Distinct()));
 
                 // The same on an object that has nothing yet.
                 var rockId = SharedRow(rock).ObjectId;
                 teammate.EditComponents(rockId, Shared());
-                Mesh Seen(Component of) => of.GetComponent<MeshFilter>()?.sharedMesh;
+                Mesh Seen(Component of) => of.TryGetComponent<MeshFilter>(out var filter) ? filter.sharedMesh : null;
                 yield return Until(() => Seen(rock.transform) is { } mesh && mesh != null && mesh.vertexCount != 0, "the teammate's shape");
                 Assert.That(Seen(rock.transform).vertices, Is.EqualTo(Seen(made).vertices));
                 Assert.That(Seen(rock.transform).triangles, Is.EqualTo(Seen(made).triangles));

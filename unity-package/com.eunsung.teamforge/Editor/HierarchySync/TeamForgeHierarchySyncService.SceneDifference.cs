@@ -332,9 +332,10 @@ namespace EunSung.TeamForge
                     // invisible/incomplete object on peers while appearing successful here.
                     // Keep the exact local work untouched until a component-aware,
                     // server-authorized operation can represent it.
+                    // As it is sent: unpacking can be undone before the answer comes.
+                    NotePrefabLink(state, target);
                     if (placement != null)
                     {
-                        NotePrefabLink(state, target);
                         SendOperation(PrefabPlacementOperation(state, placement));
                         return true;
                     }
