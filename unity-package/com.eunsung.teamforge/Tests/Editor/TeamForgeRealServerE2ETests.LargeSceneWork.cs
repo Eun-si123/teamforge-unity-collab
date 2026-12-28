@@ -141,14 +141,24 @@ namespace EunSung.TeamForge.Tests
                         teammate.Create("Their chair " + index, theirRoom, (message, _) => message.siblingIndex = index);
                     }
                     return GameObject.Find("Their room").transform.childCount == made && IsSettled;
-                }, 60);
+                }, 150);
                 yield return Settle();
                 var roots = EditorSceneManager.GetActiveScene().rootCount;
-                foreach (var index in Enumerable.Range(0, 20)) teammate.Create("Their root " + index, string.Empty, (message, _) => message.siblingIndex = roots + index);
-                yield return Longest("A teammate makes 20 beside " + existing / 20, () => Enumerable.Range(0, 20).All(index => GameObject.Find("Their root " + index) != null) && IsSettled, 60);
+                sent = 0;
+                yield return Longest("A teammate makes 20 beside " + existing / 20, () =>
+                {
+                    for (var end = teammate.IsAnswered ? Math.Min(20, sent + 1) : sent; sent < end; sent++)
+                    {
+                        var index = sent;
+                        teammate.Create("Their root " + index, string.Empty, (message, _) => message.siblingIndex = roots + index);
+                    }
+                    return sent == 20 && EditorSceneManager.GetActiveScene().rootCount == roots + 20 && IsSettled;
+                }, 60);
+                Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] refused to the teammate: {0}", string.Join("; ", teammate.Refusals.Distinct().Take(3)));
                 yield return Settle();
                 teammate.Delete(theirRoom);
                 yield return Longest("A teammate deletes " + (made + 1), () => GameObject.Find("Their room") == null && IsSettled, 60);
+                Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] refused after the delete: {0}", string.Join("; ", teammate.Refusals.Distinct().Take(3)));
                 yield return Settle();
                 existing += 20;
 

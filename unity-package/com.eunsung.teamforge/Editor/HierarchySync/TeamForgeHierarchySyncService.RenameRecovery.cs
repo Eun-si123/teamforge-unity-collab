@@ -137,6 +137,11 @@ namespace EunSung.TeamForge
             var edited = new List<EditedScene>();
             foreach (var sceneId in SceneIdsWithOwnEdits(scene))
                 if (TryFindLoadedScene(sceneId, out var own)) edited.Add(new EditedScene(sceneId, own));
+            var gone = new List<string>();
+            foreach (var own in edited)
+                foreach (var shared in Authoritative.SceneSnapshot(own.Id))
+                    if (!own.Has(shared)) gone.Add(shared.ObjectId);
+            using var lookedFor = TeamForgeObjectIdentity.LookForAll(gone);
             PreserveLocalRenames(scope, review, scene, edited);
             PreserveLocalReparents(scope, review, scene, edited);
             PreserveLocalSiblingOrders(scope, review, scene, edited);
@@ -158,6 +163,8 @@ namespace EunSung.TeamForge
                     if ((TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var objectId) && Authoritative.Contains(id, objectId)) ||
                         TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out objectId)) _objects[objectId] = target;
             }
+
+            internal bool Has(TeamForgeHierarchyState shared) => _objects.ContainsKey(shared.ObjectId);
 
             internal bool HasNameOf(TeamForgeHierarchyState shared) => _objects.TryGetValue(shared.ObjectId, out var target) && NameOf(target) == shared.Name;
 

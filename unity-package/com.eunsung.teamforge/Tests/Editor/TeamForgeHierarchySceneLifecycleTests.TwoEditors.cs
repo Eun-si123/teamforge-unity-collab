@@ -107,7 +107,7 @@ namespace EunSung.TeamForge.Tests
 
         // Either all of them are on their way, or the others wait for the answer to one.
         [Test]
-        [Category("Trial")] public void AChangeToSeveralObjectsSurvivesATeammatesNewObjectAboveThem(
+        public void AChangeToSeveralObjectsSurvivesATeammatesNewObjectAboveThem(
             [Values("move", "name", "active", "layer")] string change, [Values(1, 3)] int atOnce)
         {
             using (new NegotiatedCapability("RealtimeBatchAvailable", atOnce > 1))
@@ -116,6 +116,8 @@ namespace EunSung.TeamForge.Tests
             using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
             {
+                // Several in one message tell other parts of TeamForge of this connection.
+                TeamForgeHierarchyIdentityRegistry.BeginConnectionIdentityEpoch(TeamForgeConnectionService.ConnectionId);
                 var (objects, ids) = ReceiveTeammateCreates(scenario, "Shelf", "A", "B", "C");
                 var shelf = objects[0].transform;
                 shelf.localPosition = new Vector3(3f, 0f, 0f);

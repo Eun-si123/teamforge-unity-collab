@@ -192,10 +192,10 @@ namespace EunSung.TeamForge
                 entry.ids.Add(LastSharedIdOf(sceneId, objects[index]));
                 if (LastShared.BroughtBack.Contains(objects[index])) entry.broughtBack.Add(index);
             }
-            return TryKeepRows(entry, scene) ? entry : null;
+            return TryKeepRows(entry, scene, objects) ? entry : null;
         }
 
-        private static bool TryKeepRows(KeptScene kept, Scene scene)
+        private static bool TryKeepRows(KeptScene kept, Scene scene, List<GameObject> objects)
         {
             var known = new HashSet<string>(kept.ids, StringComparer.Ordinal);
             foreach (var row in LastShared.Rows.Values)
@@ -207,7 +207,16 @@ namespace EunSung.TeamForge
                 // the file and is a new object.
                 if (!known.Contains(row.ObjectId) && LocalObjectByKey.TryGetValue(key, out var target) && target != null && target.scene == scene &&
                     (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) ||
-                     !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) || savedId == row.ObjectId)) return false;
+                     !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) || savedId == row.ObjectId))
+                {
+                    var index = objects.IndexOf(target);
+                    if (index < 0 || kept.ids[index].Length != 0)
+                    {
+                        TeamForgeDiagnostics.Warning($"What was shared of '{scene.name}' could not be kept: '{target.name}' is two shared objects.");
+                        return false;
+                    }
+                    kept.ids[index] = row.ObjectId;
+                }
                 var hasLink = PrefabLinks.ByKey.TryGetValue(key, out var link);
                 kept.rows.Add(new KeptSharedRow { shared = row.ToRecord(), hasLink = hasLink, link = link ?? string.Empty,
                     isMissed = Held.Missed.TryGetValue(key, out var wasNeverHere), wasNeverHere = wasNeverHere });
@@ -269,7 +278,12 @@ namespace EunSung.TeamForge
                 if (FindElsewhere(entry, references) is { } target) Held.InOtherScene[entry.key] = target;
             LastShared.Clear();
             LastShared.Session = kept.session;
-            foreach (var scene in kept.scenes) RestoreKeptScene(scene, references, compiled);
+            foreach (var scene in kept.scenes)
+            {
+                RestoreKeptScene(scene, references, compiled);
+                if (!LastShared.SceneIds.Contains(scene.sceneId) && TryFindLoadedScene(scene.sceneId, out var open))
+                    TeamForgeDiagnostics.Warning($"What was shared of '{open.name}' could not be brought back after {(compiled ? "compiling" : "Play Mode")}.");
+            }
             if (LastShared.SceneIds.Contains(kept.deletingSceneId)) LastShared.OwnDeletion = (kept.deletingSceneId, kept.deletingObjectId);
             LastShared.OwnCreation.UnionWith(kept.creating);
             foreach (var edit in kept.changing) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;

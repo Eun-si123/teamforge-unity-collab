@@ -81,7 +81,7 @@ namespace EunSung.TeamForge.Tests
         // Put into another parent, by this user or by a teammate, it takes its pose along.
         [TestCase(true)]
         [TestCase(false)]
-        [Category("Trial")] public void WhatIsPutElsewhereHasThePoseItWasPutThereWith(bool isOwn)
+        public void WhatIsPutElsewhereHasThePoseItWasPutThereWith(bool isOwn)
         {
             using (var scene = new ConflictScene())
             {
