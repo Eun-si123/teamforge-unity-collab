@@ -121,8 +121,11 @@ namespace EunSung.TeamForge
         {
             if (state == PlayModeStateChange.ExitingEditMode)
             {
-                NoteReferencesToRenewed();
-                KeptScenes.Kept = CaptureKeptScenes();
+                TeamForgeSavedIdentityOwners.LeaveEditMode(() =>
+                {
+                    NoteReferencesToRenewed();
+                    KeptScenes.Kept = CaptureKeptScenes();
+                });
                 // An object that no file has is another one afterwards, and
                 // only its place tells whose identity it had.
                 KeptScenes.RejoinsAfterPlay = KeptScenes.Kept != null && KeptScenes.Kept.scenes.Exists(scene =>
@@ -296,6 +299,12 @@ namespace EunSung.TeamForge
                 if ((saved != kept.saved || StructureOf(targets, saved) != kept.structure || !HasAll(targets)) &&
                     !TryFindByFileId(kept, rows, ref targets)) return;
             }
+
+            // Unity can have given one of two with the same number another one meanwhile.
+            if (!isOlder)
+                for (var index = 0; index < targets.Count; index++)
+                    if (targets[index] != null && kept.ids[index].Length != 0 && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(kept.ids[index]))
+                        TeamForgeSavedIdentityOwners.Rebind(targets[index], kept.ids[index]);
 
             var isComplete = true;
             for (var index = 0; index < targets.Count; index++)

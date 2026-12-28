@@ -292,7 +292,7 @@ namespace EunSung.TeamForge.Tests
         // Without a domain reload the connection stays, but the Scene that is
         // open meanwhile is thrown away.
         [UnityTest]
-        public IEnumerator RealServer_WhatATeammateDoesDuringPlayModeIsThereAfterwards()
+        [Category("Trial")] public IEnumerator RealServer_WhatATeammateDoesDuringPlayModeIsThereAfterwards()
         {
             using (var live = new SavedSceneSession(() =>
             {
