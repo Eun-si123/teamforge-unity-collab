@@ -242,7 +242,7 @@ namespace EunSung.TeamForge.Tests
         // A Canvas, a Button with an Image and a Text, and an Event System, as
         // Unity's UI menu makes them.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_NewUiObjectsReachAnEditorThatJoinsLater()
+        public IEnumerator RealServer_NewUiObjectsReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() => new GameObject("World")))
             {
