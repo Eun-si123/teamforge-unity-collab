@@ -38,6 +38,8 @@ namespace EunSung.TeamForge
             public string session = string.Empty;
             public string deletingSceneId = string.Empty;
             public string deletingObjectId = string.Empty;
+            // Made here, and nobody answered yet.
+            public List<string> creating = new List<string>();
             public List<string> undecidedPoses = new List<string>();
             public List<KeptScene> scenes = new List<KeptScene>();
             public List<KeptElsewhere> elsewhere = new List<KeptElsewhere>();
@@ -150,6 +152,7 @@ namespace EunSung.TeamForge
             }
             var kept = new KeptLastShared { session = LastShared.Session, undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses };
             if (LastShared.OwnDeletion is { } own) (kept.deletingSceneId, kept.deletingObjectId) = own;
+            kept.creating.AddRange(LastShared.OwnCreation);
             var references = new List<GameObject>();
             foreach (var sceneId in LastShared.SceneIds)
             {
@@ -260,7 +263,18 @@ namespace EunSung.TeamForge
             LastShared.Session = kept.session;
             foreach (var scene in kept.scenes) RestoreKeptScene(scene, references, compiled);
             if (LastShared.SceneIds.Contains(kept.deletingSceneId)) LastShared.OwnDeletion = (kept.deletingSceneId, kept.deletingObjectId);
-            if (compiled) TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
+            LastShared.OwnCreation.UnionWith(kept.creating);
+            if (!compiled) return;
+            TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
+            // What the user does before there is a connection again is an edit too.
+            if (_wasConnected) return;
+            foreach (var sceneId in new List<string>(LastShared.SceneIds))
+            {
+                if (!TryFindLoadedScene(sceneId, out var scene)) continue;
+                GoOnWithoutConnection(sceneId, scene);
+                ComponentEdits.Kept?.Forget(sceneId);
+            }
+            ObserveSelectedComponents();
         }
 
         private static GameObject FindElsewhere(KeptElsewhere kept, List<GameObject> references)
