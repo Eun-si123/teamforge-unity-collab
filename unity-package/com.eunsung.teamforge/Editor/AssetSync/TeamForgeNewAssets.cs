@@ -51,6 +51,8 @@ namespace EunSung.TeamForge
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             internal static readonly Regex YamlObject = new Regex(@"^--- !u!(\S*)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
             internal static readonly Regex Use = new Regex("guid: ([0-9a-f]{32})", RegexOptions.CultureInvariant);
+            internal static readonly Regex PlainName = new Regex(@"\A[A-Za-z0-9_](?:[A-Za-z0-9_ ().+-]*[A-Za-z0-9_)])?\z", RegexOptions.CultureInvariant);
+            internal static readonly Regex YamlName = new Regex(@"\A(?:[A-Za-z0-9_][^""']*|""(?:[^""\\]|\\.)*""|'[^']*'|)\z", RegexOptions.CultureInvariant);
             // Components of any type, but no code.
             internal static readonly Regex WholeClass = new Regex(@"\A(?!115\z)[0-9]{1,10}\z", RegexOptions.CultureInvariant);
         }
@@ -616,10 +618,41 @@ namespace EunSung.TeamForge
             {
                 if (new FileInfo(path).Length > MaximumTextBytes) return;
                 var text = ReadText(path);
-                var old = HashOf(text.Replace($"m_Name: {name}\n", $"m_Name: {before}\n"));
+                var old = HashOf(text.Replace($"m_Name: {YamlOf(name)}\n", $"m_Name: {YamlOf(before)}\n"));
                 if (old == shared || (Renamed.TryGetValue(guid, out var renamed) && renamed == (old, shared))) Renamed[guid] = (HashOf(text), shared);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        // A teammate wrote this before the file got its present name, which Unity keeps in the
+        // file too. That name is not theirs to change, so the text gets it here.
+        internal static string Named(string text, string asset, string path)
+        {
+            if (IsPrefab(path) || IsScene(path)) return text;
+            var start = text.IndexOf($" &{asset.Substring(33)}\n", StringComparison.Ordinal);
+            if (start < 0) return text;
+            const string Key = "\n  m_Name: ";
+            var at = text.IndexOf(Key, start, StringComparison.Ordinal);
+            var next = text.IndexOf("\n--- ", start, StringComparison.Ordinal);
+            if (at < 0 || (next >= 0 && next < at)) return text;
+            at += Key.Length;
+            var end = text.IndexOf('\n', at);
+            var name = YamlOf(Path.GetFileNameWithoutExtension(path));
+            // One that goes on in the next line, or is written in another way, stays.
+            if (end < 0 || !Patterns.YamlName.IsMatch(text.Substring(at, end - at)) || string.CompareOrdinal(text, at, name, 0, Math.Max(end - at, name.Length)) == 0) return text;
+            return text.Substring(0, at) + name + text.Substring(end);
+        }
+
+        // As Unity writes a name.
+        internal static string YamlOf(string name)
+        {
+            if (Patterns.PlainName.IsMatch(name)) return name;
+            var quoted = new StringBuilder("\"");
+            foreach (var letter in name)
+                if (letter == '"' || letter == '\\') quoted.Append('\\').Append(letter);
+                else if (letter < ' ' || letter > '~') quoted.Append("\\u").Append(((int)letter).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                else quoted.Append(letter);
+            return quoted.Append('"').ToString();
         }
 
         internal static bool IsHere(string guid)
@@ -850,7 +883,7 @@ namespace EunSung.TeamForge
                         var isEdited = IsBeingEdited(guid, here);
                         if (own == hash && !isEdited) continue;
                         if (isEdited || Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0) KeepCopy(here, isEdited);
-                        File.WriteAllText(here, text);
+                        WriteNamed(here, file.asset, text, hash);
                         paths.Add(here);
                         replaced |= IsPrefab(here);
                         continue;
@@ -867,7 +900,7 @@ namespace EunSung.TeamForge
                         : $"NativeFormatImporter:\n  externalObjects: {{}}\n  mainObjectFileID: {file.asset.Substring(33)}\n";
                     File.WriteAllText(path + ".meta", $"fileFormatVersion: 2\nguid: {guid}\n{importer}");
                     TeamForgeSharedParts.NoteFile(guid, path, text);
-                    File.WriteAllText(path, text);
+                    WriteNamed(path, file.asset, text, hash);
                     paths.Add(path);
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
@@ -881,6 +914,13 @@ namespace EunSung.TeamForge
             finally { AssetDatabase.StopAssetEditing(); }
             if (replaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        private static void WriteNamed(string path, string asset, string text, string hash)
+        {
+            var named = Named(text, asset, path);
+            File.WriteAllText(path, named);
+            if (IsWhole(path) && named != text) Renamed[GuidOf(asset)] = (HashOf(named), hash);
         }
 
         // Everyone has the teammate's file then, and what was changed here is

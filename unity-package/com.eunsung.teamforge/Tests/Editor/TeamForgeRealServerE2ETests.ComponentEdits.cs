@@ -17,7 +17,7 @@ namespace EunSung.TeamForge.Tests
         // an Editor that joins later with the Scene as it was saved. Joining
         // later is this same Editor again; it is not a check on two PCs.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_InspectorEditsOfASavedObjectReachAnEditorThatJoinsLater()
+        public IEnumerator RealServer_InspectorEditsOfASavedObjectReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -242,7 +242,7 @@ namespace EunSung.TeamForge.Tests
         // A Canvas, a Button with an Image and a Text, and an Event System, as
         // Unity's UI menu makes them.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_NewUiObjectsReachAnEditorThatJoinsLater()
+        public IEnumerator RealServer_NewUiObjectsReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() => new GameObject("World")))
             {
