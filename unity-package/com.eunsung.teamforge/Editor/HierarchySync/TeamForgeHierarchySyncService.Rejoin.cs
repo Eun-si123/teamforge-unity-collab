@@ -236,8 +236,10 @@ namespace EunSung.TeamForge
                     (state.ParentObjectId.Length == 0 || local.ContainsKey(state.ParentObjectId))) before = null;
                 if (local.TryGetValue(state.ObjectId, out var target)) rows.Add(state.ObjectId, RejoinRow(before, state, target, idOf));
                 // A teammate made it meanwhile. A shared primitive is only
-                // deleted from TeamForge's own menu.
-                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId))) || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
+                // deleted from TeamForge's own menu. What was dragged out of a Scene
+                // that was opened from its file since was here too.
+                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId)) && !IsInOtherScene(state, out _)) ||
+                    !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
             TakeOutParts(sceneId, rows, gone, local, idOf);
@@ -258,6 +260,29 @@ namespace EunSung.TeamForge
             plan.SceneIds.Add(sceneId);
             error = string.Empty;
             return true;
+        }
+
+        private static bool IsInOtherScene(TeamForgeHierarchyState state, out GameObject target)
+        {
+            target = null;
+            return TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && TryFindLoadedScene(state.SceneId, out _) &&
+                TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target) && target != null &&
+                (!TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId);
+        }
+
+        // The Session has these in their Scene again. What was dragged to
+        // another one meanwhile is a new object there.
+        private static void RenewInOtherScenes(List<TeamForgeHierarchyState> rows)
+        {
+            var renewed = new HashSet<GameObject>();
+            foreach (var row in rows)
+            {
+                if (!IsInOtherScene(row, out var target)) continue;
+                TeamForgeHierarchyIdentityRegistry.Forget(row.ObjectId);
+                TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
+                renewed.Add(target);
+            }
+            if (renewed.Count != 0) NoteReferencesTo(renewed);
         }
 
         // My last change got there and its answer did not. What I did after it is newer.

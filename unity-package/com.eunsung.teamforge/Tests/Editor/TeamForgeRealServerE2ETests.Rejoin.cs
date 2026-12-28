@@ -296,6 +296,8 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 NameFile(file);
                 yield return Open();
+                // Its file still has the name before, and both are brought together first.
+                yield return Until(() => Crate().name == "Basket" && TeamForgeHierarchySyncService.SnapshotReady, "the name that everyone has");
                 yield return Rename("Tub");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(1));
                 Assert.That(teammate.Refusals, Is.Empty);
