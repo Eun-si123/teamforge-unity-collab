@@ -235,6 +235,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(layers.NameOf(2), Is.EqualTo("TeamForge Own"));
                 for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.AssetValue(id, layers.Path(2)), Is.EqualTo("TeamForge Theirs"), "Mine is not sent over it.");
+
+                // Of Rendering Layers there are as many as someone added.
+                var next = RenderingLayerMask.GetRenderingLayerCount();
+                teammate.EditAsset(id, type, (TeamForgeLayerNames.PathOf(next, true), Text, "TeamForge Lit"));
+                yield return Until(() => RenderingLayerMask.RenderingLayerToName(next) == "TeamForge Lit", "the teammate's Rendering Layer");
+                Assert.That(UnityEditor.Rendering.RenderPipelineEditorUtility.TryAddRenderingLayerName("TeamForge Dark"), Is.True);
+                yield return Until(() => teammate.AssetValue(id, TeamForgeLayerNames.PathOf(next + 1, true)) == "TeamForge Dark", "mine to be shared");
+                Assert.That(UnityEditor.Rendering.RenderPipelineEditorUtility.TryRemoveLastRenderingLayerName() && UnityEditor.Rendering.RenderPipelineEditorUtility.TryRemoveLastRenderingLayerName(), Is.True);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
