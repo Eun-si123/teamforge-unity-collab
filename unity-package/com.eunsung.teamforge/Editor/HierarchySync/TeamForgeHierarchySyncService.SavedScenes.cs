@@ -59,8 +59,10 @@ namespace EunSung.TeamForge
 
         private static void NoteReusedIdentities(KeptScene kept)
         {
+            var shared = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in kept.rows) shared.Add(row.shared.objectId);
             for (var index = 0; index < kept.fileIds.Count; index++)
-                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(kept.ids[index]) && kept.rows.Exists(row => row.shared.objectId == kept.fileIds[index]))
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(kept.ids[index]) && shared.Contains(kept.fileIds[index]))
                     TeamForgeSavedIdentityOwners.NoteReused(kept.fileIds[index]);
         }
 
