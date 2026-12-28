@@ -294,6 +294,14 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => SharedRow(world)?.ComponentEdits != null, "the Image");
                 Edit(world.transform, "m_SizeDelta", property => property.vector2Value = new Vector2(30f, 60f));
                 yield return Until(() => SharedRow(world).Transform is { HasRectLayout: true } place && place.SizeDelta == new Vector2(30f, 60f), "the size of the Image");
+                // Unity gives one with a Sprite Renderer another size than other objects.
+                var sign = new GameObject("Sign", typeof(SpriteRenderer));
+                Undo.RegisterCreatedObjectUndo(sign, "Create");
+                yield return Until(() => SharedRow(sign)?.ComponentEdits != null, "the Sprite Renderer");
+                Undo.AddComponent(sign, Ui("Text"));
+                var signSize = ((RectTransform)sign.transform).sizeDelta;
+                yield return Until(() => signSize == new Vector2(100f, 100f) ||
+                    (SharedRow(sign).Transform is { HasRectLayout: true } place && place.SizeDelta == signSize), "the size Unity gave it");
                 // And one that was resized before anyone could be told.
                 var board = new GameObject("Board");
                 Undo.RegisterCreatedObjectUndo(board, "Create");

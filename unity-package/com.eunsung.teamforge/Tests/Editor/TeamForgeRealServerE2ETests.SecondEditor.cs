@@ -205,7 +205,8 @@ namespace EunSung.TeamForge.Tests
                     return $"add {type.Name} to '{target.name}'{(added == null ? ", which Unity refuses" : "")}";
                 case 2:
                     var last = components[components.Length - 1];
-                    if (last is Transform || components.Any(one => one != last && RequiredBy(one).Any(required => required.IsInstanceOfType(last)))) break;
+                    // The Inspector shows no such Component apart from its Particle System.
+                    if (last is Transform || last is ParticleSystemRenderer || components.Any(one => one != last && RequiredBy(one).Any(required => required.IsInstanceOfType(last)))) break;
                     var removed = last.GetType().Name;
                     Undo.DestroyObjectImmediate(last);
                     return $"take {removed} from '{target.name}'";

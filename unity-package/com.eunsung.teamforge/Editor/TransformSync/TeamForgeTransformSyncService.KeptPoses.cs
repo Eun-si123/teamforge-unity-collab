@@ -214,6 +214,13 @@ namespace EunSung.TeamForge
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
                         if (TeamForgeHierarchySyncService.ObjectOf(change) is Transform moved) KeptPoses.Moved.Add(moved.gameObject);
                         break;
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                        // Its first UI Component gives it a layout, and not always the same one:
+                        // that of an object with a Sprite Renderer has its size.
+                        stream.GetChangeGameObjectStructureEvent(index, out var structure);
+                        if (TeamForgeHierarchySyncService.ObjectOf(structure) is GameObject { transform: RectTransform layout } && layout.drivenByObject == null)
+                            KeptPoses.Moved.Add(layout.gameObject);
+                        break;
                     case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
                         // A Prefab instance was reverted, for example. What a layout places
                         // is placed by the layout of each Editor.
