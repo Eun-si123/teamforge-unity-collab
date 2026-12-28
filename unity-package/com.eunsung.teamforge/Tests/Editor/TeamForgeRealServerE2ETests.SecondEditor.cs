@@ -457,7 +457,8 @@ namespace EunSung.TeamForge.Tests
         private static string ValuesOf(UnityEngine.Object component)
         {
             if (component == null) return "missing";
-            var text = new StringBuilder(component.GetType().Name);
+            var isPlaced = component is RectTransform rect && TeamForgeTransformState.Capture(rect) is { } pose && pose.SameAuthoredLayout(pose.WithNewLayout());
+            var text = new StringBuilder(isPlaced ? "Transform" : component.GetType().Name);
             using (var serialized = new SerializedObject(component))
             {
                 var value = serialized.GetIterator();
@@ -465,6 +466,9 @@ namespace EunSung.TeamForge.Tests
                 {
                     enter = false;
                     if (value.depth == 0 && OfOneEditor.Contains(value.name)) continue;
+                    // The layout Unity gives an object with its first UI Component is no news to anyone
+                    // whose object is not UI, as when that Component went before it was shared.
+                    if (isPlaced && value.depth == 0 && value.name is "m_AnchorMin" or "m_AnchorMax" or "m_AnchoredPosition" or "m_SizeDelta" or "m_Pivot") continue;
                     // Only a script can set it, and the Inspector does not show it.
                     if (value.name == "m_CullingMatrixOverride") continue;
                     string shown = null;

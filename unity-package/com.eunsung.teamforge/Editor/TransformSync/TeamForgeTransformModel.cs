@@ -232,6 +232,12 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (state.HasRectLayout && !exactReviewedLayout && !(target.transform is RectTransform))
+                using (TeamForgeRemoteApplyScope.Enter())
+                {
+                    ClearLocalUndo(target);
+                    AsUi(target.transform);
+                }
             var current = Capture(target.transform);
             var reviewedLayout = exactReviewedLayout && state.HasRectLayout;
             if (reviewedLayout && (current == null || !current.HasRectLayout ||
@@ -297,11 +303,18 @@ namespace EunSung.TeamForge
         /// </summary>
         internal void WritePose(Transform transform)
         {
+            if (HasRectLayout) transform = AsUi(transform);
             if (HasRectLayout && transform is RectTransform rect) WriteRectLayout(rect, this);
             else transform.localPosition = LocalPosition;
             transform.localRotation = LocalRotation;
             transform.localScale = LocalScale;
         }
+
+        // It stays UI where it was made, also after the UI Component is gone that made it so.
+        // Nothing but its layout tells others then. A Prefab instance is as its Prefab is.
+        private static Transform AsUi(Transform transform) =>
+            transform is RectTransform || PrefabUtility.IsPartOfPrefabInstance(transform) ? transform
+                : transform.gameObject.AddComponent<RectTransform>() is { } ui && ui != null ? ui : transform;
 
         private static void WriteRectLayout(RectTransform rect, TeamForgeTransformState state)
         {
