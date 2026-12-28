@@ -190,7 +190,7 @@ namespace EunSung.TeamForge.Tests
         // As in a duplicated Scene. Unity gives one of the two another number when the Scene is saved,
         // and that is the one that was there before.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
+        public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
             [Values("connected", "disconnected", "opened without a connection")] string when, [Values] bool isSaved, [Values] bool isPrefab)
         {
             using (var live = new SavedSceneSession(() =>

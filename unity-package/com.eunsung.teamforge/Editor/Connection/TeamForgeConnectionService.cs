@@ -1777,9 +1777,10 @@ namespace EunSung.TeamForge
             PendingRealtimeBatch.Add(json);
         }
 
-        // Lock and Transform messages sent inside this scope, one Editor tick of
-        // the Transform service, and what one paste makes or one edit changes on many objects, wait and leave together in `realtime_batch`
-        // frames when the outermost scope ends (#1143). Any other message sends
+        // What is sent inside this scope waits and leaves together in
+        // `realtime_batch` frames when the outermost scope ends (#1143): the
+        // lock and Transform messages of one Editor tick, and what one paste
+        // makes or one edit changes on many objects. Any other message sends
         // what waits first, so the order on the wire is the order of the calls.
         internal static IDisposable BatchRealtime()
         {

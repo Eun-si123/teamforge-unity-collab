@@ -495,7 +495,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     yield return null;
                     difference = !Teammate.IsAnswered ? "the teammate waits for an answer"
-                        : TeamForgeHierarchySyncService.HasPendingOperation ? "this Editor waits for an answer" : DifferenceFrom(RowsOf(Teammate, scene), scene);
+                        : TeamForgeHierarchySyncService.HasPendingOperation || TeamForgeHierarchySyncService.HasComponentEditsInFlight ? "this Editor waits for an answer" : DifferenceFrom(RowsOf(Teammate, scene), scene);
                     if (difference != null) since = EditorApplication.timeSinceStartup;
                 }
                 Assert.That(difference, Is.Null, $"{TeamForgeConnectionService.State} {TeamForgeHierarchySyncService.Status}");
