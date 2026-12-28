@@ -143,8 +143,22 @@ namespace EunSung.TeamForge
         }
 
         // Still at it.
+        private static bool _redraws;
+
         private static void NoteTeammatesChange(string kind)
         {
+            // An Editor that nobody is working in at the moment draws its windows
+            // late. Once for all that arrived together.
+            if (!_redraws)
+            {
+                _redraws = true;
+                EditorApplication.delayCall += () =>
+                {
+                    _redraws = false;
+                    EditorApplication.RepaintHierarchyWindow();
+                    SceneView.RepaintAll();
+                };
+            }
             if (!double.IsInfinity(PrefabLinks.LeftToTeammateSince) && (kind == "create_object" || kind == "delete_object")) NoteTeammatesPrefab();
         }
 
