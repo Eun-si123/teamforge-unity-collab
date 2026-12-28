@@ -126,6 +126,7 @@ namespace EunSung.TeamForge
         // Someone shared the file itself again.
         internal static void Returned(string guid)
         {
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG del returned " + AssetDatabase.GUIDToAssetPath(guid) + " deleted " + Deleted.ContainsKey(guid) + " inflight " + InFlight.Exists(sent => sent.asset == guid) + " tosend " + ToSend.ContainsKey(guid));
             Gone.Remove(guid);
             Forget(guid);
             // My deletion was of what it was before, and nobody is to delete this one.
@@ -170,7 +171,7 @@ namespace EunSung.TeamForge
             if (!TeamForgeConnectionService.SendAssetDeletes(message)) return;
             _requestId = message.requestId;
             InFlight.AddRange(deletes);
-            foreach (var sent in deletes) ToSend.Remove(sent.asset);
+            foreach (var sent in deletes) { ToSend.Remove(sent.asset); UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG del sent " + sent.asset + " " + sent.path); }
         }
 
         internal static void OnMessage(string type, string json, string connection)
@@ -201,8 +202,8 @@ namespace EunSung.TeamForge
         {
             if (!TeamForgeMediaFiles.IsGuid(file?.asset) || file.path == null || (file.path.Length != 0 && !IsDeletedPath(file.path)))
                 TeamForgeDiagnostics.Warning("Rejected an invalid deletion of an asset.");
-            else if (file.path.Length == 0) Forget(file.asset);
-            else Deleted[file.asset] = (file, EditorApplication.timeSinceStartup);
+            else if (file.path.Length == 0) { UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG del back " + AssetDatabase.GUIDToAssetPath(file.asset)); Forget(file.asset); }
+            else { UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG del told " + file.path + " by " + file.by + " way " + IsOnItsWay(file.asset)); Deleted[file.asset] = (file, EditorApplication.timeSinceStartup); }
         }
 
         internal static void Refresh()
@@ -248,6 +249,7 @@ namespace EunSung.TeamForge
         // Exactly what was shown to the user. To the trash of this computer, unless a test cannot use one.
         internal static void DeleteHere(IEnumerable<Offer> offers, bool isToTrash = true)
         {
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG del here " + string.Join(", ", offers.Select(offer => offer.Path + " " + Deleted.ContainsKey(offer.Asset) + " way " + IsOnItsWay(offer.Asset))));
             var paths = new List<string>();
             var held = new List<string>();
             foreach (var offer in offers)

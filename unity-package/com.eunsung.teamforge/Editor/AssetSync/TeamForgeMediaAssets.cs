@@ -727,6 +727,7 @@ namespace EunSung.TeamForge
                 case "asset_media_applied":
                     var applied = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
                     if (applied == null) break;
+                    UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG media applied " + applied.outcome + " " + applied.path + " " + applied.asset + " own " + (applied.connectionId == connection));
                     if (applied.outcome != "kept" && !string.IsNullOrEmpty(applied.path)) TeamForgeSharedDeletes.Returned(applied.asset);
                     if (applied.connectionId != connection)
                         Receive(new TeamForgeAssetMediaDto { asset = applied.asset, path = applied.path, sha256 = applied.sha256, size = applied.size,

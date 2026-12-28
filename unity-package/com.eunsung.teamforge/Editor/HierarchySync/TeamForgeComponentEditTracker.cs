@@ -146,6 +146,7 @@ namespace EunSung.TeamForge
         {
             local = null;
             tooLarge = false;
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG edit take " + component.gameObject.name + " " + component.GetType().Name + " whole " + whole + " known " + _baselines.ContainsKey(component));
             ForgetChange(component);
             _renamed.Remove(component, out var renamed);
             var current = Read(component, shared: shared);

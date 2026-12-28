@@ -59,6 +59,7 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning("Rejected invalid Component values from the Coordinator.");
                 return;
             }
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG edit applied " + (isOurs ? "own " : "their ") + message.serverRevision + " " + row.Name + " " + row.ObjectId + " camera " + (row.Camera != null) + " " + string.Join("; ", Array.ConvertAll(row.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), one => one.type.Split(',')[0] + (one.whole ? " whole" : "") + " x" + one.count + " " + string.Join(",", Array.ConvertAll(Array.FindAll(one.values ?? Array.Empty<TeamForgeComponentValueDto>(), value => !one.whole || value.path == "title" || value.path == "m_CullingMask" || value.path.StartsWith("<Health>")), value => value.path + "=" + (value.value != null && value.value.Length > 20 ? value.value.Substring(0, 20) : value.value))))));
             var key = Key(row.SceneId, row.ObjectId);
             if (Authoritative.TryGet(row.SceneId, row.ObjectId, out var shared) && row.HierarchyRevision > shared.HierarchyRevision)
             {
@@ -84,6 +85,7 @@ namespace EunSung.TeamForge
         {
             if (requestId == null || !ComponentEdits.InFlight.TryGetValue(requestId, out var sent)) return false;
             ComponentEdits.InFlight.Remove(requestId);
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG edit refused " + sent.Target?.name + " " + reason + " " + detail);
             if (!Authoritative.TryPeekByKey(sent.Key, out var state)) return true;
             if (reason == "locked_by_other_user" || reason == "stale_revision" || reason == "component_sync_required" ||
                 reason == "hierarchy_component_structure_changed")
@@ -129,6 +131,7 @@ namespace EunSung.TeamForge
             if (!Authoritative.TryPeekByKey(key, out var state) || state.ComponentEdits == null ||
                 !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null) return;
             var failed = BuildSharedComponents(key, state, target, out var unsent);
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG edit write " + target.name + " unsent " + string.Join(",", unsent) + " failed " + string.Join(",", failed.Keys));
             foreach (var shared in state.ComponentEdits)
             {
                 // This Editor added or removed one meanwhile, which is sent next.
