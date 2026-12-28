@@ -471,6 +471,8 @@ namespace EunSung.TeamForge.Tests
                     if (isPlaced && value.depth == 0 && value.name is "m_AnchorMin" or "m_AnchorMax" or "m_AnchoredPosition" or "m_SizeDelta" or "m_Pivot") continue;
                     // Only a script can set it, and the Inspector does not show it.
                     if (value.name == "m_CullingMatrixOverride") continue;
+                    // What baking left on a Light of this Editor.
+                    if (value.name == "m_BakingOutput") continue;
                     string shown = null;
                     switch (value.propertyType)
                     {
