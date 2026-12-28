@@ -417,6 +417,8 @@ namespace EunSung.TeamForge.Tests
                 EnsureTemporaryFolder();
                 _path = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                // A test that failed can have left some, and one saved in the place of such a Scene is not a new one.
+                foreach (var left in AssetDatabase.FindAssets("t:Scene", new[] { TemporaryFolder })) AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(left));
                 build();
                 Assert.That(EditorSceneManager.SaveScene(scene, _path), Is.True);
                 if (IsPackagedHost) _packaged = new PackagedProject(_path, _sessionId);

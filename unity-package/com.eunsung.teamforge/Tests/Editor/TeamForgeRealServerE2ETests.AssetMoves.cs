@@ -122,7 +122,7 @@ namespace EunSung.TeamForge.Tests
 
         // Open or not, and with changes that nobody saved.
         [UnityTest]
-        public IEnumerator RealServer_AScenesNewNameAndFolderAreShared()
+        [Category("Trial")] public IEnumerator RealServer_AScenesNewNameAndFolderAreShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {

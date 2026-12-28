@@ -232,6 +232,7 @@ namespace EunSung.TeamForge
                 else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId))) || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
+            TakeOutParts(sceneId, rows, gone, local, idOf);
             KeepDeletions(sceneId, rows, gone, local, idOf);
             foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state, idOf);
 
@@ -359,6 +360,33 @@ namespace EunSung.TeamForge
                     $"It was kept, and is now next to where '{top.Name}' was.");
             }
             foreach (var id in gone.Keys) LastShared.Plan.DeletedKeys.Add(Key(sceneId, id));
+        }
+
+        // Of a Prefab instance that is here, a part is only missing because someone took it out here.
+        // It can have been shared after what was known last, as when its Scene was closed at that moment.
+        private static void TakeOutParts(string sceneId, Dictionary<string, TeamForgeHierarchyState> rows, Dictionary<string, TeamForgeHierarchyState> gone,
+            Dictionary<string, GameObject> local, Dictionary<GameObject, string> idOf)
+        {
+            // Not when that was shared, and a teammate has put it back since.
+            bool IsTakenOut(GameObject parent, string name)
+            {
+                var root = PrefabUtility.GetOutermostPrefabInstanceRoot(parent);
+                if (root == null) return false;
+                var removed = PrefabUtility.GetRemovedGameObjects(root);
+                return removed.Exists(one => one.parentOfRemovedGameObjectInInstance == parent && one.assetGameObject != null && one.assetGameObject.name == name) &&
+                    !(idOf.TryGetValue(root, out var id) && LastShared.Rows.TryGetValue(Key(sceneId, id), out var before) && before.PrefabRemoved?.Length >= removed.Count);
+            }
+            for (var count = -1; count != gone.Count;)
+            {
+                count = gone.Count;
+                foreach (var row in new List<TeamForgeHierarchyState>(rows.Values))
+                    if (row.PrefabPart && !local.ContainsKey(row.ObjectId) && (gone.ContainsKey(row.ParentObjectId) ||
+                        (local.TryGetValue(row.ParentObjectId, out var parent) && IsTakenOut(parent, row.Name))))
+                    {
+                        rows.Remove(row.ObjectId);
+                        gone.Add(row.ObjectId, row);
+                    }
+            }
         }
 
         // Two moves can each be fine and together put an object inside itself.

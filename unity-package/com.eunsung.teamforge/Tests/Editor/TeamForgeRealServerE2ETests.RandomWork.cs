@@ -298,7 +298,7 @@ namespace EunSung.TeamForge.Tests
         // Deleted, brought back by Undo and deleted again before that was shared: the file of
         // the Scene still has the first one, and opening it again ended the collaboration.
         [UnityTest]
-        public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
+        [Category("Trial")] public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
         {
             using (var live = new SavedSceneSession(() =>
             {

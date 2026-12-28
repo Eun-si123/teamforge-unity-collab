@@ -241,7 +241,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
+        public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -289,7 +289,7 @@ namespace EunSung.TeamForge.Tests
 
         // This user's Prefab was another one before the Session began, which only a copy keeps.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabThatWasDifferentBeforeTheSessionIsKeptAsACopy()
+        public IEnumerator RealServer_APrefabThatWasDifferentBeforeTheSessionIsKeptAsACopy()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -582,7 +582,7 @@ namespace EunSung.TeamForge.Tests
 
         // The rows of a teammate's instance say how the Prefab was before it was changed here.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabChangedWhileATeammatePlacesItIsTheSameForEveryone([Values] bool isAway)
+        public IEnumerator RealServer_APrefabChangedWhileATeammatePlacesItIsTheSameForEveryone([Values] bool isAway)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -668,7 +668,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: the part was not shared yet, so what is in it was missed, and sharing stopped.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
+        public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -712,7 +712,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabChangedRightAfterItsInstanceArrivedIsTheSameForEveryone()
+        public IEnumerator RealServer_APrefabChangedRightAfterItsInstanceArrivedIsTheSameForEveryone()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -786,7 +786,7 @@ namespace EunSung.TeamForge.Tests
 
         // Applying it makes the Rope another object for everyone. The file of the Scene has it as it was before.
         [UnityTest]
-        public IEnumerator RealServer_ASceneOpenedAgainWithoutSavingHasWhatWasAppliedToAPrefabOnce()
+        [Category("Trial")] public IEnumerator RealServer_ASceneOpenedAgainWithoutSavingHasWhatWasAppliedToAPrefabOnce()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>

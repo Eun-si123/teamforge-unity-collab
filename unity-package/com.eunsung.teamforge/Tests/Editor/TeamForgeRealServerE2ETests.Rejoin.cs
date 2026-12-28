@@ -185,7 +185,7 @@ namespace EunSung.TeamForge.Tests
         // Someone looks into another Scene for a while. With the packaged Host,
         // the first one has the Colliders that a Session can share apart.
         [UnityTest]
-        public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
+        [Category("Trial")] public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(BoxCollider)), delayMilliseconds: 60))
             {
@@ -261,7 +261,7 @@ namespace EunSung.TeamForge.Tests
 
         // As for one that this Editor never had open: nothing says that its file is older.
         [UnityTest]
-        public IEnumerator RealServer_WhatTeammatesMovedStaysWhenTheConnectionEndsAsTheSceneIsOpened()
+        [Category("Trial")] public IEnumerator RealServer_WhatTeammatesMovedStaysWhenTheConnectionEndsAsTheSceneIsOpened()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate")))
             {
@@ -292,7 +292,7 @@ namespace EunSung.TeamForge.Tests
         // Without a domain reload the connection stays, but the Scene that is
         // open meanwhile is thrown away.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatATeammateDoesDuringPlayModeIsThereAfterwards()
+        public IEnumerator RealServer_WhatATeammateDoesDuringPlayModeIsThereAfterwards()
         {
             using (var live = new SavedSceneSession(() =>
             {
