@@ -421,7 +421,7 @@ namespace EunSung.TeamForge
                 if (!prefabRow)
                 {
                     SceneManager.MoveGameObjectToScene(target, scene);
-                    TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
+                    TeamForgeHierarchyIdentityRegistry.BindNew(state.ObjectId, target);
                     EditorSceneManager.MarkSceneDirty(scene);
                 }
             }
