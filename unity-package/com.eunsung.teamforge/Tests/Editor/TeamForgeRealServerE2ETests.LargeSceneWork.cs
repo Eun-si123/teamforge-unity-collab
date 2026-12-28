@@ -113,6 +113,22 @@ namespace EunSung.TeamForge.Tests
                 yield return Longest("A teammate renames 10", () => many.Take(10).All(one => one.name.StartsWith("Theirs ", StringComparison.Ordinal)), 30);
                 yield return Longest("A teammate renames 10, after it", () => IsSettled, 30);
 
+                teammate.Create("Their room", string.Empty);
+                yield return Until(() => teammate.IsAnswered && GameObject.Find("Their room") != null, "their room");
+                var theirRoom = SharedRow(GameObject.Find("Their room")).ObjectId;
+                yield return Settle();
+                foreach (var index in Enumerable.Range(0, made)) teammate.Create("Their chair " + index, theirRoom, (message, _) => message.siblingIndex = index);
+                yield return Longest("A teammate makes " + made, () => GameObject.Find("Their room").transform.childCount == made && IsSettled, 60);
+                yield return Settle();
+                var roots = EditorSceneManager.GetActiveScene().rootCount;
+                foreach (var index in Enumerable.Range(0, 20)) teammate.Create("Their root " + index, string.Empty, (message, _) => message.siblingIndex = roots + index);
+                yield return Longest("A teammate makes 20 beside " + existing / 20, () => Enumerable.Range(0, 20).All(index => GameObject.Find("Their root " + index) != null) && IsSettled, 60);
+                yield return Settle();
+                teammate.Delete(theirRoom);
+                yield return Longest("A teammate deletes " + (made + 1), () => GameObject.Find("Their room") == null && IsSettled, 60);
+                yield return Settle();
+                existing += 20;
+
                 watch.Restart();
                 var paint = new Material(Shader.Find("Standard"));
                 AssetDatabase.CreateAsset(paint, live.Folder + "/Paint.mat");
