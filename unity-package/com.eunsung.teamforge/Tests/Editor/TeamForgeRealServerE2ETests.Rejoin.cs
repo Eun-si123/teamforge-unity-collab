@@ -223,8 +223,6 @@ namespace EunSung.TeamForge.Tests
         }
 
 
-        // Delete and then Undo, as everyone does. The objects are saved in the
-        // Scene, which still knows them by the identity that was deleted.
         // Someone looks into another Scene for a while. With the packaged Host,
         // the first one has the Colliders that a Session can share apart.
         [UnityTest]
@@ -426,6 +424,8 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Delete and then Undo, as everyone does. The objects are saved in the
+        // Scene, which still knows them by the identity that was deleted.
         [UnityTest]
         public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
         {
