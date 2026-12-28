@@ -17,9 +17,9 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Timeout(900000), Category("Trial")]
-        public IEnumerator RealServer_EverydayWorkInALargeSceneTakes()
+        public IEnumerator RealServer_EverydayWorkInALargeSceneTakes([Values(5000, 12000)] int existing)
         {
-            const int existing = 5000;
+            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] ==== {0} objects", existing);
             const int made = 300;
             using (var live = new SavedSceneSession(() =>
             {
