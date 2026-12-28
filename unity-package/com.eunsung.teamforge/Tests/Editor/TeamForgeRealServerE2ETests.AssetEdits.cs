@@ -270,7 +270,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_TheNameOfANewLayerIsShared()
+        public IEnumerator RealServer_TheNameOfANewLayerIsShared()
         {
             using (var layers = new EmptyLayers())
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
@@ -454,7 +454,7 @@ namespace EunSung.TeamForge.Tests
         public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSharedList.Merge(before, mine, theirs, TeamForgeSortingLayers.Split);
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()
+        public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()
         {
             var original = SortingLayersNow();
             try
@@ -489,7 +489,7 @@ namespace EunSung.TeamForge.Tests
 
         // One that this Project had all along, and that nobody deleted.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASortingLayerOnlyThisProjectHasStays()
+        public IEnumerator RealServer_ASortingLayerOnlyThisProjectHasStays()
         {
             var original = SortingLayersNow();
             try

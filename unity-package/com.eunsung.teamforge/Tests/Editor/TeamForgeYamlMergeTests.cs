@@ -71,7 +71,7 @@ Transform:
         private static string WithoutWindow(string text) => text.Substring(0, text.IndexOf("--- !u!1 &30\n", System.StringComparison.Ordinal)).Replace("  - {fileID: 31}\n", string.Empty);
 
         [Test]
-        [Category("Trial")] public void ObjectsAndValuesOfBothAreInTheFile()
+        public void ObjectsAndValuesOfBothAreInTheFile()
         {
             var before = Text(Before);
             var mine = WithChild(before.Replace("m_Name: Door", "m_Name: Gate").Replace("m_IsTrigger: 0", "m_IsTrigger: 1"), 40, "Chimney");

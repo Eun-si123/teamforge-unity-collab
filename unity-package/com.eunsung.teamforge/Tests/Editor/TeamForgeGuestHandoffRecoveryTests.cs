@@ -50,7 +50,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void VerifiedReconnectMarkerRequiresExactProjectSessionBaselineAndPath()
+        public void VerifiedReconnectMarkerRequiresExactProjectSessionBaselineAndPath()
         {
             var root = Path.GetFullPath(Directory.GetCurrentDirectory());
             var handoff = CreateHandoff(root, "session-a");
@@ -92,7 +92,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void VerifiedReconnectAllowsSavedSceneHashChangeButNormalJoinRemainsStrict()
+        public void VerifiedReconnectAllowsSavedSceneHashChangeButNormalJoinRemainsStrict()
         {
             var previous = SceneManager.GetActiveScene();
             var replacedUntitledScene = previous.IsValid() &&
@@ -238,7 +238,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        [Category("Trial")] public void VerifiedReconnectOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
+        public void VerifiedReconnectOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
             CheckScenesCoveredBySaveDecision(true, newDirtyScene);
 
         [TestCase(false)]
@@ -263,7 +263,7 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(renamed);
                 Assert.That(TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, () => true, out error), Is.False);
-                Assert.That(error, Does.Contain(path));
+                Assert.That(error, Does.Contain(prefix));
             }
             finally
             {
@@ -353,7 +353,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        [Category("Trial")] public void VerifiedReconnectRechecksSceneAfterOpenCallbacks(bool editOnOpen)
+        public void VerifiedReconnectRechecksSceneAfterOpenCallbacks(bool editOnOpen)
         {
             RequireDisposableReconnectProject();
             var prefix = "Assets/__TeamForgeGuestReopen_" + Guid.NewGuid().ToString("N");

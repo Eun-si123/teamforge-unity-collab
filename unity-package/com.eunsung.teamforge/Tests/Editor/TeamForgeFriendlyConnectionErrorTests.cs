@@ -54,7 +54,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ARefusalInsideAConnectFailureIsWhatCounts()
+        public void ARefusalInsideAConnectFailureIsWhatCounts()
         {
             var refused = new System.Net.WebSockets.WebSocketException("Unable to connect to the remote server",
                 new System.Exception("The server returned status code '401' when status code '101' was expected."));

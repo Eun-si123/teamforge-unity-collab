@@ -233,11 +233,13 @@ namespace EunSung.TeamForge
             {
                 PendingByRequestId.Clear();
                 PendingSeeds.Clear();
+                var reopened = new List<string>(ReopenedSceneIds);
                 ReopenedSceneIds.Clear();
                 _pendingOperation = null;
                 _receivedSnapshot = false;
                 _scanScheduled = false;
                 _recoveryBlocked = false;
+                TakeReopenedScenes(reopened);
                 SetStatus(
                     Authority.IsConnected
                         ? "Server does not support Hierarchy Sync."
@@ -349,6 +351,7 @@ namespace EunSung.TeamForge
         private static void OnSceneSaved(Scene scene)
         {
             LeaveSceneSavedAsAnother(scene);
+            NoteReusedIdentities(scene);
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
             KeepSavedScene(scene);

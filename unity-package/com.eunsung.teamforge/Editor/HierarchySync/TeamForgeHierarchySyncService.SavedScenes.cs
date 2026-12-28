@@ -48,6 +48,21 @@ namespace EunSung.TeamForge
             using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(file));
         }
 
+        // Unity gives a new object the identity of one that was deleted. In the file it is that
+        // object from now on, and for teammates still the other one.
+        private static void NoteReusedIdentities(Scene scene)
+        {
+            if (TryGetSceneId(scene, out var sceneId))
+                TeamForgeSavedIdentityOwners.NoteReused(scene, id => Authoritative.Contains(sceneId, id) || LastShared.Rows.ContainsKey(Key(sceneId, id)));
+        }
+
+        private static void NoteReusedIdentities(KeptScene kept)
+        {
+            for (var index = 0; index < kept.fileIds.Count; index++)
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(kept.ids[index]) && kept.rows.Exists(row => row.shared.objectId == kept.fileIds[index]))
+                    TeamForgeSavedIdentityOwners.NoteReused(kept.fileIds[index]);
+        }
+
         private static void KeepSavedScene(Scene scene)
         {
             // With changes it is a copy that was saved, or something changed right after.
@@ -81,7 +96,7 @@ namespace EunSung.TeamForge
                 if (!LastShared.SceneIds.Contains(sceneId) || !(CaptureKeptScene(sceneId, scene, 0, out var objects) is { } kept)) return null;
                 for (var index = 0; index < kept.saved; index++)
                 {
-                    kept.fileIds.Add(TeamForgeObjectIdentity.TryGetGlobalObjectId(objects[index], out var fileId) ? fileId : string.Empty);
+                    kept.fileIds.Add(TeamForgeObjectIdentity.TryGetFileObjectId(objects[index], out var fileId) ? fileId : string.Empty);
                     if (HasPrefabDefinedPlacement(objects[index])) kept.parts.Add(index);
                 }
                 var shared = new KeptLastShared();
@@ -174,19 +189,25 @@ namespace EunSung.TeamForge
         // nothing is known of, everything that the Session has is older.
         private static bool RejoinsWithFile(Scene scene, string sceneId)
         {
-            var isKnown = TryReadSavedScene(sceneId, scene) != null;
-            if (!isKnown && scene.isDirty) return false;
-            var elsewhere = Held.InOtherSceneFrom(sceneId).ConvertAll(key => Authoritative.TryPeekByKey(key, out var row) ? row : null);
-            ForgetJoined(sceneId);
+            if (scene.isDirty && TryReadSavedScene(sceneId, scene) == null) return false;
             TeamForgeConnectionService.Reconnect($"'{scene.name}' has other objects than the shared Scene. They are brought together.");
-            if (_receivedSnapshot) return true;
-            // Before the user goes on in it.
-            if (isKnown) TakeSavedScenes();
-            if (LastShared.SceneIds.Contains(sceneId) || scene.isDirty) return true;
-            LastShared.SceneIds.Add(sceneId);
-            foreach (var row in elsewhere)
-                if (row != null) LastShared.Rows[Key(sceneId, row.ObjectId)] = row.Clone();
             return true;
+        }
+
+        // The connection ended before these were brought up to the shared state, so what is in them
+        // is what their files say. Before the user goes on in them.
+        private static void TakeReopenedScenes(List<string> sceneIds)
+        {
+            if (sceneIds.Count == 0) return;
+            foreach (var sceneId in sceneIds) ForgetJoined(sceneId);
+            TakeSavedScenes();
+            foreach (var sceneId in sceneIds)
+            {
+                if (LastShared.SceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out var scene) || scene.isDirty) continue;
+                LastShared.SceneIds.Add(sceneId);
+                foreach (var key in Held.InOtherSceneFrom(sceneId))
+                    if (Authoritative.TryPeekByKey(key, out var row)) LastShared.Rows[key] = row.Clone();
+            }
         }
 
         // The file is as everyone has the Scene, which it says by itself only now.
@@ -207,6 +228,7 @@ namespace EunSung.TeamForge
             }
             var shared = JsonUtility.FromJson<KeptLastShared>(saved.shared);
             if (shared == null || shared.scenes.Count != 1) return;
+            NoteReusedIdentities(shared.scenes[0]);
             var before = ComponentEdits.Kept;
             ComponentEdits.Kept = JsonUtility.FromJson<KeptEdits>(saved.edits);
             try

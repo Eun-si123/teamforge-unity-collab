@@ -358,6 +358,9 @@ namespace EunSung.TeamForge
                 return;
             }
             var deferWrite = playEdit || (!ownPending && !message.componentTopologyChanged && DeferRemoteSceneWrite(message));
+            // The Scene first gets what teammates did while it was closed, on which this one builds.
+            if (!deferWrite && !ownPending && !message.componentTopologyChanged && ReopenedSceneIds.Contains(message.sceneId) &&
+                _pendingOperation?.SceneId != message.sceneId && PendingSeeds.Count == 0 && !ReconcileReopenedScenes()) return;
             // A committed remote Prefab create that this Editor cannot apply
             // leaves its Hierarchy behind authority. Pause before any native
             // creation, instead of simply reporting a warning and allowing

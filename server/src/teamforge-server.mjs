@@ -1786,6 +1786,15 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    // Unity's WebSocket does not say why it was refused, so an Editor asks once more without one.
+    if (requestPath(request) === config.wsPath) {
+      const refused = !hasValidBearerToken(request, config.authToken) ? [401, "Unauthorized"]
+        : clients.size >= config.maxConnections ? [503, "Service Unavailable"] : [426, "Upgrade Required"];
+      if (refused[0] === 426) response.setHeader("Upgrade", "websocket");
+      writeJson(response, refused[0], { error: refused[1] });
+      return;
+    }
+
     writeJson(response, 404, { error: "not_found" });
   });
 

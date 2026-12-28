@@ -111,6 +111,7 @@ namespace EunSung.TeamForge
                     LastShared.BroughtBack.Clear();
                     PrefabLinks.Clear();
                     Held.Clear();
+                    TeamForgeSavedIdentityOwners.ForgetReused();
                 }
                 LastShared.Session = session;
                 TakeSavedScenes();

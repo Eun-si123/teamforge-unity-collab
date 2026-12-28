@@ -24,7 +24,7 @@ namespace EunSung.TeamForge.Tests
         private const string FixtureOneShotCode = "one-session-fixture-code";
 
         [Test]
-        [Category("Trial")] public void ExplicitDisconnectRetiresTheOrdinaryTransientCode()
+        public void ExplicitDisconnectRetiresTheOrdinaryTransientCode()
         {
             RequireStoppedConnection("This fixture does not disturb an active collaboration.");
             var settings = TeamForgeConnectionSettings.instance;

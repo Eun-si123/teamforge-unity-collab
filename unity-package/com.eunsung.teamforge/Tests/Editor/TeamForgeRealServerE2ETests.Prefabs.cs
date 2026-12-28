@@ -132,7 +132,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ChangingAPrefabChangesItInEveryProject()
+        public IEnumerator RealServer_ChangingAPrefabChangesItInEveryProject()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -241,7 +241,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
+        public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -629,6 +629,51 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(GameObject.Find("Theirs").scene);
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
+        // Found by two Editors at work: the part was not shared yet, so what is in it was missed, and sharing stopped.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-new-part-deleted");
+                yield return Until(() => SharedRow(Inside("Saved", "Middle/Lamp")) != null && teammate.Rows.Count == 6, "the saved Scene to be shared");
+                var saved = GameObject.Find("Saved");
+                var scene = saved.scene;
+                teammate.SceneId = SharedRow(saved).SceneId;
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the assets");
+
+                live.Paused = true;
+                teammate.Delete(SharedRow(saved).ObjectId);
+                yield return Until(() => teammate.IsAnswered && teammate.Rows.Count == 0, "the teammate's deletion");
+                var path = AssetDatabase.GetAssetPath(asset);
+                var root = PrefabUtility.LoadPrefabContents(path);
+                try
+                {
+                    new GameObject("Roof").transform.SetParent(root.transform, false);
+                    PrefabUtility.SaveAsPrefabAsset(root, path);
+                }
+                finally { PrefabUtility.UnloadPrefabContents(root); }
+                var mine = new GameObject("Mine");
+                mine.transform.SetParent(Inside("Saved", "Roof").transform, false);
+                Undo.RegisterCreatedObjectUndo(mine, "Create Mine");
+                live.Paused = false;
+
+                yield return Until(() => saved == null && mine != null && SharedRow(mine) != null && teammate.Rows.Count == 1, "what is left");
+                Assert.That(mine.transform.parent == null, Is.True);
+                Assert.That(teammate.Rows.Values.Single().name, Is.EqualTo("Mine"));
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
             }
         }
 

@@ -116,7 +116,7 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId))
+            if (TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId))
             {
                 if (LogicalByGlobal.TryGetValue(globalObjectId, out var logicalId) && IsLogicalId(logicalId))
                 {
@@ -125,7 +125,7 @@ namespace EunSung.TeamForge
                     return true;
                 }
                 objectId = globalObjectId;
-                return true;
+                return !TeamForgeSavedIdentityOwners.IsReused(objectId);
             }
             return false;
         }
@@ -142,7 +142,7 @@ namespace EunSung.TeamForge
             {
                 return true;
             }
-            if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) &&
+            if (TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId) &&
                 LogicalByGlobal.TryGetValue(globalObjectId, out logicalId) && IsLogicalId(logicalId))
             {
                 BindLogicalCore(logicalId, target, false);
@@ -341,7 +341,7 @@ namespace EunSung.TeamForge
                 RefreshAndPersist();
                 return;
             }
-            TeamForgeSavedIdentityOwners.SceneRead(scene);
+            TeamForgeSavedIdentityOwners.SceneSaved(scene);
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())
             {
@@ -358,7 +358,7 @@ namespace EunSung.TeamForge
 
         internal static bool HasCurrentSavedAlias(string logicalId, GameObject target) =>
             target != null && GlobalByLogical.TryGetValue(logicalId, out var alias) &&
-            TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) && current == alias &&
+            TeamForgeObjectIdentity.TryGetFileObjectId(target, out var current) && current == alias &&
             GlobalObjectId.TryParse(alias, out var parsed) && parsed.targetObjectId != 0UL &&
             GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) == target;
 
@@ -366,7 +366,7 @@ namespace EunSung.TeamForge
 
         private static bool BindGlobalIfAvailable(string logicalId, GameObject target)
         {
-            if (!TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var globalObjectId) ||
+            if (!TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId) ||
                 !GlobalObjectId.TryParse(globalObjectId, out var parsed) || parsed.targetObjectId == 0UL)
             {
                 return false;

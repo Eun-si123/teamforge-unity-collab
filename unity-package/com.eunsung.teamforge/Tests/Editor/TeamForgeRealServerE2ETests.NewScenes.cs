@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneMadeInTheSessionIsOpenToEveryone()
+        public IEnumerator RealServer_ASceneMadeInTheSessionIsOpenToEveryone()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
