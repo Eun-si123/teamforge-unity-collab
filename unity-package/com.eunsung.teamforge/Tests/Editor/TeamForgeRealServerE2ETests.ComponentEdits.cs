@@ -236,10 +236,8 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => (int)rock.GetComponent<MeshCollider>().cookingOptions == 6, "a teammate's value");
                 Assert.That(rock.GetComponent<MeshFilter>().sharedMesh == made && rock.GetComponent<MeshCollider>().sharedMesh == made, Is.True);
 
-                // In place of one that everyone has.
-                var cube = box.GetComponent<MeshFilter>().sharedMesh;
+                // In place of one that everyone has. Unity gives a new one the Mesh of the object.
                 var collider = Undo.AddComponent<MeshCollider>(box);
-                Edit(collider, "m_Mesh", property => property.objectReferenceValue = cube);
                 yield return Until(() => Shared(box, "m_Mesh")?.StartsWith("asset:") == true, "the Mesh everyone has");
                 Undo.IncrementCurrentGroup();
                 Edit(collider, "m_Mesh", property => property.objectReferenceValue = made);
