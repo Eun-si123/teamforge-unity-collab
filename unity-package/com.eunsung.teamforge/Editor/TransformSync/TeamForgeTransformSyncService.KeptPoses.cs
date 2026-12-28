@@ -89,14 +89,15 @@ namespace EunSung.TeamForge
             if (TryRecoveryScope(out var scope) && !_transformRecovery.Remove(
                     TeamForgeTransformRecoveryStore.TargetKey(scope.Key, shared.SceneId, shared.ObjectId), out var error))
                 TeamForgeDiagnostics.Warning(error);
-            KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, shared.Transform.Clone());
+            var pose = TeamForgeHierarchySyncService.SharedPoseFor(shared, target);
+            KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, pose);
             if (!(TargetFor(target) is { } selected)) return;
             using (FocusOn(selected))
             {
                 _focus.KeptPose = true;
-                _lastObservedState = shared.Transform.Clone();
-                _lastConfirmedState = shared.Transform.Clone();
-                _stateAtLockRequest = shared.Transform.Clone();
+                _lastObservedState = pose.Clone();
+                _lastConfirmedState = pose.Clone();
+                _stateAtLockRequest = pose.Clone();
             }
         }
 
@@ -105,7 +106,7 @@ namespace EunSung.TeamForge
         internal static void ShareMovedSince(TeamForgeHierarchyState shared, GameObject target)
         {
             if (target == null || shared.Transform == null || !Authority.TransformSyncAvailable || TargetFor(target) != null ||
-                shared.Transform.ApproximatelyEquals(OwnPose(target, shared.Transform))) return;
+                (TeamForgeHierarchySyncService.SharedPoseFor(shared, target) is { } pose && pose.ApproximatelyEquals(OwnPose(target, pose)))) return;
             ShareKeptPose(shared, target);
         }
 
