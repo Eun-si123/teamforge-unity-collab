@@ -24,7 +24,7 @@ namespace EunSung.TeamForge
             internal static Dictionary<string, GameObject> Objects;
             // False once rows were changed to what teammates have.
             internal static bool IsAsFound;
-            // The next new object can be sent without another look.
+            // The next change can be sent without another look.
             internal static bool GoesOn;
             internal static double NextAt;
             internal static int Count;
@@ -55,13 +55,15 @@ namespace EunSung.TeamForge
             // After an object made, moved or edited here was accepted, or one that is shared anew was
             // deleted for that, and nothing else came in between.
             internal static bool CanGoOn(HierarchyAppliedMessage message, bool isRenewal) => ByScene != null && IsAsFound &&
-                (isRenewal || (message.kind is "create_object" or "reparent_object" or "reorder_sibling" or
-                    "rename_object" or "set_active_state" or "set_object_settings" && message.deletedObjectIds.Length == 0)) &&
+                (isRenewal || (IsOneOfMany(message.kind) && message.deletedObjectIds.Length == 0)) &&
                 !message.componentTopologyChanged && !message.replayed && _nativePrimitiveOrigin == null;
+
+            private static bool IsOneOfMany(string kind) => kind is "create_object" or "reparent_object" or "reorder_sibling" or
+                "rename_object" or "set_active_state" or "set_object_settings";
 
             internal static void Finish()
             {
-                if (_pendingOperation?.Kind == "create_object" ||
+                if (IsOneOfMany(_pendingOperation?.Kind) ||
                     (_pendingOperation?.Kind == "delete_object" && IsRetired(_pendingOperation.SceneId, _pendingOperation.ObjectId))) return;
                 if (_pendingOperation == null && Objects?.Count > LargeSceneObjects) NextAt = _at + _took * PauseForEachSecond;
                 Clear();
