@@ -24,7 +24,7 @@ namespace EunSung.TeamForge.Tests
         private const string FixtureOneShotCode = "one-session-fixture-code";
 
         [Test]
-        public void ExplicitDisconnectRetiresTheOrdinaryTransientCode()
+        [Category("Trial")] public void ExplicitDisconnectRetiresTheOrdinaryTransientCode()
         {
             RequireStoppedConnection("This fixture does not disturb an active collaboration.");
             var settings = TeamForgeConnectionSettings.instance;
@@ -55,6 +55,13 @@ namespace EunSung.TeamForge.Tests
                     settings.EffectiveAuthenticationToken,
                     Is.Empty,
                     "A retired one-session code must not be presented again for the same target.");
+
+                // The Host would only refuse, so say at once what is missing.
+                Assert.That(settings.LacksRetiredGuestCode, Is.True);
+                TeamForgeConnectionService.Connect();
+                Assert.That(TeamForgeConnectionService.State, Is.EqualTo(TeamForgeConnectionState.Faulted));
+                Assert.That(TeamForgeConnectionService.LastError, Is.EqualTo(TeamForgeQuickStartUtility.AccessCodeRetired));
+                TeamForgeConnectionService.Disconnect();
 
                 // A persisted manual code installed afterwards is the only credential left.
                 settings.AuthenticationToken = FixturePersistedCode;

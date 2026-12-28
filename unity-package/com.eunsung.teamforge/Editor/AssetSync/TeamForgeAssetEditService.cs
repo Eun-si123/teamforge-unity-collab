@@ -213,6 +213,19 @@ namespace EunSung.TeamForge
 
         private static bool IsPlaying => EditorApplication.isPlayingOrWillChangePlaymode;
 
+        // For the report of a test that waited in vain.
+        internal static string Pending
+        {
+            get
+            {
+                var changed = new List<string>();
+                foreach (var pair in Entries) if (pair.Value.Changed) changed.Add(pair.Key);
+                var waiting = new List<string>();
+                foreach (var edit in Waiting.Values) waiting.Add(edit.asset + " " + string.Join(", ", Array.ConvertAll(edit.values, value => value.path + " " + value.value)));
+                return $"ready {_ready}, playing {IsPlaying}, on its way {_inFlight?.Reference}, changed {string.Join(", ", changed)}, waiting {string.Join("; ", waiting)}, told {string.Join(", ", Notices)}";
+            }
+        }
+
         private static void FollowConnection()
         {
             var connection = TeamForgeConnectionService.State == TeamForgeConnectionState.Connected && TeamForgeConnectionService.AssetEditsAvailable

@@ -85,6 +85,11 @@ namespace EunSung.TeamForge
             : _status;
         public static bool SnapshotReady => _receivedSnapshot && !_recoveryBlocked;
         public static int ConflictCount => _conflictCount;
+        // Why nothing more is sent, for a test that waited in vain.
+        internal static string Waiting => $"operation {_pendingOperation?.Kind}, seeds {PendingSeeds.Count}, blocked {_recoveryBlocked}, scan {_scanScheduled}, " +
+            $"reopened {ReopenedSceneIds.Count}, held {Held.Gone.Count}/{Held.Moves.Count}/{Held.New.Count}/{Held.Blockers.Count}/{Held.InOtherScene.Count}, " +
+            $"components {ComponentEdits.InFlight.Count}, files {TeamForgeNewAssets.HasUnsent}, collider {_colliderSceneReady}, " +
+            $"next look in {LastLook.NextAt - EditorApplication.timeSinceStartup:0.0}, locks {Authority.Locks.Count}";
         public static int TrackedObjectCount => Authoritative.Count;
         public static int TombstoneCount => Authoritative.TombstoneCount;
 

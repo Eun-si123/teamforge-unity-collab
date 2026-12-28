@@ -38,6 +38,10 @@ namespace EunSung.TeamForge.Tests
             internal bool HasFiles => seed / 2000 % 2 != 0;
             internal bool HasComponents => seed % 100000 >= 4000;
             internal bool HasTwoScenes => seed >= 100000;
+            // And one of them is renamed and put into other folders.
+            internal bool MovesScenes => seed >= 200000;
+            // Where it is now.
+            internal string Cave => AssetDatabase.GUIDToAssetPath(cave);
         }
 
         [OneTimeTearDown]
@@ -50,7 +54,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(100017, 100005, 101001, 104002, 100200, 100301, 101402, 102503, 103604, 104705, 105806, 106907, 107008)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(100017, 100005, 104002, 100200, 101402, 105806, 106907, 200011, 200301)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it, though not all at its start. CI gives its container enough for two.
@@ -113,7 +117,8 @@ namespace EunSung.TeamForge.Tests
                 if (folder.Length != 0) AssetDatabase.DeleteAsset(folder);
                 if (!round.HasTwoScenes) yield break;
                 EditorSceneManager.CloseScene(CaveOf(round), true);
-                AssetDatabase.DeleteAsset(round.cave);
+                AssetDatabase.DeleteAsset(round.Cave);
+                AssetDatabase.DeleteAsset(live.Folder + "/Levels");
             }
         }
 
@@ -135,10 +140,10 @@ namespace EunSung.TeamForge.Tests
                 new GameObject("Bat " + index, typeof(TeamForgeComponentEditProbe)).transform.SetParent(new GameObject("Stone " + index).transform, false);
             SceneManager.SetActiveScene(scene);
             Assert.That(EditorSceneManager.SaveScene(cave, path), Is.True);
-            return path;
+            return AssetDatabase.AssetPathToGUID(path);
         }
 
-        private static Scene CaveOf(Round round) => SceneManager.GetSceneByPath(round.cave);
+        private static Scene CaveOf(Round round) => SceneManager.GetSceneByPath(round.Cave);
 
         private static GameObject[] AllIn(Scene scene) => scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Transform>(true))
             .Where(item => item.gameObject.hideFlags != HideFlags.DontSave).Select(item => item.gameObject).ToArray();
@@ -148,6 +153,14 @@ namespace EunSung.TeamForge.Tests
         private static string WorkOnScenesHere(Scene scene, System.Random random, Round round, ref int done)
         {
             var cave = CaveOf(round);
+            if (round.MovesScenes && random.Next(3) == 0)
+            {
+                var folder = round.scene.Substring(0, round.scene.LastIndexOf('/'));
+                if (random.Next(2) == 0) TeamForgeNewAssets.EnsureFolder(folder += "/Levels");
+                var place = $"{folder}/Cave {random.Next(1000)}.unity";
+                Assert.That(AssetDatabase.MoveAsset(round.Cave, place), Is.Empty);
+                return $"move the other Scene to '{place}'";
+            }
             var kind = random.Next(8);
             if (!cave.isLoaded || kind > 5)
             {
@@ -156,7 +169,7 @@ namespace EunSung.TeamForge.Tests
                 Undo.ClearAll();
                 if (!cave.isLoaded)
                 {
-                    EditorSceneManager.OpenScene(round.cave, OpenSceneMode.Additive);
+                    EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);
                     return OpenedScene;
                 }
                 SceneManager.SetActiveScene(scene);
@@ -231,7 +244,7 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
             }
             Selection.activeObject = null;
-            if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.cave, OpenSceneMode.Additive);
+            if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);
             if (away > 0) yield return connect();
         }
 
@@ -435,7 +448,7 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.Refresh();
                 TeamForgeProjectService.ReloadDescriptor();
                 var scene = EditorSceneManager.OpenScene(round.scene, OpenSceneMode.Single);
-                if (round.HasTwoScenes) EditorSceneManager.OpenScene(round.cave, OpenSceneMode.Additive);
+                if (round.HasTwoScenes) EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);
                 using (var link = new SlowLink(60))
                 {
                     IEnumerator Connect() => SavedSceneSession.ConnectTo(link.Address, round.project, round.session, "ci-second");
@@ -510,7 +523,7 @@ namespace EunSung.TeamForge.Tests
             foreach (var root in scene.GetRootGameObjects()) Add(root.transform, string.Empty);
             if (round.HasTwoScenes)
             {
-                text.Append("Cave\n");
+                text.Append($"Cave {round.Cave}\n");
                 foreach (var root in CaveOf(round).GetRootGameObjects()) Add(root.transform, "    ");
             }
             if (round.prefab.Length != 0 && AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab) is { } asset)

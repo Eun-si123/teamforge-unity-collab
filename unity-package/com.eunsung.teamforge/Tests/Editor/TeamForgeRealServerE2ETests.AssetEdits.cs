@@ -209,7 +209,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsBakedAgainShowsInTheOpenScene()
+        public IEnumerator RealServer_WhatIsBakedAgainShowsInTheOpenScene()
         {
             LightingSettings few = null, many = null;
             using (var live = new SavedSceneSession(() =>
@@ -270,7 +270,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_TheNameOfANewLayerIsShared()
+        [Category("Trial")] public IEnumerator RealServer_TheNameOfANewLayerIsShared()
         {
             using (var layers = new EmptyLayers())
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
@@ -385,6 +385,66 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+#if TEAMFORGE_TERRAIN
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth()
+        {
+            string path = null, layer = null;
+            byte[] theirs = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                var grass = new TerrainLayer();
+                layer = AssetDatabase.GetAssetPath(NewAsset(grass, "Grass.terrainlayer"));
+                var terrain = new TerrainData { heightmapResolution = 33, alphamapResolution = 16 };
+                path = AssetDatabase.GetAssetPath(NewAsset(terrain, "Dunes.asset"));
+                terrain.terrainLayers = new[] { grass };
+                AssetDatabase.SaveAssets();
+                // What the teammate makes of it.
+                var before = File.ReadAllBytes(path);
+                terrain.SetHeights(20, 21, new[,] { { 0.25f } });
+                EditorUtility.SetDirty(terrain);
+                AssetDatabase.SaveAssets();
+                theirs = File.ReadAllBytes(path);
+                File.WriteAllBytes(path, before);
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-terrain-of-both");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                float HeightAt(int x, int y) => AssetDatabase.LoadAssetAtPath<TerrainData>(path).GetHeights(x, y, 1, 1)[0, 0];
+                void Raise(int x, int y)
+                {
+                    var terrain = AssetDatabase.LoadAssetAtPath<TerrainData>(path);
+                    terrain.SetHeights(x, y, new[,] { { 0.5f } });
+                    EditorUtility.SetDirty(terrain);
+                }
+                bool HasMine() => teammate.ContentsOf(guid) is { } bytes && TeamForgeMediaFiles.Sha256Of(new MemoryStream(bytes)) == TeamForgeMediaFiles.Read(path).Sha256;
+                Assert.That(HeightAt(20, 21), Is.Zero);
+
+                // Theirs is shared while mine is not saved yet.
+                Raise(3, 4);
+                teammate.MakeMedia(guid, path, theirs, TeamForgeMediaFiles.ReadMeta(path), TeamForgeMediaFiles.Read(path).Hash);
+                for (var end = EditorApplication.timeSinceStartup + 2.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                AssetDatabase.SaveAssets();
+                yield return Until(() => HeightAt(20, 21) > 0.2f && HeightAt(3, 4) > 0.4f && HasMine(), "the work of both");
+                Assert.That(File.Exists(path.Insert(path.LastIndexOf('.'), " (mine)")), Is.False, "Nothing of mine is missing.");
+
+                // And from there on as before.
+                Raise(6, 7);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => HasMine() && HeightAt(6, 7) > 0.4f, "the next version");
+                Assert.That(HeightAt(20, 21), Is.GreaterThan(0.2f));
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var place in new[] { path, layer }) AssetDatabase.DeleteAsset(place);
+            }
+        }
+#endif
+
         [TestCase(null, "0 Default\n5 Own", "0 Default\n7 Sky", ExpectedResult = "0 Default\n5 Own\n7 Sky")]
         [TestCase("0 Default", "0 Default\n5 Own", "7 Sky\n0 Default\n8 Top", ExpectedResult = "7 Sky\n0 Default\n5 Own\n8 Top")]
         [TestCase("0 Default\n5 A\n6 B", "0 Default\n5 A\n6 B", "6 B\n0 Default", ExpectedResult = "6 B\n0 Default")]
@@ -394,7 +454,7 @@ namespace EunSung.TeamForge.Tests
         public string SortingLayersOfTwoPeopleAreMerged(string before, string mine, string theirs) => TeamForgeSharedList.Merge(before, mine, theirs, TeamForgeSortingLayers.Split);
 
         [UnityTest]
-        public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()
+        [Category("Trial")] public IEnumerator RealServer_NewSortingLayersOfBothAreInEveryList()
         {
             var original = SortingLayersNow();
             try
@@ -429,7 +489,7 @@ namespace EunSung.TeamForge.Tests
 
         // One that this Project had all along, and that nobody deleted.
         [UnityTest]
-        public IEnumerator RealServer_ASortingLayerOnlyThisProjectHasStays()
+        [Category("Trial")] public IEnumerator RealServer_ASortingLayerOnlyThisProjectHasStays()
         {
             var original = SortingLayersNow();
             try

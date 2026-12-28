@@ -136,9 +136,21 @@ namespace EunSung.TeamForge
         internal static bool RetireTransientGuestCredentialsOnSessionStop()
         {
             var retired = _testLabGuestOverrideActive || HasGuestTransientAuthenticationToken;
+            if (HasGuestTransientAuthenticationToken && !_testLabGuestOverrideActive)
+                SessionState.SetString(RetiredGuestTargetKey, TargetOf(_guestTransientServerAddress, _guestTransientRealtimePath,
+                    _guestTransientProjectId, _guestTransientSessionId));
             ClearGuestTransientAuthenticationToken();
             return retired;
         }
+
+        private const string RetiredGuestTargetKey = "EunSung.TeamForge.RetiredGuestTarget.v1";
+
+        private static string TargetOf(params string[] parts) => string.Join("\n", parts);
+
+        // The Session that the settings name asked for a code, and that code went
+        // when this Editor left. Without it the Host can only refuse.
+        internal bool LacksRetiredGuestCode => string.IsNullOrWhiteSpace(EffectiveAuthenticationToken) &&
+            SessionState.GetString(RetiredGuestTargetKey, string.Empty) == TargetOf(ServerAddress, RealtimePath, ProjectId, SessionId);
 
         // Compiling a script and Play Mode reload this class. The connection comes back after
         // them, so a Guest's code goes along (#733 keeps it to one exact target): in the memory
@@ -215,6 +227,7 @@ namespace EunSung.TeamForge
             }
 
             _guestTransientAuthenticationToken = value;
+            SessionState.EraseString(RetiredGuestTargetKey);
             if (!string.IsNullOrEmpty(value))
             {
                 _guestTransientServerAddress = settings.ServerAddress;

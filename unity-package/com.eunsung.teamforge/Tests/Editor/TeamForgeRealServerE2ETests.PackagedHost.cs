@@ -45,8 +45,8 @@ namespace EunSung.TeamForge.Tests
                     descriptor = JsonUtility.FromJson<TeamForgeProjectDescriptor>(client.UploadString($"http://127.0.0.1:{TeammatePort}/scene", request));
                 Assert.That(TeamForgeProjectValidation.TryValidateDescriptor(descriptor, out error), Is.True, error);
                 Previous = File.Exists(DescriptorPath) ? Convert.ToBase64String(File.ReadAllBytes(DescriptorPath)) : string.Empty;
+                // Publishing does not tell the Editor that this file is new. It finds that out.
                 File.WriteAllText(DescriptorPath, JsonUtility.ToJson(descriptor), new UTF8Encoding(false));
-                TeamForgeProjectService.ReloadDescriptor();
             }
 
             internal static void Confirm() =>

@@ -340,6 +340,14 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Error(error);
                 return;
             }
+            if (!retainedHost && Settings.LacksRetiredGuestCode)
+            {
+                _connectionDesired = false;
+                LastError = TeamForgeQuickStartUtility.AccessCodeRetired;
+                SetState(TeamForgeConnectionState.Faulted);
+                TeamForgeDiagnostics.Warning(TeamForgeQuickStartUtility.FriendlyConnectionError(LastError));
+                return;
+            }
 
             _connectionDesired = true;
             // A retained Host is already running. This is its automatic Editor
@@ -519,7 +527,7 @@ namespace EunSung.TeamForge
                 }
                 catch (Exception exception)
                 {
-                    Enqueue(() => OnConnectAttemptFailed(epoch, transport, exception.Message));
+                    Enqueue(() => OnConnectAttemptFailed(epoch, transport, TeamForgeQuickStartUtility.ConnectFailureOf(exception)));
                 }
             }
         }
@@ -1098,7 +1106,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            HandleConnectionLoss(epoch, transport, reason, true);
+            // Asking again without a code gets the same answer.
+            var needsCode = TeamForgeQuickStartUtility.IsUnauthorized(reason) && string.IsNullOrWhiteSpace(Settings.EffectiveAuthenticationToken);
+            HandleConnectionLoss(epoch, transport, reason, !needsCode);
         }
 
         private static void OnTransportFaulted(int epoch, IRealtimeTransport transport, Exception exception)

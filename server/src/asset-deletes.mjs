@@ -1,3 +1,4 @@
+import { isScenePath } from "./asset-files.mjs";
 import { ASSET_GUID } from "./asset-media.mjs";
 import { isMovedPath } from "./asset-moves.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
@@ -12,8 +13,8 @@ export const MAXIMUM_ASSET_DELETE_BYTES = 1_572_864;
 
 const bytesOf = file => Buffer.byteLength(JSON.stringify(file));
 
-// The Project Baseline names its Scene by path, so Scenes are not part of this.
-export const isDeletedPath = isMovedPath;
+// Whoever joins next needs the Scene of the Project Baseline, so Scenes are not part of this.
+export const isDeletedPath = path => isMovedPath(path) && !isScenePath(path);
 
 const isDelete = file => file !== null && typeof file === "object" && typeof file.asset === "string" && ASSET_GUID.test(file.asset) && isDeletedPath(file.path);
 const areDifferent = files => new Set(files.map(file => file.asset)).size === files.length;

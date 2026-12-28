@@ -138,14 +138,15 @@ function writeJson(response, statusCode, body) {
 
 function rejectUpgrade(socket, statusCode, reason) {
   const body = JSON.stringify({ error: reason });
-  socket.write(
+  // Closed before all of it is sent, the client sees a server that is not there.
+  socket.once("finish", () => socket.destroy());
+  socket.end(
     `HTTP/1.1 ${statusCode} ${reason}\r\n` +
       "Connection: close\r\n" +
       "Content-Type: application/json; charset=utf-8\r\n" +
       `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n` +
       body,
   );
-  socket.destroy();
 }
 
 function hasValidBearerToken(request, expectedToken) {
