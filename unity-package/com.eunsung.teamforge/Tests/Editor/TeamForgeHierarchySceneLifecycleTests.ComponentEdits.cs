@@ -643,7 +643,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void WhatBothAddedToOneListStays()
+        public void WhatBothAddedToOneListStays()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())

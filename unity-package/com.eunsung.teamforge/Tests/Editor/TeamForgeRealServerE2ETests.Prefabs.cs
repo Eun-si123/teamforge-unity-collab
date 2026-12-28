@@ -99,6 +99,39 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_AnInstanceUnpackedAndPackedAgainAtOnceIsOneForEveryone()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                var tower = new GameObject("Tower");
+                new GameObject("Top").transform.SetParent(tower.transform);
+                asset = PrefabUtility.SaveAsPrefabAsset(tower, $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab");
+                UnityEngine.Object.DestroyImmediate(tower);
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-unpack");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var guid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset));
+                var tower = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+                Undo.RegisterCreatedObjectUndo(tower, "Place");
+                yield return Until(() => SharedRow(tower)?.PrefabAssetGuid == guid && teammate.Rows.Count == 3, "the instance");
+                var first = SharedRow(tower).ObjectId;
+                Undo.IncrementCurrentGroup();
+                PrefabUtility.UnpackPrefabInstance(tower, PrefabUnpackMode.OutermostRoot, InteractionMode.UserAction);
+                yield return Until(() => !teammate.Rows.ContainsKey(first) && TeamForgeHierarchySyncService.HasPendingOperation, "the plain object to be on its way");
+                Undo.PerformUndo();
+                Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(tower), Is.True);
+                yield return Until(() => SharedRow(tower)?.PrefabAssetGuid == guid && teammate.Rows.Count == 3, "the instance again");
+                yield return live.UntilSameAsServer(tower.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_ChangingAPrefabChangesItInEveryProject()
         {
             GameObject asset = null;
