@@ -625,7 +625,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AListChangedByBothEndsUpTheSameForEveryone()
+        public void AListChangedByBothEndsUpTheSameForEveryone()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -663,7 +663,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AnUnsentListElementIsSentAfterATeammatesOtherValueArrives()
+        public void AnUnsentListElementIsSentAfterATeammatesOtherValueArrives()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())

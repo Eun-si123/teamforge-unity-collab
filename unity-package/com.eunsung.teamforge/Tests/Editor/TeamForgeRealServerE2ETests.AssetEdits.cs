@@ -208,7 +208,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_TheNameOfANewLayerIsShared()
+        public IEnumerator RealServer_TheNameOfANewLayerIsShared()
         {
             using (var layers = new EmptyLayers())
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))

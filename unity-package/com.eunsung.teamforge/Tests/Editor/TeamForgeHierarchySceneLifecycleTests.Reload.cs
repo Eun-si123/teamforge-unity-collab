@@ -218,7 +218,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void TheIdentityASavedSceneHasForAnObjectIsKnownAfterCompiling()
+        public void TheIdentityASavedSceneHasForAnObjectIsKnownAfterCompiling()
         {
             const string key = "TeamForge.HierarchyIds.Retired";
             var registry = typeof(TeamForgeHierarchyIdentityRegistry);
