@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -204,6 +205,69 @@ namespace EunSung.TeamForge.Tests
                 var folder = AssetDatabase.GetAssetPath(baked);
                 AssetDatabase.DeleteAsset(folder.Substring(0, folder.LastIndexOf('/')));
                 foreach (var made in new[] { fast, fine }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(made));
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsBakedAgainShowsInTheOpenScene()
+        {
+            LightingSettings few = null, many = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                few = NewAsset(new LightingSettings { lightmapResolution = 1f, lightmapMaxSize = 64, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Few.lighting");
+                many = NewAsset(new LightingSettings { lightmapResolution = 6f, lightmapMaxSize = 64, lightmapper = LightingSettings.Lightmapper.ProgressiveCPU }, "Many.lighting");
+                for (var index = 0; index < 3; index++)
+                {
+                    var wall = GameObject.CreatePrimitive(PrimitiveType.Plane);
+                    wall.name = "Wall " + index;
+                    wall.transform.position = Vector3.right * index * 20f;
+                    wall.transform.localScale = Vector3.one * (1 + index);
+                    GameObjectUtility.SetStaticEditorFlags(wall, StaticEditorFlags.ContributeGI | StaticEditorFlags.OccluderStatic | StaticEditorFlags.OccludeeStatic);
+                }
+                new GameObject("Sun", typeof(Light)).GetComponent<Light>().lightmapBakeType = LightmapBakeType.Baked;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-baked-again");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall 0")) != null, "the Session");
+                var sceneGuid = AssetDatabase.AssetPathToGUID(SceneManager.GetActiveScene().path);
+                Vector4 PlaceOf(string name) => GameObject.Find(name).GetComponent<MeshRenderer>().lightmapScaleOffset;
+
+                Lightmapping.lightingSettings = few;
+                Assert.That(Lightmapping.Bake(), Is.True);
+                var reference = TeamForgeAssetReference.Of(Lightmapping.lightingDataAsset);
+                var guid = reference.Substring(0, 32);
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                var first = File.ReadAllBytes(path);
+                var (firstHash, place) = (TeamForgeMediaFiles.Read(path).Hash, PlaceOf("Wall 0"));
+                yield return Until(() => teammate.ContentsOf(guid) != null, "what was baked");
+                Lightmapping.lightingSettings = many;
+                Assert.That(Lightmapping.Bake(), Is.True);
+                Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(guid));
+                Assert.That(PlaceOf("Wall 0"), Is.Not.EqualTo(place), "The other size has another place for it.");
+                yield return Until(() => teammate.ContentsOf(guid)?.SequenceEqual(first) == false, "what was baked again");
+                teammate.MakeMedia(guid, path, first, TeamForgeMediaFiles.ReadMeta(path), TeamForgeMediaFiles.Read(path).Hash);
+                yield return Until(() => TeamForgeMediaFiles.Read(path)?.Hash == firstHash && PlaceOf("Wall 0") == place, "what the teammate baked to show");
+
+                // Unity computes this in a process of its own.
+                var id = sceneGuid + ":1";
+                Assert.That(StaticOcclusionCulling.Compute(), Is.True);
+                yield return Until(() => teammate.AssetValue(id, "m_OcclusionCullingData")?.StartsWith("asset:") == true, "the occlusion culling: " +
+                    string.Join(", ", TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _)).Select(pair => $"{pair.Key} {pair.Value.Kind} {pair.Value.Text}")));
+                var culling = teammate.AssetValue(id, "m_OcclusionCullingData");
+                var cullingGuid = culling.Substring(6, 32);
+                yield return Until(() => teammate.ContentsOf(cullingGuid) != null, "its data, a " + AssetDatabase.GetMainAssetTypeAtPath(AssetDatabase.GUIDToAssetPath(cullingGuid)));
+                Assert.That(StaticOcclusionCulling.umbraDataSize, Is.GreaterThan(0));
+                teammate.EditAsset(id, typeof(UnityEngine.Object), ("m_OcclusionCullingData", TeamForgeComponentEdits.Reference, string.Empty));
+                yield return Until(() => TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _))["m_OcclusionCullingData"].Text.Length == 0, "the teammate to clear it");
+                teammate.EditAsset(id, typeof(UnityEngine.Object), ("m_OcclusionCullingData", TeamForgeComponentEdits.Reference, culling));
+                yield return Until(() => TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _))["m_OcclusionCullingData"].Text == culling, "the teammate to bring it back");
+                Debug.Log($"DIAG culling size {StaticOcclusionCulling.umbraDataSize}");
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path.Substring(0, path.LastIndexOf('/')));
+                AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(cullingGuid));
+                foreach (var made in new[] { few, many }) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(made));
             }
         }
 

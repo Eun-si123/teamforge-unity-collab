@@ -13,6 +13,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- What you bake the occlusion culling of a Scene to is in your teammates' Scenes too, and lights that you bake again show there at once. Before, the first was not shared, and the second needed the Scene to be opened again. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Aseprite files (`.aseprite`, `.ase`) and large Photoshop files (`.psb`) for Unity's 2D packages go to your teammates like other images, with the Sprites and the Prefab instances that you use of them. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Mesh or another object that a tool made and that is only in your Scene stays in the Component that uses it. Before, sharing that Component took it out of your own Scene. Teammates still do not get it. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Prefab instance that you unpack and pack again at once with Undo is an instance for your teammates too. Before, they could be left with an empty object. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

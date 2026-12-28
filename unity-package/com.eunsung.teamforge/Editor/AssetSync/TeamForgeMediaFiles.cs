@@ -29,7 +29,7 @@ namespace EunSung.TeamForge
             internal static readonly Regex Layered = new Regex(@"\.(?:ase|aseprite|psb)\z", Options);
             // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
             internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
-            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|1120) &", RegexOptions.CultureInvariant);
+            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|363|1120) &", RegexOptions.CultureInvariant);
             // A Sprite Atlas, which only names the images in it.
             internal static readonly Regex AtlasText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:612988286|687078895) &", RegexOptions.CultureInvariant);
             internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
