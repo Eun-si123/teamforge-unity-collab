@@ -18,10 +18,10 @@ namespace EunSung.TeamForge.Tests
         private const string ReloadKey = "TeamForge.Tests.SceneReload.";
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatBothDidAroundAScriptReloadIsMerged() => ReloadBesideATeammate(play: false);
+        public IEnumerator RealServer_WhatBothDidAroundAScriptReloadIsMerged() => ReloadBesideATeammate(play: false);
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatBothDidAroundPlayModeIsMerged() => ReloadBesideATeammate(play: true);
+        public IEnumerator RealServer_WhatBothDidAroundPlayModeIsMerged() => ReloadBesideATeammate(play: true);
 
         private static IEnumerator ReloadBesideATeammate(bool play)
         {

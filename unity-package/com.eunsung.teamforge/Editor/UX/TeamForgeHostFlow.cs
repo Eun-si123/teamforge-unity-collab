@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -147,6 +148,12 @@ namespace EunSung.TeamForge
         private const int HostShutdownExitWaitMilliseconds = 2000;
         private const double HostHealthIntervalSeconds = 3.0;
         private const int HostHealthFailuresBeforeRevoke = 2;
+        // After this PC slept, the Seed reads the whole Project again before it is ready. A runtime that
+        // does not answer at all gets less time.
+        internal const double HostHealthRecoverySeconds = 300.0;
+        internal const double HostHealthSilenceSeconds = 45.0;
+        // They read every file, some more than once. The Editor stays usable meanwhile.
+        private const int HostProjectReadMilliseconds = 20 * 60 * 1000;
         private static readonly ConcurrentDictionary<string, TaskCompletionSource<string>> Pending =
             new ConcurrentDictionary<string, TaskCompletionSource<string>>();
         private static readonly object BridgeGate = new object();
@@ -170,6 +177,8 @@ namespace EunSung.TeamForge
         private static bool _editorShuttingDown;
         private static bool _healthCheckRunning;
         private static int _consecutiveHealthFailures;
+        private static double _healthFailingSince;
+        private static string _detailBeforeHealthFailed;
         private static double _nextHealthCheckAt;
         private static string _collaborationInvite = string.Empty;
         private static string _detail = "Ready to preflight.";
@@ -297,6 +306,12 @@ namespace EunSung.TeamForge
                     "An earlier retained runtime is still recorded as owning the Host ports.");
                 return;
             }
+            if (State == TeamForgeHostFlowState.NeedsAction && CanStopCollaboration)
+            {
+                // It takes no new start before it was stopped.
+                await StopCollaborationAsync(isStartingAgain: true);
+                if (State != TeamForgeHostFlowState.Idle) return;
+            }
             _workflowRunning = true;
             ClearStandardError();
             try
@@ -361,7 +376,8 @@ namespace EunSung.TeamForge
                     FailFrom(inspected);
                     return;
                 }
-                var plan = await SendAsync("planHost", new Arguments { launchSettingsPath = launchPath });
+                SetState(TeamForgeHostFlowState.Preflighting, "Reading the Project's files. A large Project takes some minutes the first time…");
+                var plan = await SendAsync("planHost", new Arguments { launchSettingsPath = launchPath }, HostProjectReadMilliseconds);
                 if (!string.Equals(plan.state, "awaiting_publish_confirmation", StringComparison.Ordinal) ||
                     plan.review == null)
                 {
@@ -469,7 +485,7 @@ namespace EunSung.TeamForge
                     primitiveTemplateSync = primitiveTemplateSync,
                     continueSessionId = continuedSessionId,
                     onlyThisSession = true,
-                }, 120000);
+                }, HostProjectReadMilliseconds / 2);
                 if (!string.Equals(ready.state, "host_ready", StringComparison.Ordinal) ||
                     ready.server == null || !ready.server.ready || ready.seed == null || !ready.seed.ready ||
                     ready.baseline == null || string.IsNullOrWhiteSpace(ready.invite))
@@ -559,6 +575,7 @@ namespace EunSung.TeamForge
                     : "verified_reusable_teamforge_process";
                 _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
                 _consecutiveHealthFailures = 0;
+                _detailBeforeHealthFailed = null;
                 _nextHealthCheckAt = EditorApplication.timeSinceStartup + HostHealthIntervalSeconds;
                 _runningLanServerAddress = exportedSettings.serverAddress?.Trim() ?? string.Empty;
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
@@ -575,7 +592,9 @@ namespace EunSung.TeamForge
                         "The previous collaboration Session was archived, not deleted, before the new Baseline started.");
                 }
                 SetState(TeamForgeHostFlowState.Ready,
-                    $"Host Ready · Collaboration Invite copied · Baseline revision {_baselineRevision}" +
+                    $"Host Ready · Collaboration Invite copied · " +
+                    (string.IsNullOrWhiteSpace(currentSettings.EffectiveAuthenticationToken) ? string.Empty : "Guests also need the access code · ") +
+                    $"Baseline revision {_baselineRevision}" +
                     (ready.previousSessionArchived ? " · previous Session archived" : string.Empty));
                 EditorGUIUtility.systemCopyBuffer = _collaborationInvite;
                 TeamForgeConnectionService.Connect();
@@ -646,10 +665,11 @@ namespace EunSung.TeamForge
 
         public static async void StopCollaboration()
         {
-            if (!CanStopCollaboration)
-            {
-                return;
-            }
+            if (CanStopCollaboration) await StopCollaborationAsync(isStartingAgain: false);
+        }
+
+        private static async Task StopCollaborationAsync(bool isStartingAgain)
+        {
             _workflowRunning = true;
             ClearStandardError();
             SetState(TeamForgeHostFlowState.Stopping, "Stopping the owned Seed and Coordinator cooperatively…");
@@ -674,7 +694,7 @@ namespace EunSung.TeamForge
                 var firewallCleanupError = string.Empty;
                 var settings = TeamForgeConnectionService.Settings;
                 settings.EnsureDefaults();
-                if (TeamForgeWindowsFirewall.IsSupportedPlatform && settings.RemoveLanFirewallRulesOnStop)
+                if (!isStartingAgain && TeamForgeWindowsFirewall.IsSupportedPlatform && settings.RemoveLanFirewallRulesOnStop)
                 {
                     if (TeamForgeWindowsFirewall.TryRemoveLanRules(out var firewallError))
                     {
@@ -923,7 +943,7 @@ namespace EunSung.TeamForge
                 if (!EditorUtility.DisplayDialog(
                         "Use this Host address for Guests?",
                         "The saved Host address is local-only and Guests on a second PC cannot reach it. " +
-                        $"TeamForge found {suggested}. Use it in the signed Collaboration Invite?\n\n" +
+                        $"TeamForge found {suggested}. Use it in the signed Collaboration Invite?\n\n" + OtherAddressesText(lanAddress) +
                         "The Coordinator and direct Seed will listen for LAN connections, protected by the separately shared access code. " +
                         "This does not add Internet/NAT traversal.",
                         "Use LAN Address",
@@ -953,6 +973,17 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // With a VPN on, the first one found can be the VPN's.
+        private static string OtherAddressesText(string found)
+        {
+            if (!TeamForgeHostEndpointPolicy.TryDiscoverLanAddressChoices(out var choices, out _) || choices.Count < 2) return string.Empty;
+            return $"This PC has more than one:\n{ListOf(choices)}\n\nGuests must be in the same network as {found}. " +
+                "To use another one, for example without your VPN, cancel and choose it in Manual connection settings (수동 연결 설정).\n\n";
+        }
+
+        private static string ListOf(List<TeamForgeLanAddressChoice> choices) =>
+            string.Join("\n", choices.ConvertAll(choice => $"{choice.Address}  ({choice.AdapterName})"));
+
         // This Editor reaches its own Host in any case. Only Guests would find
         // that the invitation names an address of yesterday's network.
         private static bool TryReplaceFormerAddressInteractive(TeamForgeConnectionSettings settings, out string error)
@@ -965,11 +996,11 @@ namespace EunSung.TeamForge
                 !TeamForgeHostEndpointPolicy.TryDiscoverPreferredLanAddress(out var address, out _) ||
                 !TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(settings.ServerAddress, address, out var suggested, out _))
                 return true;
-            var list = string.Join("\n", choices.ConvertAll(choice => $"{choice.Address}  ({choice.AdapterName})"));
             var answer = EditorUtility.DisplayDialogComplex(
                 "The Host address has changed",
-                $"This PC no longer has the address {current.Host} that Guests would get. Its addresses now are:\n\n{list}\n\n" +
-                $"Use {address}? To use another one, cancel and choose it in the Host settings.",
+                $"This PC no longer has the address {current.Host} that Guests would get. Its addresses now are:\n\n{ListOf(choices)}\n\n" +
+                $"Use {address}? To use another one, cancel and choose it in Manual connection settings (수동 연결 설정).\n\n" +
+                "Everyone needs the new invitation then, also Guests who are still in the Session.",
                 "Use " + address, "Cancel", "Keep " + current.Host);
             if (answer == 1)
             {
@@ -1253,12 +1284,13 @@ namespace EunSung.TeamForge
                 if (healthy)
                 {
                     _consecutiveHealthFailures = 0;
+                    if (_detailBeforeHealthFailed != null) SetState(TeamForgeHostFlowState.Ready, _detailBeforeHealthFailed);
+                    _detailBeforeHealthFailed = null;
                     _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
                     return;
                 }
 
-                _consecutiveHealthFailures += 1;
-                if (_consecutiveHealthFailures < HostHealthFailuresBeforeRevoke) return;
+                if (!IsHealthLost(HostHealthRecoverySeconds)) return;
 
                 var failure = FirstFailure(response);
                 var code = string.IsNullOrWhiteSpace(failure?.rawCode)
@@ -1275,8 +1307,7 @@ namespace EunSung.TeamForge
             }
             catch (Exception exception)
             {
-                _consecutiveHealthFailures += 1;
-                if (_consecutiveHealthFailures >= HostHealthFailuresBeforeRevoke)
+                if (IsHealthLost(HostHealthSilenceSeconds))
                 {
                     RevokeStaleReady(
                         "host_direct_peer_unavailable",
@@ -1289,9 +1320,25 @@ namespace EunSung.TeamForge
             }
         }
 
+        private static bool IsHealthLost(double seconds)
+        {
+            var now = EditorApplication.timeSinceStartup;
+            if (++_consecutiveHealthFailures == 1) _healthFailingSince = now;
+            if (_consecutiveHealthFailures < HostHealthFailuresBeforeRevoke) return false;
+            if (now - _healthFailingSince >= seconds) return true;
+            if (_detailBeforeHealthFailed == null && State == TeamForgeHostFlowState.Ready)
+            {
+                _detailBeforeHealthFailed = _detail;
+                SetState(TeamForgeHostFlowState.Ready, "The Host is checking the Project's files again, as after this PC slept. " +
+                    "You can go on working. New Guests can receive the Project once this is done.");
+            }
+            return false;
+        }
+
         private static void RevokeStaleReady(string code, string diagnosticDetail)
         {
             if (State != TeamForgeHostFlowState.Ready) return;
+            _detailBeforeHealthFailed = null;
             _collaborationInvite = string.Empty;
             _baselineRevision = 0;
             _processOwnershipState = "owned_runtime_health_unproven";
@@ -1715,7 +1762,8 @@ namespace EunSung.TeamForge
                 text += "\n\nThe new Session starts from saved Host files. Confirmed collaboration edits that " +
                         "were not saved in their Scenes will not appear in the new Session. TeamForge archives " +
                         "any previous Session kept by this Host, but does not restore its edits into the new Session. " +
-                        "If any of those edits are unsaved, cancel and save the affected Scenes before continuing.";
+                        "If any of those edits are unsaved, cancel and save the affected Scenes before continuing. " +
+                        "If this Unity was closed without saving them, a teammate who still has the Project open has them: they can save their Scenes and send you those files first.";
             text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
                     $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
             text += guestNotice;

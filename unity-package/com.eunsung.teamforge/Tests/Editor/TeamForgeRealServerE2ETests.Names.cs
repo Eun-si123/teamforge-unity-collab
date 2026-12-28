@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneWithABlankOrVeryLongNameIsShared()
+        public IEnumerator RealServer_ASceneWithABlankOrVeryLongNameIsShared()
         {
             var longName = new string('n', 200);
             using (var live = new SavedSceneSession(() =>

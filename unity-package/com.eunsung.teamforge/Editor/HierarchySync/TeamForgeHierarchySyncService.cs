@@ -684,6 +684,7 @@ namespace EunSung.TeamForge
                 message.kind,
                 baseRevision: message.baseRevision);
             if (message.prefabParts != null) pending.PartIds = Array.ConvertAll(message.prefabParts, part => part.objectId);
+            if (message.kind is "rename_object" or "set_active_state" or "set_object_settings" or "reparent_object") pending.Edit = message;
             TrySendOperation(message, pending);
         }
 

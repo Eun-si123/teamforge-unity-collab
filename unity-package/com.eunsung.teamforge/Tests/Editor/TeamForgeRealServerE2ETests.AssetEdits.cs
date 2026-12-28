@@ -132,7 +132,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_TheEnvironmentOfASceneIsSharedAndStaysWhenItIsOpenedAgain()
+        public IEnumerator RealServer_TheEnvironmentOfASceneIsSharedAndStaysWhenItIsOpenedAgain()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
             {
@@ -310,7 +310,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
+        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
@@ -387,7 +387,7 @@ namespace EunSung.TeamForge.Tests
 
 #if TEAMFORGE_TERRAIN
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
+        public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
         {
             string path = null, layer = null;
             byte[] theirs = null;

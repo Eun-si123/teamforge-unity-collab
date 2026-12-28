@@ -1367,6 +1367,21 @@ static Task TestWp5RecoveryModelAsync()
     True(wrongCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
     True(wrongCode.Actions.Contains(RecoveryActionKind.Retry));
 
+    var noCode = RecoveryUx.Resolve("access_code_missing", new DiagnosticContext());
+    True(noCode.Message.Contains("not part of the invite", StringComparison.Ordinal));
+    True(noCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
+    True(RecoveryUx.Resolve("project_already_open", new DiagnosticContext()).Message.Contains("close that Unity", StringComparison.Ordinal));
+
+    var openProject = Directory.CreateTempSubdirectory("tf-open-project-").FullName;
+    try
+    {
+        False(UnityLaunchPolicy.IsOpenInUnity(openProject));
+        var lockFile = Path.Combine(Directory.CreateDirectory(Path.Combine(openProject, "Temp")).FullName, "UnityLockfile");
+        using (File.Create(lockFile)) True(UnityLaunchPolicy.IsOpenInUnity(openProject));
+        False(UnityLaunchPolicy.IsOpenInUnity(openProject));
+    }
+    finally { Directory.Delete(openProject, true); }
+
     foreach (var code in new[] { "coordinator_error", "coordinator_closed", "coordinator_timeout", "host_unreachable" })
     {
         foreach (var (available, path) in new[] {

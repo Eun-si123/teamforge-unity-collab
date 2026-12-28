@@ -170,6 +170,15 @@ namespace EunSung.TeamForge
             TeamForgeMediaAssets.Lost();
         }
 
+        // All that the Session has came. What waits to be made is compared with them then.
+        internal static void ForgetUnanswered()
+        {
+            foreach (var guid in new List<string>(Unanswered.Keys))
+                if (!ToMake.Exists(file => GuidOf(file.asset) == guid)) Unanswered.Remove(guid);
+            TeamForgeAssetMoves.ForgetUnanswered();
+            TeamForgeMediaAssets.ForgetUnanswered();
+        }
+
         private static void NoteUnanswered()
         {
             foreach (var sent in SentByRequest.Values) if (sent.Contents != null) Unanswered[sent.Guid] = (sent.Text, sent.Contents);

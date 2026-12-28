@@ -668,7 +668,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: the part was not shared yet, so what is in it was missed, and sharing stopped.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
+        public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -786,7 +786,7 @@ namespace EunSung.TeamForge.Tests
 
         // Applying it makes the Rope another object for everyone. The file of the Scene has it as it was before.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneOpenedAgainWithoutSavingHasWhatWasAppliedToAPrefabOnce()
+        public IEnumerator RealServer_ASceneOpenedAgainWithoutSavingHasWhatWasAppliedToAPrefabOnce()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>

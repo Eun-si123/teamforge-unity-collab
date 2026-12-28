@@ -182,6 +182,8 @@ namespace EunSung.TeamForge
                 if (LastShared.OwnDeletion is { } own && own.SceneId == sceneId) (shared.deletingSceneId, shared.deletingObjectId) = own;
                 foreach (var key in LastShared.OwnCreation)
                     if (key.StartsWith(sceneId + "\n", StringComparison.Ordinal)) shared.creating.Add(key);
+                foreach (var edit in LastShared.OwnEdits.Values)
+                    if (edit.sceneId == sceneId) shared.changing.Add(edit);
                 var edits = new KeptEdits { session = ComponentEdits.Session };
                 if (ComponentEdits.Session.Length != 0)
                 {
@@ -329,6 +331,7 @@ namespace EunSung.TeamForge
                         if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(SplitKey(key).Item2)) LastShared.Rows.Remove(key);
                 if (shared.deletingSceneId.Length != 0) LastShared.OwnDeletion = (shared.deletingSceneId, shared.deletingObjectId);
                 LastShared.OwnCreation.UnionWith(shared.creating);
+                foreach (var edit in shared.changing) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
                 var poses = TeamForgeTransformSyncService.UndecidedPoses;
                 poses.AddRange(shared.undecidedPoses);
                 TeamForgeTransformSyncService.UndecidedPoses = poses;

@@ -117,7 +117,7 @@ namespace EunSung.TeamForge.Tests
         // Found that way: nothing made since the Scene was opened could be deleted by a
         // teammate while this Editor was away, or it did not come back to the Session.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasMadeInTheSessionIsGoneWhenATeammateDeletedItMeanwhile()
+        public IEnumerator RealServer_WhatWasMadeInTheSessionIsGoneWhenATeammateDeletedItMeanwhile()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
             {
@@ -298,7 +298,7 @@ namespace EunSung.TeamForge.Tests
         // Deleted, brought back by Undo and deleted again before that was shared: the file of
         // the Scene still has the first one, and opening it again ended the collaboration.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
+        public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
         {
             using (var live = new SavedSceneSession(() =>
             {

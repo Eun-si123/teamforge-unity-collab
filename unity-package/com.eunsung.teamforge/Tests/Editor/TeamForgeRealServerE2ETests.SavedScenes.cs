@@ -78,7 +78,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate has its parent selected, so it waited here.
         [UnityTest]
-        public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
+        [Category("Trial")] public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Group")))
             {
@@ -111,7 +111,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: every attempt to connect again was refused.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
+        public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
@@ -149,7 +149,7 @@ namespace EunSung.TeamForge.Tests
         // As in a duplicated Scene. Unity gives one of the two another number when the Scene is saved,
         // and that is the one that was there before.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
+        public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
             [Values("connected", "disconnected", "opened without a connection")] string when, [Values] bool isSaved, [Values] bool isPrefab)
         {
             using (var live = new SavedSceneSession(() =>
@@ -217,7 +217,7 @@ namespace EunSung.TeamForge.Tests
 
         // The file says that this was changed while disconnected. It was shared since.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
+        public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
             {
@@ -296,7 +296,7 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.CloseScene(cave, true);
                 File.WriteAllText(record, asItWasSaved);
                 cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
-                Undo.DestroyObjectImmediate(cave.GetRootGameObjects().First(root => root.name == "Tower").transform.Find("Top").gameObject);
+                Undo.DestroyObjectImmediate(cave.GetRootGameObjects().First(PrefabUtility.IsAnyPrefabInstanceRoot).transform.Find("Top").gameObject);
                 Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
 
                 yield return live.Connect("ci-taken-out");
@@ -488,7 +488,7 @@ namespace EunSung.TeamForge.Tests
 
         // Such as version control. What was known is of the file before that.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()
+        public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate")))
             {
