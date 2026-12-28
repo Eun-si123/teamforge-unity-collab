@@ -801,6 +801,11 @@ namespace EunSung.TeamForge
         internal static void NotShared(string path, string reason) =>
             TeamForgeDiagnostics.Warning($"'{path}' is not shared yet: {reason}. Teammates get it with the next Project Baseline.");
 
+        // Once, and not for each file of a large pack.
+        internal static void NoticeFull(string path) =>
+            TeamForgeAssetEditService.Notice("files limit", $"'{path}' and perhaps others are not shared yet: this Session cannot hold more new files. " +
+                "Teammates get them with the next Project Baseline.");
+
         private static bool CanSend(UnityEngine.Object asset) => TeamForgeAssetEdits.IsShareable(asset) ||
             (asset is GameObject ? PrefabUtility.GetPrefabAssetType(asset) is PrefabAssetType.Regular or PrefabAssetType.Variant
                 : asset != null && IsWhole(AssetDatabase.GetAssetPath(asset)));
@@ -854,9 +859,7 @@ namespace EunSung.TeamForge
             SentByRequest.Remove(error.requestId);
             Scenes.Remove(sent.Guid);
             // For the other, the teammate's file came first and took its place.
-            if (error.code == "asset_files_limit")
-                TeamForgeAssetEditService.Notice("files limit", $"'{AssetDatabase.GUIDToAssetPath(sent.Guid)}' and perhaps others are not shared yet: this Session cannot hold more new files. " +
-                    "Teammates get them with the next Project Baseline.");
+            if (error.code == "asset_files_limit") NoticeFull(AssetDatabase.GUIDToAssetPath(sent.Guid));
             else if (error.code != "asset_file_outdated") NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), "the Coordinator did not take it");
         }
 

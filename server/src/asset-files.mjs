@@ -10,7 +10,7 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // ScriptableObject change through asset edits, and any other changed file says
 // which one it was made from. A file travels compressed, as base64.
 
-const MAXIMUM_FILES = 1_024;
+const MAXIMUM_FILES = 4_096;
 export const MAXIMUM_FILE_BYTES = 49_152;
 // A Scene or Prefab of a few hundred objects takes more than that, one of a few thousand no more than this.
 const MAXIMUM_WHOLE_FILE_BYTES = 524_288;

@@ -12,7 +12,7 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // C# scripts go the same way, to Editors that ask their user before they get
 // any of one: whatever is in a script runs on that computer.
 
-const MAXIMUM_FILES = 1_024;
+const MAXIMUM_FILES = 4_096;
 // Small beside the 32 MiB a stored Session can have.
 export const MAXIMUM_ASSET_MEDIA_STATE_BYTES = 2_097_152;
 export const MAXIMUM_CHUNK_BYTES = 524_288;
