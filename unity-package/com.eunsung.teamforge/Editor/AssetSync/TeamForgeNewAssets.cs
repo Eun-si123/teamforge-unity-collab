@@ -69,11 +69,12 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, string> Copies = new Dictionary<string, string>(StringComparer.Ordinal);
         // New assets, and Prefabs changed since, that teammates do not have like this.
         private static readonly HashSet<string> OnlyHere = new HashSet<string>(StringComparer.Ordinal);
-        // By GUID, in the order they were made.
+        // Those of a large import, which are not sent until the user picks them.
         private static readonly HashSet<string> DeferredText = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> DeferredMedia = new HashSet<string>(StringComparer.Ordinal);
         private static double _nextQueuedFile;
         private const string ShareSelectedMenu = "Assets/TeamForge/Share Selected Bulk Imports";
+        // By GUID, in the order they were made.
         private static readonly List<string> ToSend = new List<string>();
         private static readonly List<TeamForgeAssetFileDto> ToMake = new List<TeamForgeAssetFileDto>();
         // By extension: the user was told that teammates do not get these.
@@ -290,7 +291,7 @@ namespace EunSung.TeamForge
 
         internal static bool IsFollowing => _known != null;
 
-        internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) || 
+        internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) ||
             new List<(string Guid, string Text)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
 
         internal static bool IsOnlyHere(string guid) => OnlyHere.Contains(guid);
@@ -436,9 +437,9 @@ namespace EunSung.TeamForge
                 foreach (var path in deleted)
                 {
                     var guid = AssetDatabase.AssetPathToGUID(path);
-                    if ((!DeferredText.Contains(guid) && !DeferredMedia.Contains(guid)) || IsHere(guid)) continue;
-                    DeferredText.Remove(guid);
-                    DeferredMedia.Remove(guid);
+                    if (guid.Length == 0 || IsHere(guid)) continue;
+                    ForgetDeferred(guid);
+                    TeamForgeMediaAssets.StopGetting(guid);
                 }
                 TeamForgeMediaAssets.NoteDeleted();
             }

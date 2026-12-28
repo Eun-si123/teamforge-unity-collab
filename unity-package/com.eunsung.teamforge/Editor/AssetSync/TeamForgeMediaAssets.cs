@@ -369,6 +369,18 @@ namespace EunSung.TeamForge
             ToRead.InsertRange(0, files);
         }
 
+        // The user deleted it while a teammate's newer version was on its way, and that one
+        // is not to bring it back. The teammate still has it, and is asked about it.
+        internal static void StopGetting(string guid)
+        {
+            if (!ToGet.TryGetValue(guid, out var wanted) || TeamForgeNewAssets.IsHere(guid)) return;
+            ToGet.Remove(guid);
+            Remove(wanted);
+            TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
+            Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash, IsInStep = true };
+            _isReleaseDue = true;
+        }
+
         // Teammates keep theirs; who joins later does not get it any more. One
         // that never came here was not deleted here either.
         internal static void NoteDeleted()

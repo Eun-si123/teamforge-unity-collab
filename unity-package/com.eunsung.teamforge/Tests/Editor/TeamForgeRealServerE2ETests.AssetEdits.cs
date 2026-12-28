@@ -631,7 +631,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
+        public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {

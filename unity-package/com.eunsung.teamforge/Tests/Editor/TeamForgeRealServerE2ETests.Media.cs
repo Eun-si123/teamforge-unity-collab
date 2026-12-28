@@ -17,7 +17,7 @@ namespace EunSung.TeamForge.Tests
         private const string MediaMeta = "fileFormatVersion: 2\nguid: " + MediaGuid + "\nTextureImporter:\n  maxTextureSize: 64\n";
 
         [UnityTest]
-        public IEnumerator RealServer_AnImagePutIntoTheProjectComesToEveryone()
+        [Category("Trial")] public IEnumerator RealServer_AnImagePutIntoTheProjectComesToEveryone()
         {
             Material paint = null;
             string oldPath = null;
@@ -268,7 +268,7 @@ namespace EunSung.TeamForge.Tests
         private const string TintShader = "Shader \"Hidden/TeamForge Test Tint\" { Properties { _Color (\"Color\", Color) = (1,1,1,1) } SubShader { Pass { Color [_Color] } } }";
 
         [UnityTest]
-        public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
+        [Category("Trial")] public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
         {
             string dataPath = null;
             using (var live = new SavedSceneSession(() =>
@@ -374,7 +374,7 @@ namespace EunSung.TeamForge.Tests
 
         // Unity does not compile what is in StreamingAssets, so nothing is loaded again in the middle of this.
         [UnityTest]
-        public IEnumerator RealServer_NothingOfATeammatesScriptIsHereBeforeItIsTaken()
+        [Category("Trial")] public IEnumerator RealServer_NothingOfATeammatesScriptIsHereBeforeItIsTaken()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
