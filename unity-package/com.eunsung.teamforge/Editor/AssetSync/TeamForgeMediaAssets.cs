@@ -137,7 +137,12 @@ namespace EunSung.TeamForge
         private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path)) &&
             (_hasScripts || !TeamForgeMediaFiles.IsCode(path));
 
-        internal static bool IsData(string path) => AssetDatabase.GetMainAssetTypeAtPath(path) is { } type && DataTypes.Contains(type.Name);
+        internal static bool IsData(string path) => DataTypes.Contains(TypeNameOf(path));
+
+        // Unity has no C# class for occlusion culling, and then says Object.
+        internal static string TypeNameOf(string path) => !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) ? string.Empty
+            : type != typeof(UnityEngine.Object) ? type.Name
+            : AssetDatabase.LoadMainAssetAtPath(path) is { } asset && asset != null ? ObjectNames.GetClassName(asset) : string.Empty;
 
         internal static bool IsAnyInSession => InSession.Count != 0;
         internal static bool IsInSession(string guid) => InSession.Contains(guid);
