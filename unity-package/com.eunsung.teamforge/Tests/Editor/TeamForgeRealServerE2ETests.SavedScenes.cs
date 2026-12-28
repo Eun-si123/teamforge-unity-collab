@@ -289,8 +289,12 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => Flipped("X") == "1" && teammate.Rows[id].localPosition.x == 2f && teammate.IsAnswered, "both changes to be shared");
                 // Else what the teammate does marks the Scene as changed before its file is known to be shared.
                 for (var end = EditorApplication.timeSinceStartup + (isDirty ? 0 : 2); EditorApplication.timeSinceStartup < end;) yield return null;
-                teammate.SetText(id, typeof(SpriteRenderer), "m_FlipX", "0", TeamForgeComponentEdits.Boolean);
-                yield return Until(() => !jar.GetComponent<SpriteRenderer>().flipX && teammate.IsAnswered, "the teammate's change");
+                yield return Until(() =>
+                {
+                    // Refused while this Editor still holds the lock that its move was sent with.
+                    if (teammate.IsAnswered && Flipped("X") == "1") teammate.SetText(id, typeof(SpriteRenderer), "m_FlipX", "0", TeamForgeComponentEdits.Boolean);
+                    return !jar.GetComponent<SpriteRenderer>().flipX && teammate.IsAnswered;
+                }, "the teammate's change");
 
                 for (var time = 0; time < 2; time++)
                 {
