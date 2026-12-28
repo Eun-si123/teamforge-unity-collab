@@ -328,7 +328,7 @@ namespace EunSung.TeamForge
                     "TeamForge Doctor checks safe local prerequisites. Warnings can be inspected without weakening Project or Scene identity checks.",
                     "TeamForge Doctor가 안전한 로컬 사전 조건을 점검합니다. 프로젝트/Scene 정체성 검사를 약화시키지 않고 경고를 확인할 수 있습니다."));
             var healthCard = Card(scroll);
-            _healthValue = new Label();
+            _healthValue = new Label { enableRichText = false };
             _healthValue.style.whiteSpace = WhiteSpace.Normal;
             healthCard.Add(_healthValue);
             var healthActions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 6 } };
@@ -754,7 +754,7 @@ namespace EunSung.TeamForge
             try
             {
                 var results = TeamForgeDoctor.Run();
-                _doctorSummary = TeamForgeDoctor.Summary(results, UseKorean());
+                _doctorSummary = TeamForgeDoctor.Summary(results, UseKorean()) + TeamForgeDoctor.ToReview(results);
             }
             catch (Exception exception)
             {

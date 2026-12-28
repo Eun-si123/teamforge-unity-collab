@@ -122,15 +122,16 @@ namespace EunSung.TeamForge
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
         }
 
-        // The work of both in one file, or null when there is only one or the other. An
-        // animation keeps some of its curves twice, which have to fit each other.
+        // The work of both in one file, or null when there is only one or the other.
         private static TeamForgeYamlMerge.Result MergeOf(TeamForgeAssetFileDto file, string here, string version, string theirs)
         {
             var kept = SharedTexts + "/" + GuidOf(file.asset);
             // Only from a version that the teammate had too. Another one was different here before the Session.
-            if (version == null || Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0 || !File.Exists(kept) || here.EndsWith(".anim", StringComparison.OrdinalIgnoreCase)) return null;
+            if (version == null || Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0 || !File.Exists(kept)) return null;
             var before = File.ReadAllText(kept);
-            return HashOf(before) == version && TeamForgeYamlMerge.Merge(before, ReadText(here), theirs) is { } merged && merged.Text != theirs &&
+            if (HashOf(before) != version) return null;
+            return (here.EndsWith(".anim", StringComparison.OrdinalIgnoreCase) ? TeamForgeClipMerge.Merge(before, ReadText(here), theirs)
+                    : TeamForgeYamlMerge.Merge(before, ReadText(here), theirs)) is { } merged && merged.Text != theirs &&
                 IsValid(file.asset, file.path, Pack(merged.Text), out _) ? merged : null;
         }
 
