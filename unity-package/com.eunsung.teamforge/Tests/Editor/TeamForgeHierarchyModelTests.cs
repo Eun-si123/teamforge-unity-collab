@@ -541,6 +541,23 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        [Category("Trial")] public void HierarchyRegistryKnowsTheChildrenOfEachParent()
+        {
+            var registry = new TeamForgeHierarchyRegistry();
+            string Children(string parent) => string.Join(",", registry.PeekChildren("scene-a", parent).ConvertAll(row => row.ObjectId)) + " " + registry.ChildCount("scene-a", parent);
+            registry.Upsert(State("scene-a", "second", "B", "group", 1));
+            registry.Upsert(State("scene-a", "first", "A", "group", 0));
+            registry.Upsert(State("scene-b", "other", "C", "group", 0));
+            Assert.That(Children("group"), Is.EqualTo("first,second 2"));
+            registry.Upsert(State("scene-a", "first", "A", string.Empty, 0));
+            Assert.That((Children("group"), Children(string.Empty)), Is.EqualTo(("second 1", "first 1")));
+            registry.Remove("scene-a", "second", true);
+            Assert.That(Children("group"), Is.EqualTo(" 0"));
+            registry.ReplaceAll(new[] { State("scene-a", "third", "D", "group", 0) }, null);
+            Assert.That((Children("group"), Children(string.Empty)), Is.EqualTo(("third 1", " 0")));
+        }
+
+        [Test]
         public void TransformBaselineCanTrackHierarchyCreateReparentAndDelete()
         {
             var baseline = new TeamForgeObjectBaselineRegistry();
