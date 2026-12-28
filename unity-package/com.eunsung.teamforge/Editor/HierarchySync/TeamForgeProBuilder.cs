@@ -11,7 +11,13 @@ namespace EunSung.TeamForge
     internal static class TeamForgeProBuilder
     {
         // By name: a Project can be without the package.
-        internal static bool Is(Object component) => component.GetType().FullName == "UnityEngine.ProBuilder.ProBuilderMesh";
+        private static readonly Type Shape = Type.GetType("UnityEngine.ProBuilder.ProBuilderMesh, Unity.ProBuilder");
+
+        internal static bool Is(Object component) => Shape != null && component.GetType() == Shape;
+
+        // Also where it is shown.
+        internal static bool HasMesh(Object component) => Shape != null &&
+            (Is(component) || (component is MeshFilter or MeshCollider && ((Component)component).TryGetComponent(Shape, out _)));
 
         // That Mesh, and what each person has selected of it.
         internal static bool IsDerived(string root) => root is "m_Mesh" or "m_VersionIndex" || root.StartsWith("m_Selected", StringComparison.Ordinal);

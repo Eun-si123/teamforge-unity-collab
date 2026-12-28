@@ -101,7 +101,7 @@ namespace EunSung.TeamForge
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
             var isTilemap = TeamForgeTilemapValues.Is(component);
-            var hasDerived = isTilemap || component is Light || TeamForgeProBuilder.Is(component) || component.GetType().FullName == "UnityEngine.CompositeCollider2D";
+            var hasDerived = isTilemap || component is Light || TeamForgeProBuilder.HasMesh(component) || component.GetType().FullName == "UnityEngine.CompositeCollider2D";
             using (var serialized = new SerializedObject(component))
             {
                 // Hidden values too: a custom Inspector edits them, as Unity's
@@ -156,7 +156,7 @@ namespace EunSung.TeamForge
         internal static bool IsDerived(Object component, string path) =>
             TeamForgeTilemapValues.Is(component) ? TeamForgeTilemapValues.IsDerived(RootOf(path))
                 : component is Light ? RootOf(path) == "m_BakingOutput"
-                : TeamForgeProBuilder.Is(component) ? TeamForgeProBuilder.IsDerived(RootOf(path))
+                : TeamForgeProBuilder.HasMesh(component) ? TeamForgeProBuilder.IsDerived(RootOf(path))
                 : component.GetType().FullName == "UnityEngine.CompositeCollider2D" && RootOf(path) is "m_ColliderPaths" or "m_CompositePaths";
 
         private static bool HasParts(SerializedProperty property)
