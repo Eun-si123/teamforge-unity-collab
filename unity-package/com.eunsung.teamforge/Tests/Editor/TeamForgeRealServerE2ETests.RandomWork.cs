@@ -333,7 +333,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session deleted it and this Editor has not heard of that yet, so it comes back as another object.
         [UnityTest]
-        public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
+        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -352,8 +352,18 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Rows.Count == 1, "the teammate to hear of the deletion");
                 Undo.PerformUndo();
                 yield return live.Drop();
+                // An unsent edit outlives a deletion that was called off, and so does one of the same Component after it.
+                Edit(GameObject.Find("Manager").GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "Kept");
+                yield return null;
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(GameObject.Find("Manager"));
+                yield return null;
+                Undo.PerformUndo();
+                yield return null;
+                Edit(GameObject.Find("Manager").GetComponent<TeamForgeComponentEditProbe>(), "speed", property => property.floatValue = 7f);
                 yield return live.Connect("ci-undone-deletion");
                 yield return Until(() => teammate.Rows.Count == 2, "the Rock to be back");
+                yield return Until(() => HasShared(manager.SceneId, manager.ObjectId, "title", "Kept") && HasShared(manager.SceneId, manager.ObjectId, "speed", "7"), "both edits");
                 yield return Until(() => HasShared(manager.SceneId, manager.ObjectId, "target", "object:" + SharedRow(GameObject.Find("Rock"))?.ObjectId), "the reference to it");
                 yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
                 Assert.That(teammate.Refusals, Is.Empty);

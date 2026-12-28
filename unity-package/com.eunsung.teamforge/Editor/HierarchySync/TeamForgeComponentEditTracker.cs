@@ -66,6 +66,11 @@ namespace EunSung.TeamForge
 
         internal bool IsChanged(Component component) => _isChanged.Contains(component);
 
+        // Undo of a deletion brings the same object back, but not what this
+        // Editor held of it. Null when it is still gone.
+        internal static T Living<T>(T held) where T : UnityEngine.Object =>
+            held is null ? null : held != null ? held : Resources.EntityIdToObject(held.GetEntityId()) as T;
+
         internal bool IsKnown(Component component) => _baselines.ContainsKey(component);
 
         internal void NoteChanged(Component component)
@@ -114,10 +119,10 @@ namespace EunSung.TeamForge
         private void Trim()
         {
             foreach (var component in new List<Component>(_baselines.Keys))
-                if (component == null || (!Selection.Contains(component.gameObject) && !_isChanged.Contains(component)))
+                if (!(Living(component) is { } living) || (!Selection.Contains(living.gameObject) && !_isChanged.Contains(component)))
                     _baselines.Remove(component);
             foreach (var component in new List<Component>(_refused.Keys))
-                if (component == null) _refused.Remove(component);
+                if (Living(component) == null) _refused.Remove(component);
         }
 
         private Dictionary<string, TeamForgePropertyValue> Read(Component component, bool onlyOverrides = false, TeamForgeComponentEditDto shared = null)
@@ -132,7 +137,7 @@ namespace EunSung.TeamForge
         // Another object is shared now, and a value may refer to it.
         internal void RetryLocalValues()
         {
-            foreach (var component in _withLocalValues) NoteChanged(component);
+            foreach (var component in _withLocalValues) NoteChanged(Living(component));
             _withLocalValues.Clear();
         }
 
@@ -203,6 +208,7 @@ namespace EunSung.TeamForge
         // The Coordinator did not take these now; they are unsent again.
         internal void PutBack(Edit edit)
         {
+            edit.Component = Living(edit.Component);
             if (edit.Component == null || !_baselines.TryGetValue(edit.Component, out var baseline)) return;
             if (edit.Renamed != null) NoteRenamed(edit.Component, edit.Renamed);
             if (!edit.HadBaseline)

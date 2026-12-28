@@ -1169,7 +1169,7 @@ namespace EunSung.TeamForge.Tests
         // is shared on creation with its Inspector values; an Area Light,
         // which TeamForge cannot describe, stays local (#1143).
         [Test]
-        public void NewLightIsSharedWithItsValuesWhenEveryEditorCanBuildIt()
+        [Category("Trial")] public void NewLightIsSharedWithItsValuesWhenEveryEditorCanBuildIt()
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -1278,7 +1278,7 @@ namespace EunSung.TeamForge.Tests
         // A value changed on a shared Light goes to teammates as set_light,
         // and a teammate's change reaches this Light (#1143).
         [Test]
-        public void SharedLightValueChangesTravelBothWays()
+        [Category("Trial")] public void SharedLightValueChangesTravelBothWays()
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -1328,7 +1328,7 @@ namespace EunSung.TeamForge.Tests
         // A Light saved in the Scene is captured with its values for the seed,
         // takes a teammate's change, and sends its own as set_light (#1143).
         [Test]
-        public void SavedSceneLightValuesAreSeededAndTravelBothWays()
+        [Category("Trial")] public void SavedSceneLightValuesAreSeededAndTravelBothWays()
         {
             using (var scenario = new SceneLifecycleScenario())
             {

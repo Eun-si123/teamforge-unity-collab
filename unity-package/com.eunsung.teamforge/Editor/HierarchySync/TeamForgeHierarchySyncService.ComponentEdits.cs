@@ -322,10 +322,11 @@ namespace EunSung.TeamForge
             if ((ComponentEdits.Tracker.Changed.Count == 0 && ComponentEdits.StructureChanged.Count == 0) || now < ComponentEdits.NextSend ||
                 ComponentEdits.InFlight.Count >= MaximumEditsInFlight) return;
             var end = EditorApplication.timeSinceStartup + TickBudgetSeconds;
-            var targets = new List<GameObject>(ComponentEdits.StructureChanged);
+            var targets = new List<GameObject>();
+            foreach (var target in ComponentEdits.StructureChanged) targets.Add(TeamForgeComponentEditTracker.Living(target) ?? target);
             foreach (var component in new List<Component>(ComponentEdits.Tracker.Changed))
-                if (component == null) ComponentEdits.Tracker.ForgetChange(component);
-                else targets.Add(component.gameObject);
+                if (TeamForgeComponentEditTracker.Living(component) is { } living) targets.Add(living.gameObject);
+                else ComponentEdits.Tracker.ForgetChange(component);
             var seen = new HashSet<GameObject>();
             foreach (var target in targets)
             {

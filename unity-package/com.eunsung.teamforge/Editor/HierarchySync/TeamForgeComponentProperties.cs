@@ -101,7 +101,7 @@ namespace EunSung.TeamForge
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
             var isTilemap = TeamForgeTilemapValues.Is(component);
-            var isComposite = component.GetType().FullName == "UnityEngine.CompositeCollider2D";
+            var hasDerived = isTilemap || component is Light || component.GetType().FullName == "UnityEngine.CompositeCollider2D";
             using (var serialized = new SerializedObject(component))
             {
                 // Hidden values too: a custom Inspector edits them, as Unity's
@@ -115,7 +115,7 @@ namespace EunSung.TeamForge
                 while (property.Next(enter))
                 {
                     enter = false;
-                    if (property.depth == 0 && (isTilemap || isComposite) && IsDerived(component, property.propertyPath)) continue;
+                    if (property.depth == 0 && hasDerived && IsDerived(component, property.propertyPath)) continue;
                     if (property.depth == 0 && (IsInternal(property.propertyPath) ||
                         (!materials && property.propertyPath == "m_Materials" && component is Renderer) ||
                         (managedReferences && property.propertyPath == "references"))) continue;
@@ -150,9 +150,11 @@ namespace EunSung.TeamForge
         }
 
         // What every Editor makes itself of the rest: the cells of a Tilemap by
-        // number, and the outline of the Colliders that a composite one is made of.
+        // number, the outline of the Colliders that a composite one is made of, and
+        // what baking left on a Light, which comes with the baked lighting.
         internal static bool IsDerived(Object component, string path) =>
             TeamForgeTilemapValues.Is(component) ? TeamForgeTilemapValues.IsDerived(RootOf(path))
+                : component is Light ? RootOf(path) == "m_BakingOutput"
                 : component.GetType().FullName == "UnityEngine.CompositeCollider2D" && RootOf(path) is "m_ColliderPaths" or "m_CompositePaths";
 
         private static bool HasParts(SerializedProperty property)

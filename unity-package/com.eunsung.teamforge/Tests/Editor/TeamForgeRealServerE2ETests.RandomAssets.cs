@@ -149,7 +149,7 @@ namespace EunSung.TeamForge.Tests
                     return $"set {property} of '{name}'";
                 case ".asset":
                     var probe = AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(path);
-                    if (isFirst) Edit(probe, "speed", value => value.floatValue = 100f + step);
+                    if (isFirst) Edit(probe, "speed", value => value.floatValue += 100f + step);
                     else Edit(probe, "title", value => value.stringValue = "mine " + step);
                     return $"set {(isFirst ? "speed" : "title")} of '{name}'";
                 case ".anim":

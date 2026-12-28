@@ -48,7 +48,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(11150, 31150, 8007, 28007, 48007, 68007, 9103, 29103, 49103, 69103, 7213, 27213)] int seed)
+        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(8007, 48007, 9103, 69103, 7213, 27213, 31150, 88007, 109103, 7317, 5555, 12021, 4242, 9009)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it. The container that CI runs Unity in has enough for one.
