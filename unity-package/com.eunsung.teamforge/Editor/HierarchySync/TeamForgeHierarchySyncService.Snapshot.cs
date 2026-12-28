@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -144,7 +145,7 @@ namespace EunSung.TeamForge
                 {
                     if (state.SceneId != sceneId || !authoritativeIds.Contains(state.ObjectId) ||
                         TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) continue;
-                    error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally; open the matching Project baseline and reconnect.";
+                    error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally ('{state.Name}'); open the matching Project baseline and reconnect.";
                     return false;
                 }
             }
@@ -333,17 +334,27 @@ namespace EunSung.TeamForge
             destroyedIds = new List<string>();
             var targets = new List<GameObject>();
             var named = new HashSet<GameObject>();
-            foreach (var row in sceneAndObjectIds)
+            var renewed = new HashSet<GameObject>();
+            using (TeamForgeObjectIdentity.LookForAll(sceneAndObjectIds.Select(row => row.Value))) foreach (var row in sceneAndObjectIds)
             {
                 if (IsRetired(row.Key, row.Value) || !TeamForgeObjectIdentity.TryResolveGameObject(row.Value, out var target) || target == null) continue;
                 if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != row.Key)
                 {
+                    // Dragged to another Scene here, where it is a new object: a teammate deleted the one before.
+                    if (actualSceneId.Length != 0 && TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.Value))
+                    {
+                        TeamForgeHierarchyIdentityRegistry.Forget(row.Value);
+                        TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
+                        renewed.Add(target);
+                        continue;
+                    }
                     error = sceneMismatchError;
                     return false;
                 }
                 destroyedIds.Add(row.Value);
                 if (named.Add(target)) targets.Add(target);
             }
+            if (renewed.Count != 0) NoteReferencesTo(renewed);
             var removedWithAncestor = new HashSet<GameObject>();
             foreach (var target in targets)
             {

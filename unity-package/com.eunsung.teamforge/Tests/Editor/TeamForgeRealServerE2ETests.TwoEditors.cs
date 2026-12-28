@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -383,6 +384,43 @@ namespace EunSung.TeamForge.Tests
         }
 
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
+        // Unity can give it the identity of the one that is still there for teammates.
+        [UnityTest]
+        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Lamp");
+                new GameObject("Rock").transform.localRotation = Quaternion.Euler(30f, 0f, 0f);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-saved-meanwhile");
+                yield return Until(() => teammate.Rows.Count == 2 && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
+                var rock = GameObject.Find("Rock");
+                teammate.SceneId = SharedRow(rock).SceneId;
+                var rockId = SharedRow(rock).ObjectId;
+                teammate.Select(rockId);
+                yield return Until(() => teammate.IsAnswered, "the teammate's selection");
+
+                Undo.DestroyObjectImmediate(rock);
+                var leaf = new GameObject("Leaf");
+                Undo.RegisterCreatedObjectUndo(leaf, "Create");
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Leaf"), "the new one");
+                Assert.That(EditorSceneManager.SaveScene(leaf.scene), Is.True);
+                leaf.name = "Fern";
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Fern"), "its new name");
+                Assert.That(teammate.Rows[rockId].name, Is.EqualTo("Rock"));
+                Assert.That(teammate.Rows.Values.Single(row => row.name == "Fern").localRotation.w, Is.EqualTo(1f));
+                teammate.Deselect(rockId);
+                yield return Until(() => !teammate.Rows.ContainsKey(rockId), "the deletion");
+                yield return live.UntilSameAsServer(leaf.scene);
+                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(new[] { "Lamp", "Fern" }));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // It had the name and place of the one before it, and that one's rotation for teammates.
         [UnityTest]
         public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
@@ -591,6 +629,7 @@ namespace EunSung.TeamForge.Tests
             private readonly Dictionary<string, string> _lockRequests = new Dictionary<string, string>();
             private readonly string _userId;
             private readonly bool _readAssetSnapshots;
+            private readonly ConcurrentQueue<string> _arrived = new ConcurrentQueue<string>();
             private Task _sending = Task.CompletedTask;
 
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
@@ -638,13 +677,14 @@ namespace EunSung.TeamForge.Tests
                 async Task Connect()
                 {
                     await _socket.ConnectAsync(new Uri($"ws://127.0.0.1:{TeammatePort}/ws"), _stop.Token);
-                    _ = Listen();
+                    EditorApplication.update += TakeArrived;
+                    _ = Task.Run(Listen);
                     await SendText(JsonUtility.ToJson(new HelloMessage
                     {
                         type = "hello", protocolVersion = TeamForgeProtocol.Version, requestId = _userId, userName = _userId, userId = _userId,
                         userColor = "#64B5F6", projectId = projectId, sessionId = sessionId,
                         supportsPresence = true, supportsTransformSync = true, supportsHierarchySync = true,
-                        supportsMessageParts = false, supportsRealtimeBatch = false,
+                        supportsMessageParts = true, supportsRealtimeBatch = false,
                     }));
                 }
             }
@@ -878,10 +918,16 @@ namespace EunSung.TeamForge.Tests
 
             private async Task SendAfter(Task before, string text)
             {
-                await before;
-                await _socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), WebSocketMessageType.Text, true, _stop.Token);
+                await before.ConfigureAwait(false);
+                await _socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), WebSocketMessageType.Text, true, _stop.Token).ConfigureAwait(false);
             }
 
+            private void TakeArrived()
+            {
+                while (_arrived.TryDequeue(out var text)) Receive(text);
+            }
+
+            // Not in Unity's own thread, where what waits for a message goes on only now and then.
             private async Task Listen()
             {
                 var buffer = new ArraySegment<byte>(new byte[65536]);
@@ -898,18 +944,24 @@ namespace EunSung.TeamForge.Tests
                                 text.Write(buffer.Array, 0, part.Count);
                             }
                             while (!part.EndOfMessage);
-                            Receive(Encoding.UTF8.GetString(text.ToArray()));
+                            _arrived.Enqueue(Encoding.UTF8.GetString(text.ToArray()));
                         }
                     }
                 }
                 catch (Exception) when (_stop.IsCancellationRequested || _socket.State != WebSocketState.Open) { }
             }
 
+            // As a real Editor, whose Scene can be larger than one message.
+            private readonly TeamForgeMessagePartAssembler _parts = new TeamForgeMessagePartAssembler(TeamForgeMessageParts.MaximumAssembledBytes);
+
             private void Receive(string json)
             {
                 if (!TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _)) return;
                 switch (envelope.type)
                 {
+                    case TeamForgeMessageParts.PartType:
+                        if (_parts.TryAccept(TeamForgeProtocol.Deserialize<MessagePartMessage>(json), out var whole, out _) && whole != null) Receive(whole);
+                        break;
                     case "hierarchy_snapshot":
                         var snapshot = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(json);
                         Rows.Clear();
@@ -1063,6 +1115,7 @@ namespace EunSung.TeamForge.Tests
 
             public void Dispose()
             {
+                EditorApplication.update -= TakeArrived;
                 _stop.Cancel();
                 _socket.Abort();
             }
@@ -1087,6 +1140,12 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            // What was sent arrives, and nobody hears of it. Only until the link breaks.
+            internal volatile bool LosesAnswers;
+
+            // Breaks off right before an answer that has this in it.
+            internal volatile string BreaksBefore;
+
             internal string Address => "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
 
             internal SlowLink(int delayMilliseconds)
@@ -1102,20 +1161,20 @@ namespace EunSung.TeamForge.Tests
                         await far.ConnectAsync(IPAddress.Loopback, EditorPort);
                         near.NoDelay = far.NoDelay = true;
                         lock (_ends) _ends.AddRange(new[] { near, far });
-                        _ = Pass(near, far);
-                        _ = Pass(far, near);
+                        _ = Pass(near, far, false);
+                        _ = Pass(far, near, true);
                     }
                 });
             }
 
-            private async Task Pass(TcpClient from, TcpClient to)
+            private async Task Pass(TcpClient from, TcpClient to, bool isAnswer)
             {
                 try
                 {
                     var arrived = Task.CompletedTask;
                     var buffer = new byte[65536];
                     for (int count; (count = await from.GetStream().ReadAsync(buffer, 0, buffer.Length)) > 0;)
-                        arrived = Arrive(arrived, Task.Delay(_delay), to, new ArraySegment<byte>((byte[])buffer.Clone(), 0, count));
+                        arrived = Arrive(arrived, Task.Delay(_delay), to, new ArraySegment<byte>((byte[])buffer.Clone(), 0, count), isAnswer);
                     await arrived;
                 }
                 catch (Exception) { /* It broke off, or an end closed it. */ }
@@ -1123,11 +1182,19 @@ namespace EunSung.TeamForge.Tests
                 to.Close();
             }
 
-            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes)
+            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes, bool isAnswer)
             {
                 await before;
                 await delay;
                 while (_paused is { } paused) await paused.Task;
+                if (isAnswer && LosesAnswers) return;
+                if (isAnswer && BreaksBefore is { } word && Encoding.UTF8.GetString(bytes.Array, bytes.Offset, bytes.Count).IndexOf(word, StringComparison.Ordinal) is var at && at >= 0)
+                {
+                    await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, at);
+                    await Task.Delay(300);
+                    Break();
+                    return;
+                }
                 await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, bytes.Count);
             }
 

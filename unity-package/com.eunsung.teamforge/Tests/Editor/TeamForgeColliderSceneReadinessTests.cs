@@ -2649,7 +2649,7 @@ namespace EunSung.TeamForge.Tests
                 if (objectId == null) Invoke(typeof(TeamForgeTransformSyncService), "HandleLockGranted", grant);
                 else ReceiveLock(grant);
             }
-            internal void SendHierarchy(HierarchyOperationMessage message) => Invoke(typeof(TeamForgeHierarchySyncService), "SendOperation", message);
+            internal void SendHierarchy(HierarchyOperationMessage message) => Invoke(typeof(TeamForgeHierarchySyncService), "SendOperation", message, false);
             internal void Notice(string sceneId)
             {
                 var json = "{\"type\":\"component_scene_required\",\"protocolVersion\":1,\"sceneId\":\"" + sceneId + "\",\"serverRevision\":7}";

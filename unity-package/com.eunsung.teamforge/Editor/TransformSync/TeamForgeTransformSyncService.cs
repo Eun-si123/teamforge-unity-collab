@@ -213,6 +213,7 @@ namespace EunSung.TeamForge
                     }
                     Baseline.Upsert(state.SceneId, state.ObjectId, state.ParentObjectId);
                     ObserveRecoveryHierarchy(state);
+                    ObserveMovedConflict(state);
                     HierarchyBlockedKeys.Remove(ObjectKey(state.SceneId, state.ObjectId));
                     var trackedState = TargetFor(state.SceneId, state.ObjectId);
                     if (trackedState != null)
@@ -254,7 +255,6 @@ namespace EunSung.TeamForge
                     RecoveryShared.Remove(ObjectKey(sceneId, objectId));
                 }
             }
-            PersistBaseline();
 
             // A freshly-created object is selected by Unity before its create_object operation
             // is acknowledged. The initial selection callback therefore sees no Transform
@@ -1585,9 +1585,9 @@ namespace EunSung.TeamForge
                         $"Scene '{scene.name}' was not added to the Transform baseline: {error}");
                 }
             }
-            PersistBaseline();
         }
 
+        // Only a reload of the scripts reads it.
         private static void PersistBaseline()
         {
             var snapshot = new BaselineSnapshot

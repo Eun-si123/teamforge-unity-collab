@@ -37,14 +37,14 @@ function storedFingerprint(fingerprint) {
 export class DurableSessionRuntime {
   #parkedProjects = new Set();
 
-  constructor({ filePath, managedRoot, authority, coordinator, components, ownedLegacyStore = false, existingOnly = false, generationDescriptorHash = "", requireEmptyGeneration = false }) {
+  constructor({ filePath, managedRoot, authority, coordinator, components, ownedLegacyStore = false, existingOnly = false, generationDescriptorHash = "", requireEmptyGeneration = false, maxSessions }) {
     this.authority = authority;
     this.coordinator = coordinator;
     this.components = components;
     this.managedRoot = managedRoot;
     this.filePath = filePath;
     this.ownedLegacyStore = ownedLegacyStore;
-    this.store = openDurableSessionStore({ filePath, existingOnly, generationDescriptorHash, requireEmptyGeneration });
+    this.store = openDurableSessionStore({ filePath, existingOnly, generationDescriptorHash, requireEmptyGeneration, maxSessions });
     this.checkpoints = new Map();
     this.approvedProjects = new Map();
     this.ready = false;

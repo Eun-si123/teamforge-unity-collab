@@ -2,10 +2,13 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
@@ -117,6 +120,70 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Open or not, and with changes that nobody saved.
+        [UnityTest]
+        public IEnumerator RealServer_AScenesNewNameAndFolderAreShared()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moved-scenes");
+                var ground = GameObject.Find("Ground");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(ground) != null, "the Session");
+                var home = ground.scene;
+                var (homeId, groundId, homePath) = (SharedRow(ground).SceneId, SharedRow(ground).ObjectId, home.path);
+                string PlaceOf(string guid) => AssetDatabase.GUIDToAssetPath(guid);
+                var levels = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(live.Folder, "Levels"));
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var rock = new GameObject("Rock");
+                SceneManager.MoveGameObjectToScene(rock, cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, levels + "/Cave.unity"), Is.True);
+                var caveId = AssetDatabase.AssetPathToGUID(levels + "/Cave.unity");
+                yield return Until(() => SharedRow(rock) != null, "the second Scene to be shared");
+
+                // Its folder, while it is open.
+                var stages = live.Folder + "/Stages";
+                Assert.That(AssetDatabase.MoveAsset(levels, stages), Is.Empty);
+                yield return Until(() => teammate.Moves.TryGetValue(caveId, out var place) && place == stages + "/Cave.unity", "the renamed folder");
+                rock.name = "Boulder";
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Boulder"), "an edit in it after that");
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                EditorSceneManager.CloseScene(cave, true);
+
+                // A teammate renames both: one is open and not saved, the other is closed.
+                Undo.RecordObject(ground, "Rename");
+                ground.name = "Soil";
+                yield return Until(() => teammate.Rows[groundId].name == "Soil" && home.isDirty, "my name for it");
+                var newHome = live.Folder + "/Main " + homeId.Substring(0, 6) + ".unity";
+                teammate.MoveAssets((homeId, newHome), (caveId, live.Folder + "/Cavern.unity"));
+                yield return Until(() => PlaceOf(homeId) == newHome && PlaceOf(caveId) == live.Folder + "/Cavern.unity", "the teammate's moves");
+                Assert.That(ground != null && ground.name == "Soil" && ground.scene.path == newHome, Is.True, "It stays open with what is in it.");
+                Assert.That(File.Exists(homePath), Is.False);
+                teammate.SceneId = homeId;
+                teammate.Rename(groundId, "Sand");
+                yield return Until(() => ground.name == "Sand", "the teammate's name for it");
+                cave = EditorSceneManager.OpenScene(live.Folder + "/Cavern.unity", OpenSceneMode.Additive);
+                yield return live.UntilSameAsServer(cave);
+                yield return live.UntilSameAsServer(ground.scene);
+
+                // Who joins later has the first one where the Project Baseline has it.
+                Assert.That(EditorSceneManager.SaveOpenScenes(), Is.True);
+                EditorSceneManager.CloseScene(cave, true);
+                yield return live.Leave();
+                Assert.That(AssetDatabase.MoveAsset(newHome, homePath), Is.Empty);
+                TeamForgeNewAssets.Clear();
+                EditorSceneManager.OpenScene(homePath, OpenSceneMode.Single);
+                yield return live.Connect("ci-moved-scenes-late");
+                yield return Until(() => PlaceOf(homeId) == newHome && GameObject.Find("Sand") != null, "the Scene at its new place");
+                yield return live.UntilSameAsServer(GameObject.Find("Sand").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                Assert.That(AssetDatabase.IsValidFolder(stages), Is.False, "Nothing is left in it.");
+                Assert.That(AssetDatabase.MoveAsset(newHome, homePath), Is.Empty);
+                AssetDatabase.DeleteAsset(live.Folder + "/Cavern.unity");
+            }
+        }
+
         private static void SetRate(string guid, float rate)
         {
             var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(AssetDatabase.GUIDToAssetPath(guid));
@@ -152,7 +219,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/a.asmdef", ExpectedResult = true)]
         [TestCase("Assets/a.dll", ExpectedResult = false)]
         [TestCase("Assets/a.shader", ExpectedResult = true)]
-        [TestCase("Assets/a.unity", ExpectedResult = false)]
+        [TestCase("Assets/a.unity", ExpectedResult = true)]
         [TestCase("Assets/a.mat.meta", ExpectedResult = false)]
         [TestCase("Assets/../a.mat", ExpectedResult = false)]
         [TestCase("Packages/a.mat", ExpectedResult = false)]
@@ -189,14 +256,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AFolderWithASceneInItIsNotMovedByHalf()
+        public void AFolderWithAnUnknownFileInItIsNotMovedByHalf()
         {
             using (var folder = new MovesFolder())
             {
                 var red = folder.Material("Red");
                 var path = AssetDatabase.GUIDToAssetPath(red);
-                var scene = folder.Path + "/Run.unity";
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
+                var unknown = folder.Path + "/Run.xyz";
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, unknown }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.xyz" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.Empty);
                 TeamForgeAssetMoves.Note(new[] { folder.Path, path }, new[] { "Assets/Before", "Assets/Before/Red.mat" });
@@ -212,7 +279,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(MovesField<List<string>>("ToSend"), Is.EqualTo(new[] { red }));
 
                 // Whoever joins later must not get the shared place back into a folder that is not shared.
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, unknown }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.xyz" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.EqualTo(new[] { red }));
             }

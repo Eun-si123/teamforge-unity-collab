@@ -19,14 +19,15 @@ namespace EunSung.TeamForge
 
             var socket = new ClientWebSocket();
             socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(attempt.KeepAliveSeconds);
-            if (!string.IsNullOrWhiteSpace(attempt.BearerToken))
+            var token = attempt.BearerToken?.Trim();
+            if (!string.IsNullOrEmpty(token))
             {
                 socket.Options.SetRequestHeader(
                     "Authorization",
-                    $"Bearer {attempt.BearerToken.Trim()}");
+                    $"Bearer {token}");
             }
 
-            return new ClientWebSocketTransport(attempt.Endpoint, socket);
+            return new ClientWebSocketTransport(attempt.Endpoint, socket, token);
         }
     }
 }

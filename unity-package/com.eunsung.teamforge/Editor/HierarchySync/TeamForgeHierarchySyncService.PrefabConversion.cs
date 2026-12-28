@@ -77,13 +77,19 @@ namespace EunSung.TeamForge
         // anew and does not go with it.
         private static bool IsRetired(string sceneId, string objectId) => PrefabLinks.Retired.Contains(Key(sceneId, objectId));
 
-        internal static void NotePrefabsChanged()
+        internal static void NotePrefabsChanged() => NoteAssetsChanged(hasPrefab: true);
+
+        // Without a Prefab or model among them, all objects are as they were.
+        internal static void NoteAssetsChanged(bool hasPrefab)
         {
-            PrefabLinks.Shapes.Clear();
+            if (hasPrefab)
+            {
+                PrefabLinks.Shapes.Clear();
+                CompareApplied();
+            }
+            if (_wasConnected && (hasPrefab || _newSceneWaits)) _scanScheduled = true;
             _newSceneSaved |= _newSceneWaits;
             _newSceneWaits = false;
-            CompareApplied();
-            if (_wasConnected) _scanScheduled = true;
         }
 
         private static void InitializePrefabConversion()
@@ -143,8 +149,22 @@ namespace EunSung.TeamForge
         }
 
         // Still at it.
+        private static bool _redraws;
+
         private static void NoteTeammatesChange(string kind)
         {
+            // An Editor that nobody is working in at the moment draws its windows
+            // late. Once for all that arrived together.
+            if (!_redraws)
+            {
+                _redraws = true;
+                EditorApplication.delayCall += () =>
+                {
+                    _redraws = false;
+                    EditorApplication.RepaintHierarchyWindow();
+                    SceneView.RepaintAll();
+                };
+            }
             if (!double.IsInfinity(PrefabLinks.LeftToTeammateSince) && (kind == "create_object" || kind == "delete_object")) NoteTeammatesPrefab();
         }
 

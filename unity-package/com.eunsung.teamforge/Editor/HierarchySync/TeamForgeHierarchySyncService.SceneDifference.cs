@@ -8,8 +8,8 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         // What differs here from the shared rows in one open Scene. One change
-        // is sent at a time, and what it leaves is found by the next look. Each
-        // step returns true when this look is over.
+        // is sent at a time, or what one paste makes or one edit changes on many objects, and what it leaves
+        // is found by the next look. Each step returns true when this look is over.
         private sealed class SceneDifference
         {
             private readonly string _sceneId;
@@ -28,6 +28,10 @@ namespace EunSung.TeamForge
             private HashSet<string> _groupsWithUnsharedSlots, _movingSharedGroups;
             private Dictionary<string, int> _lastSharedLocalSlots;
 
+            // A frame in which a teammate gets all of these is still a short one.
+            private const int MaximumAtOnce = 32;
+            private int _sent;
+
             // The first shared object that is not here any more.
             internal TeamForgeHierarchyState MissingRoot { get; private set; }
 
@@ -38,8 +42,17 @@ namespace EunSung.TeamForge
                     (sceneId, previous, previousById, current, currentById, objects, goesOn);
             }
 
-            internal bool SendOne() => FindPrefabs() || SendNew() || SendParent() || SendName() || SendActiveState() || SendObjectSettings() ||
-                TrySendComponentValueEdit(_current, _objects, TryGetInspectorState) || SendOrder();
+            internal bool SendOne()
+            {
+                using (TeamForgeConnectionService.BatchRealtime()) return SendNext();
+            }
+
+            // Whether another of the same kind can go with it.
+            private bool SendWithMore(HierarchyOperationMessage message) =>
+                SendOperation(message, isMore: _sent != 0) && ++_sent < MaximumAtOnce && TeamForgeConnectionService.HierarchyBatchesAvailable;
+
+            private bool SendNext() => FindPrefabs() || SendNew() || SendParent() || SendName() || SendActiveState() || SendObjectSettings() ||
+                TrySendComponentValueEdit(_current, _objects, TryGetInspectorState, SendWithMore) || SendOrder();
 
             // Also what moved to another parent.
             internal bool FindMissing()
@@ -287,6 +300,27 @@ namespace EunSung.TeamForge
 
             private bool SendNew()
             {
+                // What is in a new object can come before it here.
+                for (var sent = -1; sent != _sent;)
+                {
+                    sent = _sent;
+                    if (SendNextNew()) return true;
+                }
+                return _sent != 0;
+            }
+
+            // What comes after it in this look builds on it.
+            private bool SendAsNew(HierarchyOperationMessage message, TeamForgeHierarchyState state)
+            {
+                var isMore = SendWithMore(message);
+                _previousById[state.ObjectId] = state;
+                foreach (var part in message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>())
+                    if (_currentById.TryGetValue(part.objectId, out var row)) _previousById[part.objectId] = row;
+                return isMore;
+            }
+
+            private bool SendNextNew()
+            {
                 // Create parents before children so every destination parent already exists authoritatively.
                 foreach (var state in _current)
                 {
@@ -298,6 +332,9 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
+                    // Of what is in an object that was sent just now, only plain ones are known well enough.
+                    if (_sent != 0 && _objects.TryGetValue(Key(_sceneId, state.ObjectId), out var next) &&
+                        _prefabPlacements?.ContainsKey(state.ObjectId) != true && (IsUnsafePrefabContext(next) || IsSharedAsPrimitive(next, state) || !CanShareAsHierarchyOnly(next))) return true;
                     PrefabPlacement placement = null;
                     if (!_objects.TryGetValue(Key(_sceneId, state.ObjectId), out var target) ||
                         (IsUnsafePrefabContext(target) && _prefabPlacements?.TryGetValue(state.ObjectId, out placement) != true))
@@ -336,7 +373,7 @@ namespace EunSung.TeamForge
                     NotePrefabLink(state, target);
                     if (placement != null)
                     {
-                        SendOperation(PrefabPlacementOperation(state, placement));
+                        if (SendAsNew(PrefabPlacementOperation(state, placement), state)) continue;
                         return true;
                     }
                     if (IsSharedAsPrimitive(target, state) || !CanShareAsHierarchyOnly(target))
@@ -383,8 +420,7 @@ namespace EunSung.TeamForge
                         // block independent supported edits in the same Scene.
                         continue;
                     }
-                    SendOperation(CreateOperation("create_object", state, null));
-                    return true;
+                    if (!SendAsNew(CreateOperation("create_object", state, null), state)) return true;
                 }
                 return false;
             }
@@ -422,16 +458,24 @@ namespace EunSung.TeamForge
                             if (PrefabLinks.Settled.Add(part)) _scanScheduled = true;
                             continue;
                         }
+                        if (_sent != 0 && (!ValidateEditableTarget(_objects, currentState, true, out _) ||
+                            ParentLockedByOther(_sceneId, currentState.ParentObjectId))) return true;
                         if (RejectUnsafeParentEdit(_objects, currentState,
                             "Reparent was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {
                             return true;
                         }
-                        SendOperation(CreateOperation("reparent_object", currentState, previousState));
-                        return true;
+                        var moved = currentState;
+                        // It can be somewhere else by now.
+                        if (_goesOn && _objects.TryGetValue(Key(_sceneId, moved.ObjectId), out var target) && target != null)
+                        {
+                            moved = moved.Clone();
+                            moved.Transform = OwnPose(target, previousState);
+                        }
+                        if (!SendWithMore(CreateOperation("reparent_object", moved, previousState))) return true;
                     }
                 }
-                return false;
+                return _sent != 0;
             }
 
             // Only independent edits may pass a held move. A later scan
@@ -458,14 +502,14 @@ namespace EunSung.TeamForge
                     {
                         if (!ValidateEditableTarget(_objects, currentState, false, out var editError))
                         {
+                            if (_sent != 0) return true;
                             RevertRefusedEdit("rename_object", editError, currentState.SceneId, currentState.ObjectId);
                             return true;
                         }
-                        SendOperation(CreateOperation("rename_object", currentState, previousState));
-                        return true;
+                        if (!SendWithMore(CreateOperation("rename_object", currentState, previousState))) return true;
                     }
                 }
-                return false;
+                return _sent != 0;
             }
 
             private bool SendActiveState()
@@ -482,13 +526,13 @@ namespace EunSung.TeamForge
                     }
                     if (!ValidateEditableTarget(_objects, currentState, false, out var activeEditError))
                     {
+                        if (_sent != 0) return true;
                         RevertRefusedEdit("set_active_state", activeEditError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
-                    SendOperation(CreateOperation("set_active_state", currentState, previousState));
-                    return true;
+                    if (!SendWithMore(CreateOperation("set_active_state", currentState, previousState))) return true;
                 }
-                return false;
+                return _sent != 0;
             }
 
             private bool SendObjectSettings()
@@ -505,13 +549,13 @@ namespace EunSung.TeamForge
                     }
                     if (!ValidateEditableTarget(_objects, currentState, false, out var settingsEditError))
                     {
+                        if (_sent != 0) return true;
                         RevertRefusedEdit("set_object_settings", settingsEditError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
-                    SendOperation(CreateOperation("set_object_settings", currentState, previousState));
-                    return true;
+                    if (!SendWithMore(CreateOperation("set_object_settings", currentState, previousState))) return true;
                 }
-                return false;
+                return _sent != 0;
             }
 
             private bool SendOrder()

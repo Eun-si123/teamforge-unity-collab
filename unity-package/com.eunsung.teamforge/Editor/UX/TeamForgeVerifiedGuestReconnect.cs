@@ -203,7 +203,7 @@ namespace EunSung.TeamForge
             if (!TryCheckSavedScene(expected, out var ready, out error)) return false;
             if (ready) return true;
 
-            var expectedPath = NormalizeAssetPath(expected.scenePath);
+            var expectedPath = TeamForgeBaselineFingerprint.ScenePathHere(expected);
             if (!allowOpenExpectedScene)
             {
                 error = $"Open {expectedPath} before reconnecting this verified Guest.";
@@ -261,13 +261,11 @@ namespace EunSung.TeamForge
         private static bool TryCheckSavedScene(TeamForgeSceneBaseline expected, out bool ready, out string error)
         {
             ready = false;
-            var expectedPath = NormalizeAssetPath(expected.scenePath);
-            var guidPath = NormalizeAssetPath(AssetDatabase.GUIDToAssetPath(expected.sceneGuid));
-            if (string.IsNullOrWhiteSpace(guidPath) ||
-                !string.Equals(guidPath, expectedPath, StringComparison.Ordinal))
+            var expectedPath = TeamForgeBaselineFingerprint.ScenePathHere(expected);
+            if (expectedPath.Length == 0)
             {
                 error =
-                    $"This verified Project no longer contains the expected collaboration Scene ({expectedPath}). " +
+                    $"This verified Project no longer contains the expected collaboration Scene ({NormalizeAssetPath(expected.scenePath)}). " +
                     "Receive the Project again instead of bypassing Scene identity.";
                 return false;
             }

@@ -35,6 +35,10 @@ namespace EunSung.TeamForge
         internal static bool IsBatchable(string type) =>
             type == "lock_request" || type == "lock_release" || type == "transform_update";
 
+        // Those that need no answer to the one before.
+        internal static bool IsBatchableEdit(string kind) =>
+            kind is "create_object" or "reparent_object" or "rename_object" || kind.StartsWith("set_", StringComparison.Ordinal);
+
         // The negotiated values from hello_ack are usable only together and
         // within the bounds the server itself keeps.
         internal static bool IsValidAdvertisement(bool enabled, int maximumItems, int maximumLocks)

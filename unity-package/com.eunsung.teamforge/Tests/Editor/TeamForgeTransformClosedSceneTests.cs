@@ -262,16 +262,16 @@ namespace EunSung.TeamForge.Tests
                     if (edit == "activeAgain" || edit == "layerAgain")
                     {
                         // The first live write consumed this field's disk value.
-                        // A new edit back to that value must keep its Undo.
+                        // A new edit back to that value must keep its Undo, and is shared like any other.
                         var activeAgain = edit == "activeAgain";
                         Assert.That(b.gameObject.activeSelf, Is.EqualTo(!activeAgain));
                         Assert.That(b.gameObject.layer, Is.EqualTo(activeAgain ? 0 : 4));
                         Undo.RegisterCompleteObjectUndo(b.gameObject, "Edit after a sibling shift");
                         if (activeAgain) b.gameObject.SetActive(true);
                         else b.gameObject.layer = 0;
-                        Assert.That(service.GetMethod("ReconcileReopenedScenes", StaticNonPublic).Invoke(null, null), Is.False);
-                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                        Assert.That(pending.Contains(sceneId), Is.True);
+                        Assert.That(service.GetMethod("ReconcileReopenedScenes", StaticNonPublic).Invoke(null, null), Is.True);
+                        Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True);
+                        Assert.That(pending.Contains(sceneId), Is.False);
                         Assert.That(b.gameObject.activeSelf, Is.True);
                         Assert.That(b.gameObject.layer, Is.Zero);
                         Undo.PerformUndo();

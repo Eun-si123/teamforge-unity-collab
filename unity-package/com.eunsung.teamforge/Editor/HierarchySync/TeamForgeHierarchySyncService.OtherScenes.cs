@@ -12,13 +12,20 @@ namespace EunSung.TeamForge
     // Scene as another file, which teammates do not have.
     public static partial class TeamForgeHierarchySyncService
     {
+        // Without a connection no scan does it. Later, what was dragged away would look deleted.
+        private static void FollowObjectsDraggedOffline()
+        {
+            if (LastShared.SceneIds.Count != 0 && !EditorApplication.isPlaying) FollowObjectsToOtherScenes();
+        }
+
         private static void FollowObjectsToOtherScenes()
         {
             foreach (var key in new List<string>(Held.InOtherScene.Keys))
             {
                 var target = Held.InOtherScene[key];
                 var parts = SplitKey(key);
-                if (target == null || !Authoritative.TryPeekByKey(key, out _))
+                // Without a connection, the rows are only of what the Scene's file has when it was opened again.
+                if (target == null || (_receivedSnapshot && !Authoritative.TryPeekByKey(key, out _)))
                 {
                     Held.InOtherScene.Remove(key);
                     continue;
@@ -54,7 +61,7 @@ namespace EunSung.TeamForge
                 Held.InOtherScene[pair.Key] = pair.Value;
                 var above = pair.Value.transform.parent;
                 if (unshared == null && (above == null || !moved.Exists(other => other.Value.transform == above)) &&
-                    (!TryGetSceneId(pair.Value.scene, out var sceneId) || !AuthoritativeSceneIds.Contains(sceneId))) unshared = pair.Value.name;
+                    (!TryGetSceneId(pair.Value.scene, out var sceneId) || !(AuthoritativeSceneIds.Contains(sceneId) || LastShared.SceneIds.Contains(sceneId)))) unshared = pair.Value.name;
                 if (IsSharedWhereItIs(pair.Value)) continue;
                 if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(parts.Item2)) TeamForgeHierarchyIdentityRegistry.Forget(parts.Item2);
                 TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(pair.Value);

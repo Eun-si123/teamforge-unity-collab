@@ -8,9 +8,10 @@ namespace EunSung.TeamForge
 {
     // Finding what changed means looking at every object of the open Scenes,
     // which takes a while in a large one, and one change is sent at a time
-    // (#1143). So one look serves all the new objects of a paste, and those that
-    // are shared anew because their Prefab changed, as long as nothing else happens here, and a look that found nothing is not
-    // followed by the next at once while teammates change one thing after another.
+    // (#1143). So one look serves all the new objects of a paste, all that were moved or edited together, and
+    // those that are shared anew because their Prefab changed, as long as nothing else happens here,
+    // and a look that found nothing is not followed by the next at once while teammates change one
+    // thing after another.
     public static partial class TeamForgeHierarchySyncService
     {
         private static class LastLook
@@ -23,14 +24,23 @@ namespace EunSung.TeamForge
             internal static Dictionary<string, GameObject> Objects;
             // False once rows were changed to what teammates have.
             internal static bool IsAsFound;
-            // The next new object can be sent without another look.
+            // The next change can be sent without another look.
             internal static bool GoesOn;
             internal static double NextAt;
             internal static int Count;
             private static double _at;
             private static double _took;
 
-            internal static bool IsRecent => GoesOn && EditorApplication.timeSinceStartup - _at < GoodForSeconds;
+            // A script can destroy one that it found. Unity tells of that later.
+            internal static bool IsRecent
+            {
+                get
+                {
+                    if (!GoesOn || EditorApplication.timeSinceStartup - _at >= GoodForSeconds) return false;
+                    foreach (var target in Objects.Values) if (target == null) return false;
+                    return true;
+                }
+            }
 
             internal static bool Take()
             {
@@ -51,15 +61,18 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            // After an object made here was accepted, or one that is shared anew was
+            // After an object made, moved or edited here was accepted, or one that is shared anew was
             // deleted for that, and nothing else came in between.
             internal static bool CanGoOn(HierarchyAppliedMessage message, bool isRenewal) => ByScene != null && IsAsFound &&
-                (isRenewal || (message.kind == "create_object" && message.deletedObjectIds.Length == 0)) &&
+                (isRenewal || (IsOneOfMany(message.kind) && message.deletedObjectIds.Length == 0)) &&
                 !message.componentTopologyChanged && !message.replayed && _nativePrimitiveOrigin == null;
+
+            private static bool IsOneOfMany(string kind) => kind is "create_object" or "reparent_object" or "reorder_sibling" or
+                "rename_object" or "set_active_state" or "set_object_settings";
 
             internal static void Finish()
             {
-                if (_pendingOperation?.Kind == "create_object" ||
+                if (IsOneOfMany(_pendingOperation?.Kind) ||
                     (_pendingOperation?.Kind == "delete_object" && IsRetired(_pendingOperation.SceneId, _pendingOperation.ObjectId))) return;
                 if (_pendingOperation == null && Objects?.Count > LargeSceneObjects) NextAt = _at + _took * PauseForEachSecond;
                 Clear();

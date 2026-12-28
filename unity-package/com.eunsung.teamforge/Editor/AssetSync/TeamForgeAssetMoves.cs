@@ -13,8 +13,7 @@ namespace EunSung.TeamForge
     // moved, and the last place that reaches the Coordinator counts. Nothing is
     // written over: where another file has the place, the asset gets a number.
     // Another place can put a script into another assembly, so the user is asked
-    // first, together with new scripts (TeamForgeSharedScripts). Scenes stay where
-    // they are, and so does a whole folder with one in it.
+    // first, together with new scripts (TeamForgeSharedScripts).
     // TeamForgeNewAssets notices the moves and calls this.
     internal static class TeamForgeAssetMoves
     {
@@ -35,6 +34,8 @@ namespace EunSung.TeamForge
         private static readonly List<string> ToForget = new List<string>();
         private static readonly List<TeamForgeAssetMoveDto> InFlight = new List<TeamForgeAssetMoveDto>();
         private static string _requestId;
+        // Sent when the connection was lost. The next snapshot says which of them arrived.
+        private static readonly Dictionary<string, string> Unanswered = new Dictionary<string, string>(StringComparer.Ordinal);
         // Teammates' moves to be done here.
         private static readonly HashSet<string> ToPlace = new HashSet<string>(StringComparer.Ordinal);
         // By GUID: where one is instead of its shared place.
@@ -50,21 +51,24 @@ namespace EunSung.TeamForge
             ToSend.Clear();
             ToForget.Clear();
             InFlight.Clear();
+            Unanswered.Clear();
             _requestId = null;
             ToPlace.Clear();
             Elsewhere.Clear();
             _nextTry = 0;
         }
 
-        // Whether it arrived shows in the next snapshot. It is sent again in any
-        // case, and what a teammate did after it is news then.
+        // It is sent again in any case, and what a teammate did after it is news then.
         internal static void Lost()
         {
-            foreach (var move in InFlight) if (move.path.Length != 0) Paths[move.asset] = move.path;
+            foreach (var move in InFlight) Unanswered[move.asset] = move.path;
             Queue(InFlight);
             InFlight.Clear();
             _requestId = null;
         }
+
+        // All that the Session has came.
+        internal static void ForgetUnanswered() => Unanswered.Clear();
 
         private static void Queue(List<TeamForgeAssetMoveDto> moves)
         {
@@ -82,6 +86,8 @@ namespace EunSung.TeamForge
             public List<string> toPlace = new List<string>();
             public List<string> elsewhere = new List<string>();
             public List<string> elsewherePaths = new List<string>();
+            public List<string> unanswered = new List<string>();
+            public List<string> unansweredPaths = new List<string>();
         }
 
         internal static Kept Keep()
@@ -95,6 +101,8 @@ namespace EunSung.TeamForge
             kept.toPlace.AddRange(ToPlace);
             kept.elsewhere.AddRange(Elsewhere.Keys);
             kept.elsewherePaths.AddRange(Elsewhere.Values);
+            kept.unanswered.AddRange(Unanswered.Keys);
+            kept.unansweredPaths.AddRange(Unanswered.Values);
             return kept;
         }
 
@@ -106,6 +114,7 @@ namespace EunSung.TeamForge
             ToForget.AddRange(kept.toForget);
             ToPlace.UnionWith(kept.toPlace);
             for (var index = 0; index < kept.elsewhere.Count; index++) Elsewhere[kept.elsewhere[index]] = kept.elsewherePaths[index];
+            for (var index = 0; index < kept.unanswered.Count; index++) Unanswered[kept.unanswered[index]] = kept.unansweredPaths[index];
         }
 
         // Where a teammate's file belongs that is made here only now.
@@ -122,9 +131,9 @@ namespace EunSung.TeamForge
 
         internal static void PlaceLater(string guid) => ToPlace.Add(guid);
 
-        // Below Assets, at a place every computer has. The Project Baseline names its Scene by path, so Scenes stay where they are.
+        // Below Assets, at a place every computer has.
         internal static bool IsMovedPath(string path) => TeamForgeNewAssets.IsAssetPath(path) && TeamForgeMediaFiles.IsPortablePath(path) &&
-            !TeamForgeNewAssets.IsScene(path) && (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
+            (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
 
         private static bool IsSameKind(string path, string other) =>
             string.Equals(Path.GetExtension(path), Path.GetExtension(other), StringComparison.OrdinalIgnoreCase);
@@ -157,9 +166,9 @@ namespace EunSung.TeamForge
             foreach (var place in held)
             {
                 if (AssetDatabase.IsValidFolder(place)) TeamForgeAssetEditService.Notice("move " + place,
-                    $"The new place or name of '{place}' is not shared, because it holds a Scene or another file that TeamForge does not move. Teammates get it with the next Project Baseline.");
+                    $"The new place or name of '{place}' is not shared, because it holds a file that TeamForge does not move. Teammates get it with the next Project Baseline.");
                 else TeamForgeAssetEditService.Notice("move",
-                    $"The new place or name of '{place}' is not shared: Scenes, some other files and names that not every computer takes are not. Teammates get it with the next Project Baseline.");
+                    $"The new place or name of '{place}' is not shared: some kinds of files and names that not every computer takes are not. Teammates get it with the next Project Baseline.");
             }
             if (mine.Count > MaximumAtOnce) TeamForgeAssetEditService.Notice("moves",
                 $"{mine.Count} assets were moved together. Teammates get their new places with the next Project Baseline.");
@@ -169,7 +178,7 @@ namespace EunSung.TeamForge
                 foreach (var place in held) isHeld |= path.StartsWith(place + "/", StringComparison.Ordinal);
                 if (!isHeld) ToSend.Add(guid);
                 // Or whoever joins next would get it back to where it was.
-                else if (Paths.ContainsKey(guid) || IsInFlight(guid)) ToForget.Add(guid);
+                else if (Paths.ContainsKey(guid) || IsInFlight(guid) || Unanswered.ContainsKey(guid)) ToForget.Add(guid);
             }
         }
 
@@ -232,6 +241,13 @@ namespace EunSung.TeamForge
                 if (moves.Count == MaximumInMessage) break;
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 var isThisCode = TeamForgeMediaFiles.IsCode(path);
+                if (guid == TeamForgeConnectionService.RequiredComponentSceneId)
+                {
+                    ToSend.Remove(guid);
+                    TeamForgeAssetEditService.Notice("move " + guid, $"The new place or name of '{path}' is not shared: this Session shares the Colliders of that Scene " +
+                        "as an earlier version did, by where the Scene is. Teammates get it with the next Project Baseline.");
+                    continue;
+                }
                 // Or it was deleted since.
                 var isShared = TeamForgeNewAssets.IsHere(guid) && IsMovedPath(path) && (!isThisCode || TeamForgeConnectionService.AssetScriptsAvailable);
                 // A script goes once this Project compiles with it there, and scripts go in a message of their own.
@@ -304,7 +320,8 @@ namespace EunSung.TeamForge
                 return;
             }
             var guid = move.asset;
-            var isNews = !(Paths.TryGetValue(guid, out var before) && before == move.path);
+            var isNews = !(Paths.TryGetValue(guid, out var before) && before == move.path) &&
+                !(isSnapshot && Unanswered.TryGetValue(guid, out var mine) && mine == move.path);
             Put(move);
             // Mine reaches the Coordinator after this one, unless a teammate moved it while this Editor was away.
             if (!isNews || IsInFlight(guid) || (!isSnapshot && (ToSend.Contains(guid) || ToForget.Contains(guid)))) return;

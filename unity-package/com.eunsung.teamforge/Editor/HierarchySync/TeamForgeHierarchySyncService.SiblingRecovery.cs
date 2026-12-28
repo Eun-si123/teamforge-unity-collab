@@ -82,14 +82,14 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static void PreserveLocalSiblingOrders(TeamForgeTransformRecoveryScope scope, bool review, Scene sceneOnly)
+        private static void PreserveLocalSiblingOrders(TeamForgeTransformRecoveryScope scope, bool review, Scene sceneOnly, List<EditedScene> edited)
         {
             if (!_siblingScopeEnabled) return;
             foreach (var row in SiblingRecovery.Rows())
                 if (IsOutdatedDraft(row.needsReview, row.scope, row.scenePath, scope, sceneOnly) && !SiblingRecovery.Remove(row.Key, out var error)) SetStatus(error);
-            foreach (var sceneId in SceneIdsWithOwnEdits(sceneOnly))
-                if (TryFindLoadedScene(sceneId, out var scene))
-                    foreach (var group in Authoritative.SceneSiblingGroups(sceneId)) ArchiveSiblingOrder(scope, scene, sceneId, group, review);
+            foreach (var own in edited)
+                foreach (var group in Authoritative.SceneSiblingGroups(own.Id))
+                    if (!own.HasOrderOf(group)) ArchiveSiblingOrder(scope, own.Scene, own.Id, group, review);
         }
 
         // A draft holds one move among the same children. What else changed in a

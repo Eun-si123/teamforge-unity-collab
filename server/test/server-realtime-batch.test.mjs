@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import { WebSocket } from "ws";
+import { DEFAULTS } from "../src/config.mjs";
+import { createSessionAuthority, makeSessionKey } from "../src/session-authority.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS } from "../src/policy-profile.mjs";
 import {
@@ -30,7 +32,7 @@ async function withServer(options, run) {
   }
 }
 
-async function connect(url, { userId = "editor-a", sessionId = "batch", batch = true, transform = true } = {}) {
+async function connect(url, { userId = "editor-a", sessionId = "batch", batch = true, transform = true, hierarchy = false } = {}) {
   const socket = new WebSocket(url);
   await once(socket, "open");
   const received = [];
@@ -66,6 +68,7 @@ async function connect(url, { userId = "editor-a", sessionId = "batch", batch = 
     type: "hello", protocolVersion: 1, requestId: `hello-${userId}`, userName: userId, projectId: "batch-project",
     sessionId, userId, userColor: "#64B5F6", supportsPresence: true,
     ...(transform ? { supportsTransformSync: true } : {}),
+    ...(hierarchy ? { supportsHierarchySync: true, supportsHierarchyActiveState: true } : {}),
     ...(batch === null ? {} : { supportsRealtimeBatch: batch }),
   });
   const ack = await next(message => message.type === "hello_ack" || message.type === "error");
@@ -233,6 +236,146 @@ test("a connection that did not negotiate batches is told so and nothing applies
     assert.equal((await editor.next(forRequest("after"))).type, "lock_granted");
     editor.socket.close();
   });
+});
+
+const sceneId = "0123456789abcdef0123456789abcdef";
+const madeId = index => `tf:${index.toString(16).padStart(32, "0")}`;
+const pose = { localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } };
+const create = (index, baseRevision, parentObjectId = "", siblingIndex = 0, overrides = {}) => ({
+  type: "hierarchy_operation", protocolVersion: 1, requestId: `create-${index}`, operationId: `created-${index}`, userId: "editor-a",
+  kind: "create_object", sceneId, objectId: madeId(index), baseRevision, name: `Made ${index}`, parentObjectId, siblingIndex, ...pose, ...overrides,
+});
+
+test("one frame makes all the objects of a paste, each shared and answered as if sent alone (#1143)", async () => {
+  await withServer({}, async url => {
+    const editor = await connect(url, { hierarchy: true });
+    assert.equal(editor.ack.realtimeBatchHierarchy, true);
+    const saved = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-1-0";
+    editor.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0,
+      objects: [{ objectId: saved, name: "Saved", parentObjectId: "", siblingIndex: 0, ...pose }] });
+    const base = (await editor.next(message => message.type === "hierarchy_seed_accepted")).serverRevision;
+    const teammate = await connect(url, { userId: "editor-b", hierarchy: true });
+    await teammate.next(message => message.type === "hierarchy_snapshot");
+
+    // A tree and its neighbour, parents first, all made at the same revision.
+    editor.send(batch([create(1, base, "", 1), create(2, base, madeId(1)), create(3, base, madeId(1), 1), create(4, base, madeId(3)), create(5, base, "", 2)]));
+    for (const side of [editor, teammate])
+      for (let index = 1; index <= 5; index += 1) {
+        const applied = await side.next(message => message.type === "hierarchy_applied");
+        assert.equal(applied.operationId, `created-${index}`);
+        assert.equal(applied.serverRevision, base + index);
+      }
+
+    // What a teammate did among them meanwhile is still news to the sender. What does not depend on it goes on.
+    teammate.send({ ...create(9, base + 5, madeId(1), 0), userId: "editor-b" });
+    await editor.next(message => message.operationId === "created-9");
+    editor.send(batch([create(10, base + 5, saved), create(11, base + 5, madeId(1), 2), create(12, base + 5, madeId(11)), create(13, base + 5, saved, 1)]));
+    const answers = [];
+    for (let index = 0; index < 4; index += 1)
+      answers.push(await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict"));
+    assert.deepEqual(answers.map(message => message.operationId), ["created-10", "created-11", "created-12", "created-13"]);
+    assert.deepEqual(answers.map(message => message.reason ?? "applied"), ["applied", "stale_revision", "stale_revision", "applied"]);
+
+    // What someone changes on many objects at once comes together too. Only the one that a teammate changed is refused.
+    teammate.send({ ...create(1, base + 8), kind: "rename_object", name: "Theirs", requestId: "their-name", operationId: "their-name", userId: "editor-b" });
+    await editor.next(message => message.operationId === "their-name");
+    const edit = (index, kind, fields) => ({ ...create(index, base + 8), requestId: `${kind}-${index}`, operationId: `${kind}-${index}`, kind, ...fields });
+    editor.send(batch([edit(1, "rename_object", { name: "Mine" }), edit(2, "rename_object", { name: "Mine 2" }),
+      edit(4, "set_active_state", { activeState: "inactive" }), edit(5, "set_active_state", { activeState: "inactive" })]));
+    const edits = [];
+    for (let index = 0; index < 4; index += 1)
+      edits.push(await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict"));
+    assert.deepEqual(edits.map(message => message.reason ?? "applied"), ["stale_revision", "applied", "applied", "applied"]);
+
+    // A teammate has just selected the parent of a whole tree. All of it can be sent again, also when nothing else changed.
+    const now = base + 12;
+    teammate.send(lock(0, { requestId: "their-lock", userId: "editor-b", sceneId, objectId: saved }));
+    await teammate.next(forRequest("their-lock"));
+    editor.send(batch([create(30, now, saved), create(31, now, madeId(30)), create(32, now, madeId(31)), create(33, now, "", 3)]));
+    // And one paste can take more than one frame.
+    editor.send(batch([create(34, now, madeId(30), 1), create(35, now, madeId(33)), create(36, now, "", 4)], "second"));
+    const reasons = [];
+    for (let index = 0; index < 7; index += 1)
+      reasons.push((await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict")).reason ?? "applied");
+    assert.deepEqual(reasons, ["parent_locked_by_other_user", "stale_revision", "stale_revision", "applied", "stale_revision", "applied", "applied"]);
+
+    // What changes a list in another way, and what a Collider belongs to, comes alone.
+    editor.send(batch([create(20, base + 8), { ...create(5, base + 8), kind: "delete_object" }], "mixed"));
+    assert.equal((await editor.next(forRequest("mixed"))).code, "invalid_realtime_batch");
+    editor.send(batch([create(20, base + 8), create(22, base + 8, "", 0, { primitiveTemplate: "unity-cube-v1" })], "shape"));
+    assert.equal((await editor.next(forRequest("shape"))).code, "invalid_realtime_batch");
+    editor.socket.close();
+    teammate.socket.close();
+  });
+});
+
+test("one frame moves several objects out of one list into another (#1143)", async () => {
+  await withServer({}, async url => {
+    const editor = await connect(url, { hierarchy: true });
+    editor.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0, objects: [] });
+    let seen = (await editor.next(message => message.type === "hierarchy_seed_accepted")).serverRevision;
+    const teammate = await connect(url, { userId: "editor-b", hierarchy: true });
+    await teammate.next(message => message.type === "hierarchy_snapshot");
+    const reasons = async count => {
+      const all = [];
+      for (let index = 0; index < count; index += 1) {
+        const answer = await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict");
+        seen = Math.max(seen, answer.serverRevision);
+        all.push(answer.reason ?? "applied");
+      }
+      return all;
+    };
+    editor.send(batch([1, 2, 3, 4, 5].map(index => create(index, seen, "", index - 1))));
+    await reasons(5);
+
+    let sent = 0;
+    const move = (index, siblingIndex, parentObjectId, baseRevision = seen) => ({ ...create(index, baseRevision, parentObjectId, siblingIndex),
+      kind: "reparent_object", requestId: `moved-${sent}`, operationId: `moved-${sent++}` });
+    // Each gives the ones behind it in the old list another place.
+    editor.send(batch([move(2, 0, madeId(1)), move(3, 1, madeId(1)), move(5, 2, madeId(1))]));
+    assert.deepEqual(await reasons(3), ["applied", "applied", "applied"]);
+
+    // A teammate has another one there now, which is news to all of them. What is behind the first is refused too.
+    teammate.send({ ...move(4, 0, madeId(1)), userId: "editor-b" });
+    const before = seen;
+    await reasons(1);
+    editor.send(batch([move(2, 0, "", before), move(3, 1, "", before)]));
+    assert.deepEqual(await reasons(2), ["stale_revision", "stale_revision"]);
+    editor.send(batch([move(2, 0, ""), move(3, 1, "")]));
+    assert.deepEqual(await reasons(2), ["applied", "applied"]);
+
+    // A place that only its own move changed does not hide a name that a teammate gave it. Two cannot be in each other.
+    teammate.send({ ...create(1, seen), kind: "rename_object", name: "Theirs", requestId: "name", operationId: "name", userId: "editor-b" });
+    const known = seen;
+    await reasons(1);
+    editor.send(batch([move(3, 0, madeId(5), known), { ...create(1, known), kind: "rename_object", name: "Mine", requestId: "mine", operationId: "mine" }, move(5, 0, madeId(3), known)]));
+    assert.deepEqual(await reasons(3), ["applied", "stale_revision", "stale_revision"]);
+    editor.socket.close();
+    teammate.socket.close();
+  });
+});
+
+test("what was put in a part of a Prefab instance can be sent again with the instance (#1143)", () => {
+  const authority = createSessionAuthority({ ...DEFAULTS });
+  const join = (connectionId, userId) => {
+    const connection = { connectionId, userId, userName: userId, userColor: "#336699", projectId: "project", sessionId: "session",
+      sessionKey: makeSessionKey("project", "session"), supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+      supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true };
+    authority.dispatch({ type: "register_presence", connection, requestId: "hello", nowUnixMs: 1000 });
+    return connection;
+  };
+  const [editor, teammate] = [join("a", "editor-a"), join("b", "editor-b")];
+  const shelf = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-1-0";
+  authority.dispatch({ type: "hierarchy_seed", connection: editor, nowUnixMs: 2000, message: { requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0,
+    objects: [{ objectId: shelf, name: "Shelf", parentObjectId: "", siblingIndex: 0, ...pose }] } });
+  authority.dispatch({ type: "lock_request", connection: teammate, nowUnixMs: 2500,
+    message: { type: "lock_request", requestId: "lock", userId: "editor-b", sceneId, objectId: shelf } });
+  const sent = { revisions: new Set(), refused: new Map() };
+  const base = authority.sessions.get(editor.sessionKey).revision;
+  const answerOf = message => authority.dispatch({ type: "hierarchy_operation", connection: editor, batch: sent, nowUnixMs: 3000, message }).effects.at(-1).message;
+  assert.equal(answerOf(create(1, base, shelf, 0, { prefabAssetGuid: "0123456789abcdef0123456789abcdef",
+    prefabParts: [{ objectId: madeId(2), name: "Body", parentObjectId: madeId(1), siblingIndex: 0, ...pose }] })).reason, "parent_locked_by_other_user");
+  assert.equal(answerOf(create(3, base, madeId(2))).reason, "stale_revision");
 });
 
 test("batched items still count toward the message rate", async () => {

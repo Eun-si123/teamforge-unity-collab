@@ -1113,7 +1113,7 @@ const changesLength = edits => Array.isArray(edits) &&
 // Transform. Otherwise a long paste kept a teammate from creating or moving
 // anything until it ended. A shared primitive's Collider is checked where that
 // transaction is prepared.
-function hasSeenWhatItEdits(session, message, key) {
+function hasSeenWhatItEdits(session, message, key, ownRevisions) {
   const seen = message.baseRevision;
   if (seen === session.revision) return true;
   const target = session.hierarchyObjects.get(key);
@@ -1121,19 +1121,26 @@ function hasSeenWhatItEdits(session, message, key) {
   // list that someone made longer or shorter stand for that list as it was.
   if (componentValueOfKind(message.kind)?.combine)
     return seen < session.revision && !(target?.hierarchyRevision > seen && changesLength(message.componentEdits));
-  if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
+  if (seen > session.revision) return false;
+  // Moving one of several out of a list gives those behind it another place. What a teammate did to that
+  // list before was news to the first of them already, and its name is not what a move changes.
+  if (target?.hierarchyRevision > seen && !(message.kind === "reparent_object" && ownRevisions?.has(target.hierarchyRevision))) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
-  if (!hasSeenChildrenItEdits(session, message, seen, target)) return false;
+  if (!hasSeenChildrenItEdits(session, message, seen, target, ownRevisions)) return false;
   return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
 }
 
-function hasSeenChildrenItEdits(session, message, seen, target) {
+// What the sender itself changed just before, in the same frame, is no news to it.
+function hasSeenChildrenItEdits(session, message, seen, target, own) {
   // Unknown after a restore or for a Session built elsewhere: assume just now.
   if ((session.hierarchyStructureRevision ?? session.revision) <= seen) return true;
   const objects = session.hierarchyObjects;
   const sceneId = message.sceneId.trim();
-  const unchanged = parentId => (session.hierarchyChildrenRevisions?.get(objectKey(sceneId, parentId)) ??
-    session.hierarchyChildrenKnownSince ?? session.revision) <= seen;
+  const unchanged = parentId => {
+    const changed = session.hierarchyChildrenRevisions?.get(objectKey(sceneId, parentId)) ??
+      session.hierarchyChildrenKnownSince ?? session.revision;
+    return changed <= seen || own?.has(changed) === true;
+  };
   if (message.kind === "create_object" || message.kind === "reparent_object") {
     // A parent deleted since, or moved under this object, is news to the
     // sender: it applies that first and then looks at its own edit again.
@@ -1168,6 +1175,7 @@ export function prepareHierarchyOperation(
   config,
   targetLockedByOther,
   timestamp = Date.now(),
+  ownRevisions = undefined,
 ) {
   const sceneId = message.sceneId.trim();
   const objectId = message.objectId.trim();
@@ -1207,7 +1215,7 @@ export function prepareHierarchyOperation(
   let transformState = null;
   let reparentedFromDepth = 0;
 
-  if (!hasSeenWhatItEdits(session, message, key)) {
+  if (!hasSeenWhatItEdits(session, message, key, ownRevisions)) {
     return {
       conflict: "stale_revision",
       reason: `baseRevision ${message.baseRevision} does not match server revision ${session.revision}.`,

@@ -1004,6 +1004,8 @@ namespace EunSung.TeamForge
         {
             button.style.flexGrow = 1;
             button.style.marginRight = 4;
+            // In a narrow window the last ones go below.
+            row.style.flexWrap = Wrap.Wrap;
             row.Add(button);
         }
 
@@ -1021,6 +1023,8 @@ namespace EunSung.TeamForge
 
             var value = new Label("—");
             value.style.flexGrow = 1;
+            // As wide as what is left, so that a long one goes on below.
+            value.style.flexBasis = 0;
             value.style.whiteSpace = WhiteSpace.Normal;
             row.Add(value);
             return value;

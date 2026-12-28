@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -514,8 +515,7 @@ namespace EunSung.TeamForge
                 _primitiveSentAt = EditorApplication.timeSinceStartup;
                 return;
             }
-            PendingByRequestId.Remove(_pendingOperation.RequestId);
-            _pendingOperation = null;
+            FinishPending();
             _primitiveOperationJson = null;
             PauseHierarchyRecovery("The shared primitive request outcome is unconfirmed. Reconnect to load the authoritative Scene.");
         }
@@ -671,6 +671,7 @@ namespace EunSung.TeamForge
                     deletedByScene.Add(row.sceneId, ids = new HashSet<string>(StringComparer.Ordinal));
                 ids.Add(row.objectId);
             }
+            using var gone = TeamForgeObjectIdentity.LookForAll(deletedByScene.Values.SelectMany(ids => ids));
             foreach (var pair in deletedByScene)
                 foreach (var id in pair.Value)
                     if (!ValidateResolvedDeletion(pair.Key, id, pair.Value, out error, validateNativeSubtree)) return false;
@@ -683,7 +684,12 @@ namespace EunSung.TeamForge
             error = string.Empty;
             if (IsRetired(sceneId, objectId) || !TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target)) return true;
             if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != sceneId)
-            { error = "Shared primitive deletion resolved to a different local Scene."; return false; }
+            {
+                // Dragged to another Scene here, where it stays. See TryDestroyDeletedObjects.
+                if (actualSceneId.Length != 0 && TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId)) return true;
+                error = "Shared primitive deletion resolved to a different local Scene.";
+                return false;
+            }
             // Never delete a modified local surface on a live receipt or
             // a reconnect tombstone (which carries no visual payload). What was
             // changed and shared is not only here.

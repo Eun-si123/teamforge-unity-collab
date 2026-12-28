@@ -399,6 +399,8 @@ namespace EunSung.TeamForge.Tests
             private readonly EnterPlayModeOptions _playOptions = EditorSettings.enterPlayModeOptions;
             private readonly SlowLink _link;
             internal bool Paused { set => _link.Paused = value; }
+            internal bool LosesAnswers { set => _link.LosesAnswers = value; }
+            internal string BreaksBefore { set => _link.BreaksBefore = value; }
             private readonly PackagedProject _packaged;
             // One left by a test that failed while it waited.
             internal static SavedSceneSession Open { get; private set; }
@@ -417,6 +419,8 @@ namespace EunSung.TeamForge.Tests
                 EnsureTemporaryFolder();
                 _path = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                // A test that failed can have left some, and one saved in the place of such a Scene is not a new one.
+                foreach (var left in AssetDatabase.FindAssets("t:Scene", new[] { TemporaryFolder })) AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(left));
                 build();
                 Assert.That(EditorSceneManager.SaveScene(scene, _path), Is.True);
                 if (IsPackagedHost) _packaged = new PackagedProject(_path, _sessionId);
@@ -492,7 +496,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     yield return null;
                     difference = !Teammate.IsAnswered ? "the teammate waits for an answer"
-                        : TeamForgeHierarchySyncService.HasPendingOperation ? "this Editor waits for an answer" : DifferenceFrom(RowsOf(Teammate, scene), scene);
+                        : TeamForgeHierarchySyncService.HasPendingOperation || TeamForgeHierarchySyncService.HasUnsentComponents ? "this Editor has more to send" : DifferenceFrom(RowsOf(Teammate, scene), scene);
                     if (difference != null) since = EditorApplication.timeSinceStartup;
                 }
                 Assert.That(difference, Is.Null, $"{TeamForgeConnectionService.State} {TeamForgeHierarchySyncService.Status}");
@@ -501,7 +505,7 @@ namespace EunSung.TeamForge.Tests
                     yield return late.Join(ProjectId, _sessionId);
                     Assert.That(late.Rows.Count, Is.EqualTo(Teammate.Rows.Count));
                     foreach (var row in late.Rows.Values)
-                        Assert.That(JsonUtility.ToJson(Teammate.Rows[row.objectId]), Is.EqualTo(JsonUtility.ToJson(row)));
+                        Assert.That(JsonUtility.ToJson(Teammate.Rows[row.objectId]), Is.EqualTo(JsonUtility.ToJson(row)), row.name);
                 }
             }
 
@@ -563,7 +567,9 @@ namespace EunSung.TeamForge.Tests
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
-                (SavedSceneSession.Open is { } open ? "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
+                $"Waiting: {TeamForgeHierarchySyncService.Waiting}. Assets: {TeamForgeAssetEditService.Pending}. " +
+                (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => $"{row.name} {row.objectId.Split('-').Last()} in {row.sceneId.Substring(0, 4)}"))}. " +
+                    "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
         }
 
         private static HierarchyOperationMessage TeammateEdit(GameObject target, Component component, string path, string kind, string value)

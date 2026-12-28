@@ -134,9 +134,60 @@ namespace EunSung.TeamForge
             // Play Mode's objects are not those of the Scene, and what came from
             // teammates meanwhile is not in it yet.
             if (EditorApplication.isPlaying || PlayEdits.Count != 0) return;
-            PreserveLocalRenames(scope, review, scene);
-            PreserveLocalReparents(scope, review, scene);
-            PreserveLocalSiblingOrders(scope, review, scene);
+            var edited = new List<EditedScene>();
+            foreach (var sceneId in SceneIdsWithOwnEdits(scene))
+                if (TryFindLoadedScene(sceneId, out var own)) edited.Add(new EditedScene(sceneId, own));
+            var gone = new List<string>();
+            foreach (var own in edited)
+                foreach (var shared in Authoritative.SceneSnapshot(own.Id))
+                    if (!own.Has(shared)) gone.Add(shared.ObjectId);
+            using var lookedFor = TeamForgeObjectIdentity.LookForAll(gone);
+            PreserveLocalRenames(scope, review, scene, edited);
+            PreserveLocalReparents(scope, review, scene, edited);
+            PreserveLocalSiblingOrders(scope, review, scene, edited);
+        }
+
+        // The shared objects that are here, read all at once. Looking each up by its identity takes
+        // seconds in a large Scene, so that is only done for what differs.
+        private sealed class EditedScene
+        {
+            internal readonly string Id;
+            internal readonly Scene Scene;
+            private readonly Dictionary<string, GameObject> _objects = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+
+            internal EditedScene(string id, Scene scene)
+            {
+                (Id, Scene) = (id, scene);
+                Generated.Invalidate();
+                foreach (var target in ObjectsIn(scene))
+                    if ((TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var objectId) && Authoritative.Contains(id, objectId)) ||
+                        TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(target, out objectId)) _objects[objectId] = target;
+            }
+
+            internal bool Has(TeamForgeHierarchyState shared) => _objects.ContainsKey(shared.ObjectId);
+
+            internal bool HasNameOf(TeamForgeHierarchyState shared) => _objects.TryGetValue(shared.ObjectId, out var target) && NameOf(target) == shared.Name;
+
+            internal bool HasParentOf(TeamForgeHierarchyState shared)
+            {
+                if (!_objects.TryGetValue(shared.ObjectId, out var target)) return false;
+                var parent = target.transform.parent;
+                return string.IsNullOrEmpty(shared.ParentObjectId) ? parent == null
+                    : parent != null && _objects.TryGetValue(shared.ParentObjectId, out var known) && known == parent.gameObject;
+            }
+
+            internal bool HasOrderOf(List<TeamForgeHierarchyState> group)
+            {
+                var last = -1;
+                foreach (var shared in group)
+                {
+                    if (!HasParentOf(shared)) return false;
+                    var index = _objects[shared.ObjectId].transform.GetSiblingIndex();
+                    if (index <= last) return false;
+                    last = index;
+                }
+                return true;
+            }
         }
 
         // One read again from its file can just be older than the Session.
@@ -153,14 +204,14 @@ namespace EunSung.TeamForge
             TeamForgeTransformRecoveryScope scope, Scene scene) =>
             !needsReview && drafted.Key == scope.Key && (!scene.IsValid() || scenePath == scene.path);
 
-        private static void PreserveLocalRenames(TeamForgeTransformRecoveryScope scope, bool review, Scene scene)
+        private static void PreserveLocalRenames(TeamForgeTransformRecoveryScope scope, bool review, Scene scene, List<EditedScene> edited)
         {
             if (!_renameScopeEnabled) return;
             foreach (var row in RenameRecovery.Rows())
                 if (IsOutdatedDraft(row.needsReview, row.scope, row.scenePath, scope, scene) && !RenameRecovery.Remove(row.Key, out var error)) SetStatus(error);
-            foreach (var sceneId in SceneIdsWithOwnEdits(scene))
-                foreach (var shared in Authoritative.SceneSnapshot(sceneId))
-                    if (TryRenameTarget(shared, out var target) && NameOf(target) != shared.Name)
+            foreach (var own in edited)
+                foreach (var shared in Authoritative.SceneSnapshot(own.Id))
+                    if (!own.HasNameOf(shared) && TryRenameTarget(shared, out var target) && NameOf(target) != shared.Name)
                         ArchiveRename(scope, shared, target, review);
         }
 

@@ -105,17 +105,19 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // Only one of them is on its way, and the others wait for its answer.
-        [TestCase("move")]
-        [TestCase("name")]
-        [TestCase("active")]
-        [TestCase("layer")]
-        public void AChangeToSeveralObjectsSurvivesATeammatesNewObjectAboveThem(string change)
+        // Either all of them are on their way, or the others wait for the answer to one.
+        [Test]
+        public void AChangeToSeveralObjectsSurvivesATeammatesNewObjectAboveThem(
+            [Values("move", "name", "active", "layer")] string change, [Values(1, 3)] int atOnce)
         {
+            using (new NegotiatedCapability("RealtimeBatchAvailable", atOnce > 1))
+            using (new NegotiatedCapability("HierarchyBatchesAvailable", atOnce > 1))
             using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
             using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
             {
+                // Several in one message tell other parts of TeamForge of this connection.
+                TeamForgeHierarchyIdentityRegistry.BeginConnectionIdentityEpoch(TeamForgeConnectionService.ConnectionId);
                 var (objects, ids) = ReceiveTeammateCreates(scenario, "Shelf", "A", "B", "C");
                 var shelf = objects[0].transform;
                 shelf.localPosition = new Vector3(3f, 0f, 0f);
@@ -135,17 +137,24 @@ namespace EunSung.TeamForge.Tests
                     else if (change == "active") objects[i].SetActive(false);
                     else objects[i].layer = 4;
                 ScanLocalChanges(scenario);
-                Assert.That(scenario.SentOperations, Has.Count.EqualTo(1));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(atOnce));
 
                 ReceiveTeammateCreate(scenario, "Lamp", 2, ShiftedRows(scenario, ids, 1));
                 Check("after the teammate's new object");
                 Assert.That(shelf.parent.Find("Lamp").GetSiblingIndex(), Is.EqualTo(2));
-                RefuseAsStale(scenario.SentOperations[0]);
-                Check("after the refusal");
+                foreach (var sent in scenario.SentOperations.ToArray())
+                {
+                    RefuseAsStale(sent);
+                    Check("after a refusal");
+                }
                 scenario.Update();
-                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2), TeamForgeHierarchySyncService.Status);
-                Assert.That(scenario.SentOperations[1].kind, Is.EqualTo(scenario.SentOperations[0].kind));
-                Assert.That(scenario.SentOperations[1].objectId, Is.EqualTo(scenario.SentOperations[0].objectId));
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2 * atOnce), TeamForgeHierarchySyncService.Status + "\n" + string.Join("\n",
+                    scenario.SentOperations.ConvertAll(sent => $"{sent.kind} {Array.IndexOf(ids, sent.objectId)} '{sent.name}' at {sent.baseRevision}")));
+                for (var i = 0; i < atOnce; i++)
+                {
+                    Assert.That(scenario.SentOperations[atOnce + i].kind, Is.EqualTo(scenario.SentOperations[i].kind));
+                    Assert.That(scenario.SentOperations[atOnce + i].objectId, Is.EqualTo(scenario.SentOperations[i].objectId));
+                }
             }
         }
 

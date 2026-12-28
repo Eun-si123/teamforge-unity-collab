@@ -48,7 +48,7 @@ namespace EunSung.TeamForge
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "Collaboration service is already using this port",
-                        "The listener was not terminated because TeamForge could not prove ownership. Close its owning application or choose another port, then retry.",
+                        "The listener was not terminated because TeamForge could not prove ownership. Close its owning application, or choose another port: press Stop Collaboration, then change the number after the last colon of the Host address in Manual connection settings (수동 연결 설정). Then retry.",
                         "Retry");
                 case "durable_store_busy":
                     return new TeamForgeRecoveryPresentation(
@@ -140,7 +140,7 @@ namespace EunSung.TeamForge
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "Host Project transfer is no longer available",
-                        "TeamForge can no longer prove the exact Direct Seed is advertised. Restart Host collaboration before asking Guests to retry.",
+                        "TeamForge can no longer prove the exact Direct Seed is advertised. Start collaboration again before asking Guests to retry. The running Host is stopped first.",
                         "Restart Host");
                 case "host_commit_reply_timeout":
                     return new TeamForgeRecoveryPresentation(

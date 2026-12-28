@@ -24,28 +24,53 @@ namespace EunSung.TeamForge
         }
 
         private static readonly Dictionary<string, Owner> ById = new Dictionary<string, Owner>(StringComparer.Ordinal);
+        private static readonly Dictionary<EntityId, string> IdOf = new Dictionary<EntityId, string>();
         // Objects whose identity is another's. Known again after compiling.
         private static readonly Dictionary<EntityId, string> Borrowed = new Dictionary<EntityId, string>();
+        // Those that another object has in the saved file by now, while the Session still
+        // knows the one before by it: its deletion waits for a teammate.
+        private static readonly HashSet<string> Reused = new HashSet<string>(StringComparer.Ordinal);
 
+        private static bool _isInitialized;
+        private static bool _isLeavingEditMode;
+
+        // Whoever asks for identities at such a moment calls this first, so that they are known by then.
         [InitializeOnLoadMethod]
-        private static void Initialize()
+        internal static void Initialize()
         {
+            if (_isInitialized) return;
+            _isInitialized = true;
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
             AssemblyReloadEvents.afterAssemblyReload += RestoreAfterReload;
             EditorSceneManager.sceneClosing += (scene, _) => SceneRead(scene);
-            EditorSceneManager.sceneOpened += (scene, _) => SceneRead(scene);
-            EditorApplication.playModeStateChanged += state =>
+            EditorSceneManager.sceneOpened += (scene, _) => SceneSaved(scene);
+            // What is there now was there before anything that is dragged in later.
+            EditorApplication.delayCall += () =>
             {
-                if (state != PlayModeStateChange.ExitingEditMode) return;
-                ById.Clear();
-                Borrowed.Clear();
+                for (var index = 0; index < SceneManager.sceneCount; index++)
+                    if (SceneManager.GetSceneAt(index) is { isLoaded: true } scene)
+                        foreach (var (target, id) in IdsIn(scene)) Owns(target, id, id.ToString());
             };
         }
 
+        // Play Mode replaces everything.
+        internal static void LeaveEditMode(Action withIdentities)
+        {
+            _isLeavingEditMode = true;
+            try { withIdentities(); }
+            finally { _isLeavingEditMode = false; }
+            ById.Clear();
+            IdOf.Clear();
+            Borrowed.Clear();
+        }
+
+        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && (_isLeavingEditMode || !EditorApplication.isPlayingOrWillChangePlaymode);
+
         // Prefab instances get new objects for the same parts whenever their
-        // asset changes, and Play Mode replaces everything.
-        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && id.targetPrefabId == 0UL &&
-            !EditorApplication.isPlayingOrWillChangePlaymode;
+        // asset changes. Only another instance is another object then.
+        private static bool IsAnother(GameObject owner, GameObject target, GlobalObjectId id) => owner != target &&
+            (id.targetPrefabId == 0UL || (owner != null && PrefabUtility.GetOutermostPrefabInstanceRoot(owner) is var root && root != null &&
+                root != PrefabUtility.GetOutermostPrefabInstanceRoot(target)));
 
         internal static bool Owns(GameObject target, GlobalObjectId id, string objectId)
         {
@@ -59,21 +84,86 @@ namespace EunSung.TeamForge
             if (ById.TryGetValue(objectId, out var owner))
             {
                 if (owner.Entity == entity) return true;
-                if (IsStillThere(owner) || (owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid)))
+                if (IsStillThere(owner) ? IsAnother(Find(owner.Entity), target, id)
+                    : id.targetPrefabId == 0UL && owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid))
                 {
                     Borrowed[entity] = objectId;
                     return false;
                 }
             }
-            ById[objectId] = new Owner(target, id.assetGUID.ToString());
+            SetOwner(objectId, new Owner(target, id.assetGUID.ToString()));
             return true;
         }
+
+        private static void SetOwner(string objectId, Owner owner)
+        {
+            Remove(objectId);
+            ById[objectId] = owner;
+            IdOf[owner.Entity] = objectId;
+        }
+
+        private static void Remove(string objectId)
+        {
+            if (!ById.TryGetValue(objectId, out var owner)) return;
+            ById.Remove(objectId);
+            if (IdOf.TryGetValue(owner.Entity, out var current) && current == objectId) IdOf.Remove(owner.Entity);
+        }
+
+        // Where two in a Scene have the same one, Unity can already give the first another
+        // before the Scene is saved. In the file, and for teammates, it is still what it was.
+        internal static bool IsKept(GameObject target, GlobalObjectId id, string candidate, out string kept) =>
+            IdOf.TryGetValue(target.GetEntityId(), out kept) && kept != candidate && Applies(id) && IsRenumbered(kept, id) && !IsReused(kept) &&
+            ById.TryGetValue(kept, out var owner) && owner.SceneGuid == id.assetGUID.ToString() && IsStillThere(owner);
+
+        // After compiling or Play Mode, for one that had this identity before.
+        internal static void Rebind(GameObject target, string objectId)
+        {
+            var id = GlobalObjectId.GetGlobalObjectIdSlow(target);
+            if (Applies(id) && id.ToString() != objectId && GlobalObjectId.TryParse(objectId, out var before) &&
+                before.assetGUID.Equals(id.assetGUID) && IsRenumbered(objectId, id)) SetOwner(objectId, new Owner(target, id.assetGUID.ToString()));
+        }
+
+        // One that was unpacked, or placed from another Prefab, has another identity indeed.
+        private static bool IsRenumbered(string kept, GlobalObjectId id) => GlobalObjectId.TryParse(kept, out var before) &&
+            (id.targetPrefabId == 0UL ? before.targetPrefabId == 0UL : before.targetPrefabId != 0UL && before.targetObjectId == id.targetObjectId);
 
         // The object that has this identity, if it was seen and is still there.
         internal static bool TryFindOwner(GlobalObjectId id, string objectId, out GameObject target)
         {
             target = Applies(id) && ById.TryGetValue(objectId, out var owner) && IsStillThere(owner) ? Find(owner.Entity) : null;
             return target != null;
+        }
+
+        internal static bool IsReused(string objectId) => Reused.Count != 0 && Reused.Contains(objectId);
+        internal static void NoteReused(string objectId) => Reused.Add(objectId);
+        internal static void ForgetReused() => Reused.Clear();
+
+        // Right after it was saved. `isShared` is whether the Session has an object by that identity.
+        internal static void NoteReused(Scene scene, Func<string, bool> isShared)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || WasSceneReadAgain(AssetDatabase.AssetPathToGUID(scene.path))) return;
+            foreach (var (target, id) in IdsIn(scene))
+                if (ById.TryGetValue(id.ToString(), out var owner) && IsAnother(Find(owner.Entity), target, id) && isShared(id.ToString())) Reused.Add(id.ToString());
+        }
+
+        // Each has its identity from the file now, and no new object gets it before the next look.
+        internal static void SceneSaved(Scene scene)
+        {
+            SceneRead(scene);
+            foreach (var (target, id) in IdsIn(scene)) SetOwner(id.ToString(), new Owner(target, id.assetGUID.ToString()));
+        }
+
+        private static List<(GameObject Target, GlobalObjectId Id)> IdsIn(Scene scene)
+        {
+            var targets = new List<GameObject>();
+            foreach (var root in scene.GetRootGameObjects())
+                foreach (var item in root.GetComponentsInChildren<Transform>(true)) targets.Add(item.gameObject);
+            var ids = new GlobalObjectId[targets.Count];
+            GlobalObjectId.GetGlobalObjectIdsSlow(targets.ToArray(), ids);
+            var found = new List<(GameObject, GlobalObjectId)>();
+            for (var index = 0; index < ids.Length; index++)
+                if (Applies(ids[index])) found.Add((targets[index], ids[index]));
+            return found;
         }
 
         // What is in the file has an identity of its own: after saving it, and
@@ -107,7 +197,7 @@ namespace EunSung.TeamForge
         private static void ForgetScene(string sceneGuid)
         {
             foreach (var objectId in new List<string>(ById.Keys))
-                if (ById[objectId].SceneGuid == sceneGuid) ById.Remove(objectId);
+                if (ById[objectId].SceneGuid == sceneGuid) Remove(objectId);
         }
 
         private static void KeepForReload()
@@ -115,6 +205,7 @@ namespace EunSung.TeamForge
             var kept = TeamForgeKeptObjects.instance;
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
+            kept.ReusedIds = new List<string>(Reused);
             foreach (var pair in Borrowed)
             {
                 var target = Find(pair.Key);
@@ -131,6 +222,7 @@ namespace EunSung.TeamForge
                 if (kept.Borrowers[index] != null) Borrowed[kept.Borrowers[index].GetEntityId()] = kept.BorrowedIds[index];
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
+            Reused.UnionWith(kept.ReusedIds);
         }
     }
 }

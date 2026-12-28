@@ -48,6 +48,7 @@ namespace EunSung.TeamForge.Tests
                 EditorSettings.enterPlayModeOptionsEnabled = false;
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 foreach (var name in new[] { "Shelf", "Crate", "Old", "Box" }) new GameObject(name);
+                GameObject.Find("Crate").AddComponent<TeamForgeComponentEditProbe>();
                 Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
 
                 settings.ServerAddress = "http://127.0.0.1:" + EditorPort;
@@ -159,10 +160,13 @@ namespace EunSung.TeamForge.Tests
             {
                 Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
                 yield return UntilTeammate("done");
+                EditAfterReload();
+                yield return null;
                 yield return ConnectAsPrepared();
                 yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
                 yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && UnsharedHere() == null &&
                     SharedRow(GameObject.Find("Mine earlier"))?.Transform.LocalPosition == new Vector3(3f, 0f, 0f), "both to have everything");
+                yield return Until(HasEditsAfterReload, "what I changed before I was connected again");
                 Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(5));
                 Assert.That(GameObject.Find("Tall shelf/Theirs"), Is.Not.Null);
                 Assert.That(GameObject.Find("Crate of mine"), Is.Not.Null);
@@ -189,6 +193,17 @@ namespace EunSung.TeamForge.Tests
             if (Kept("cleaned").Length == 0) yield return UseTakenScript();
             yield return new RecompileScripts(false);
         }
+
+        // Work goes on while the connection is not back yet.
+        private static void EditAfterReload()
+        {
+            Edit(GameObject.Find("Crate of mine").GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "After");
+            Undo.AddComponent<Rigidbody>(GameObject.Find("Mine earlier"));
+            Undo.FlushUndoRecordObjects();
+        }
+
+        private static bool HasEditsAfterReload() => SharedRow(GameObject.Find("Crate of mine")) is { } crate && HasShared(crate.SceneId, crate.ObjectId, "title", "After") &&
+            SharedRow(GameObject.Find("Mine earlier"))?.ComponentEdits is { } edits && Array.Exists(edits, edit => edit.type.StartsWith("UnityEngine.Rigidbody,", StringComparison.Ordinal));
 
         // Apart, because what a lambda uses is made where its scope begins, and that was before the reload.
         private static IEnumerator UseTakenScript()

@@ -328,7 +328,7 @@ namespace EunSung.TeamForge
                     "TeamForge Doctor checks safe local prerequisites. Warnings can be inspected without weakening Project or Scene identity checks.",
                     "TeamForge Doctor가 안전한 로컬 사전 조건을 점검합니다. 프로젝트/Scene 정체성 검사를 약화시키지 않고 경고를 확인할 수 있습니다."));
             var healthCard = Card(scroll);
-            _healthValue = new Label();
+            _healthValue = new Label { enableRichText = false };
             _healthValue.style.whiteSpace = WhiteSpace.Normal;
             healthCard.Add(_healthValue);
             var healthActions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 6 } };
@@ -754,7 +754,7 @@ namespace EunSung.TeamForge
             try
             {
                 var results = TeamForgeDoctor.Run();
-                _doctorSummary = TeamForgeDoctor.Summary(results);
+                _doctorSummary = TeamForgeDoctor.Summary(results, UseKorean()) + TeamForgeDoctor.ToReview(results, UseKorean());
             }
             catch (Exception exception)
             {
@@ -883,7 +883,9 @@ namespace EunSung.TeamForge
                     TeamForgeConnectionService.HierarchySyncAvailable, TeamForgeConnectionService.TransformSyncAvailable,
                     TeamForgeHierarchySyncService.SnapshotReady, TeamForgeHierarchySyncService.StatusSummary, UseKorean());
                 _headline.text = status.Headline;
-                _detail.text = status.Detail;
+                _detail.text = TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable &&
+                    TeamForgeHierarchySyncService.SnapshotReady && TeamForgeHierarchySyncService.IsStatusOrdinary
+                        ? T("What you change goes to your teammates right away.", "바꾸는 내용이 팀원에게 바로 전해집니다.") : status.Detail;
             }
             else if (busy)
             {
@@ -945,7 +947,10 @@ namespace EunSung.TeamForge
 
             if (_hostFlowStatus != null)
             {
-                _hostFlowStatus.text = TeamForgeHostFlow.Detail;
+                var isIdle = hostState == TeamForgeHostFlowState.Idle;
+                _hostFlowStatus.text = isIdle && TeamForgeHostFlow.Detail == TeamForgeHostFlow.NothingHosted
+                    ? T("Start Collaboration shares this Project from this computer.", "협업 시작을 누르면 이 컴퓨터에서 이 프로젝트를 공유합니다.") : TeamForgeHostFlow.Detail;
+                _hostFlowStatus.style.display = isIdle && connected ? DisplayStyle.None : DisplayStyle.Flex;
             }
 
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
@@ -1733,6 +1738,8 @@ namespace EunSung.TeamForge
         {
             button.style.flexGrow = 1;
             button.style.marginRight = 4;
+            // In a narrow window the last ones go below.
+            row.style.flexWrap = Wrap.Wrap;
             row.Add(button);
         }
 

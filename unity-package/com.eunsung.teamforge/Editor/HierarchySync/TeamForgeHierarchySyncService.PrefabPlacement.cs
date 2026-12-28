@@ -502,9 +502,6 @@ namespace EunSung.TeamForge
             shared = first;
         }
 
-        private static bool IsInPrefabInstance(string objectId) => !string.IsNullOrEmpty(objectId) &&
-            TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) && PrefabUtility.IsPartOfPrefabInstance(target);
-
         // Someone deleted an object inside a Prefab instance here. When it went
         // with a change of the Prefab asset, the asset has to travel instead.
         private static bool IsRemovedFromInstance(TeamForgeHierarchyState state)

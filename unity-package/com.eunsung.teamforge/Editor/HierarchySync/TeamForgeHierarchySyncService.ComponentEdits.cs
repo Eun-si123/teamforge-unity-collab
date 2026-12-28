@@ -13,6 +13,9 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         private const int MaximumEditsInFlight = 8;
+        // To a server that takes those of many objects together, as after a paste.
+        private const int MaximumEditsAtOnce = 16;
+        private const int MaximumBatchedEditsInFlight = 64;
         private const double EditIntervalSeconds = 0.05;
         private const double SameObjectIntervalSeconds = 0.1;
         private const double RetrySeconds = 0.5;
@@ -51,6 +54,8 @@ namespace EunSung.TeamForge
                 new Dictionary<string, HashSet<(string, int)>>(StringComparer.Ordinal);
             // From before scripts were compiled, until the first snapshot.
             internal static KeptEdits Kept;
+            // As of the connection, whose first snapshot has not come yet. Until then nothing tells what an edit is.
+            internal static KeptEdits AtConnection;
             // The Session these edits belong to, also while the connection is gone.
             internal static string Session = string.Empty;
 
@@ -107,11 +112,12 @@ namespace EunSung.TeamForge
             ComponentEdits.NextSend = 0;
             if (!connected) return;
             var session = TeamForgeConnectionService.ComponentEditsAvailable ? SessionOfSettings() : string.Empty;
-            if (session != ComponentEdits.Session) ComponentEdits.Clear();
+            if (!TeamForgeConnectionService.IsSameSession(session, ComponentEdits.Session)) ComponentEdits.Clear();
             // Who or what refused these may have changed.
             ComponentEdits.Refused.Clear();
-            if (ComponentEdits.Kept?.session != session) ComponentEdits.Kept = null;
+            if (ComponentEdits.Kept is { } kept && !TeamForgeConnectionService.IsSameSession(session, kept.session)) ComponentEdits.Kept = null;
             ComponentEdits.Session = session;
+            ComponentEdits.AtConnection = LastShared.SceneIds.Count == 0 ? null : CaptureEdits();
         }
 
         // Without a connection, only a change to what this Editor saw before it
@@ -293,8 +299,13 @@ namespace EunSung.TeamForge
         private static void RecordAllComponents()
         {
             ComponentEdits.ToRecord.Clear();
+            RecordComponents(LocalObjectByKey.Keys);
+        }
+
+        private static void RecordComponents(IEnumerable<string> keys)
+        {
             if (!TracksComponentEdits) return;
-            foreach (var key in LocalObjectByKey.Keys) ComponentEdits.ToRecord.Enqueue(key);
+            foreach (var key in keys) ComponentEdits.ToRecord.Enqueue(key);
             // Most Scenes at once, and the rest little by little.
             RecordQueuedComponents(0, EditorApplication.timeSinceStartup + FirstRecordBudgetSeconds);
         }
@@ -319,8 +330,15 @@ namespace EunSung.TeamForge
 
         private static void SendComponentEdits(double now)
         {
+            var (atOnce, inFlight) = TeamForgeConnectionService.HierarchyBatchesAvailable
+                ? (MaximumEditsAtOnce, MaximumBatchedEditsInFlight) : (1, MaximumEditsInFlight);
             if ((ComponentEdits.Tracker.Changed.Count == 0 && ComponentEdits.StructureChanged.Count == 0) || now < ComponentEdits.NextSend ||
-                ComponentEdits.InFlight.Count >= MaximumEditsInFlight) return;
+                ComponentEdits.InFlight.Count >= inFlight) return;
+            using (TeamForgeConnectionService.BatchRealtime()) SendComponentEdits(now, atOnce, inFlight);
+        }
+
+        private static void SendComponentEdits(double now, int atOnce, int inFlight)
+        {
             var end = EditorApplication.timeSinceStartup + TickBudgetSeconds;
             var targets = new List<GameObject>();
             foreach (var target in ComponentEdits.StructureChanged) targets.Add(TeamForgeComponentEditTracker.Living(target) ?? target);
@@ -333,6 +351,9 @@ namespace EunSung.TeamForge
                 if (target is null || !seen.Add(target)) continue;
                 if (target == null || !TryFindSharedRow(target, out var state))
                 {
+                    // Its Scene was opened a moment ago, and is still to be compared with the Session.
+                    if (target != null && TryGetSceneId(target.scene, out var sceneId) && TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var objectId) &&
+                        Authoritative.Contains(sceneId, objectId)) continue;
                     // A new object's Components are sent once it is shared.
                     ComponentEdits.StructureChanged.Remove(target);
                     if (target != null)
@@ -349,7 +370,7 @@ namespace EunSung.TeamForge
                         $"Your change to '{state.Name}' is shared when {held.ownerDisplayName} is done with it.");
                     continue;
                 }
-                if (SendComponentEditsOf(target, state, key, now)) return;
+                if (SendComponentEditsOf(target, state, key, now) && (--atOnce == 0 || ComponentEdits.InFlight.Count >= inFlight)) return;
                 if (EditorApplication.timeSinceStartup >= end) return;
             }
         }
@@ -511,11 +532,15 @@ namespace EunSung.TeamForge
             // One a script added or removed raises no event.
             var recorded = ComponentEdits.Structure.IsRecorded(key, target);
             if (!recorded && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) return;
-            if (!recorded) ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component) ||
-                (state.ComponentEdits != null && Array.Exists(state.ComponentEdits,
-                    shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component))));
+            if (!recorded) RecordAsInRow(key, state, target);
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
         }
+
+        private static void RecordAsInRow(string key, TeamForgeHierarchyState state, GameObject target) =>
+            ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component) || HasWhole(state, component));
+
+        private static bool HasWhole(TeamForgeHierarchyState state, Component component) => state.ComponentEdits != null &&
+            Array.Exists(state.ComponentEdits, shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component));
 
         private static void NoticeComponentEdit(string key, bool warning, string message)
         {

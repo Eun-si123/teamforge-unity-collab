@@ -64,7 +64,6 @@ namespace EunSung.TeamForge
             internal ulong ComponentFileId { get; }
             internal ulong OwnerFileId { get; }
             internal string TypeName { get; }
-            internal bool IsBox => TypeName == TeamForgeColliderContract.Box;
             internal bool IsTrigger { get; }
             internal float CenterX { get; }
             internal float CenterY { get; }

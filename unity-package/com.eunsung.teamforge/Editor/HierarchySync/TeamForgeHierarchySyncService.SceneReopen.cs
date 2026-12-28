@@ -112,7 +112,7 @@ namespace EunSung.TeamForge
             ClosedInspectorFlags.Remove(sceneId);
             if (_recoveryBlocked || !AuthoritativeSceneIds.Contains(sceneId) || scene.isDirty ||
                 ReopenedSceneIds.Contains(sceneId) || EditorSceneManager.IsPreviewScene(scene) ||
-                ClosedInspectorFlags.Count >= 4 || LocalObjectByKey.Count > 8192 ||
+                ClosedInspectorFlags.Count >= 4 || LocalObjectByKey.Count > 16384 ||
                 !(TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                   TeamForgeConnectionService.HierarchyObjectSettingsAvailable)) return;
 
@@ -127,7 +127,7 @@ namespace EunSung.TeamForge
                     ? TeamForgeHierarchyIdentityRegistry.SavedAliasFor(state.ObjectId) : state.ObjectId;
                 if (!GlobalObjectId.TryParse(savedId, out var parsed) || parsed.identifierType != 2 ||
                     parsed.targetObjectId == 0UL || parsed.targetPrefabId != 0UL || parsed.assetGUID.ToString() != sceneId ||
-                    !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != savedId) continue;
+                    !TeamForgeObjectIdentity.TryGetFileObjectId(target, out var current) || current != savedId) continue;
                 receipt.Rows[state.ObjectId] = (savedId, parsed.targetObjectId, target.activeSelf, target.tag, target.layer,
                     TeamForgeHierarchyState.StaticFlagsOf(target),
                     (NameOf(target) == state.Name ? state.Name : null, state.CreatedRevision));
@@ -154,7 +154,7 @@ namespace EunSung.TeamForge
                 return activeChanged || settingsChanged;
             }
             if (target.scene.path != saved.Path || PrefabUtility.IsPartOfPrefabInstance(target) ||
-                !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != row.GlobalId ||
+                !TeamForgeObjectIdentity.TryGetFileObjectId(target, out var current) || current != row.GlobalId ||
                 (nameChanged && (NameOf(target) != row.Baseline.Name || state.CreatedRevision != row.Baseline.Created)))
                 return true;
             // Only hash on the first divergence, not for every object or Update.
@@ -285,8 +285,10 @@ namespace EunSung.TeamForge
                     ReopenedSceneIds.Remove(sceneId);
                     continue;
                 }
+                if (HasUnsentWorkInFile(scene, sceneId) && RejoinsWithFile(scene, sceneId)) return false;
                 if (!ReconcileReopenedScene(scene, sceneId, out var error))
                 {
+                    if (RejoinsWithFile(scene, sceneId)) return false;
                     PauseHierarchyRecovery($"Reopened Scene '{scene.name}' could not be brought up to the shared Hierarchy: {error}");
                     TeamForgeDiagnostics.Warning($"Reopened Scene '{scene.name}' was not reconciled: {error}");
                     RaiseChanged();
@@ -414,6 +416,7 @@ namespace EunSung.TeamForge
                 if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
                     LocalObjectByKey[Key(sceneId, state.ObjectId)] = target;
             }
+            RecordComponents(states.ConvertAll(state => Key(sceneId, state.ObjectId)));
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, sceneId, destroyedIds);
             if (!wasDirty && scene.isDirty)
             {
