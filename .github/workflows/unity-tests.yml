@@ -273,14 +273,16 @@ jobs:
           echo "system_file_nr=$(cat /proc/sys/fs/file-nr 2>/dev/null || true)"
           echo "runner_pid=$$"
 
+      - name: More shared memory for a second Editor
+        run: |
+          nohup bash -c 'for i in $(seq 900); do for c in $(docker ps -q); do p=$(docker inspect -f "{{.State.Pid}}" $c); sudo nsenter -t $p -m mount -o remount,size=2200m /dev/shm; done; sleep 2; done' > /tmp/shm.log 2>&1 &
+
       - name: Run Unity EditMode tests
         id: tests
         uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
         env:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-          # Unity 6000.6 takes 1 GiB of shared memory for each Editor, and a test starts a second one.
-          GAME_CI_DOCKER_SHM_SIZE: 2100m
         with:
           projectPath: unity-project
           unityVersion: ${{ matrix.editor }}

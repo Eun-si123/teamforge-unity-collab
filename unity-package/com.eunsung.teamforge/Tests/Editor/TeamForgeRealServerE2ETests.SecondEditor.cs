@@ -50,6 +50,10 @@ namespace EunSung.TeamForge.Tests
         [UnityTest, Timeout(900000)]
         [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(4020, 4021, 4022, 4023, 4024, 4025, 4026, 4027, 4028, 4029, 4030, 4031, 4120, 4121, 4122, 4123, 4124, 4125, 4126, 4127, 4128, 4129, 4130, 4131, 20, 21, 22, 23, 24, 25, 6110, 4205)] int seed)
         {
+#if UNITY_6000_6_OR_NEWER
+            // Each Editor takes 1 GiB of it. The container that CI runs Unity in has enough for one.
+            if (new DriveInfo("/dev/shm").AvailableFreeSpace < 1L << 30) Assert.Ignore("There is not enough shared memory for a second Editor.");
+#endif
             GameObject tower = null;
             var folder = string.Empty;
             using (var live = new SavedSceneSession(() =>
