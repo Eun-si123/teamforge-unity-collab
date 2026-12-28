@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Linq;
 using NUnit.Framework;
@@ -5,7 +6,7 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
-
+using Object = UnityEngine.Object;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -22,44 +23,47 @@ namespace EunSung.TeamForge.Tests
                 (transform != null && transform.parent != null ? " in " + transform.parent.name : "") + (transform != null ? " with " + transform.childCount : "");
         }
 
+        private static void Clear(GameObject target) { Undo.ClearUndo(target.transform); Undo.ClearUndo(target); }
+
+        // R reparent with Undo, r put back without, C clear, V convert, E a harmless Component, M move remotely, N a new root before it,
+        // P the parent is deleted, p the new parent is put in something, S selection, G creation of the group with Undo, U undo.
         [UnityTest, Category("Trial")]
-        public IEnumerator Probe([Values("none", "transform", "object", "both", "all", "old", "both+move", "redo-both", "newer-both")] string how, [Values(false, true)] bool nested)
+        public IEnumerator Probe([Values("GRVU", "GRVUU", "GRCVU", "GRCrVU", "GRrVU", "GRVCrU", "GRVrU", "GRCEVCMU", "GRCEVSU", "GRCEVSUU", "GRCEVMSUU", "GRVNU", "GRCVNSU", "GRCVpU", "GRCrCEVMSU", "GRCrCEVMSUU", "GCRVMU", "RVU", "RCVU", "VRU", "VRUU", "VRCrUU", "GVMRCrU", "GRCrEVXU", "VXU", "RVXU")] string steps)
         {
             LogAssert.ignoreFailingMessages = true;
-            var parent = nested ? new GameObject("Parent") : null;
+            Undo.ClearAll();
+            var first = new GameObject("First");
+            var place = new GameObject("Place");
             var target = new GameObject("Target");
             var child = new GameObject("Child");
             child.transform.SetParent(target.transform);
-            if (nested) target.transform.SetParent(parent.transform);
-            var other = new GameObject("Other");
             yield return null;
-            Undo.IncrementCurrentGroup();
-            Undo.RecordObject(other.transform, "Move other");
-            other.transform.localPosition = Vector3.one;
-            Undo.IncrementCurrentGroup();
-            var old = target.transform;
-            Undo.AddComponent(target, System.Type.GetType("UnityEngine.UI.Image, UnityEngine.UI"));
-            Undo.IncrementCurrentGroup();
-            yield return null;
-            var text = "DIAG undo " + how + " nested " + nested + ": " + Now(target);
-            if (how == "redo-both") { Undo.PerformUndo(); text += " / undone " + Now(target); }
-            if (how == "newer-both") { Undo.RecordObject(target.transform, "Move"); target.transform.localPosition = Vector3.up; Undo.IncrementCurrentGroup(); }
-            if (how == "transform" || how.Contains("both") || how == "all") Undo.ClearUndo(target.transform);
-            if (how == "object" || how.Contains("both") || how == "all") Undo.ClearUndo(target);
-            if (how == "all") foreach (var one in target.GetComponents<Component>()) Undo.ClearUndo(one);
-            if (how == "old") { Undo.ClearUndo(old); }
-            if (how == "both+move") target.transform.localPosition = Vector3.right;
-            yield return null;
-            Debug.Log(text + " / cleared " + Now(target));
-            if (how == "redo-both") Undo.PerformRedo(); else Undo.PerformUndo();
-            yield return null;
-            Debug.Log("DIAG undo " + how + " nested " + nested + " one: " + Now(target) + " other " + other.transform.localPosition);
-            if (how == "redo-both") Undo.PerformUndo(); else Undo.PerformUndo();
-            yield return null;
-            Debug.Log("DIAG undo " + how + " nested " + nested + " two: " + Now(target) + " other " + other.transform.localPosition);
-            Undo.PerformRedo(); Undo.PerformRedo();
-            yield return null;
-            Debug.Log("DIAG undo " + how + " nested " + nested + " redone: " + Now(target) + " other " + other.transform.localPosition);
+            var text = "DIAG steps " + steps + ":";
+            foreach (var step in steps)
+            {
+                Undo.IncrementCurrentGroup();
+                switch (step)
+                {
+                    case 'G': Undo.RegisterCreatedObjectUndo(target, "Group"); Undo.SetTransformParent(child.transform, target.transform, "Group"); break;
+                    case 'R': Undo.SetTransformParent(target.transform, place.transform, "Parent"); break;
+                    case 'r': target.transform.SetParent(null, false); break;
+                    case 'C': Clear(target); break;
+                    case 'V': Undo.AddComponent(target, Type.GetType("UnityEngine.UI.VerticalLayoutGroup, UnityEngine.UI")); break;
+                    case 'E': Undo.AddComponent(target, Type.GetType("UnityEngine.EventSystems.EventTrigger, UnityEngine.UI")); break;
+                    case 'M': Clear(target); target.transform.localPosition = Vector3.right; break;
+                    case 'N': new GameObject("New").transform.SetSiblingIndex(0); break;
+                    case 'p': Undo.ClearUndo(place.transform); place.transform.SetParent(first.transform, false); break;
+                    case 'S': Selection.activeGameObject = first; break;
+                    // Converted there without Undo, as a teammate's Component does here.
+                    case 'X': Clear(target); target.transform.SetParent(first.transform, false); target.transform.SetSiblingIndex(0); break;
+                    case 'U': if (target != null) Undo.PerformUndo(); break;
+                }
+                Undo.FlushUndoRecordObjects();
+                yield return null;
+                text += " " + step + " " + Now(target) + ";";
+            }
+            Debug.Log(text);
+            foreach (var one in new[] { target, place, first }) if (one != null) Object.DestroyImmediate(one);
         }
     }
 }

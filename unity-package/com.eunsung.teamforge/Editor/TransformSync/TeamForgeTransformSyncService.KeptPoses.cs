@@ -213,6 +213,18 @@ namespace EunSung.TeamForge
 
         private static void NoteMoves(ref ObjectChangeEventStream stream)
         {
+            var raw = "";
+            for (var diag = 0; diag < stream.length; diag++)
+            {
+                var kind = stream.GetEventType(diag);
+                UnityEngine.Object what = null;
+                var id = "";
+                if (kind == ObjectChangeKind.ChangeGameObjectOrComponentProperties) { stream.GetChangeGameObjectOrComponentPropertiesEvent(diag, out var one); what = TeamForgeHierarchySyncService.ObjectOf(one); id = "" + one.entityId; }
+                else if (kind == ObjectChangeKind.ChangeGameObjectStructure) { stream.GetChangeGameObjectStructureEvent(diag, out var one); what = TeamForgeHierarchySyncService.ObjectOf(one); }
+                else if (kind == ObjectChangeKind.ChangeGameObjectStructureHierarchy) { stream.GetChangeGameObjectStructureHierarchyEvent(diag, out var one); what = TeamForgeHierarchySyncService.ObjectOf(one); }
+                raw += " " + kind + " " + id + " " + (what == null ? "null" : what.name + "." + what.GetType().Name) + ";";
+            }
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG raw{0}", raw);
             for (var diag = 0; diag < stream.length; diag++)
                 if (stream.GetEventType(diag) == ObjectChangeKind.ChangeGameObjectOrComponentProperties)
                 {
