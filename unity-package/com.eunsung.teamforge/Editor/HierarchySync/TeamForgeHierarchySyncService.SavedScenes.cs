@@ -261,8 +261,10 @@ namespace EunSung.TeamForge
                     if (!TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out var target) || target == null || target.scene != scene) continue;
                     LocalObjectByKey[key] = target;
                     RestoreKeptEdits(key, target);
-                    // It has the Components that are shared, so that one more is noticed before there is a connection.
-                    if (!ComponentEdits.Structure.IsRecorded(key, target)) ComponentEdits.Structure.Record(key, target);
+                    // What is added or removed from here on is an edit, also before there is a connection.
+                    if (ComponentEdits.Structure.IsRecorded(key, target) || ComponentEdits.StructureChanged.Contains(target)) continue;
+                    if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId)) RecordAsInRow(key, row, target);
+                    else ComponentEdits.Structure.Record(key, target);
                 }
             }
             finally

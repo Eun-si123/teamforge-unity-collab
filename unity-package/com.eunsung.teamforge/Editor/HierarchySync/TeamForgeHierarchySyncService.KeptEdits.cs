@@ -58,6 +58,8 @@ namespace EunSung.TeamForge
             public List<string> types = new List<string>();
             public List<int> counts = new List<int>();
             public bool hasNewScript;
+            // Something was added or removed before anyone looked at what others have.
+            public bool isUnknown;
         }
 
         // The shared row of an object, and the kinds of values of which it
@@ -118,7 +120,11 @@ namespace EunSung.TeamForge
         {
             if (Authoritative.TryPeekByKey(key, out var row) && UnsentValueKinds(row, target) is var kinds && kinds.Count != 0)
                 kept.rows.Add(new KeptRow { shared = row.ToRecord(), kinds = kinds });
-            if (!ComponentEdits.Structure.IsRecorded(key, target)) return;
+            if (!ComponentEdits.Structure.IsRecorded(key, target))
+            {
+                if (ComponentEdits.StructureChanged.Contains(target)) kept.structures.Add(new KeptStructure { key = key, isUnknown = true });
+                return;
+            }
             // One that was refused is unsent too. A new script is not a
             // Component before it is compiled.
             var changed = ComponentEdits.Structure.ChangedTypes(key, target);
@@ -157,6 +163,11 @@ namespace EunSung.TeamForge
             foreach (var entry in kept.structures)
             {
                 if (entry.key != key) continue;
+                if (entry.isUnknown)
+                {
+                    ComponentEdits.StructureChanged.Add(target);
+                    continue;
+                }
                 var counts = new Dictionary<string, int>(StringComparer.Ordinal);
                 for (var index = 0; index < entry.types.Count; index++) counts[entry.types[index]] = entry.counts[index];
                 ComponentEdits.Structure.Record(key, target, counts, entry.hasNewScript);

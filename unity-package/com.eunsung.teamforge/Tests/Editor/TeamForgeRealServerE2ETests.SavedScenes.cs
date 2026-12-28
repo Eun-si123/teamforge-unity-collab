@@ -113,7 +113,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTest]
         public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
         {
-            using (var live = new SavedSceneSession(() => new GameObject("Ground")))
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
@@ -155,7 +155,7 @@ namespace EunSung.TeamForge.Tests
             using (var live = new SavedSceneSession(() =>
             {
                 foreach (var name in new[] { "Shelf", "Crate" }) new GameObject("Leaf").transform.SetParent(new GameObject(name).transform, false);
-            }))
+            }, delayMilliseconds: 1))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
@@ -199,6 +199,48 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Rows.Values.Where(row => row.sceneId == teammate.SceneId).Select(row => row.name + row.localPosition.x),
                     Is.EquivalentTo(new[] { "Shelf0", "Leaf0", "Crate7", "Leaf0", "Crate of the copy9", "Leaf0" }));
                 Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
+        // Neither the new Component nor those of the new object are sent yet when the Scene closes.
+        [UnityTest]
+        public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-closed-at-once");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Jar"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Jar")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                var caveId = SharedRow(GameObject.Find("Jar")).SceneId;
+                File.Delete($"Library/TeamForge/saved-scenes/{caveId}.json");
+                EditorSceneManager.CloseScene(cave, true);
+
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                yield return Until(() => SharedRow(GameObject.Find("Jar")) != null, "the Scene to be back");
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                SceneManager.MoveGameObjectToScene(cube, cave);
+                Undo.RegisterCreatedObjectUndo(cube, "Create");
+                yield return Until(() => SharedRow(cube) != null, "the Cube to be shared");
+                Undo.AddComponent<SpriteRenderer>(GameObject.Find("Jar"));
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                TeamForgeComponentEditDto Shared(string name, string type) =>
+                    teammate.Rows.Values.First(row => row.name == name).componentEdits?.FirstOrDefault(edit => edit.type.StartsWith($"UnityEngine.{type},"));
+                yield return Until(() => Shared("Jar", "SpriteRenderer") != null && Shared("Cube", "MeshRenderer") != null && teammate.IsAnswered, "the Components to be shared");
+                Assert.That(Shared("Cube", "MeshRenderer").values.Any(value => value.path == "m_Materials.Array.data[0]"), Is.True);
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
                 AssetDatabase.DeleteAsset(cavePath);
             }
         }

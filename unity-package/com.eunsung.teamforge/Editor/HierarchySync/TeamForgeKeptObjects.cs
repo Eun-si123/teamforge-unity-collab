@@ -13,6 +13,7 @@ namespace EunSung.TeamForge
         // See TeamForgeSavedIdentityOwners.
         [SerializeField] internal List<GameObject> Borrowers = new List<GameObject>();
         [SerializeField] internal List<string> BorrowedIds = new List<string>();
+        [SerializeField] internal List<GameObject> Owners = new List<GameObject>();
         [SerializeField] internal List<string> ReusedIds = new List<string>();
     }
 }

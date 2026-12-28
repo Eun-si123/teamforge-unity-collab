@@ -416,6 +416,7 @@ namespace EunSung.TeamForge
                 if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
                     LocalObjectByKey[Key(sceneId, state.ObjectId)] = target;
             }
+            RecordComponents(states.ConvertAll(state => Key(sceneId, state.ObjectId)));
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, sceneId, destroyedIds);
             if (!wasDirty && scene.isDirty)
             {

@@ -24,6 +24,7 @@ namespace EunSung.TeamForge
         }
 
         private static readonly Dictionary<string, Owner> ById = new Dictionary<string, Owner>(StringComparer.Ordinal);
+        private static readonly Dictionary<EntityId, string> IdOf = new Dictionary<EntityId, string>();
         // Objects whose identity is another's. Known again after compiling.
         private static readonly Dictionary<EntityId, string> Borrowed = new Dictionary<EntityId, string>();
         // Those that another object has in the saved file by now, while the Session still
@@ -41,6 +42,7 @@ namespace EunSung.TeamForge
             {
                 if (state != PlayModeStateChange.ExitingEditMode) return;
                 ById.Clear();
+                IdOf.Clear();
                 Borrowed.Clear();
             };
         }
@@ -68,9 +70,29 @@ namespace EunSung.TeamForge
                     return false;
                 }
             }
-            ById[objectId] = new Owner(target, id.assetGUID.ToString());
+            SetOwner(objectId, new Owner(target, id.assetGUID.ToString()));
             return true;
         }
+
+        private static void SetOwner(string objectId, Owner owner)
+        {
+            Remove(objectId);
+            ById[objectId] = owner;
+            IdOf[owner.Entity] = objectId;
+        }
+
+        private static void Remove(string objectId)
+        {
+            if (!ById.TryGetValue(objectId, out var owner)) return;
+            ById.Remove(objectId);
+            if (IdOf.TryGetValue(owner.Entity, out var current) && current == objectId) IdOf.Remove(owner.Entity);
+        }
+
+        // Where two in a Scene have the same one, Unity can already give the first another
+        // before the Scene is saved. In the file, and for teammates, it is still what it was.
+        internal static bool IsKept(GameObject target, GlobalObjectId id, string candidate, out string kept) =>
+            IdOf.TryGetValue(target.GetEntityId(), out kept) && kept != candidate && Applies(id) && !IsReused(kept) &&
+            ById.TryGetValue(kept, out var owner) && owner.SceneGuid == id.assetGUID.ToString() && IsStillThere(owner);
 
         // The object that has this identity, if it was seen and is still there.
         internal static bool TryFindOwner(GlobalObjectId id, string objectId, out GameObject target)
@@ -95,7 +117,7 @@ namespace EunSung.TeamForge
         internal static void SceneSaved(Scene scene)
         {
             SceneRead(scene);
-            foreach (var (target, id) in IdsIn(scene)) ById[id.ToString()] = new Owner(target, id.assetGUID.ToString());
+            foreach (var (target, id) in IdsIn(scene)) SetOwner(id.ToString(), new Owner(target, id.assetGUID.ToString()));
         }
 
         private static List<(GameObject Target, GlobalObjectId Id)> IdsIn(Scene scene)
@@ -142,7 +164,7 @@ namespace EunSung.TeamForge
         private static void ForgetScene(string sceneGuid)
         {
             foreach (var objectId in new List<string>(ById.Keys))
-                if (ById[objectId].SceneGuid == sceneGuid) ById.Remove(objectId);
+                if (ById[objectId].SceneGuid == sceneGuid) Remove(objectId);
         }
 
         private static void KeepForReload()
@@ -150,6 +172,7 @@ namespace EunSung.TeamForge
             var kept = TeamForgeKeptObjects.instance;
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
+            kept.Owners.Clear();
             kept.ReusedIds = new List<string>(Reused);
             foreach (var pair in Borrowed)
             {
@@ -157,6 +180,7 @@ namespace EunSung.TeamForge
                 if (target == null) continue;
                 kept.Borrowers.Add(target);
                 kept.BorrowedIds.Add(pair.Value);
+                kept.Owners.Add(ById.TryGetValue(pair.Value, out var owner) && IsStillThere(owner) ? Find(owner.Entity) : null);
             }
         }
 
@@ -164,9 +188,14 @@ namespace EunSung.TeamForge
         {
             var kept = TeamForgeKeptObjects.instance;
             for (var index = 0; index < kept.Borrowers.Count && index < kept.BorrowedIds.Count; index++)
+            {
                 if (kept.Borrowers[index] != null) Borrowed[kept.Borrowers[index].GetEntityId()] = kept.BorrowedIds[index];
+                if (index < kept.Owners.Count && kept.Owners[index] is var owner && owner != null)
+                    SetOwner(kept.BorrowedIds[index], new Owner(owner, AssetDatabase.AssetPathToGUID(owner.scene.path)));
+            }
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
+            kept.Owners.Clear();
             Reused.UnionWith(kept.ReusedIds);
         }
     }

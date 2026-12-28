@@ -73,6 +73,9 @@ namespace EunSung.TeamForge
         {
             if (!type.AnyRow || !(type.Read(target) is { } current)) return;
             if (OriginalValues(type, state, target) is { } original && original.SameAs(current)) return;
+            // They go with a Renderer that is still to be sent itself.
+            if (type == MaterialsType && TeamForgeConnectionService.ComponentEditsAvailable && TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) &&
+                target.TryGetComponent<Renderer>(out var renderer) && !IsBuiltByCreation(state, renderer) && !HasWhole(state, renderer)) return;
             KeepValues(type, state, current);
         }
 
