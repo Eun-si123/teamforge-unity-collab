@@ -26,6 +26,9 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, Owner> ById = new Dictionary<string, Owner>(StringComparer.Ordinal);
         // Objects whose identity is another's. Known again after compiling.
         private static readonly Dictionary<EntityId, string> Borrowed = new Dictionary<EntityId, string>();
+        // Those that another object has in the saved file by now, while the Session still
+        // knows the one before by it: its deletion waits for a teammate.
+        private static readonly HashSet<string> Reused = new HashSet<string>(StringComparer.Ordinal);
 
         [InitializeOnLoadMethod]
         private static void Initialize()
@@ -76,6 +79,27 @@ namespace EunSung.TeamForge
             return target != null;
         }
 
+        internal static bool IsReused(string objectId) => Reused.Count != 0 && Reused.Contains(objectId);
+        internal static void NoteReused(string objectId) => Reused.Add(objectId);
+        internal static void ForgetReused() => Reused.Clear();
+
+        // Right after it was saved. `isShared` is whether the Session has an object by that identity.
+        internal static void NoteReused(Scene scene, Func<string, bool> isShared)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || WasSceneReadAgain(AssetDatabase.AssetPathToGUID(scene.path))) return;
+            var targets = new List<GameObject>();
+            foreach (var root in scene.GetRootGameObjects())
+                foreach (var item in root.GetComponentsInChildren<Transform>(true)) targets.Add(item.gameObject);
+            var ids = new GlobalObjectId[targets.Count];
+            GlobalObjectId.GetGlobalObjectIdsSlow(targets.ToArray(), ids);
+            for (var index = 0; index < ids.Length; index++)
+            {
+                if (!Applies(ids[index])) continue;
+                var objectId = ids[index].ToString();
+                if (ById.TryGetValue(objectId, out var owner) && owner.Entity != targets[index].GetEntityId() && isShared(objectId)) Reused.Add(objectId);
+            }
+        }
+
         // What is in the file has an identity of its own: after saving it, and
         // after reading it, which makes other objects.
         internal static void SceneRead(Scene scene)
@@ -115,6 +139,7 @@ namespace EunSung.TeamForge
             var kept = TeamForgeKeptObjects.instance;
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
+            kept.ReusedIds = new List<string>(Reused);
             foreach (var pair in Borrowed)
             {
                 var target = Find(pair.Key);
@@ -131,6 +156,7 @@ namespace EunSung.TeamForge
                 if (kept.Borrowers[index] != null) Borrowed[kept.Borrowers[index].GetEntityId()] = kept.BorrowedIds[index];
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
+            Reused.UnionWith(kept.ReusedIds);
         }
     }
 }

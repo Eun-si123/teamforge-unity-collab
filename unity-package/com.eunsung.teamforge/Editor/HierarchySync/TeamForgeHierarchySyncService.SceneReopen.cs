@@ -127,7 +127,7 @@ namespace EunSung.TeamForge
                     ? TeamForgeHierarchyIdentityRegistry.SavedAliasFor(state.ObjectId) : state.ObjectId;
                 if (!GlobalObjectId.TryParse(savedId, out var parsed) || parsed.identifierType != 2 ||
                     parsed.targetObjectId == 0UL || parsed.targetPrefabId != 0UL || parsed.assetGUID.ToString() != sceneId ||
-                    !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != savedId) continue;
+                    !TeamForgeObjectIdentity.TryGetFileObjectId(target, out var current) || current != savedId) continue;
                 receipt.Rows[state.ObjectId] = (savedId, parsed.targetObjectId, target.activeSelf, target.tag, target.layer,
                     TeamForgeHierarchyState.StaticFlagsOf(target),
                     (NameOf(target) == state.Name ? state.Name : null, state.CreatedRevision));
@@ -154,7 +154,7 @@ namespace EunSung.TeamForge
                 return activeChanged || settingsChanged;
             }
             if (target.scene.path != saved.Path || PrefabUtility.IsPartOfPrefabInstance(target) ||
-                !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var current) || current != row.GlobalId ||
+                !TeamForgeObjectIdentity.TryGetFileObjectId(target, out var current) || current != row.GlobalId ||
                 (nameChanged && (NameOf(target) != row.Baseline.Name || state.CreatedRevision != row.Baseline.Created)))
                 return true;
             // Only hash on the first divergence, not for every object or Update.

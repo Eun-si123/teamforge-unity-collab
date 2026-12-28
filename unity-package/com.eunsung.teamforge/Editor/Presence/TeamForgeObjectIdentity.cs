@@ -8,7 +8,15 @@ namespace EunSung.TeamForge
     {
         private const string NullGlobalObjectId = "GlobalObjectId_V1-0-00000000000000000000000000000000-0-0";
 
+        // The one of its Scene file, and none where the Session still knows another object by it.
         public static bool TryGetGlobalObjectId(GameObject target, out string objectId)
+        {
+            if (TryGetFileObjectId(target, out objectId) && !TeamForgeSavedIdentityOwners.IsReused(objectId)) return true;
+            objectId = string.Empty;
+            return false;
+        }
+
+        internal static bool TryGetFileObjectId(GameObject target, out string objectId)
         {
             objectId = string.Empty;
             if (target == null || !target.scene.IsValid() || !target.scene.isLoaded)
@@ -62,7 +70,7 @@ namespace EunSung.TeamForge
             {
                 return TeamForgeHierarchyIdentityRegistry.TryResolve(objectId, out gameObject);
             }
-            if (string.IsNullOrWhiteSpace(objectId) ||
+            if (string.IsNullOrWhiteSpace(objectId) || TeamForgeSavedIdentityOwners.IsReused(objectId) ||
                 !GlobalObjectId.TryParse(objectId, out var globalObjectId) ||
                 globalObjectId.identifierType == 0)
             {
@@ -75,7 +83,7 @@ namespace EunSung.TeamForge
         internal static bool TryResolveSaved(GlobalObjectId globalObjectId, string objectId, out GameObject gameObject)
         {
             if (TeamForgeSavedIdentityOwners.TryFindOwner(globalObjectId, objectId, out gameObject) && gameObject.scene.isLoaded &&
-                TryGetGlobalObjectId(gameObject, out var current) && current == objectId) return true;
+                TryGetFileObjectId(gameObject, out var current) && current == objectId) return true;
             var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(globalObjectId);
             gameObject = resolved as GameObject;
             if (gameObject == null && resolved is Component component)

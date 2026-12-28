@@ -330,7 +330,7 @@ namespace EunSung.TeamForge
             if (kept.fileIds.Count == 0) return false;
             var byId = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             foreach (var target in targets)
-                if (TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var id)) byId[id] = target;
+                if (TeamForgeObjectIdentity.TryGetFileObjectId(target, out var id)) byId[id] = target;
             var found = new List<GameObject>();
             for (var index = 0; index < kept.ids.Count; index++)
             {
