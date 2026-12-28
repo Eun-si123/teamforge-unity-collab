@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnAssetThatIsMovedMovesInEveryProject()
+        public IEnumerator RealServer_AnAssetThatIsMovedMovesInEveryProject()
         {
             Material paint = null;
             string oldFolder = null, imagePath = null;
@@ -131,7 +131,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("\"\\uAC77\\uAE30\"", "Walk", ExpectedResult = "Walk")]
         [TestCase("'a: b'", "Walk", ExpectedResult = "Walk")]
         [TestCase("\"goes", "Walk", ExpectedResult = "\"goes")]
-        [Category("Trial")] public string AFileGetsItsOwnNameInTextFromBeforeIt(string written, string name)
+        public string AFileGetsItsOwnNameInTextFromBeforeIt(string written, string name)
         {
             const string Other = "--- !u!206 &11\nBlendTree:\n  m_Name: Walk\n";
             string TextOf(string main) => $"%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n{Other}--- !u!91 &9100000\nAnimatorController:\n  m_Name: {main}\n  m_SerializedVersion: 5\n";

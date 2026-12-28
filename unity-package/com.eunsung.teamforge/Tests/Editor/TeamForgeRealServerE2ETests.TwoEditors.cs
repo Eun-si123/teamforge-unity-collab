@@ -348,7 +348,7 @@ namespace EunSung.TeamForge.Tests
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
         // It had the name and place of the one before it, and that one's rotation for teammates.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
+        [Category("Trial")] public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Lamp"), delayMilliseconds: 60))
             {
