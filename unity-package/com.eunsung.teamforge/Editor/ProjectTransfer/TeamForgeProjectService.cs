@@ -509,6 +509,7 @@ namespace EunSung.TeamForge
             }
 
             _receivedRegistrySnapshot = true;
+            ReadDescriptorOfBaseline();
             _syncRequired = false;
             _syncReason = string.Empty;
             _lastError = string.Empty;
@@ -589,11 +590,25 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            ReadDescriptorOfBaseline();
             _syncRequired = false;
             _syncReason = string.Empty;
             _lastError = string.Empty;
             RefreshState(true);
         }
+
+        // Publishing this Project writes its file anew, in another process that
+        // does not tell this Editor. With the one from before, the Host's own
+        // Editor takes the Session for that of another Project.
+        private static void ReadDescriptorOfBaseline()
+        {
+            if (Registry.Baseline is { } baseline && !IsOfBaseline(_descriptor, baseline)) ReloadDescriptorInternal(false);
+        }
+
+        private static bool IsOfBaseline(TeamForgeProjectDescriptor descriptor, ProjectBaselineRecord baseline) =>
+            descriptor != null && descriptor.baselineRevision == baseline.baselineRevision &&
+            string.Equals(descriptor.manifestHash, baseline.manifestHash, StringComparison.Ordinal) &&
+            string.Equals(descriptor.descriptorHash, baseline.descriptorHash, StringComparison.Ordinal);
 
         private static void HandleSyncRequired(string json)
         {
@@ -708,9 +723,7 @@ namespace EunSung.TeamForge
             {
                 return TeamForgeProjectBootstrapState.DescriptorMissing;
             }
-            if (_descriptor.baselineRevision != baseline.baselineRevision ||
-                !string.Equals(_descriptor.manifestHash, baseline.manifestHash, StringComparison.Ordinal) ||
-                !string.Equals(_descriptor.descriptorHash, baseline.descriptorHash, StringComparison.Ordinal))
+            if (!IsOfBaseline(_descriptor, baseline))
             {
                 return TeamForgeProjectBootstrapState.SyncRequired;
             }

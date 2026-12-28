@@ -55,6 +55,53 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase("401 Unauthorized", true)]
+        [TestCase("503 Service Unavailable", false)]
+        public async Task ARefusalIsNotTakenForAHostThatIsNotThere(string status, bool unauthorized)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                var answer = Task.Run(async () =>
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    var stream = client.GetStream();
+                    var request = string.Empty;
+                    var buffer = new byte[4096];
+                    while (!request.EndsWith("\r\n\r\n", StringComparison.Ordinal))
+                    {
+                        var read = await stream.ReadAsync(buffer, 0, buffer.Length);
+                        if (read == 0) return;
+                        request += Encoding.ASCII.GetString(buffer, 0, read);
+                    }
+                    var response = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    await stream.WriteAsync(response, 0, response.Length);
+                });
+                using var transport = new ClientWebSocketTransport(
+                    new Uri($"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/realtime"), new ClientWebSocket());
+                Exception refusal = null;
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeoutMilliseconds);
+                    await transport.ConnectAsync(timeout.Token);
+                }
+                catch (Exception exception)
+                {
+                    refusal = exception;
+                }
+                await Within(answer);
+                Assert.That(refusal, Is.Not.Null);
+                var reason = TeamForgeQuickStartUtility.ConnectFailureOf(refusal);
+                Assert.That(TeamForgeQuickStartUtility.IsAnswerOfAHost(reason), Is.True, refusal.ToString());
+                Assert.That(TeamForgeQuickStartUtility.IsUnauthorized(reason), Is.EqualTo(unauthorized), refusal.ToString());
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
         [Test]
         public async Task DisposeSettlesQueuedSendsAndDisconnectBeforeGateHolderReleases()
         {
