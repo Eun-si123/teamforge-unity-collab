@@ -241,6 +241,13 @@ namespace EunSung.TeamForge
                 if (moves.Count == MaximumInMessage) break;
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 var isThisCode = TeamForgeMediaFiles.IsCode(path);
+                if (guid == TeamForgeConnectionService.RequiredComponentSceneId)
+                {
+                    ToSend.Remove(guid);
+                    TeamForgeAssetEditService.Notice("move " + guid, $"The new place or name of '{path}' is not shared: this Session shares the Colliders of that Scene " +
+                        "as an earlier version did, by where the Scene is. Teammates get it with the next Project Baseline.");
+                    continue;
+                }
                 // Or it was deleted since.
                 var isShared = TeamForgeNewAssets.IsHere(guid) && IsMovedPath(path) && (!isThisCode || TeamForgeConnectionService.AssetScriptsAvailable);
                 // A script goes once this Project compiles with it there, and scripts go in a message of their own.

@@ -28,6 +28,8 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<string> FromFile = new HashSet<string>(StringComparer.Ordinal);
             // Opened from a file that nothing is known of: everything that the Session has is newer.
             internal static readonly HashSet<string> Unrecorded = new HashSet<string>(StringComparer.Ordinal);
+            // Of these, the rows are what the file has: all of it was shared before.
+            internal static readonly HashSet<string> AsInFile = new HashSet<string>(StringComparer.Ordinal);
             // The Session of the current or last connection.
             internal static string Session = string.Empty;
             internal static RejoinPlan Plan;
@@ -49,6 +51,7 @@ namespace EunSung.TeamForge
                 SceneIds.Clear();
                 FromFile.Clear();
                 Unrecorded.Clear();
+                AsInFile.Clear();
                 MovedOut.Clear();
                 Plan = null;
                 OwnDeletion = null;
@@ -116,6 +119,7 @@ namespace EunSung.TeamForge
                     Held.Clear();
                     TeamForgeSavedIdentityOwners.ForgetReused();
                 }
+                else FollowObjectsDraggedOffline();
                 LastShared.Session = session;
                 TakeSavedScenes();
                 return;
@@ -186,6 +190,7 @@ namespace EunSung.TeamForge
             Held.ForgetScene(sceneId);
             LastShared.FromFile.Remove(sceneId);
             LastShared.Unrecorded.Remove(sceneId);
+            LastShared.AsInFile.Remove(sceneId);
             LastShared.OwnCreation.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
             foreach (var key in new List<string>(LastShared.OwnEdits.Keys))
                 if (LastShared.OwnEdits[key].sceneId == sceneId) LastShared.OwnEdits.Remove(key);
@@ -264,7 +269,7 @@ namespace EunSung.TeamForge
 
         private static bool IsInOtherScene(TeamForgeHierarchyState state, out GameObject target)
         {
-            target = null;
+            if (Held.InOtherScene.TryGetValue(Key(state.SceneId, state.ObjectId), out target) && target != null) return TryFindLoadedScene(state.SceneId, out _);
             return TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && TryFindLoadedScene(state.SceneId, out _) &&
                 TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target) && target != null &&
                 (!TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId);
@@ -278,6 +283,7 @@ namespace EunSung.TeamForge
             foreach (var row in rows)
             {
                 if (!IsInOtherScene(row, out var target)) continue;
+                Held.InOtherScene.Remove(Key(row.SceneId, row.ObjectId));
                 TeamForgeHierarchyIdentityRegistry.Forget(row.ObjectId);
                 TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
                 renewed.Add(target);
@@ -433,7 +439,8 @@ namespace EunSung.TeamForge
             bool IsTakenOut(GameObject parent, TeamForgeHierarchyState part)
             {
                 var root = PrefabUtility.GetOutermostPrefabInstanceRoot(parent);
-                if (root == null) return false;
+                // What was taken out of the file before it was saved was shared, so a teammate has put this back.
+                if (root == null || LastShared.AsInFile.Contains(sceneId)) return false;
                 var removed = PrefabUtility.GetRemovedGameObjects(root);
                 var fromHere = removed.FindAll(one => one.parentOfRemovedGameObjectInInstance == parent);
                 var missing = 0;

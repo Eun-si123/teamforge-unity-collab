@@ -97,6 +97,7 @@ namespace EunSung.TeamForge
                 kept.rows.AddRange(before.rows);
             }
             if (ComponentEdits.Session.Length == 0) return kept;
+            if (!_receivedSnapshot) FollowObjectsDraggedOffline();
             foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
             ComponentEdits.InFlight.Clear();
             NoteReferencesToRenewed();
