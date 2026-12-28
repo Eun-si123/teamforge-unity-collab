@@ -215,6 +215,8 @@ namespace EunSung.TeamForge
         }
 
         internal static bool IsReady => _ready;
+        // What teammates have is known here, so what was saved since can be told from it. Unity was closed in the usual way.
+        internal static bool Knows(string projectId, string sessionId) => _session.Contains("\n" + projectId + "\n" + sessionId + "\n");
         internal static bool HasUnsent => _anyChanged || _inFlight != null;
 
         private static bool IsPlaying => EditorApplication.isPlayingOrWillChangePlaymode;
@@ -251,7 +253,7 @@ namespace EunSung.TeamForge
             var session = TeamForgeConnectionService.SessionIdentity;
             // By then the same Host can have another address.
             var isSame = TeamForgeConnectionService.IsSameSession(session, _session) ||
-                (_isRestarted && _session.Contains("\n" + settings.ProjectId + "\n" + settings.SessionId + "\n"));
+                (_isRestarted && Knows(settings.ProjectId, settings.SessionId));
             _session = session;
             _isRestarted = false;
             ForgetKeptFile();

@@ -290,6 +290,8 @@ namespace EunSung.TeamForge
             {
                 TeamForgeMediaAssets.Resume();
                 TakeBackDeleted();
+                // It can have been opened without a connection.
+                SceneOpened();
                 return;
             }
             _known = new HashSet<string>(StringComparer.Ordinal);
