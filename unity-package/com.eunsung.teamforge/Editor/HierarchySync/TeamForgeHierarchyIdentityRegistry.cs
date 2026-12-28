@@ -118,7 +118,7 @@ namespace EunSung.TeamForge
 
             if (TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId))
             {
-                if (LogicalByGlobal.TryGetValue(globalObjectId, out var logicalId) && IsLogicalId(logicalId))
+                if (LogicalByGlobal.TryGetValue(globalObjectId, out var logicalId) && IsLogicalId(logicalId) && !IsAnother(logicalId, target))
                 {
                     BindLogicalCore(logicalId, target, false);
                     objectId = logicalId;
@@ -143,7 +143,7 @@ namespace EunSung.TeamForge
                 return true;
             }
             if (TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId) &&
-                LogicalByGlobal.TryGetValue(globalObjectId, out logicalId) && IsLogicalId(logicalId))
+                LogicalByGlobal.TryGetValue(globalObjectId, out logicalId) && IsLogicalId(logicalId) && !IsAnother(logicalId, target))
             {
                 BindLogicalCore(logicalId, target, false);
                 return true;
@@ -151,6 +151,13 @@ namespace EunSung.TeamForge
             logicalId = string.Empty;
             return false;
         }
+
+        // An object dragged in from another Scene can have the number of this one, which is still here.
+        private static bool IsAnother(string logicalId, GameObject target) =>
+            EntityIdByLogical.TryGetValue(logicalId, out var entityId) && entityId != target.GetEntityId() &&
+            Resources.EntityIdToObject(entityId) is GameObject bound && bound != null && bound.scene == target.scene &&
+            (!PrefabUtility.IsPartOfPrefabInstance(target) ||
+                PrefabUtility.GetOutermostPrefabInstanceRoot(bound) != PrefabUtility.GetOutermostPrefabInstanceRoot(target));
 
         public static string GetOrCreateLogicalId(GameObject target)
         {

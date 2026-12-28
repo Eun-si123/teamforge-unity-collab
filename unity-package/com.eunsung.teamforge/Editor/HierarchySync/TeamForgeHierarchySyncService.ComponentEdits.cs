@@ -338,6 +338,9 @@ namespace EunSung.TeamForge
                 if (target is null || !seen.Add(target)) continue;
                 if (target == null || !TryFindSharedRow(target, out var state))
                 {
+                    // Its Scene was opened a moment ago, and is still to be compared with the Session.
+                    if (target != null && TryGetSceneId(target.scene, out var sceneId) && TeamForgeObjectIdentity.TryGetCanonicalObjectId(target, null, out var objectId) &&
+                        Authoritative.Contains(sceneId, objectId)) continue;
                     // A new object's Components are sent once it is shared.
                     ComponentEdits.StructureChanged.Remove(target);
                     if (target != null)

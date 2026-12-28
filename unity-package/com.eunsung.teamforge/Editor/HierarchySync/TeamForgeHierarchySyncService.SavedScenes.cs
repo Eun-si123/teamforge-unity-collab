@@ -113,7 +113,8 @@ namespace EunSung.TeamForge
                 var inOtherScene = Held.InOtherSceneFrom(sceneId);
                 return new SavedScene
                 {
-                    unsent = inOtherScene.Count != 0 || Held.HasUnsent(sceneId),
+                    unsent = inOtherScene.Count != 0 || Held.HasUnsent(sceneId) || edits.rows.Count != 0 || edits.components.Exists(entry => entry.isChanged) ||
+                        edits.structures.Exists(entry => !ComponentEdits.Refused.ContainsKey(entry.key)),
                     inOtherScene = inOtherScene,
                     run = RunOfUnity(),
                     hash = HashOfScene(scene),

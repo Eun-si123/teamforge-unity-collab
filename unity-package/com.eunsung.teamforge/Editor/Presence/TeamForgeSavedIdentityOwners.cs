@@ -47,10 +47,14 @@ namespace EunSung.TeamForge
             };
         }
 
+        // Play Mode replaces everything.
+        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && !EditorApplication.isPlayingOrWillChangePlaymode;
+
         // Prefab instances get new objects for the same parts whenever their
-        // asset changes, and Play Mode replaces everything.
-        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && id.targetPrefabId == 0UL &&
-            !EditorApplication.isPlayingOrWillChangePlaymode;
+        // asset changes. Only another instance is another object then.
+        private static bool IsAnother(GameObject owner, GameObject target, GlobalObjectId id) => owner != target &&
+            (id.targetPrefabId == 0UL || (owner != null && PrefabUtility.GetOutermostPrefabInstanceRoot(owner) is var root && root != null &&
+                root != PrefabUtility.GetOutermostPrefabInstanceRoot(target)));
 
         internal static bool Owns(GameObject target, GlobalObjectId id, string objectId)
         {
@@ -64,7 +68,8 @@ namespace EunSung.TeamForge
             if (ById.TryGetValue(objectId, out var owner))
             {
                 if (owner.Entity == entity) return true;
-                if (IsStillThere(owner) || (owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid)))
+                if (IsStillThere(owner) ? IsAnother(Find(owner.Entity), target, id)
+                    : id.targetPrefabId == 0UL && owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid))
                 {
                     Borrowed[entity] = objectId;
                     return false;
@@ -91,8 +96,12 @@ namespace EunSung.TeamForge
         // Where two in a Scene have the same one, Unity can already give the first another
         // before the Scene is saved. In the file, and for teammates, it is still what it was.
         internal static bool IsKept(GameObject target, GlobalObjectId id, string candidate, out string kept) =>
-            IdOf.TryGetValue(target.GetEntityId(), out kept) && kept != candidate && Applies(id) && !IsReused(kept) &&
+            IdOf.TryGetValue(target.GetEntityId(), out kept) && kept != candidate && Applies(id) && IsRenumbered(kept, id) && !IsReused(kept) &&
             ById.TryGetValue(kept, out var owner) && owner.SceneGuid == id.assetGUID.ToString() && IsStillThere(owner);
+
+        // One that was unpacked, or placed from another Prefab, has another identity indeed.
+        private static bool IsRenumbered(string kept, GlobalObjectId id) => GlobalObjectId.TryParse(kept, out var before) &&
+            (id.targetPrefabId == 0UL ? before.targetPrefabId == 0UL : before.targetPrefabId != 0UL && before.targetObjectId == id.targetObjectId);
 
         // The object that has this identity, if it was seen and is still there.
         internal static bool TryFindOwner(GlobalObjectId id, string objectId, out GameObject target)
@@ -110,7 +119,7 @@ namespace EunSung.TeamForge
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || WasSceneReadAgain(AssetDatabase.AssetPathToGUID(scene.path))) return;
             foreach (var (target, id) in IdsIn(scene))
-                if (ById.TryGetValue(id.ToString(), out var owner) && owner.Entity != target.GetEntityId() && isShared(id.ToString())) Reused.Add(id.ToString());
+                if (ById.TryGetValue(id.ToString(), out var owner) && IsAnother(Find(owner.Entity), target, id) && isShared(id.ToString())) Reused.Add(id.ToString());
         }
 
         // Each has its identity from the file now, and no new object gets it before the next look.
