@@ -112,7 +112,7 @@ namespace EunSung.TeamForge
             // Its objects are not the ones teammates have there.
             if (TryGetSceneId(scene, out var savedId) && AuthoritativeSceneIds.Contains(savedId))
             {
-                PauseHierarchyRecovery($"'{name}' was saved over '{scene.name}', which is also shared.");
+                PauseHierarchyRecovery($"'{name}' was saved over '{scene.name}', which is also shared.", canRejoin: false);
                 return;
             }
             if (savedId != null && TeamForgeNewAssets.IsNewScene(savedId, scene.path) && TeamForgeNewAssets.SceneText(savedId, scene.path) != null)

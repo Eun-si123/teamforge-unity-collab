@@ -596,6 +596,8 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
             }
             var text = new StringBuilder();
+            // It heals, but something did not fit together, and never should.
+            if (TeamForgeHierarchySyncService.PausedLately != 0) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
             void Add(Transform item, string indent)
             {
                 var target = item.gameObject;

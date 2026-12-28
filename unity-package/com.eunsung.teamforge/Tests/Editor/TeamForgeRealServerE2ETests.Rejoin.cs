@@ -102,6 +102,77 @@ namespace EunSung.TeamForge.Tests
         }
 
         // As after a long import, with more messages waiting than it can take.
+        // Whatever it was that did not fit together: nothing of either is lost, and nobody has to do anything.
+        [UnityTest]
+        public IEnumerator RealServer_AStopOfTheHierarchyEndsByItself()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Shelf", "Crate", "Old" }) new GameObject(name);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-stop");
+                var (shelf, crate, old) = (GameObject.Find("Shelf"), GameObject.Find("Crate"), GameObject.Find("Old"));
+                yield return Until(() => SharedRow(old) != null && teammate.Rows.Count == 3, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(shelf).SceneId;
+                var (shelfId, crateId, oldId) = (SharedRow(shelf).ObjectId, SharedRow(crate).ObjectId, SharedRow(old).ObjectId);
+                var connection = TeamForgeConnectionService.ConnectionId;
+
+                Pause.Invoke(null, new object[] { "This is a test.", true });
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady || TeamForgeHierarchySyncService.IsStopped, Is.False);
+                crate.name = "Crate of mine";
+                var made = new GameObject("Mine");
+                Undo.RegisterCreatedObjectUndo(made, "Create");
+                teammate.Rename(shelfId, "Tall shelf");
+                teammate.Delete(oldId);
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeConnectionService.ConnectionId != connection, "the Editor to join again");
+                yield return Until(() => shelf.name == "Tall shelf" && old == null && SharedRow(made) != null &&
+                    teammate.Rows.TryGetValue(crateId, out var row) && row.name == "Crate of mine", "what both did");
+                Assert.That(teammate.Rows.Count, Is.EqualTo(3));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        private static readonly System.Reflection.MethodInfo Pause = typeof(TeamForgeHierarchySyncService).GetMethod("PauseHierarchyRecovery",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+
+        // Not over and over, and not when the Scene is another one now.
+        [Test]
+        public void AStopThatComesBackIsToldToTheUser([Values(true, false)] bool canRejoin)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var type = typeof(TeamForgeHierarchySyncService);
+            var rejoins = (System.Collections.Generic.Queue<double>)type.GetField("RejoinsAfterPause", flags).GetValue(null);
+            var (blocked, at, final) = (type.GetField("_recoveryBlocked", flags), type.GetField("_rejoinAfterPauseAt", flags), type.GetField("_isPauseFinal", flags));
+            void Reset()
+            {
+                rejoins.Clear();
+                blocked.SetValue(null, false);
+                at.SetValue(null, 0d);
+                final.SetValue(null, false);
+                type.GetMethod("SetStopped", flags).Invoke(null, new object[] { false });
+            }
+            Reset();
+            try
+            {
+                if (canRejoin)
+                {
+                    Pause.Invoke(null, new object[] { "This is a test.", true });
+                    Assert.That((double)at.GetValue(null), Is.GreaterThan(0d));
+                    Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.False);
+                    blocked.SetValue(null, false);
+                    for (var count = 0; count < 3; count++) rejoins.Enqueue(EditorApplication.timeSinceStartup);
+                }
+                Pause.Invoke(null, new object[] { "This is a test.", canRejoin });
+                Assert.That((double)at.GetValue(null), Is.EqualTo(0d));
+                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.True);
+                Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("다시 연결"));
+            }
+            finally { Reset(); }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_AnEditorThatWasBusyForLongComesBackByItself()
         {
