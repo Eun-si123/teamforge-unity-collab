@@ -82,6 +82,8 @@ namespace EunSung.TeamForge
         // By GUID: the assets that a teammate who joins later gets.
         private static readonly Dictionary<string, string> Offered = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, (string Guid, string Text, string Contents)> SentByRequest = new Dictionary<string, (string, string, string)>(StringComparer.Ordinal);
+        // By GUID: what was sent when the connection was lost. The next snapshot says whether it arrived.
+        private static readonly Dictionary<string, (string Hash, string Contents)> Unanswered = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
         // The contents behind the hashes in Shared, to tell what each of two people changed since.
         private const string SharedTexts = "Library/TeamForge/Texts";
         // By GUID: the hash of a file that changes as a whole, as everyone has it. Those of the
@@ -142,6 +144,7 @@ namespace EunSung.TeamForge
             ToMake.Clear();
             Offered.Clear();
             SentByRequest.Clear();
+            Unanswered.Clear();
             Shared.Clear();
             Renamed.Clear();
             TeamForgeAssetMoves.Clear();
@@ -158,12 +161,18 @@ namespace EunSung.TeamForge
         internal static void Lost()
         {
             foreach (var sent in SentByRequest.Values) ToSend.Add(sent.Guid);
+            NoteUnanswered();
             SentByRequest.Clear();
             ToMake.Clear();
             TeamForgeAssetMoves.Lost();
             TeamForgeSharedDeletes.Lost();
             TeamForgeSharedPackages.Lost();
             TeamForgeMediaAssets.Lost();
+        }
+
+        private static void NoteUnanswered()
+        {
+            foreach (var sent in SentByRequest.Values) if (sent.Contents != null) Unanswered[sent.Guid] = (sent.Text, sent.Contents);
         }
 
         // Compiling a script forgets everything here, but the Session goes on.
@@ -186,6 +195,8 @@ namespace EunSung.TeamForge
             public List<string> renamedVersions = new List<string>();
             public List<string> scenes = new List<string>();
             public List<string> sceneTexts = new List<string>();
+            public List<string> unanswered = new List<string>();
+            public List<string> unansweredTexts = new List<string>();
             public TeamForgeAssetMoves.Kept moves;
             public TeamForgeSharedDeletes.Kept deletes;
             public TeamForgeSharedPackages.Kept packages;
@@ -219,6 +230,12 @@ namespace EunSung.TeamForge
             }
             kept.scenes.AddRange(Scenes.Keys);
             kept.sceneTexts.AddRange(Scenes.Values);
+            NoteUnanswered();
+            foreach (var pair in Unanswered)
+            {
+                kept.unanswered.Add(pair.Key);
+                kept.unansweredTexts.Add(pair.Value.Contents);
+            }
             kept.moves = TeamForgeAssetMoves.Keep();
             kept.deletes = TeamForgeSharedDeletes.Keep();
             kept.packages = TeamForgeSharedPackages.Keep();
@@ -242,6 +259,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.shared.Count; index++) Shared[kept.shared[index]] = kept.hashes[index];
             for (var index = 0; index < kept.renamed.Count; index++) Renamed[kept.renamed[index]] = (kept.renamedTexts[index], kept.renamedVersions[index]);
             for (var index = 0; index < kept.scenes.Count; index++) Scenes[kept.scenes[index]] = kept.sceneTexts[index];
+            for (var index = 0; index < kept.unanswered.Count; index++) Unanswered[kept.unanswered[index]] = (HashOf(kept.unansweredTexts[index]), kept.unansweredTexts[index]);
             TeamForgeAssetMoves.Restore(kept.moves);
             TeamForgeSharedDeletes.Restore(kept.deletes);
             TeamForgeSharedPackages.Restore(kept.packages);
@@ -825,6 +843,7 @@ namespace EunSung.TeamForge
                 else if (SentByRequest.TryGetValue(applied.requestId, out var sent))
                 {
                     SentByRequest.Remove(applied.requestId);
+                    Unanswered.Remove(sent.Guid);
                     ForgetDeferred(sent.Guid);
                     Offered[sent.Guid] = applied.asset;
                     Scenes.Remove(sent.Guid);
@@ -889,9 +908,24 @@ namespace EunSung.TeamForge
             {
                 var guid = GuidOf(file.asset);
                 var isWhole = IsWhole(file.path);
-                if (!isWhole && Offered.ContainsKey(guid)) continue;
                 var text = file.text.Replace("\r\n", "\n");
                 var hash = HashOf(text);
+                if (Unanswered.Remove(guid, out var mine) && mine.Hash == hash)
+                {
+                    // It arrived, and what I did to it after that is still to be sent.
+                    if (isWhole)
+                    {
+                        Shared[guid] = hash;
+                        KeepText(guid, text);
+                    }
+                    if (!IsHere(guid))
+                    {
+                        Offered[guid] = file.asset;
+                        NoteArrived(guid, file.path);
+                        continue;
+                    }
+                }
+                if (!isWhole && Offered.ContainsKey(guid)) continue;
                 var isNews = !Shared.TryGetValue(guid, out var before) || before != hash;
                 Offered[guid] = file.asset;
                 // Deleted here while the connection was away, and it is still what it was then.

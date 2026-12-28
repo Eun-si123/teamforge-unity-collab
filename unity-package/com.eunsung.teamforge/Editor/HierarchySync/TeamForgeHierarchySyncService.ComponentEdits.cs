@@ -109,10 +109,10 @@ namespace EunSung.TeamForge
             ComponentEdits.NextSend = 0;
             if (!connected) return;
             var session = TeamForgeConnectionService.ComponentEditsAvailable ? SessionOfSettings() : string.Empty;
-            if (session != ComponentEdits.Session) ComponentEdits.Clear();
+            if (!TeamForgeConnectionService.IsSameSession(session, ComponentEdits.Session)) ComponentEdits.Clear();
             // Who or what refused these may have changed.
             ComponentEdits.Refused.Clear();
-            if (ComponentEdits.Kept?.session != session) ComponentEdits.Kept = null;
+            if (ComponentEdits.Kept is { } kept && !TeamForgeConnectionService.IsSameSession(session, kept.session)) ComponentEdits.Kept = null;
             ComponentEdits.Session = session;
             ComponentEdits.AtConnection = LastShared.SceneIds.Count == 0 ? null : CaptureEdits();
         }

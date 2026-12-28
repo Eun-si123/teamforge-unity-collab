@@ -399,6 +399,7 @@ namespace EunSung.TeamForge.Tests
             private readonly EnterPlayModeOptions _playOptions = EditorSettings.enterPlayModeOptions;
             private readonly SlowLink _link;
             internal bool Paused { set => _link.Paused = value; }
+            internal bool LosesAnswers { set => _link.LosesAnswers = value; }
             private readonly PackagedProject _packaged;
             // One left by a test that failed while it waited.
             internal static SavedSceneSession Open { get; private set; }

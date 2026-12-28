@@ -114,6 +114,10 @@ namespace EunSung.TeamForge
         private static readonly List<string> ToReadLater = new List<string>();
         private static readonly List<(string Guid, TeamForgeMediaFiles.Version Version)> ToSend = new List<(string, TeamForgeMediaFiles.Version)>();
         private static readonly List<string> ToTakeBack = new List<string>();
+        // Without an answer yet, by GUID, the version that was sent, and the one that was deleted.
+        // When the connection is lost, the next snapshot says whether it arrived.
+        private static readonly Dictionary<string, string> Unanswered = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> TakenBack = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, Wanted> ToGet = new Dictionary<string, Wanted>(StringComparer.Ordinal);
         private static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
         private static Task<List<(string Guid, string Path, TeamForgeMediaFiles.Version Version, bool HasBase)>> _reading;
@@ -218,13 +222,19 @@ namespace EunSung.TeamForge
             ToReadLater.Clear();
             ToSend.Clear();
             ToTakeBack.Clear();
+            Unanswered.Clear();
+            TakenBack.Clear();
             Notices.Clear();
         }
 
         // What teammates have comes again with the next snapshot.
         internal static void Lost()
         {
-            if (_sent != null) ToSend.Insert(0, (_sent.Guid, _sent.Version));
+            if (_sent != null)
+            {
+                ToSend.Insert(0, (_sent.Guid, _sent.Version));
+                Unanswered[_sent.Guid] = _sent.Version.Hash;
+            }
             _sent = null;
             _getting = null;
             _check = null;
@@ -251,13 +261,22 @@ namespace EunSung.TeamForge
             public List<string> unknown = new List<string>();
             public List<string> changed = new List<string>();
             public List<string> toRead = new List<string>();
+            public List<string> unanswered = new List<string>();
+            public List<string> unansweredHashes = new List<string>();
+            public List<string> takenBack = new List<string>();
+            public List<string> takenBackHashes = new List<string>();
         }
 
         internal static Kept Keep()
         {
+            if (_sent != null) Unanswered[_sent.Guid] = _sent.Version.Hash;
             var kept = new Kept { isOn = _isOn, hasScripts = _hasScripts };
             kept.taken.AddRange(TeamForgeSharedScripts.Taken);
             kept.toTakeBack.AddRange(ToTakeBack);
+            kept.unanswered.AddRange(Unanswered.Keys);
+            kept.unansweredHashes.AddRange(Unanswered.Values);
+            kept.takenBack.AddRange(TakenBack.Keys);
+            kept.takenBackHashes.AddRange(TakenBack.Values);
             foreach (var pair in Shared)
             {
                 kept.shared.Add(pair.Key);
@@ -291,6 +310,8 @@ namespace EunSung.TeamForge
             foreach (var guid in kept.inStep) Shared[guid].IsInStep = true;
             foreach (var guid in kept.withBase) Shared[guid].HasBase = true;
             ToTakeBack.AddRange(kept.toTakeBack);
+            for (var index = 0; index < kept.unanswered.Count; index++) Unanswered[kept.unanswered[index]] = kept.unansweredHashes[index];
+            for (var index = 0; index < kept.takenBack.Count; index++) TakenBack[kept.takenBack[index]] = kept.takenBackHashes[index];
             for (var index = 0; index < kept.stamped.Count; index++) Stamps[kept.stamped[index]] = kept.stamps[index];
             InSession.UnionWith(kept.inSession);
             Fresh.UnionWith(kept.fresh);
@@ -570,6 +591,8 @@ namespace EunSung.TeamForge
         // True when a message went out.
         private static bool Send()
         {
+            // What the Session has comes first: it tells what of mine arrived before.
+            if (!TeamForgeAssetEditService.IsReady) return false;
             if (_sent != null) return _sent.Offset >= 0 && SendChunk();
             var userId = TeamForgeConnectionService.Settings.UserId.Trim();
             if (ToTakeBack.Count != 0)
@@ -579,6 +602,7 @@ namespace EunSung.TeamForge
                 // Or a teammate changed it after that.
                 if (TeamForgeNewAssets.IsHere(gone) || ToGet.ContainsKey(gone) || !InSession.Remove(gone)) return false;
                 var known = Shared.TryGetValue(gone, out var last) ? last.Hash : string.Empty;
+                TakenBack[gone] = known;
                 // One that comes back is new for the Session.
                 Shared.Remove(gone);
                 Stamps.Remove(gone);
@@ -780,6 +804,7 @@ namespace EunSung.TeamForge
                 case "asset_media_applied":
                     var applied = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
                     if (applied == null) break;
+                    if (applied.connectionId == connection && string.IsNullOrEmpty(applied.path)) TakenBack.Remove(applied.asset);
                     if (applied.outcome != "kept" && !string.IsNullOrEmpty(applied.path)) TeamForgeSharedDeletes.Returned(applied.asset);
                     if (applied.connectionId != connection)
                         Receive(new TeamForgeAssetMediaDto { asset = applied.asset, path = applied.path, sha256 = applied.sha256, size = applied.size,
@@ -805,6 +830,7 @@ namespace EunSung.TeamForge
             Shared[guid] = new SharedFile { Hash = _sent.Version.Hash, Here = _sent.Version.Hash, IsInStep = true };
             if (TeamForgeNewAssets.IsHere(guid)) KeepBase(guid, AssetDatabase.GUIDToAssetPath(guid), _sent.Version.Stamp);
             _sent = null;
+            Unanswered.Remove(guid);
             InSession.Add(guid);
             Fresh.Remove(guid);
             // Deleted while the last of it was on its way.
@@ -855,6 +881,17 @@ namespace EunSung.TeamForge
             InSession.Add(file.asset);
             if (ToGet.TryGetValue(file.asset, out var before)) TeamForgeSharedScripts.Taken.Remove(VersionOf(before));
             _isReleaseDue |= ToGet.Remove(file.asset);
+            var isMine = Unanswered.Remove(file.asset, out var sent) && sent == hash;
+            var isTakenBack = TakenBack.Remove(file.asset, out var deleted) && deleted == hash && !TeamForgeNewAssets.IsHere(file.asset);
+            if (isMine || isTakenBack)
+            {
+                // It arrived, and what I did to it after that is still to be sent.
+                Shared[file.asset] = new SharedFile { Hash = hash, Here = hash, IsInStep = true };
+                Fresh.Remove(file.asset);
+                if (isMine) TeamForgeNewAssets.NoteArrived(file.asset, file.path);
+                NoteDeleted();
+                return;
+            }
             if (Shared.TryGetValue(file.asset, out var shared) && shared.Hash == hash) return;
             ToGet[file.asset] = new Wanted { File = file, Meta = meta, Hash = hash };
             // It may be here already, or have been changed here too.

@@ -34,6 +34,8 @@ namespace EunSung.TeamForge
         private static readonly List<string> ToForget = new List<string>();
         private static readonly List<TeamForgeAssetMoveDto> InFlight = new List<TeamForgeAssetMoveDto>();
         private static string _requestId;
+        // Sent when the connection was lost. The next snapshot says which of them arrived.
+        private static readonly Dictionary<string, string> Unanswered = new Dictionary<string, string>(StringComparer.Ordinal);
         // Teammates' moves to be done here.
         private static readonly HashSet<string> ToPlace = new HashSet<string>(StringComparer.Ordinal);
         // By GUID: where one is instead of its shared place.
@@ -49,17 +51,17 @@ namespace EunSung.TeamForge
             ToSend.Clear();
             ToForget.Clear();
             InFlight.Clear();
+            Unanswered.Clear();
             _requestId = null;
             ToPlace.Clear();
             Elsewhere.Clear();
             _nextTry = 0;
         }
 
-        // Whether it arrived shows in the next snapshot. It is sent again in any
-        // case, and what a teammate did after it is news then.
+        // It is sent again in any case, and what a teammate did after it is news then.
         internal static void Lost()
         {
-            foreach (var move in InFlight) if (move.path.Length != 0) Paths[move.asset] = move.path;
+            foreach (var move in InFlight) Unanswered[move.asset] = move.path;
             Queue(InFlight);
             InFlight.Clear();
             _requestId = null;
@@ -81,6 +83,8 @@ namespace EunSung.TeamForge
             public List<string> toPlace = new List<string>();
             public List<string> elsewhere = new List<string>();
             public List<string> elsewherePaths = new List<string>();
+            public List<string> unanswered = new List<string>();
+            public List<string> unansweredPaths = new List<string>();
         }
 
         internal static Kept Keep()
@@ -94,6 +98,8 @@ namespace EunSung.TeamForge
             kept.toPlace.AddRange(ToPlace);
             kept.elsewhere.AddRange(Elsewhere.Keys);
             kept.elsewherePaths.AddRange(Elsewhere.Values);
+            kept.unanswered.AddRange(Unanswered.Keys);
+            kept.unansweredPaths.AddRange(Unanswered.Values);
             return kept;
         }
 
@@ -105,6 +111,7 @@ namespace EunSung.TeamForge
             ToForget.AddRange(kept.toForget);
             ToPlace.UnionWith(kept.toPlace);
             for (var index = 0; index < kept.elsewhere.Count; index++) Elsewhere[kept.elsewhere[index]] = kept.elsewherePaths[index];
+            for (var index = 0; index < kept.unanswered.Count; index++) Unanswered[kept.unanswered[index]] = kept.unansweredPaths[index];
         }
 
         // Where a teammate's file belongs that is made here only now.
@@ -262,6 +269,7 @@ namespace EunSung.TeamForge
             if (type == "asset_moves_snapshot")
             {
                 foreach (var move in TeamForgeProtocol.Deserialize<AssetMovesSnapshotMessage>(json)?.moves ?? Array.Empty<TeamForgeAssetMoveDto>()) Receive(move, true);
+                Unanswered.Clear();
                 return;
             }
             var applied = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);
@@ -303,7 +311,8 @@ namespace EunSung.TeamForge
                 return;
             }
             var guid = move.asset;
-            var isNews = !(Paths.TryGetValue(guid, out var before) && before == move.path);
+            var isNews = !(Paths.TryGetValue(guid, out var before) && before == move.path) &&
+                !(isSnapshot && Unanswered.TryGetValue(guid, out var mine) && mine == move.path);
             Put(move);
             // Mine reaches the Coordinator after this one, unless a teammate moved it while this Editor was away.
             if (!isNews || IsInFlight(guid) || (!isSnapshot && (ToSend.Contains(guid) || ToForget.Contains(guid)))) return;
