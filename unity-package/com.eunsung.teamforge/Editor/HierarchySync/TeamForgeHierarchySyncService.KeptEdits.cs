@@ -81,18 +81,29 @@ namespace EunSung.TeamForge
 
         private static void KeepEditsForReload()
         {
+            var kept = KeptScenes.EditsBeforePlay ?? (_wasConnected && !_receivedSnapshot ? ComponentEdits.AtConnection ?? ComponentEdits.Kept : CaptureEdits());
+            if (kept?.IsEmpty == false) SessionState.SetString(KeptEditsKey, JsonUtility.ToJson(kept));
+        }
+
+        private static KeptEdits CaptureEdits()
+        {
+            var kept = new KeptEdits { session = ComponentEdits.Session };
             // Compiled again before the first snapshot: what was kept still holds.
-            var kept = ComponentEdits.Kept ?? new KeptEdits { session = ComponentEdits.Session };
-            if (ComponentEdits.Session.Length != 0)
+            if (ComponentEdits.Kept is { } before)
             {
-                foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
-                ComponentEdits.InFlight.Clear();
-                NoteReferencesToRenewed();
-                KeepComponents(kept);
-                foreach (var pair in LocalObjectByKey)
-                    if (pair.Value != null) KeepObject(kept, pair.Key, pair.Value);
+                kept.session = before.session;
+                kept.components.AddRange(before.components);
+                kept.structures.AddRange(before.structures);
+                kept.rows.AddRange(before.rows);
             }
-            if (!kept.IsEmpty) SessionState.SetString(KeptEditsKey, JsonUtility.ToJson(kept));
+            if (ComponentEdits.Session.Length == 0) return kept;
+            foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
+            ComponentEdits.InFlight.Clear();
+            NoteReferencesToRenewed();
+            KeepComponents(kept);
+            foreach (var pair in LocalObjectByKey)
+                if (pair.Value != null) KeepObject(kept, pair.Key, pair.Value);
+            return kept;
         }
 
         // Without a Scene, of all of them.

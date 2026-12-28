@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
+        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -149,7 +149,7 @@ namespace EunSung.TeamForge.Tests
         // As in a duplicated Scene. Unity gives one of the two another number when the Scene is saved,
         // and that is the one that was there before.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
+        [Category("Trial")] public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
             [Values("connected", "disconnected", "opened without a connection")] string when, [Values] bool isSaved, [Values] bool isPrefab)
         {
             using (var live = new SavedSceneSession(() =>
@@ -217,7 +217,7 @@ namespace EunSung.TeamForge.Tests
 
         // The file says that this was changed while disconnected. It was shared since.
         [UnityTest]
-        public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
+        [Category("Trial")] public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
             {
@@ -422,6 +422,64 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(cave);
                 yield return live.UntilSameAsServer(home);
                 foreach (var name in new[] { "Leaf", "Rock", "Jar" }) Assert.That(teammate.Rows.Values.Count(row => row.name == name), Is.EqualTo(1), name);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
+        // It was closed before there was a connection again, and what it has came with its file alone.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground")))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-opened-later");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Jar", typeof(TeamForgeComponentEditProbe)), cave);
+                foreach (var name in new[] { "Rock", "Old" }) SceneManager.MoveGameObjectToScene(new GameObject(name), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Old")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                var (caveId, jarId, rockId, oldId) = (SharedRow(GameObject.Find("Jar")).SceneId, SharedRow(GameObject.Find("Jar")).ObjectId,
+                    SharedRow(GameObject.Find("Rock")).ObjectId, SharedRow(GameObject.Find("Old")).ObjectId);
+                teammate.SceneId = caveId;
+
+                foreach (var isDeleted in new[] { false, true })
+                {
+                    yield return live.Leave();
+                    cave = SceneManager.GetSceneByPath(cavePath);
+                    if (!isDeleted)
+                    {
+                        // Only this, as nothing else says that there is something to share.
+                        Undo.RecordObject(GameObject.Find("Rock"), "Hide");
+                        GameObject.Find("Rock").SetActive(false);
+                    }
+                    else
+                    {
+                        Edit(GameObject.Find("Jar").GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "Honey");
+                        Undo.AddComponent<Rigidbody>(GameObject.Find("Jar"));
+                        Undo.DestroyObjectImmediate(GameObject.Find("Old"));
+                    }
+                    Undo.FlushUndoRecordObjects();
+                    yield return null;
+                    Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                    EditorSceneManager.CloseScene(cave, true);
+                    yield return live.Connect("ci-opened-later");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Session again");
+                    teammate.Move(jarId, new Vector3(0f, isDeleted ? 2f : 1f, 0f));
+                    yield return Until(() => teammate.IsAnswered, "the teammate's move");
+                    cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                    if (!isDeleted) yield return Until(() => teammate.Rows[rockId].activeState == TeamForgeHierarchyState.Inactive, "the hidden object");
+                    else
+                        yield return Until(() => !teammate.Rows.ContainsKey(oldId) && HasShared(caveId, jarId, "title", "Honey") &&
+                            SharedRow(GameObject.Find("Jar")).ComponentEdits.Any(edit => edit.type.StartsWith("UnityEngine.Rigidbody,")), "what was changed in it");
+                    yield return live.UntilSameAsServer(cave);
+                    Assert.That(GameObject.Find("Jar").transform.localPosition.y, Is.EqualTo(isDeleted ? 2f : 1f));
+                }
                 Assert.That(teammate.Refusals, Is.Empty);
                 EditorSceneManager.CloseScene(cave, true);
                 AssetDatabase.DeleteAsset(cavePath);

@@ -185,6 +185,7 @@ namespace EunSung.TeamForge
             Held.ForgetScene(sceneId);
             LastShared.FromFile.Remove(sceneId);
             LastShared.Unrecorded.Remove(sceneId);
+            LastShared.OwnCreation.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);
@@ -367,13 +368,19 @@ namespace EunSung.TeamForge
         private static void TakeOutParts(string sceneId, Dictionary<string, TeamForgeHierarchyState> rows, Dictionary<string, TeamForgeHierarchyState> gone,
             Dictionary<string, GameObject> local, Dictionary<GameObject, string> idOf)
         {
-            // Not when that was shared, and a teammate has put it back since.
-            bool IsTakenOut(GameObject parent, string name)
+            bool IsTakenOut(GameObject parent, TeamForgeHierarchyState part)
             {
                 var root = PrefabUtility.GetOutermostPrefabInstanceRoot(parent);
                 if (root == null) return false;
                 var removed = PrefabUtility.GetRemovedGameObjects(root);
-                return removed.Exists(one => one.parentOfRemovedGameObjectInInstance == parent && one.assetGameObject != null && one.assetGameObject.name == name) &&
+                var fromHere = removed.FindAll(one => one.parentOfRemovedGameObjectInInstance == parent);
+                var missing = 0;
+                foreach (var shared in new[] { rows, gone })
+                    foreach (var row in shared.Values)
+                        if (row.PrefabPart && row.ParentObjectId == part.ParentObjectId && !local.ContainsKey(row.ObjectId)) missing++;
+                // One can have had another name than in the asset, and the asset can have a part more by now.
+                return (missing <= fromHere.Count || fromHere.Exists(one => one.assetGameObject != null && one.assetGameObject.name == part.Name)) &&
+                    // Not when that was shared, and a teammate has put it back since.
                     !(idOf.TryGetValue(root, out var id) && LastShared.Rows.TryGetValue(Key(sceneId, id), out var before) && before.PrefabRemoved?.Length >= removed.Count);
             }
             for (var count = -1; count != gone.Count;)
@@ -381,7 +388,7 @@ namespace EunSung.TeamForge
                 count = gone.Count;
                 foreach (var row in new List<TeamForgeHierarchyState>(rows.Values))
                     if (row.PrefabPart && !local.ContainsKey(row.ObjectId) && (gone.ContainsKey(row.ParentObjectId) ||
-                        (local.TryGetValue(row.ParentObjectId, out var parent) && IsTakenOut(parent, row.Name))))
+                        (local.TryGetValue(row.ParentObjectId, out var parent) && IsTakenOut(parent, row))))
                     {
                         rows.Remove(row.ObjectId);
                         gone.Add(row.ObjectId, row);

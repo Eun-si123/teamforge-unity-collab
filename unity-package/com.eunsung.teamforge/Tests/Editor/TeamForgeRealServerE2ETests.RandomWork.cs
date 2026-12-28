@@ -117,7 +117,7 @@ namespace EunSung.TeamForge.Tests
         // Found that way: nothing made since the Scene was opened could be deleted by a
         // teammate while this Editor was away, or it did not come back to the Session.
         [UnityTest]
-        public IEnumerator RealServer_WhatWasMadeInTheSessionIsGoneWhenATeammateDeletedItMeanwhile()
+        [Category("Trial")] public IEnumerator RealServer_WhatWasMadeInTheSessionIsGoneWhenATeammateDeletedItMeanwhile()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
             {
