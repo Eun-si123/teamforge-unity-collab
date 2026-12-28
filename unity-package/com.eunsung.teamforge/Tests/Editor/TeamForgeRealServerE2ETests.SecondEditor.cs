@@ -189,7 +189,16 @@ namespace EunSung.TeamForge.Tests
                     // A module that this Project is without has none of its types.
                     var type = Type.GetType(AddedTypes[random.Next(AddedTypes.Length)]);
                     if (type == null || (target.GetComponent(type) != null && random.Next(2) == 0)) break;
-                    return $"add {type.Name} to '{target.name}'{(Undo.AddComponent(target, type) == null ? ", which Unity refuses" : "")}";
+                    var isUi = target.transform is RectTransform;
+                    var added = Undo.AddComponent(target, type);
+                    // Undoing the first UI Component of an object that was put somewhere else just
+                    // before breaks the Scene in Unity itself (6000.6), and can close Unity.
+                    if (!isUi && target.transform is RectTransform)
+                    {
+                        Undo.ClearAll();
+                        done = 0;
+                    }
+                    return $"add {type.Name} to '{target.name}'{(added == null ? ", which Unity refuses" : "")}";
                 case 2:
                     var last = components[components.Length - 1];
                     if (last is Transform || components.Any(one => one != last && RequiredBy(one).Any(required => required.IsInstanceOfType(last)))) break;

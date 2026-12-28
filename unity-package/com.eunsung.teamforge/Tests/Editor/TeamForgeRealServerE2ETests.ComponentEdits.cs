@@ -292,6 +292,17 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => SharedRow(world)?.ComponentEdits != null, "the Image");
                 Edit(world.transform, "m_SizeDelta", property => property.vector2Value = new Vector2(30f, 60f));
                 yield return Until(() => SharedRow(world).Transform is { HasRectLayout: true } place && place.SizeDelta == new Vector2(30f, 60f), "the size of the Image");
+                // And one that was resized before anyone could be told.
+                var board = new GameObject("Board");
+                Undo.RegisterCreatedObjectUndo(board, "Create");
+                yield return Until(() => SharedRow(board) != null, "the new object");
+                Undo.AddComponent(board, Ui("Image"));
+                yield return Until(() => SharedRow(board)?.ComponentEdits != null, "its Image");
+                Assert.That(SharedRow(board).Transform.HasRectLayout, Is.False, "nobody changed its layout yet");
+                yield return live.Drop();
+                Edit(board.transform, "m_SizeDelta", property => property.vector2Value = new Vector2(40f, 20f));
+                yield return live.Connect("ci-ui-a");
+                yield return Until(() => SharedRow(board)?.Transform is { HasRectLayout: true } place && place.SizeDelta == new Vector2(40f, 20f), "the size set without a connection");
 
                 yield return live.LeaveAndReopen();
                 yield return live.Connect("ci-ui-b");
