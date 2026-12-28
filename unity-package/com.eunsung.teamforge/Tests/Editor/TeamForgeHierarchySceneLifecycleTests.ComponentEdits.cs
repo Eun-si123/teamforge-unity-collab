@@ -635,17 +635,15 @@ namespace EunSung.TeamForge.Tests
                 EditTracker.Observe(probe);
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "d" });
                 EditTracker.NoteChanged(probe);
-                // A teammate removed the last two meanwhile. The longer list goes
-                // out next, and nobody else has its third element any more.
+                // A teammate removed the last two meanwhile.
                 ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "1"));
-                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "b", "c", "d" }));
-                Assert.That(new[] { "items.Array.size=4", "items.Array.data[1].name=b", "items.Array.data[2].name=c", "items.Array.data[3].name=d" },
-                    Is.SubsetOf(Sent(scenario.SentOperations.Single())));
+                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "d" }));
+                Assert.That(new[] { "items.Array.size=2", "items.Array.data[1].name=d" }, Is.SubsetOf(Sent(scenario.SentOperations.Single())));
             }
         }
 
         [Test]
-        public void AnElementBothAddedAtTheSamePlaceIsTheLaterOneForEveryone()
+        public void WhatBothAddedToOneListStays()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -656,8 +654,10 @@ namespace EunSung.TeamForge.Tests
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "mine" });
                 EditTracker.NoteChanged(probe);
                 ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "2"), Value("items.Array.data[1].name", "text", "theirs"));
-                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "mine" }));
-                Assert.That(Sent(scenario.SentOperations.Single()), Has.Member("items.Array.data[1].name=mine"));
+                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "theirs", "mine" }));
+                var sent = Sent(scenario.SentOperations.Single());
+                Assert.That(new[] { "items.Array.size=3", "items.Array.data[2].name=mine" }, Is.SubsetOf(sent));
+                Assert.That(sent, Has.None.StartsWith("items.Array.data[1]"));
             }
         }
 

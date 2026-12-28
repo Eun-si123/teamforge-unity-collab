@@ -301,6 +301,8 @@ namespace EunSung.TeamForge
                             theirs.Equals(new TeamForgePropertyValue(value.kind, value.value))) ||
                         (baseline != null && (current.TryGetValue(value.path, out var now)
                             ? !(baseline.TryGetValue(value.path, out var known) && known.Equals(now)) : baseline.ContainsKey(value.path)))) : null;
+            var additions = baseline != null && IsChanged(component) && (current ??= Read(component, shared: shared)) != null
+                ? TeamForgeListAdditions.Of(values, current, baseline) : null;
             foreach (var value in values)
             {
                 if (TeamForgeComponentProperties.IsDerived(component, value.path)) continue;
@@ -313,6 +315,11 @@ namespace EunSung.TeamForge
                     continue;
                 }
                 if (objects?.IsKept(value.path) == true) continue;
+                if (additions?.Has(value.path) == true)
+                {
+                    refusedHere?.Remove(value.path);
+                    continue;
+                }
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
                 if (refusedHere != null && refusedHere.TryGetValue(value.path, out var others))
                 {
@@ -343,7 +350,9 @@ namespace EunSung.TeamForge
                 write.Add(value);
             }
             objects?.AddShared(write);
-            if (write.Count == 0)
+            if (additions?.Any == true) write.AddRange(additions.Write);
+            else additions = null;
+            if (write.Count == 0 && additions == null)
             {
                 // It shows what is shared, so a later edit can be told from it.
                 if (baseline == null && current != null)
@@ -361,6 +370,7 @@ namespace EunSung.TeamForge
             // A script's OnValidate can change more than was written.
             var after = Read(component, shared: shared);
             if (after == null) return refused.Count == 0 ? null : refused;
+            var now = additions == null ? null : new Dictionary<string, TeamForgePropertyValue>(after, StringComparer.Ordinal);
             if (baseline != null)
                 foreach (var pair in baseline)
                     if (current.TryGetValue(pair.Key, out var before) && !before.Equals(pair.Value) && objects?.IsMade(pair.Key) != true) after[pair.Key] = pair.Value;
@@ -369,6 +379,11 @@ namespace EunSung.TeamForge
                 foreach (var path in current.Keys)
                     if (!baseline.ContainsKey(path) && !write.Exists(value => value.path == path) && objects?.IsMade(path) != true) after.Remove(path);
             _baselines[component] = after;
+            if (additions != null)
+            {
+                additions.SetShared(after, now);
+                NoteChanged(component);
+            }
             return refused.Count == 0 ? null : refused;
         }
 
