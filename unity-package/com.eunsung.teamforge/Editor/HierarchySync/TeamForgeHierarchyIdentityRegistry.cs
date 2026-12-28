@@ -222,6 +222,9 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // The one that Unity knows it by. Null when it is in no file.
+        internal static string SavedIdOf(string objectId) => !IsLogicalId(objectId) ? objectId : GlobalByLogical.TryGetValue(objectId, out var saved) ? saved : null;
+
         public static bool TryResolve(string logicalId, out GameObject target)
         {
             target = null;

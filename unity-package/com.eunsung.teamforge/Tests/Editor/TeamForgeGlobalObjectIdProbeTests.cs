@@ -72,6 +72,38 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        [Category("Trial")] public void LookingForManyAtOnceFindsWhatIsThereAndWhatAnUndoBringsBack()
+        {
+            EnsureTemporaryFolder();
+            var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
+            try
+            {
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var objects = Enumerable.Range(0, 4).Select(index => new GameObject("Object " + index)).ToArray();
+                Assert.That(EditorSceneManager.SaveScene(scene, scenePath), Is.True);
+                scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                objects = scene.GetRootGameObjects();
+                var ids = Array.ConvertAll(objects, one => TeamForgeObjectIdentity.TryGetGlobalObjectId(one, out var id) ? id : string.Empty);
+                foreach (var one in objects.Take(3)) Undo.DestroyObjectImmediate(one);
+                bool IsThere(string id) => TeamForgeObjectIdentity.TryResolveGameObject(id, out _);
+
+                using (TeamForgeObjectIdentity.LookForAll(ids))
+                    Assert.That(Array.ConvertAll(ids, IsThere), Is.EqualTo(new[] { false, false, false, true }));
+                Undo.PerformUndo();
+                Assert.That(IsThere(ids[2]), Is.True, "What was found holds for as long as it was asked for.");
+                using (TeamForgeObjectIdentity.LookForAll(ids))
+                    Assert.That(IsThere(ids[2]) && IsThere(ids[3]), Is.True);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(scenePath);
+                if (AssetDatabase.IsValidFolder(TemporaryFolder) && AssetDatabase.FindAssets(string.Empty, new[] { TemporaryFolder }).Length == 0)
+                    AssetDatabase.DeleteAsset(TemporaryFolder);
+            }
+        }
+
+        [Test]
         public void SavedSameTypeComponentsKeepDistinctGlobalObjectIdsAcrossSceneReload()
         {
             EnsureTemporaryFolder();
