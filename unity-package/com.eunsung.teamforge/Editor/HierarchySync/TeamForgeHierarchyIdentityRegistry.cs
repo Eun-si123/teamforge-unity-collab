@@ -22,8 +22,7 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, string> LogicalByGlobal;
         private const string RetiredKey = "TeamForge.HierarchyIds.Retired";
         private static readonly Dictionary<string, string> RetiredByGlobal = LoadRetired();
-        // What Unity does not find by the identity that it has, which it looks through all open Scenes
-        // for: a new object, until its Scene is saved.
+        // What Unity does not find by the identity that it has, which it looks through all open Scenes for.
         private static readonly Dictionary<EntityId, string> NotInFile = new Dictionary<EntityId, string>();
         // Since the file was read or written.
         private static bool _aliasesChanged;
@@ -191,18 +190,14 @@ namespace EunSung.TeamForge
             return BindLogicalCore(logicalId, target, true);
         }
 
-        // One that was only just made.
-        internal static void BindNew(string logicalId, GameObject target)
-        {
-            if (TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId)) NotInFile[target.GetEntityId()] = globalObjectId;
-            BindLogical(logicalId, target);
-        }
+        // One that was only just made. It has an identity of its own already, and looking for each takes long.
+        internal static void BindNew(string logicalId, GameObject target) => BindLogicalCore(logicalId, target, true, true);
 
         // After a reload that forgot whose it is. The Session has to name it
         // before it counts for the current connection.
         internal static bool BindAgain(string logicalId, GameObject target) => BindLogicalCore(logicalId, target, false);
 
-        private static bool BindLogicalCore(string logicalId, GameObject target, bool sessionCanonical)
+        private static bool BindLogicalCore(string logicalId, GameObject target, bool sessionCanonical, bool isNew = false)
         {
             if (!IsLogicalId(logicalId) || target == null || !target.scene.IsValid() || !target.scene.isLoaded)
             {
@@ -227,7 +222,7 @@ namespace EunSung.TeamForge
             {
                 sessionIdentityChanged |= SessionCanonicalLogicalIds.Add(logicalId);
             }
-            sessionIdentityChanged |= BindGlobalIfAvailable(logicalId, target);
+            sessionIdentityChanged |= BindGlobalIfAvailable(logicalId, target, isNew);
             if (sessionIdentityChanged)
             {
                 SessionIdentityChanged?.Invoke();
@@ -389,7 +384,7 @@ namespace EunSung.TeamForge
 
         internal static string SavedAliasFor(string logicalId) => GlobalByLogical.TryGetValue(logicalId, out var alias) ? alias : string.Empty;
 
-        private static bool BindGlobalIfAvailable(string logicalId, GameObject target)
+        private static bool BindGlobalIfAvailable(string logicalId, GameObject target, bool isNew = false)
         {
             if (!TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId) ||
                 !GlobalObjectId.TryParse(globalObjectId, out var parsed) || parsed.targetObjectId == 0UL)
@@ -403,7 +398,7 @@ namespace EunSung.TeamForge
             // file ID before Unity writes it. Only a currently resolving alias
             // may become the fallback after save/reopen.
             if (NotInFile.TryGetValue(target.GetEntityId(), out var missing) && missing == globalObjectId) return false;
-            var resolved = TeamForgeObjectIdentity.IsKnownGone(globalObjectId) ? null : GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
+            var resolved = isNew ? target : TeamForgeObjectIdentity.Find(parsed, globalObjectId);
             if (resolved == null) NotInFile[target.GetEntityId()] = globalObjectId;
             var resolvedOwner = resolved as GameObject ?? (resolved as Component)?.gameObject;
             if (resolvedOwner != target) return false;

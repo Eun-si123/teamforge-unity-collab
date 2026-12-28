@@ -85,9 +85,9 @@ namespace EunSung.TeamForge
 
         // For each identity that no object has, Unity looks through everything that is open. For all
         // deleted objects of a Session that takes long, so this looks for them once. It holds until it
-        // is disposed: for a loop that makes no objects. A new object has an identity that Unity does
-        // not know before its Scene is saved, which `isOfNew` looks for too.
-        internal static GoneIdentities LookForAll(IEnumerable<string> objectIds, bool isOfNew = false)
+        // is disposed: for a loop that makes no objects. With `isOfNew` it looks for objects too that
+        // were not asked for before.
+        internal static LookedFor LookForAll(IEnumerable<string> objectIds, bool isOfNew = false)
         {
             var (names, ids) = (new List<string>(), new List<GlobalObjectId>());
             foreach (var objectId in objectIds)
@@ -97,24 +97,26 @@ namespace EunSung.TeamForge
                 names.Add(saved);
                 ids.Add(id);
             }
-            var before = new GoneIdentities(_gone);
+            var before = new LookedFor(_found);
             if (ids.Count < 2) return before;
             var found = new UnityEngine.Object[ids.Count];
             GlobalObjectId.GlobalObjectIdentifiersToObjectsSlow(ids.ToArray(), found);
-            _gone = new HashSet<string>(StringComparer.Ordinal);
-            for (var index = 0; index < found.Length; index++) if (found[index] == null) _gone.Add(names[index]);
+            _found = new Dictionary<string, UnityEngine.Object>(StringComparer.Ordinal);
+            for (var index = 0; index < found.Length; index++) _found[names[index]] = found[index];
             return before;
         }
 
-        internal static bool IsKnownGone(string objectId) => _gone != null && _gone.Contains(objectId);
+        // The object or the Component that has this identity.
+        internal static UnityEngine.Object Find(GlobalObjectId id, string objectId) =>
+            _found != null && _found.TryGetValue(objectId, out var found) ? found : GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id);
 
-        private static HashSet<string> _gone;
+        private static Dictionary<string, UnityEngine.Object> _found;
 
-        internal readonly struct GoneIdentities : IDisposable
+        internal readonly struct LookedFor : IDisposable
         {
-            private readonly HashSet<string> _before;
-            internal GoneIdentities(HashSet<string> before) => _before = before;
-            public void Dispose() => _gone = _before;
+            private readonly Dictionary<string, UnityEngine.Object> _before;
+            internal LookedFor(Dictionary<string, UnityEngine.Object> before) => _before = before;
+            public void Dispose() => _found = _before;
         }
 
         internal static bool TryResolveSaved(GlobalObjectId globalObjectId, string objectId, out GameObject gameObject)
@@ -122,8 +124,7 @@ namespace EunSung.TeamForge
             if (TeamForgeSavedIdentityOwners.TryFindOwner(globalObjectId, objectId, out gameObject) && gameObject.scene.isLoaded &&
                 TryGetFileObjectId(gameObject, out var current) && current == objectId) return true;
             gameObject = null;
-            if (IsKnownGone(objectId)) return false;
-            var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(globalObjectId);
+            var resolved = Find(globalObjectId, objectId);
             gameObject = resolved as GameObject;
             if (gameObject == null && resolved is Component component)
             {
