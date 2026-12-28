@@ -29,18 +29,20 @@ namespace EunSung.TeamForge.Tests
                 var generate = Type.GetType("UnityEngine.ProBuilder.ShapeGenerator, Unity.ProBuilder").GetMethod("GenerateCube");
                 var made = (Component)generate.Invoke(null, new[] { Enum.ToObject(generate.GetParameters()[0].ParameterType, 0), new Vector3(1f, 2f, 3f) });
                 made.name = "Wall";
+                Mesh Seen(Component of) => of.TryGetComponent<MeshFilter>(out var filter) ? filter.sharedMesh : null;
+                Assert.That(Seen(made) != null && Seen(made).vertexCount == 24, Is.True, "A new shape has its Mesh.");
                 Undo.RegisterCreatedObjectUndo(made.gameObject, "Create Wall");
                 Selection.activeGameObject = made.gameObject;
                 TeamForgeComponentEditDto Shared() => SharedRow(made.gameObject) is { } mine && teammate.Rows.TryGetValue(mine.ObjectId, out var row)
                     ? row.componentEdits?.FirstOrDefault(edit => edit.type.Contains("ProBuilderMesh,")) : null;
                 yield return Until(() => Shared() != null, "the shape to be shared");
+                Assert.That(Seen(made) != null, Is.True, "Sharing it leaves it as it is.");
                 Assert.That(Shared().values.Select(value => value.path.Split('.')[0]).Distinct().Where(root => root.Contains("elected")), Is.Empty,
                     "All of it: " + string.Join(", ", Shared().values.Select(value => value.path.Split('.')[0]).Distinct()));
 
                 // The same on an object that has nothing yet.
                 var rockId = SharedRow(rock).ObjectId;
                 teammate.EditComponents(rockId, Shared());
-                Mesh Seen(Component of) => of.TryGetComponent<MeshFilter>(out var filter) ? filter.sharedMesh : null;
                 yield return Until(() => Seen(rock.transform) is { } mesh && mesh != null && mesh.vertexCount != 0, "the teammate's shape");
                 Assert.That(Seen(rock.transform).vertices, Is.EqualTo(Seen(made).vertices));
                 Assert.That(Seen(rock.transform).triangles, Is.EqualTo(Seen(made).triangles));
