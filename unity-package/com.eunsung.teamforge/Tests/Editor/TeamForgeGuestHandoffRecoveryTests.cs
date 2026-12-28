@@ -247,7 +247,7 @@ namespace EunSung.TeamForge.Tests
             CheckScenesCoveredBySaveDecision(false, newDirtyScene);
 
         [Test]
-        public void VerifiedReconnectFindsTheSceneUnderItsNewName()
+        [Category("Trial")] public void VerifiedReconnectFindsTheSceneUnderItsNewName()
         {
             RequireDisposableReconnectProject();
             var prefix = "Assets/__TeamForgeGuestRenamed_" + Guid.NewGuid().ToString("N");
@@ -259,6 +259,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(AssetDatabase.MoveAsset(path, renamed), Is.Empty);
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Assert.That(TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, () => true, out var error), Is.True, error);
+                Assert.That(SceneManager.GetActiveScene().path, Is.EqualTo(renamed));
+                // And who joins with the code from before, while the file itself is the same.
+                expected.sha256 = TeamForgeBaselineFingerprint.HashBytes(File.ReadAllBytes(TeamForgeBaselineFingerprint.ResolveProjectScenePath(renamed)));
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(TeamForgeBaselineFingerprint.TryValidateLocalScene(expected, true, out error), Is.True, error);
                 Assert.That(SceneManager.GetActiveScene().path, Is.EqualTo(renamed));
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(renamed);

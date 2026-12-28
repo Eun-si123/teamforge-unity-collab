@@ -101,7 +101,7 @@ namespace EunSung.TeamForge
             if (ready) return true;
             if (!allowOpenExpectedScene)
             {
-                error = $"Open {NormalizeAssetPath(expected.scenePath)} before joining this session.";
+                error = $"Open {ScenePathHere(expected)} before joining this session.";
                 failureCode = "scene_not_open";
                 return false;
             }
@@ -109,7 +109,7 @@ namespace EunSung.TeamForge
             return TryOpenExpectedScene(
                 EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo,
                 canOpenScene,
-                () => EditorSceneManager.OpenScene(NormalizeAssetPath(expected.scenePath), OpenSceneMode.Single),
+                () => EditorSceneManager.OpenScene(ScenePathHere(expected), OpenSceneMode.Single),
                 out error, out failureCode, expected);
         }
 
@@ -158,13 +158,11 @@ namespace EunSung.TeamForge
         {
             ready = false;
             failureCode = string.Empty;
-            var expectedPath = NormalizeAssetPath(expected.scenePath);
-            var guidPath = NormalizeAssetPath(AssetDatabase.GUIDToAssetPath(expected.sceneGuid));
-            if (string.IsNullOrWhiteSpace(guidPath) ||
-                !string.Equals(guidPath, expectedPath, StringComparison.Ordinal))
+            var expectedPath = ScenePathHere(expected);
+            if (expectedPath.Length == 0)
             {
                 error =
-                    $"This Project does not contain the host Scene baseline ({expectedPath}). " +
+                    $"This Project does not contain the host Scene baseline ({NormalizeAssetPath(expected.scenePath)}). " +
                     "Sync/copy the host Project, then join again.";
                 failureCode = "scene_baseline_mismatch";
                 return false;
@@ -217,7 +215,7 @@ namespace EunSung.TeamForge
         {
             if (expected != null)
             {
-                if (!TryActivateCleanLoadedScene(NormalizeAssetPath(expected.scenePath), canOpenScene,
+                if (!TryActivateCleanLoadedScene(ScenePathHere(expected), canOpenScene,
                     out var activated, out error))
                 {
                     failureCode = "scene_open_failed";
@@ -469,6 +467,13 @@ namespace EunSung.TeamForge
             // AssetDatabase resolves scene paths against the open Unity project, not the process directory.
             var projectRoot = Directory.GetParent(Application.dataPath).FullName;
             return Path.GetFullPath(Path.Combine(projectRoot, scenePath));
+        }
+
+        // Someone may have renamed or moved it since the invitation was made. Empty when it is not here.
+        internal static string ScenePathHere(TeamForgeSceneBaseline expected)
+        {
+            var path = NormalizeAssetPath(AssetDatabase.GUIDToAssetPath(expected.sceneGuid));
+            return path.StartsWith("Assets/", StringComparison.Ordinal) && path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) ? path : string.Empty;
         }
 
         private static string NormalizeAssetPath(string path)

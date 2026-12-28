@@ -26,6 +26,8 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<string> SceneIds = new HashSet<string>(StringComparer.Ordinal);
             // Those of them that were read with their file, perhaps days later.
             internal static readonly HashSet<string> FromFile = new HashSet<string>(StringComparer.Ordinal);
+            // Opened from a file that nothing is known of: everything that the Session has is newer.
+            internal static readonly HashSet<string> Unrecorded = new HashSet<string>(StringComparer.Ordinal);
             // The Session of the current or last connection.
             internal static string Session = string.Empty;
             internal static RejoinPlan Plan;
@@ -44,6 +46,7 @@ namespace EunSung.TeamForge
                 Rows.Clear();
                 SceneIds.Clear();
                 FromFile.Clear();
+                Unrecorded.Clear();
                 MovedOut.Clear();
                 Plan = null;
                 OwnDeletion = null;
@@ -181,6 +184,7 @@ namespace EunSung.TeamForge
             KeptScenes.Kept?.scenes.RemoveAll(scene => scene.sceneId == sceneId);
             Held.ForgetScene(sceneId);
             LastShared.FromFile.Remove(sceneId);
+            LastShared.Unrecorded.Remove(sceneId);
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);
@@ -273,7 +277,7 @@ namespace EunSung.TeamForge
         {
             var row = state.Clone();
             // Created here, and the answer was lost with the connection.
-            if (before == null && state.HierarchyRevision == state.CreatedRevision && !Held.Missed.ContainsKey(Key(state.SceneId, state.ObjectId))) before = state;
+            if (before == null && state.HierarchyRevision == state.CreatedRevision && !LastShared.Unrecorded.Contains(state.SceneId) && !Held.Missed.ContainsKey(Key(state.SceneId, state.ObjectId))) before = state;
             if (before == null) return row;
 
             var overruled = false;

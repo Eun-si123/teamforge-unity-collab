@@ -128,7 +128,7 @@ Transform:
             "    - target: {fileID: 7, guid: 0123456789abcdef0123456789abcdef,\n        type: 3}\n      propertyPath: m_IsActive\n      value: 0\n      objectReference: {fileID: 0}\n")]
         [TestCase("    - m_Name: Speed\n      m_Type: 1\n      m_Controller: {fileID: 9100000}\n",
             "    - m_Name: Jump\n      m_Type: 9\n      m_Controller: {fileID: 9100000}\n", "    - m_Name: Grounded\n      m_Type: 4\n      m_Controller: {fileID: 9100000}\n")]
-        public void EntriesThatBothAddedToAListAreAllThere(string first, string mine, string theirs)
+        [Category("Trial")] public void EntriesThatBothAddedToAListAreAllThere(string first, string mine, string theirs)
         {
             string With(string entries) => "%YAML 1.1\n--- !u!1001 &1\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n    m_List:\n" + entries + "    m_Other: []\n  m_Last: 0\n";
             var merged = TeamForgeYamlMerge.Merge(With(first), With(first + mine), With(first + theirs));
@@ -138,9 +138,31 @@ Transform:
             Assert.That(merged.Text, Is.EqualTo(With(mine + theirs)));
         }
 
+        // By its place alone, what the teammate changed would go to another entry.
+        [TestCase("2 0 1 0 3 0", "1 7 2 0 3 0")]
+        [TestCase("2 0 3 0 4 0", "1 0 2 0 3 7")]
+        [TestCase("1 0 2 0 3 7", "2 0 3 0 4 0")]
+        [Category("Trial")] public void EntriesThatChangedPlacesAreNotMixed(string mine, string theirs)
+        {
+            string With(string entries)
+            {
+                var values = entries.Split(' ');
+                var text = "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Name: A\n  waves:\n";
+                for (var index = 0; index < values.Length; index += 2) text += $"  - enemy: {values[index]}\n    boss: {values[index + 1]}\n";
+                return text + "  speed: 1\n";
+            }
+            var merged = TeamForgeYamlMerge.Merge(With("1 0 2 0 3 0"), With(mine).Replace("speed: 1", "speed: 5"), With(theirs));
+            Assert.That(merged.HasOverlap, Is.True);
+            Assert.That(merged.Text, Is.EqualTo(With(theirs).Replace("speed: 1", "speed: 5")));
+            // Each another one, where it was.
+            merged = TeamForgeYamlMerge.Merge(With("1 0 2 0 3 0"), With("1 5 2 0 3 0"), With("1 0 2 0 3 7"));
+            Assert.That(merged.HasOverlap, Is.False);
+            Assert.That(merged.Text, Is.EqualTo(With("1 5 2 0 3 7")));
+        }
+
         // Only the place in the list says which one it is.
         [Test]
-        public void KeysOfACurveThatBothAddedAreNotMixed()
+        [Category("Trial")] public void KeysOfACurveThatBothAddedAreNotMixed()
         {
             string With(params int[] times) => "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Name: A\n  curve:\n    m_Curve:\n" +
                 string.Concat(System.Array.ConvertAll(times, time => $"    - time: {time}\n      value: 1\n")) + "    m_PreInfinity: 2\n  speed: 1\n";

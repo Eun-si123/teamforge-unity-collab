@@ -47,6 +47,7 @@ namespace EunSung.TeamForge
         private sealed class KeptScene
         {
             public string sceneId;
+            public bool isUnrecorded;
             // Of the Scene's objects: where they start in the list that Unity
             // keeps, and how many of them a Scene file would have.
             public int first;
@@ -171,7 +172,7 @@ namespace EunSung.TeamForge
         private static KeptScene CaptureKeptScene(string sceneId, Scene scene, int first, out List<GameObject> objects)
         {
             objects = ObjectsOf(scene, out var saved);
-            var entry = new KeptScene { sceneId = sceneId, first = first, saved = saved, structure = StructureOf(objects, saved) };
+            var entry = new KeptScene { sceneId = sceneId, isUnrecorded = LastShared.Unrecorded.Contains(sceneId), first = first, saved = saved, structure = StructureOf(objects, saved) };
             for (var index = 0; index < objects.Count; index++)
             {
                 entry.ids.Add(LastSharedIdOf(sceneId, objects[index]));
@@ -310,6 +311,7 @@ namespace EunSung.TeamForge
             if (!isComplete) return;
 
             LastShared.SceneIds.Add(kept.sceneId);
+            if (kept.isUnrecorded) LastShared.Unrecorded.Add(kept.sceneId);
             foreach (var state in rows.Values) LastShared.Rows[Key(state.SceneId, state.ObjectId)] = state;
             foreach (var row in kept.rows)
             {

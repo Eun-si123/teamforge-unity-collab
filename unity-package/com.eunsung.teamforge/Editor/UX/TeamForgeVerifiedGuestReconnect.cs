@@ -203,7 +203,7 @@ namespace EunSung.TeamForge
             if (!TryCheckSavedScene(expected, out var ready, out error)) return false;
             if (ready) return true;
 
-            var expectedPath = SavedScenePath(expected);
+            var expectedPath = TeamForgeBaselineFingerprint.ScenePathHere(expected);
             if (!allowOpenExpectedScene)
             {
                 error = $"Open {expectedPath} before reconnecting this verified Guest.";
@@ -256,19 +256,12 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        // Someone may have renamed or moved it since the Guest joined.
-        private static string SavedScenePath(TeamForgeSceneBaseline expected)
-        {
-            var path = NormalizeAssetPath(AssetDatabase.GUIDToAssetPath(expected.sceneGuid));
-            return path.StartsWith("Assets/", StringComparison.Ordinal) && path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) ? path : string.Empty;
-        }
-
         // A verified Guest may have saved collaborative edits. Recheck identity and readiness,
         // not the original first-join file hash.
         private static bool TryCheckSavedScene(TeamForgeSceneBaseline expected, out bool ready, out string error)
         {
             ready = false;
-            var expectedPath = SavedScenePath(expected);
+            var expectedPath = TeamForgeBaselineFingerprint.ScenePathHere(expected);
             if (expectedPath.Length == 0)
             {
                 error =

@@ -259,6 +259,36 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As for one that this Editor never had open: nothing says that its file is older.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatTeammatesMovedStaysWhenTheConnectionEndsAsTheSceneIsOpened()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Crate")))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-opened-and-lost");
+                var crate = GameObject.Find("Crate");
+                var path = crate.scene.path;
+                yield return Until(() => SharedRow(crate) != null, "the saved Scene to be shared");
+                var id = SharedRow(crate).ObjectId;
+                teammate.SceneId = SharedRow(crate).SceneId;
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                File.Delete($"Library/TeamForge/saved-scenes/{teammate.SceneId}.json");
+                teammate.Move(id, new Vector3(3f, 0f, 1f));
+                yield return Until(() => teammate.Rows[id].localPosition.x == 3f && teammate.IsAnswered, "the teammate's move");
+
+                EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                yield return live.Leave();
+                yield return live.Connect("ci-opened-and-lost");
+                yield return Until(() => GameObject.Find("Crate").transform.localPosition.x == 3f, "what the teammate did, in the Scene");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Rows[id].localPosition.x, Is.EqualTo(3f));
+                yield return live.UntilSameAsServer(GameObject.Find("Crate").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // Without a domain reload the connection stays, but the Scene that is
         // open meanwhile is thrown away.
         [UnityTest]

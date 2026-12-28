@@ -243,10 +243,40 @@ namespace EunSung.TeamForge
             }
             if (AreNamed(before) && AreNamed(mine) && AreNamed(theirs)) return MergeNamed(before, mine, theirs, indent, result);
             // Entries that only their place tells apart, of which neither has more or fewer.
-            if (mine.Count != before.Count || theirs.Count != before.Count) return null;
+            if (mine.Count != before.Count || theirs.Count != before.Count || AreMoved(before, mine) || AreMoved(before, theirs)) return null;
             var merged = new List<string>();
-            for (var index = 0; index < before.Count; index++) merged.Add(MergeItem(before[index], mine[index], theirs[index], indent, result));
+            for (var index = 0; index < before.Count; index++)
+            {
+                var (was, own, other) = (before[index], mine[index], theirs[index]);
+                // One of them can have put another entry there.
+                if (own != was && other != was && own != other) return null;
+                merged.Add(own == was ? other : own);
+            }
             return merged;
+        }
+
+        // One was taken out and another one added, or two changed places: then an entry
+        // is more like another one from before than like the one that was in its place.
+        private static bool AreMoved(List<string> before, List<string> now)
+        {
+            var were = before.ConvertAll(Lines);
+            var steps = 0;
+            for (var index = 0; index < now.Count; index++)
+            {
+                if (now[index] == before[index]) continue;
+                // Too much to look at while the Editor waits.
+                if ((steps += before.Count) > 2000000) return true;
+                var lines = Lines(now[index]);
+                int LikenessTo(List<string> other)
+                {
+                    var same = 0;
+                    for (var line = Math.Min(lines.Count, other.Count) - 1; line >= 0; line--) if (lines[line] == other[line]) same++;
+                    return same;
+                }
+                var likeness = LikenessTo(were[index]);
+                for (var other = 0; other < were.Count; other++) if (other != index && LikenessTo(were[other]) > likeness) return true;
+            }
+            return false;
         }
 
         private static string MergeItem(string before, string mine, string theirs, int indent, Result result)

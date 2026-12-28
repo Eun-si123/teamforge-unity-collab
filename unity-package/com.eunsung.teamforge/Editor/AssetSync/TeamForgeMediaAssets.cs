@@ -1043,7 +1043,9 @@ namespace EunSung.TeamForge
             if (isCode && here != renamed && !IsPlaceTaken(renamed) && TeamForgeAssetMoves.MoveHere(file.asset, here, renamed).Length == 0) here = renamed;
             if (wanted.SafeStamp != own.Stamp && IsChangedHere(wanted))
             {
-                wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase
+                // Only from the version that the teammate began with. Another one was different here before the Session.
+                wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&
+                    (shared.IsInStep || Array.IndexOf(file.replaces ?? Array.Empty<string>(), shared.Hash) >= 0)
                     ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
                 if (wanted.Painted == null || wanted.Painted.HasOverlap) TeamForgeNewAssets.KeepCopy(here, copy =>
                 {

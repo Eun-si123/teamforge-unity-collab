@@ -24,7 +24,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("wrong-active", "scene_not_open")]
         [TestCase("activated-during-save", "")]
         [TestCase("clean", "")]
-        public void JoinRechecksTheSavedSceneAcrossSaveAndOpen(string change, string expectedCode)
+        [Category("Trial")] public void JoinRechecksTheSavedSceneAcrossSaveAndOpen(string change, string expectedCode)
         {
             var arguments = Environment.GetCommandLineArgs();
             if (!Application.isBatchMode ||

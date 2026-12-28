@@ -241,7 +241,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
+        [Category("Trial")] public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -283,6 +283,40 @@ namespace EunSung.TeamForge.Tests
                     SharedRow(saved.transform.Find("Cellar").gameObject)?.Name == "Cellar", "the renewed instance");
                 yield return live.UntilSameAsServer(saved.scene);
                 Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        // This user's Prefab was another one before the Session began, which only a copy keeps.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_APrefabThatWasDifferentBeforeTheSessionIsKeptAsACopy()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                new GameObject("Ground");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                var path = AssetDatabase.GetAssetPath(asset);
+                var copy = path.Replace(".prefab", " (mine).prefab");
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-from-before");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                // Everyone else has no Lamp, and calls the Base another name now.
+                var mine = File.ReadAllText(path).Replace("\r\n", "\n");
+                teammate.MakeAsset(TeamForgeAssetReference.Of(asset), path, mine.Replace("m_Name: Base\n", "m_Name: Cellar\n").Replace("m_Name: Lamp\n", "m_Name: Theirs\n"),
+                    TeamForgeNewAssets.HashOf(mine.Replace("m_Name: Lamp\n", "m_Name: Theirs\n")));
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(path)) edit.prefabContentsRoot.transform.Find("Middle").localPosition = new Vector3(0f, 3f, 0f);
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<GameObject>(path).transform.Find("Cellar") != null && AssetDatabase.LoadAssetAtPath<GameObject>(copy) != null, "both versions");
+                var kept = AssetDatabase.LoadAssetAtPath<GameObject>(copy).transform;
+                Assert.That(kept.Find("Middle/Lamp") != null && kept.Find("Middle").localPosition.y == 3f, Is.True);
+                Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(path).transform.Find("Middle/Theirs") != null, Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(copy);
                 AssetDatabase.DeleteAsset(path);
             }
         }
