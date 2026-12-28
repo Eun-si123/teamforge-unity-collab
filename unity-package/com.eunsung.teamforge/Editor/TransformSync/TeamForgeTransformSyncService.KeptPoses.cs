@@ -203,34 +203,8 @@ namespace EunSung.TeamForge
             if (target != null && shared != null) KeptPoses.Waiting[key] = (target, shared.Clone());
         }
 
-        private static readonly Dictionary<GameObject, string> DiagSaid = new Dictionary<GameObject, string>();
-        private static void Say(GameObject target, string what)
-        {
-            if (target == null || (DiagSaid.TryGetValue(target, out var last) && last == what)) return;
-            DiagSaid[target] = what;
-            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG kept {0}: {1}", target.name, what);
-        }
-
         private static void NoteMoves(ref ObjectChangeEventStream stream)
         {
-            var raw = "";
-            for (var diag = 0; diag < stream.length; diag++)
-            {
-                var kind = stream.GetEventType(diag);
-                UnityEngine.Object what = null;
-                var id = "";
-                if (kind == ObjectChangeKind.ChangeGameObjectOrComponentProperties) { stream.GetChangeGameObjectOrComponentPropertiesEvent(diag, out var one); what = TeamForgeHierarchySyncService.ObjectOf(one); id = "" + one.entityId; }
-                else if (kind == ObjectChangeKind.ChangeGameObjectStructure) { stream.GetChangeGameObjectStructureEvent(diag, out var one); what = TeamForgeHierarchySyncService.ObjectOf(one); }
-                else if (kind == ObjectChangeKind.ChangeGameObjectStructureHierarchy) { stream.GetChangeGameObjectStructureHierarchyEvent(diag, out var one); what = TeamForgeHierarchySyncService.ObjectOf(one); }
-                raw += " " + kind + " " + id + " " + (what == null ? "null" : what.name + "." + what.GetType().Name) + ";";
-            }
-            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG raw{0}", raw);
-            for (var diag = 0; diag < stream.length; diag++)
-                if (stream.GetEventType(diag) == ObjectChangeKind.ChangeGameObjectOrComponentProperties)
-                {
-                    stream.GetChangeGameObjectOrComponentPropertiesEvent(diag, out var seen);
-                    if (TeamForgeHierarchySyncService.ObjectOf(seen) is Transform place) Say(place.gameObject, "event connected " + _wasConnected + " remote " + TeamForgeRemoteApplyScope.IsActive + " " + place.localPosition);
-                }
             if (!_wasConnected || PlayModeActive || TeamForgeRemoteApplyScope.IsActive) return;
             for (var index = 0; index < stream.length; index++)
             {
@@ -267,15 +241,14 @@ namespace EunSung.TeamForge
         // False to look at it again.
         private static bool Queue(GameObject target, bool isTooLarge)
         {
-            if (!TeamForgeHierarchySyncService.TryFindSharedRow(target, out var shared) || shared.Transform == null) { Say(target, "no row"); return true; }
+            if (!TeamForgeHierarchySyncService.TryFindSharedRow(target, out var shared) || shared.Transform == null) return true;
             var key = ObjectKey(shared.SceneId, shared.ObjectId);
-            if (KeptPoses.Waiting.ContainsKey(key)) { Say(target, "waits already"); return true; }
+            if (KeptPoses.Waiting.ContainsKey(key)) return true;
             // An answer on its way can be this very move. One to another parent takes the pose along.
             if (HasPendingTransformForObject(shared.SceneId, shared.ObjectId) || TargetFor(shared.SceneId, shared.ObjectId) is { } busy && TargetFor(target) != busy ||
-                TeamForgeHierarchySyncService.IsReconciliationPendingFor(shared.SceneId, shared.ObjectId, target)) { Say(target, "later pending " + HasPendingTransformForObject(shared.SceneId, shared.ObjectId) + " reconciling " + TeamForgeHierarchySyncService.IsReconciliationPendingFor(shared.SceneId, shared.ObjectId, target)); return false; }
+                TeamForgeHierarchySyncService.IsReconciliationPendingFor(shared.SceneId, shared.ObjectId, target)) return false;
             var before = TeamForgeHierarchySyncService.SharedPoseFor(shared, target);
             var pose = OwnPose(target, before);
-            Say(target, "queue same " + before.ApproximatelyEquals(pose) + " protected " + ProtectedConflictKeys.Contains(key) + " keeping " + RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId) + " review " + HasRecoveryReview(shared.SceneId, shared.ObjectId) + " tracked " + (TargetFor(target) != null) + " selected " + Selection.Contains(target) + " " + pose.LocalPosition + " " + pose.AnchoredPosition + " shared " + before.LocalPosition + " " + before.AnchoredPosition);
             // What needs a decision keeps its draft.
             if (before.ApproximatelyEquals(pose) || ProtectedConflictKeys.Contains(key) ||
                 RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId) || HasRecoveryReview(shared.SceneId, shared.ObjectId)) return true;
@@ -322,16 +295,14 @@ namespace EunSung.TeamForge
                 if (target == null && TeamForgeObjectIdentity.TryResolveGameObject(objectId, out target)) KeptPoses.Waiting[pair.Key] = (target, pair.Value.Shared);
                 if (target == null || TargetFor(target) != null)
                 {
-                    Say(target, "tracked instead");
                     KeptPoses.Waiting.Remove(pair.Key);
                     continue;
                 }
                 // It goes out when that teammate is done, or what it depends on is settled.
                 if (IsLockedByOther(pair.Key) || TeamForgeAnimationPreview.DrivesPose(target) || !TeamForgeColliderSyncService.IsSceneEditReady(sceneId) ||
-                    TeamForgeHierarchySyncService.IsReconciliationPendingFor(sceneId, objectId, target)) { Say(target, "held locked " + IsLockedByOther(pair.Key) + " preview " + TeamForgeAnimationPreview.DrivesPose(target) + " ready " + TeamForgeColliderSyncService.IsSceneEditReady(sceneId)); continue; }
+                    TeamForgeHierarchySyncService.IsReconciliationPendingFor(sceneId, objectId, target)) continue;
                 if (HasRecoveryReview(sceneId, objectId) || (TeamForgeHierarchySyncService.SharedPoseOf(sceneId, objectId) is { } pose && pose.ApproximatelyEquals(OwnPose(target, pose))))
                 {
-                    Say(target, "same as shared or review " + HasRecoveryReview(sceneId, objectId));
                     KeptPoses.Waiting.Remove(pair.Key);
                     continue;
                 }
@@ -339,7 +310,6 @@ namespace EunSung.TeamForge
                 if (ResolveTransformSelectionIdentity(target).Rejection is TeamForgeTransformSelectionRejection.ObjectIdentityUnavailable or
                     TeamForgeTransformSelectionRejection.ParentIdentityUnavailable)
                 {
-                    Say(target, "identity " + ResolveTransformSelectionIdentity(target).Rejection);
                     if (TeamForgeHierarchySyncService.SharedPoseOf(sceneId, objectId) == null) KeptPoses.Waiting.Remove(pair.Key);
                     continue;
                 }
@@ -348,7 +318,6 @@ namespace EunSung.TeamForge
                 sending.KeptUntil = now + KeptPoses.SendingSeconds;
                 room--;
                 using (FocusOn(sending)) BeginTrackingTarget(target, true);
-                Say(target, "sending " + sending.Status);
                 if (KeptPoses.Waiting.Remove(pair.Key)) // Refused, so not taken.
                     TeamForgeAssetEditService.Notice("move " + pair.Key, $"The move of '{target.name}' was not shared: {sending.Status}");
             }

@@ -313,7 +313,6 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG {0} {1} {2} {3}", "pose came", TeamForgeObjectIdentity.TryResolveGameObject(message.objectId, out var diag) ? diag.name : "-", message.objectId, state.LocalRotation);
             var objectKey = ObjectKey(message.sceneId, message.objectId);
             if (LatestObjectRevisions.TryGetValue(objectKey, out var latestObjectRevision) &&
                 message.serverRevision <= latestObjectRevision)
