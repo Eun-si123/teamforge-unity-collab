@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -208,6 +209,50 @@ namespace EunSung.TeamForge.Tests
         }
 
         // As a duplicate of an adjusted instance is.
+        // A tool makes it, and it is in no file but the Scene. Teammates cannot have it.
+        [UnityTest]
+        public IEnumerator RealServer_AMeshThatIsOnlyInTheSceneStaysThere()
+        {
+            Mesh made = null;
+            using (var live = new SavedSceneSession(() => GameObject.CreatePrimitive(PrimitiveType.Cube).name = "Box", delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-made-mesh");
+                var box = GameObject.Find("Box");
+                yield return Until(() => SharedRow(box) != null, "the Session");
+                teammate.SceneId = SharedRow(box).SceneId;
+                made = new Mesh { name = "Made", vertices = new[] { Vector3.zero, Vector3.right, Vector3.up }, triangles = new[] { 0, 1, 2 } };
+
+                var rock = new GameObject("Rock", typeof(MeshFilter), typeof(MeshRenderer), typeof(MeshCollider));
+                rock.GetComponent<MeshFilter>().sharedMesh = rock.GetComponent<MeshCollider>().sharedMesh = made;
+                Undo.RegisterCreatedObjectUndo(rock, "Create Rock");
+                string Shared(GameObject of, string path) => SharedRow(of) is { } row && teammate.Rows.TryGetValue(row.ObjectId, out var there)
+                    ? there.componentEdits?.SelectMany(edit => edit.values).FirstOrDefault(value => value.path == path)?.value : null;
+                Edit(rock.GetComponent<MeshRenderer>(), "m_SortingOrder", property => property.intValue = 3);
+                Edit(rock.GetComponent<MeshCollider>(), "m_CookingOptions", property => property.intValue = 2);
+                yield return Until(() => Shared(rock, "m_SortingOrder") == "3" && Shared(rock, "m_CookingOptions") == "2", "the new object");
+                teammate.SetText(SharedRow(rock).ObjectId, typeof(MeshCollider), "m_CookingOptions", "6", Integer);
+                yield return Until(() => (int)rock.GetComponent<MeshCollider>().cookingOptions == 6, "a teammate's value");
+                Assert.That(rock.GetComponent<MeshFilter>().sharedMesh == made && rock.GetComponent<MeshCollider>().sharedMesh == made, Is.True);
+
+                // In place of one that everyone has.
+                var cube = box.GetComponent<MeshFilter>().sharedMesh;
+                var collider = Undo.AddComponent<MeshCollider>(box);
+                Edit(collider, "m_Mesh", property => property.objectReferenceValue = cube);
+                yield return Until(() => Shared(box, "m_Mesh")?.StartsWith("asset:") == true, "the Mesh everyone has");
+                Undo.IncrementCurrentGroup();
+                Edit(collider, "m_Mesh", property => property.objectReferenceValue = made);
+                Edit(collider, "m_Convex", property => property.boolValue = true);
+                yield return Until(() => Shared(box, "m_Convex") == "1", "the value beside it");
+                teammate.SetText(SharedRow(box).ObjectId, typeof(MeshCollider), "m_CookingOptions", "6", Integer);
+                yield return Until(() => (int)collider.cookingOptions == 6, "a teammate's next value");
+                Assert.That(collider.sharedMesh == made, Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+            UnityEngine.Object.DestroyImmediate(made);
+        }
+
         [UnityTest]
         public IEnumerator RealServer_AnAdjustedPrefabInstanceReachesAnEditorThatJoinsLater()
         {

@@ -183,6 +183,10 @@ namespace EunSung.TeamForge
                     // Not when what it referred to was deleted, which everyone has.
                     if ((known || whole) && !(wasKnown && before.Kind == TeamForgeComponentEdits.Reference && pair.Value.Text == TeamForgeComponentProperties.Missing))
                         local ??= pair.Key;
+                    // Teammates go on with what this was, or with nothing. That comes back with
+                    // every later value of the Component, and is no reason to lose it here.
+                    if (pair.Value.Text != TeamForgeComponentProperties.Missing && (wasKnown ? !before.IsLocal : defaults?.TryGetValue(pair.Key, out before) == true))
+                        NoteNotShared(component, pair.Key, before);
                     continue;
                 }
                 edit.Before[pair.Key] = wasKnown ? before : (TeamForgePropertyValue?)null;
@@ -228,15 +232,20 @@ namespace EunSung.TeamForge
             NoteChanged(edit.Component);
         }
 
+        private void NoteNotShared(Component component, string path, TeamForgePropertyValue? others)
+        {
+            if (!_refused.TryGetValue(component, out var refused))
+                _refused[component] = refused = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
+            refused[path] = others;
+        }
+
         internal void Refuse(Edit edit, TeamForgeComponentEditDto shared)
         {
             if (edit.Component == null) return;
-            if (!_refused.TryGetValue(edit.Component, out var refused))
-                _refused[edit.Component] = refused = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
             // What was shared when this was sent; a value that arrived since is newer.
             foreach (var value in edit.Values.values)
-                refused[value.path] = edit.Before[value.path] ?? (shared != null && Array.Find(shared.values, other => other.path == value.path) is { } known
-                    ? new TeamForgePropertyValue(known.kind, known.value) : (TeamForgePropertyValue?)null);
+                NoteNotShared(edit.Component, value.path, edit.Before[value.path] ?? (shared != null && Array.Find(shared.values, other => other.path == value.path) is { } known
+                    ? new TeamForgePropertyValue(known.kind, known.value) : (TeamForgePropertyValue?)null));
         }
 
         // What a changed Component has to be compared with once scripts have
