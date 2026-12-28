@@ -239,7 +239,7 @@ namespace EunSung.TeamForge.Tests
                 // Of Rendering Layers there are as many as someone added.
                 var next = RenderingLayerMask.GetRenderingLayerCount();
                 teammate.EditAsset(id, type, (TeamForgeLayerNames.PathOf(next, true), Text, "TeamForge Lit"));
-                yield return Until(() => RenderingLayerMask.RenderingLayerToName(next) == "TeamForge Lit", "the teammate's Rendering Layer");
+                yield return Until(() => RenderingLayerMask.NameToRenderingLayer("TeamForge Lit") == next, "the teammate's Rendering Layer");
                 Assert.That(UnityEditor.Rendering.RenderPipelineEditorUtility.TryAddRenderingLayerName("TeamForge Dark"), Is.True);
                 yield return Until(() => teammate.AssetValue(id, TeamForgeLayerNames.PathOf(next + 1, true)) == "TeamForge Dark", "mine to be shared");
                 Assert.That(UnityEditor.Rendering.RenderPipelineEditorUtility.TryRemoveLastRenderingLayerName() && UnityEditor.Rendering.RenderPipelineEditorUtility.TryRemoveLastRenderingLayerName(), Is.True);

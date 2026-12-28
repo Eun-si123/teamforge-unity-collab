@@ -51,7 +51,7 @@ namespace EunSung.TeamForge
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
             foreach (var isRendering in new[] { false, true })
-                for (var layer = 0; layer < 32; layer++)
+                for (var layer = 0; layer < (isRendering ? RenderingLayerMask.GetRenderingLayerCount() : 32); layer++)
                     if (IsUser(layer, isRendering) && NameOf(layer, isRendering) is { Length: > 0 } name && TeamForgeTagManager.IsName(name))
                         values[PathOf(layer, isRendering)] = new TeamForgePropertyValue(TeamForgeComponentEdits.Text, name);
             if (Asset is { } tagManager)
