@@ -270,7 +270,7 @@ namespace EunSung.TeamForge.Tests
                 yield return live.Connect("ci-opened-and-lost");
                 var crate = GameObject.Find("Crate");
                 var path = crate.scene.path;
-                yield return Until(() => SharedRow(crate) != null, "the saved Scene to be shared");
+                yield return Until(() => SharedRow(crate) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
                 var id = SharedRow(crate).ObjectId;
                 teammate.SceneId = SharedRow(crate).SceneId;
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);

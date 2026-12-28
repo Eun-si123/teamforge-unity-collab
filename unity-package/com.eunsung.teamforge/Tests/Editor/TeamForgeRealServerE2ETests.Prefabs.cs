@@ -241,7 +241,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
+        public IEnumerator RealServer_APrefabThatTwoPeopleChangedHasTheWorkOfBoth()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -289,7 +289,7 @@ namespace EunSung.TeamForge.Tests
 
         // This user's Prefab was another one before the Session began, which only a copy keeps.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabThatWasDifferentBeforeTheSessionIsKeptAsACopy()
+        public IEnumerator RealServer_APrefabThatWasDifferentBeforeTheSessionIsKeptAsACopy()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
