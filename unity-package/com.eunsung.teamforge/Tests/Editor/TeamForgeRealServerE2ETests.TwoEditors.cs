@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -345,6 +346,41 @@ namespace EunSung.TeamForge.Tests
         }
 
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
+        // It had the name and place of the one before it, and that one's rotation for teammates.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Lamp"), delayMilliseconds: 60))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-made-after");
+                yield return Until(() => live.Teammate.Rows.Count == 1 && SharedRow(GameObject.Find("Lamp")) != null, "the saved Scene to be shared");
+                for (var round = 0; round < 10; round++)
+                {
+                    var before = new GameObject("Before " + round);
+                    Undo.RegisterCreatedObjectUndo(before, "Create");
+                    before.transform.localRotation = Quaternion.Euler(30f + round, 0f, 0f);
+                    yield return Until(() => live.Teammate.Rows.Count == 2 && SharedRow(before) != null, "the first one");
+                    if (isSaved) EditorSceneManager.SaveScene(before.scene);
+                    var id = SharedRow(before).ObjectId;
+                    var entity = before.GetEntityId();
+                    Undo.DestroyObjectImmediate(before);
+                    Undo.IncrementCurrentGroup();
+                    var after = new GameObject("After " + round);
+                    Undo.RegisterCreatedObjectUndo(after, "Create");
+                    TeamForgeObjectIdentity.TryGetGlobalObjectId(after, out var saved);
+                    Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(after, out var given), Is.False,
+                        $"{round}: {id} is {given} again, {entity} and now {after.GetEntityId()}, {saved}");
+                    yield return Until(() => live.Teammate.IsAnswered && live.Teammate.Rows.Count == 2 && SharedRow(after) != null &&
+                        live.Teammate.Rows.Values.Any(row => row.name == after.name), "the second one");
+                    yield return live.UntilSameAsServer(after.scene);
+                    Assert.That(live.Teammate.Rows.Values.Single(row => row.name == after.name).localRotation.w, Is.EqualTo(1f));
+                    Undo.DestroyObjectImmediate(after);
+                    yield return Until(() => live.Teammate.Rows.Count == 1, "only the Lamp");
+                }
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
         {
@@ -471,6 +507,9 @@ namespace EunSung.TeamForge.Tests
                 return place;
             }
             string IdOf(GameObject target) => TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) ? id : string.Empty;
+            // What a value refers to was deleted for everyone.
+            bool IsDeleted(string value) => (value.StartsWith("object:", StringComparison.Ordinal) || value.StartsWith("component:", StringComparison.Ordinal)) &&
+                !rows.ContainsKey(value.Substring(value.IndexOf(':') + 1).Split('|')[0]);
             foreach (var target in objects)
             {
                 if (!rows.TryGetValue(IdOf(target), out var row)) return $"'{target.name}' is only here";
@@ -492,7 +531,8 @@ namespace EunSung.TeamForge.Tests
                     if (component == null) return $"'{target.name}' has no {edit.count} of {edit.type}";
                     var shown = TeamForgeComponentProperties.Read(component, IdOf);
                     foreach (var value in edit.values)
-                        if (!shown.TryGetValue(value.path, out var now) || now.Text != value.value)
+                        if ((!shown.TryGetValue(value.path, out var now) || now.Text != value.value) &&
+                            !(now.Text == TeamForgeComponentProperties.Missing && IsDeleted(value.value)))
                             return $"{value.path} of '{target.name}' is {now.Text}, not {value.value}";
                 }
             }
@@ -849,6 +889,7 @@ namespace EunSung.TeamForge.Tests
                         place.localPosition = moved.localPosition;
                         place.localRotation = moved.localRotation;
                         place.localScale = moved.localScale;
+                        if (moved.hasRectLayout) (place.hasRectLayout, place.rectLayout) = (true, moved.rectLayout);
                         break;
                     case "lock_granted":
                         var granted = TeamForgeProtocol.Deserialize<LockStateMessage>(json).lockState;

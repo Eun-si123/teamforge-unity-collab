@@ -920,7 +920,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void TypedAndBuiltInComponentsAreNotSharedTwice()
+        public void TypedAndBuiltInComponentsAreNotSharedTwice()
         {
             var target = new GameObject("Target", typeof(MeshRenderer), typeof(Light), typeof(BoxCollider), typeof(Rigidbody));
             try
@@ -1025,7 +1025,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AScriptThisProjectDoesNotHaveIsNamedAndNothingElseIsHeldBack()
+        public void AScriptThisProjectDoesNotHaveIsNamedAndNothingElseIsHeldBack()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())

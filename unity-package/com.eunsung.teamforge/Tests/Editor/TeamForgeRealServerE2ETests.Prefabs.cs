@@ -34,7 +34,7 @@ namespace EunSung.TeamForge.Tests
 
         // The same object for Unity, with another origin.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
+        public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -519,7 +519,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: it was taken for another copy of the Prefab, and sharing stopped.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnInstanceUnpackedHereMakesRoomForWhatATeammateMadeBeforeIt([Values] bool isDeleted)
+        public IEnumerator RealServer_AnInstanceUnpackedHereMakesRoomForWhatATeammateMadeBeforeIt([Values] bool isDeleted)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
