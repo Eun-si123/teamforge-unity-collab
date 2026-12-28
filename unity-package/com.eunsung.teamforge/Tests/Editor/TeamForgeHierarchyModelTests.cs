@@ -541,7 +541,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void HierarchyRegistryKnowsTheChildrenOfEachParent()
+        public void HierarchyRegistryKnowsTheChildrenOfEachParent()
         {
             var registry = new TeamForgeHierarchyRegistry();
             string Children(string parent) => string.Join(",", registry.PeekChildren("scene-a", parent).ConvertAll(row => row.ObjectId)) + " " + registry.ChildCount("scene-a", parent);

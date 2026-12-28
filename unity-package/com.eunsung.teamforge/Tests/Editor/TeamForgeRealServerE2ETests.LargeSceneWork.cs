@@ -58,6 +58,13 @@ namespace EunSung.TeamForge.Tests
                 Clock(" of it, their file ids", () => { foreach (var one in pasted) if (TeamForgeObjectIdentity.TryGetFileObjectId(one, out var id)) pastedIds.Add(id); });
                 Clock(" of it, their file ids again", () => { foreach (var one in pasted) TeamForgeObjectIdentity.TryGetFileObjectId(one, out _); });
                 Clock(" of it, looking for " + pastedIds.Count + " together", () => TeamForgeObjectIdentity.LookForAll(pastedIds, true).Dispose());
+                {
+                    var few = pastedIds.Take(5).Select(id => { GlobalObjectId.TryParse(id, out var one); return one; }).ToArray();
+                    var together = new UnityEngine.Object[few.Length];
+                    GlobalObjectId.GlobalObjectIdentifiersToObjectsSlow(few, together);
+                    Clock(" of it, Unity looking for 5", () => Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] found together {0}, alone {1}, first {2}", together.Count(one => one != null),
+                        few.Count(one => GlobalObjectId.GlobalObjectIdentifierToObjectSlow(one) != null), pastedIds[0]));
+                }
                 Clock(" of it, looking for 20 one by one", () => { foreach (var id in pastedIds.Take(20)) TeamForgeObjectIdentity.TryResolveGameObject(id, out _); });
                 Clock(" of it, one look", () => Call("TryCaptureAllLoadedScenes", false, null, null, null));
                 Clock(" of it, one more look", () => Call("TryCaptureAllLoadedScenes", false, null, null, null));
@@ -128,7 +135,7 @@ namespace EunSung.TeamForge.Tests
                 var sent = 0;
                 yield return Longest("A teammate makes " + made, () =>
                 {
-                    for (var end = teammate.IsAnswered ? Math.Min(made, sent + 32) : sent; sent < end; sent++)
+                    for (var end = teammate.IsAnswered ? Math.Min(made, sent + 1) : sent; sent < end; sent++)
                     {
                         var index = sent;
                         teammate.Create("Their chair " + index, theirRoom, (message, _) => message.siblingIndex = index);

@@ -213,6 +213,7 @@ namespace EunSung.TeamForge
                     }
                     Baseline.Upsert(state.SceneId, state.ObjectId, state.ParentObjectId);
                     ObserveRecoveryHierarchy(state);
+                    ObserveMovedConflict(state);
                     HierarchyBlockedKeys.Remove(ObjectKey(state.SceneId, state.ObjectId));
                     var trackedState = TargetFor(state.SceneId, state.ObjectId);
                     if (trackedState != null)

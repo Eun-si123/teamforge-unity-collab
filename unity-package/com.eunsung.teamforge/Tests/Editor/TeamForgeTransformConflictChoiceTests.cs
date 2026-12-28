@@ -78,6 +78,29 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Put into another parent, by this user or by a teammate, it takes its pose along.
+        [TestCase(true)]
+        [TestCase(false)]
+        [Category("Trial")] public void WhatIsPutElsewhereHasThePoseItWasPutThereWith(bool isOwn)
+        {
+            using (var scene = new ConflictScene())
+            {
+                var local = Capture(scene.Target);
+                scene.ReceiveSnapshot(Pose(new Vector3(7, 11, 13)), 4);
+                TeamForgeSharedEditorStateScope.SetSingleSelection(scene.Target);
+                scene.ReceiveMoved(Pose(new Vector3(7, 11, 13)), 5);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(1), "Only its place among others changed.");
+                var moved = isOwn ? local : Pose(new Vector3(17, 19, 23));
+                scene.ReceiveMoved(moved, 6);
+                Assert.That(Capture(scene.Target).ApproximatelyEquals(local), Is.True);
+                Assert.That(TeamForgeTransformSyncService.SnapshotConflictCount, Is.EqualTo(isOwn ? 0 : 1));
+                Assert.That(TeamForgeTransformSyncService.ActiveSelectionCanUseSharedTransform, Is.EqualTo(!isOwn));
+                if (isOwn) return;
+                Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var message), Is.True, message);
+                Assert.That(Capture(scene.Target).ApproximatelyEquals(moved), Is.True);
+            }
+        }
+
         [TestCase("deselect")]
         [TestCase("lock_denied")]
         [TestCase("client_release")]
@@ -364,6 +387,10 @@ namespace EunSung.TeamForge.Tests
 
             internal void ReceiveApplied(TeamForgeTransformState state, long revision) =>
                 Invoke("HandleTransformApplied", Applied(state, revision));
+
+            internal void ReceiveMoved(TeamForgeTransformState state, long revision) =>
+                TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(new[] { new TeamForgeHierarchyState
+                    { SceneId = _sceneId, ObjectId = _objectId, Name = Target.name, ParentObjectId = string.Empty, Transform = state, HierarchyRevision = revision } }, _sceneId, null);
 
             internal void ReceiveSnapshot(TeamForgeTransformState state, long revision, params TeamForgeLockRecord[] locks) =>
                 Invoke("HandleTransformSnapshot", JsonUtility.ToJson(new TransformSnapshotMessage

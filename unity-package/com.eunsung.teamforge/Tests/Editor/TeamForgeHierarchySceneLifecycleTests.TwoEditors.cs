@@ -146,7 +146,8 @@ namespace EunSung.TeamForge.Tests
                     Check("after a refusal");
                 }
                 scenario.Update();
-                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2 * atOnce), TeamForgeHierarchySyncService.Status);
+                Assert.That(scenario.SentOperations, Has.Count.EqualTo(2 * atOnce), TeamForgeHierarchySyncService.Status + "\n" + string.Join("\n",
+                    scenario.SentOperations.ConvertAll(sent => $"{sent.kind} {Array.IndexOf(ids, sent.objectId)} '{sent.name}' at {sent.baseRevision}")));
                 for (var i = 0; i < atOnce; i++)
                 {
                     Assert.That(scenario.SentOperations[atOnce + i].kind, Is.EqualTo(scenario.SentOperations[i].kind));
