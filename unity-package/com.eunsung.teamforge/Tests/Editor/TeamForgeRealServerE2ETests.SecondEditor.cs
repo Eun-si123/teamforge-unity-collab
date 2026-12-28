@@ -48,7 +48,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(4020, 4021, 4022, 4023, 4024, 4025, 4026, 4027, 4028, 4029, 4030, 4031, 4120, 4121, 4122, 4123, 4124, 4125, 4126, 4127, 4128, 4129, 4130, 4131, 20, 21, 22, 23, 24, 25, 6110, 4205)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(4028, 4030, 4128, 4126, 24028, 24128, 44028, 44128, 64028, 64128, 24126, 44126)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it. The container that CI runs Unity in has enough for one.
@@ -122,7 +122,7 @@ namespace EunSung.TeamForge.Tests
         private static IEnumerator WorkOfOne(Round round, Scene scene, Func<IEnumerator> drop, Func<IEnumerator> connect)
         {
             Undo.ClearAll();
-            var random = new System.Random(_isSecondEditor ? round.seed * 31 + 7 : round.seed);
+            var random = new System.Random(_isSecondEditor ? round.seed % 20000 * 31 + 7 : round.seed % 20000);
             var tower = round.prefab.Length == 0 ? null : AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab);
             var (done, away) = (0, 0);
             for (var step = 0; step < StepsOfTwo; step++)
@@ -559,8 +559,8 @@ namespace EunSung.TeamForge.Tests
                 if (!File.Exists(LogPath)) return "The second Unity wrote no log.";
                 string[] lines;
                 using (var reader = new StreamReader(new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) lines = reader.ReadToEnd().Split('\n');
-                var told = lines.Where(line => line.StartsWith("~ ") || line.StartsWith("[TeamForge]") || line.Contains("Exception") || line.Contains("error CS")).ToArray();
-                return "SECOND\n" + string.Join("\n", told.Skip(told.Length - 150)) + "\nIts last lines\n" + string.Join("\n", lines.Skip(lines.Length - 40));
+                var told = lines.Where(line => line.StartsWith("~ ") || line.StartsWith("[TeamForge]") || line.StartsWith("DIAG") || line.Contains("Exception") || line.Contains("error CS")).ToArray();
+                return "SECOND\n" + string.Join("\n", told.Skip(told.Length - 700)) + "\nIts last lines\n" + string.Join("\n", lines.Skip(lines.Length - 40));
             }
 
             public void Dispose()

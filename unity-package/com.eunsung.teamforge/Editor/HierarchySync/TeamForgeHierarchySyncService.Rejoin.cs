@@ -290,6 +290,7 @@ namespace EunSung.TeamForge
 
             var parentId = ParentIdOf(target, idOf);
             var pose = OwnPose(target, before);
+            var (poseBefore, sharedPose) = (SharedPoseFor(before, target), SharedPoseFor(state, target));
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
                 // Its new place is shared together with where it is there.
@@ -298,12 +299,12 @@ namespace EunSung.TeamForge
             }
             else if (state.ParentObjectId != before.ParentObjectId)
                 overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId && !LastShared.MovedOut.Contains(target);
-            else if (parentId == state.ParentObjectId && pose != null && before.Transform != null && state.Transform != null &&
-                !pose.ApproximatelyEquals(before.Transform) && !pose.ApproximatelyEquals(state.Transform))
+            else if (parentId == state.ParentObjectId && pose != null && poseBefore != null && sharedPose != null &&
+                !pose.ApproximatelyEquals(poseBefore) && !pose.ApproximatelyEquals(sharedPose))
             {
                 // Moved by both: the Transform snapshot that follows asks which one to keep.
                 row.Transform = pose;
-                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, before.Transform, state.Transform))
+                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose))
                     LastShared.Plan.Poses.Add((state, target));
             }
             if (overruled) LastShared.Plan.Overruled.Add(target.name);
