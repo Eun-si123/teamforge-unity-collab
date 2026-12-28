@@ -246,7 +246,6 @@ namespace EunSung.TeamForge
         }
         public static bool HasCollaborationInvite => State == TeamForgeHostFlowState.Ready &&
                                                      !string.IsNullOrWhiteSpace(_collaborationInvite);
-        public static bool HasProjectInvite => HasCollaborationInvite;
 
         // Read the token actually passed to the running Host bridge, not the
         // editable settings value (which may change while a Host is Ready).
@@ -855,11 +854,6 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        public static bool CopyProjectInvite(out string error)
-        {
-            return CopyCollaborationInvite(out error);
-        }
-
         public static bool SaveCollaborationInvite(out string error)
         {
             if (!HasCollaborationInvite)
@@ -890,11 +884,6 @@ namespace EunSung.TeamForge
                 error = $"Invite could not be saved ({exception.GetType().Name}).";
                 return false;
             }
-        }
-
-        public static bool SaveProjectInvite(out string error)
-        {
-            return SaveCollaborationInvite(out error);
         }
 
         private static bool TryPrepareHostNetworkInteractive(out string error)

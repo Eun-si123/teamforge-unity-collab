@@ -119,7 +119,6 @@ namespace EunSung.TeamForge
             _wasConnected && SnapshotReady && Authoritative.Contains(sceneId, objectId) &&
             IsGoneHere(sceneId, objectId) && TryFindLoadedScene(sceneId, out _);
         public static bool HasPendingOperation => _pendingOperation != null;
-        internal static bool HasComponentEditsInFlight => ComponentEdits.InFlight.Count != 0;
 
         internal static bool IsOperationPendingFor(string sceneId, string objectId) => PendingFor(sceneId, objectId) != null;
 
