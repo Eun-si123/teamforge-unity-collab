@@ -286,6 +286,12 @@ namespace EunSung.TeamForge.Tests
                 var before = TeamForgeTransformSyncService.CurrentRevision;
                 ((RectTransform)button.transform).sizeDelta = new Vector2(200f, 50f);
                 yield return Until(() => TeamForgeTransformSyncService.CurrentRevision > before, "the new size");
+                // Also of an object that was no UI before, and is not selected.
+                var world = GameObject.Find("World");
+                Undo.AddComponent(world, Ui("Image"));
+                yield return Until(() => SharedRow(world)?.ComponentEdits != null, "the Image");
+                Edit(world.transform, "m_SizeDelta", property => property.vector2Value = new Vector2(30f, 60f));
+                yield return Until(() => SharedRow(world).Transform is { HasRectLayout: true } place && place.SizeDelta == new Vector2(30f, 60f), "the size of the Image");
 
                 yield return live.LeaveAndReopen();
                 yield return live.Connect("ci-ui-b");
@@ -298,6 +304,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(canvas.layer, Is.EqualTo(LayerMask.NameToLayer("UI")));
                 Assert.That(((RectTransform)button.transform).sizeDelta, Is.EqualTo(new Vector2(200f, 50f)));
                 Assert.That(((RectTransform)button.transform).anchoredPosition, Is.EqualTo(new Vector2(30f, -40f)));
+                Assert.That((GameObject.Find("World").transform as RectTransform)?.sizeDelta, Is.EqualTo(new Vector2(30f, 60f)));
                 using (var image = new SerializedObject(button.GetComponent(Ui("Image"))))
                 {
                     Assert.That(image.FindProperty("m_Color").colorValue, Is.EqualTo(Color.red));

@@ -153,6 +153,8 @@ namespace EunSung.TeamForge.Tests
             if (away > 0) yield return connect();
         }
 
+        // Without what 2D physics has: Unity allows it and that of 3D on one object only when
+        // two people add them at once, and then both can only keep their own.
         private static readonly string[] AddedTypes =
         {
             "UnityEngine.BoxCollider, UnityEngine.PhysicsModule", "UnityEngine.CapsuleCollider, UnityEngine.PhysicsModule", "UnityEngine.Rigidbody, UnityEngine.PhysicsModule",
@@ -162,7 +164,7 @@ namespace EunSung.TeamForge.Tests
             "UnityEngine.Animator, UnityEngine.AnimationModule", "UnityEngine.ParticleSystem, UnityEngine.ParticleSystemModule", "UnityEngine.Canvas, UnityEngine.UIModule",
             "UnityEngine.CanvasGroup, UnityEngine.UIModule", "UnityEngine.UI.Image, UnityEngine.UI", "UnityEngine.UI.Button, UnityEngine.UI", "UnityEngine.UI.VerticalLayoutGroup, UnityEngine.UI",
             "UnityEngine.SpriteRenderer, UnityEngine.CoreModule", "UnityEngine.TrailRenderer, UnityEngine.CoreModule", "UnityEngine.SkinnedMeshRenderer, UnityEngine.CoreModule",
-            "UnityEngine.Rigidbody2D, UnityEngine.Physics2DModule", "UnityEngine.PolygonCollider2D, UnityEngine.Physics2DModule", "UnityEngine.CharacterController, UnityEngine.PhysicsModule",
+            "UnityEngine.Grid, UnityEngine.GridModule", "UnityEngine.Rendering.SortingGroup, UnityEngine.CoreModule",
             "UnityEngine.TextMesh, UnityEngine.TextRenderingModule", "UnityEngine.WindZone, UnityEngine.WindModule", "UnityEngine.Playables.PlayableDirector, UnityEngine.DirectorModule",
             "UnityEngine.AI.NavMeshAgent, UnityEngine.AIModule", "UnityEngine.Video.VideoPlayer, UnityEngine.VideoModule", "UnityEngine.UI.Text, UnityEngine.UI",
             "UnityEngine.UI.ScrollRect, UnityEngine.UI", "UnityEngine.EventSystems.EventTrigger, UnityEngine.UI", "UnityEngine.ConfigurableJoint, UnityEngine.PhysicsModule",

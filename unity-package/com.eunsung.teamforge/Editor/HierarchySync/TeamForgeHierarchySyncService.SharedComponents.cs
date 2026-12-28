@@ -178,9 +178,13 @@ namespace EunSung.TeamForge
             foreach (var shared in state.ComponentEdits)
                 if (shared.whole && !pending.Contains(shared.type)) counts[shared.type] = shared.count;
             if (counts.Count == 0 || TeamForgeComponentStructure.Matches(target, counts)) return new Dictionary<string, string>();
+            var hadLayout = target.transform is RectTransform;
             return ApplyRemotely(() =>
             {
                 var failed = TeamForgeComponentStructure.Build(target, counts);
+                // Its shared place in the UI had nothing to go into before.
+                if (!hadLayout && target.transform is RectTransform && state.Transform?.HasRectLayout == true)
+                    TeamForgeTransformState.ApplyRemote(target, state.Transform);
                 // One added for another that requires it is not an edit either.
                 var known = ComponentEdits.Structure.ChangedTypes(key, target);
                 known.ExceptWith(pending);
