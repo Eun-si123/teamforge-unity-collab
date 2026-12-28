@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -111,7 +111,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: every attempt to connect again was refused.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
+        public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
@@ -150,11 +150,13 @@ namespace EunSung.TeamForge.Tests
         // and that is the one that was there before.
         [UnityTest]
         [Category("Trial")] public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
-            [Values] bool isConnected, [Values] bool isSaved)
+            [Values] bool isConnected, [Values] bool isSaved, [Values] bool isPrefab)
         {
             using (var live = new SavedSceneSession(() =>
             {
                 foreach (var name in new[] { "Shelf", "Crate" }) new GameObject("Leaf").transform.SetParent(new GameObject(name).transform, false);
+                if (isPrefab)
+                    PrefabUtility.SaveAsPrefabAssetAndConnect(GameObject.Find("Crate"), $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab", InteractionMode.AutomatedAction);
             }, delayMilliseconds: 1))
             {
                 var teammate = live.Teammate;
@@ -234,10 +236,27 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
 
                 cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                var renderer = GameObject.Find("Jar").GetComponent<SpriteRenderer>();
+                Undo.RecordObject(renderer, "Flip");
+                renderer.flipX = true;
                 TeamForgeComponentEditDto Shared(string name, string type) =>
                     teammate.Rows.Values.First(row => row.name == name).componentEdits?.FirstOrDefault(edit => edit.type.StartsWith($"UnityEngine.{type},"));
                 yield return Until(() => Shared("Jar", "SpriteRenderer") != null && Shared("Cube", "MeshRenderer") != null && teammate.IsAnswered, "the Components to be shared");
                 Assert.That(Shared("Cube", "MeshRenderer").values.Any(value => value.path == "m_Materials.Array.data[0]"), Is.True);
+                yield return Until(() => Shared("Jar", "SpriteRenderer").values.Any(value => value.path == "m_FlipX" && value.value == "1") && teammate.IsAnswered,
+                    "what was changed as it was opened");
+                Assert.That(renderer != null && renderer.flipX, Is.True);
+
+                // Also when it was shared before.
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                EditorSceneManager.CloseScene(cave, true);
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                renderer = GameObject.Find("Jar").GetComponent<SpriteRenderer>();
+                Undo.RecordObject(renderer, "Flip");
+                renderer.flipY = true;
+                yield return Until(() => Shared("Jar", "SpriteRenderer").values.Any(value => value.path == "m_FlipY" && value.value == "1") && teammate.IsAnswered,
+                    "what was changed as it was opened again");
                 yield return live.UntilSameAsServer(cave);
                 Assert.That(teammate.Refusals, Is.Empty);
                 EditorSceneManager.CloseScene(cave, true);
@@ -247,7 +266,7 @@ namespace EunSung.TeamForge.Tests
 
         // The other Scene stays open and connected all the time.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
+        public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {
