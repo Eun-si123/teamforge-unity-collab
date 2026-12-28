@@ -28,7 +28,7 @@ import { ChunkStore } from "../src/content-store.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { CoordinatorClient } from "../src/coordinator-client.mjs";
 import { endpointWithAdvertisedHost, ProjectPeerEngine } from "../src/project-peer.mjs";
-import { validateBootstrapInvite } from "../src/bootstrap-invite.mjs";
+import { parseSessionJoinCode, validateBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { validateInvite } from "../src/invite.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
@@ -2973,7 +2973,7 @@ test("owned generation refuses a healthy legacy listener without changing its st
     assert.equal((await owner.health()).state,"host_ready");
   });
 
-test("an Editor Host refuses the Session it replaced, and continues the last one when nothing changed",
+test("an Editor Host refuses the Session it replaced, and continues the last one, also when files were saved since",
   { timeout: 45_000 }, async t => {
     const root = await temporaryRoot("teamforge-host-session-");
     const previous = process.env.TEAMFORGE_DURABLE_SESSION_DB;
@@ -3024,9 +3024,23 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     await host.stop();
 
     await writeFile(path.join(fixture.projectRoot,"Assets","Host.txt"),"changed");
-    const refused=await start({continueSessionId:fixture.sessionId});
-    assert.equal(refused.state,"needs_action");
-    assert.equal(refused.failure.rawCode,"invalid_cli_option");
+    // Guests get the Scene as it was published, whichever one the Host has open now.
+    const savedScene="saved again\n";
+    await writeFile(path.join(fixture.projectRoot,"Assets","Scene.unity"),savedScene);
+    const goesOn=await start({continueSessionId:fixture.sessionId,requireRealtimeBootstrap:true,
+      realtimeJoinCode:sessionJoinCode(fixture,
+        {scenePath:"Assets/Made since.unity",sceneGuid:"c".repeat(32),sceneSha256:createHash("sha256").update(savedScene).digest("hex")})});
+    assert.equal(goesOn.state,"host_ready",JSON.stringify(goesOn.failure));
+    assert.deepEqual(goesOn.baseline,continued.baseline);
+    assert.deepEqual(parseSessionJoinCode(JSON.parse(goesOn.bootstrapInvite).sessionJoinCode).sceneBaseline,
+      {scenePath:"Assets/Scene.unity",sceneGuid:FIXTURE_SCENE_GUID,sha256:createHash("sha256").update("saved scene\n").digest("hex")});
+    const again=await join(fixture.sessionId,"teammate");
+    assert.equal((await again.snapshot("hierarchy_snapshot")).serverRevision,edit.serverRevision);
+    assert.equal((await host.health()).state,"host_ready");
+    await host.stop();
+    const published=await start();
+    assert.equal(published.state,"host_ready",JSON.stringify(published.failure));
+    assert.equal(published.baseline.revision,continued.baseline.revision+1);
   });
 
 test("owned generation handoff accepts alternate sessions for its project but not a mistaken project",

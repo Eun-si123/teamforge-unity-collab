@@ -390,8 +390,8 @@ namespace EunSung.TeamForge
                     plan.review.reuseExistingBaseline
                         ? "Review the existing approved Baseline before starting its verified Seed."
                         : "Review the saved source changes before publishing.");
-                var lastSessionId = plan.review.reuseExistingBaseline
-                    ? TeamForgeConnectionService.Settings.HostedSessionId?.Trim() ?? string.Empty : string.Empty;
+                var lastSessionId = plan.review.firstPublish ? string.Empty
+                    : TeamForgeConnectionService.Settings.HostedSessionId?.Trim() ?? string.Empty;
                 var continuedSessionId = string.Empty;
                 bool approved;
                 if (lastSessionId.Length != 0)
@@ -423,6 +423,9 @@ namespace EunSung.TeamForge
                 currentSettings.EnsureDefaults();
                 if (continuedSessionId.Length != 0)
                 {
+                    // It has the Project files that it started from. What was saved since goes to
+                    // teammates like any work done without a connection.
+                    plan.review.reuseExistingBaseline = true;
                     // Not in the launch settings file: the review was for the file as it is.
                     exportedSettings.sessionId = currentSettings.SessionId = continuedSessionId;
                     currentSettings.SaveSettings();
@@ -1741,9 +1744,11 @@ namespace EunSung.TeamForge
         }
 
         internal static string ContinueSessionText(Review review) =>
-            "The saved files are the ones that the last Session started from.\n\n" +
+            (review.reuseExistingBaseline ? "The saved files are the ones that the last Session started from.\n\n"
+                : $"Since the last Session started, {review.added} files were added, {review.changed} changed and {review.deleted} deleted.\n\n") +
             "Continue Session: it goes on where it ended. Edits that were shared but not saved in their Scenes come back, " +
-            "and teammates who are still in it rejoin by themselves.\n\n" +
+            "and teammates who are still in it rejoin by themselves. " +
+            (review.reuseExistingBaseline ? "\n\n" : "What you saved without a connection is shared with them.\n\n") +
             "Start New Session: it starts from the saved files alone. Those edits stay in the last Session on this PC, " +
             "and everyone needs a new invitation." + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
 
