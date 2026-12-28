@@ -136,6 +136,12 @@ export function parseSessionJoinCode(code, { expectedProductVersion = PRODUCT_VE
   return payload;
 }
 
+// The same code with the Scene that a Guest has after getting the Project.
+export function withSceneBaseline(code, sceneBaseline) {
+  const session = parseSessionJoinCode(code);
+  return SESSION_JOIN_CODE_PREFIX + Buffer.from(JSON.stringify({ ...session, sceneBaseline }), "utf8").toString("base64url");
+}
+
 function pathIsUnsafe(value) {
   return value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:/u.test(value) ||
     value.includes("\\") || value.split("/").some((part) => part === ".." || part === ".");

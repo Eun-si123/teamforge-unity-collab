@@ -51,6 +51,7 @@ namespace EunSung.TeamForge
         private static bool _suppressLocalChanges;
         private static bool _recoveryBlocked;
         private static string _status = "Offline";
+        private static string _ordinaryStatus;
         private static int _conflictCount;
         private static bool _hierarchyOnlyCreationNoticeIssued;
         private static bool _componentOnlyCreationWarningIssued;
@@ -88,6 +89,8 @@ namespace EunSung.TeamForge
         internal static event Action SeedReplyDelayChanged;
         internal static bool IsSeedReplyDelayed => _seedReplyDelayed;
         internal static string StatusSummary => _status;
+        // Edits go out and come in, and there is nothing else to tell the user.
+        internal static bool IsStatusOrdinary => _status == _ordinaryStatus;
         public static string Status => _seedReplyDelayed
             ? _status + " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
             : _status;
@@ -480,7 +483,7 @@ namespace EunSung.TeamForge
             var activeAvailable = TeamForgeConnectionService.HierarchyActiveStateAvailable;
             var definedTags = TeamForgeConnectionService.HierarchyObjectSettingsAvailable
                 ? TeamForgeHierarchyState.DefinedTags() : null;
-            bool Differs(TeamForgeHierarchyState state, GameObject target) =>
+            bool Differs(TeamForgeHierarchyState state, GameObject target) => state.Name != NameOf(target) ||
                 (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
                     target.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(target)) ||
                 (definedTags != null && state.ObjectSettingsDiffer(target, definedTags)) ||
@@ -758,7 +761,7 @@ namespace EunSung.TeamForge
             PendingByRequestId[pending.RequestId] = pending;
             if (_pendingOperation == null) _pendingOperation = pending;
             else PendingAfter.Enqueue(pending);
-            SetStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
+            SetOrdinaryStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
             RaiseChanged();
             return true;
         }
@@ -1187,7 +1190,7 @@ namespace EunSung.TeamForge
                 PendingSeeds[requestId] = new SeedRequest(
                     sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup);
                 if (newSceneText != null) TeamForgeNewAssets.KeepScene(sceneId, newSceneText);
-                SetStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
+                SetOrdinaryStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
             }
         }
 
@@ -1406,6 +1409,12 @@ namespace EunSung.TeamForge
                 return value ?? string.Empty;
             }
             return value.Substring(0, 8) + "…" + value.Substring(value.Length - 8);
+        }
+
+        private static void SetOrdinaryStatus(string status)
+        {
+            _ordinaryStatus = status;
+            SetStatus(status);
         }
 
         private static void SetStatus(string status)

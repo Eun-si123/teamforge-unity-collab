@@ -8,7 +8,7 @@ namespace EunSung.TeamForge
 {
     // Finding what changed means looking at every object of the open Scenes,
     // which takes a while in a large one, and one change is sent at a time
-    // (#1143). So one look serves all the new objects of a paste, all that were moved together, and
+    // (#1143). So one look serves all the new objects of a paste, all that were moved or edited together, and
     // those that are shared anew because their Prefab changed, as long as nothing else happens here,
     // and a look that found nothing is not followed by the next at once while teammates change one
     // thing after another.
@@ -52,10 +52,11 @@ namespace EunSung.TeamForge
                 return true;
             }
 
-            // After an object made or moved here was accepted, or one that is shared anew was
+            // After an object made, moved or edited here was accepted, or one that is shared anew was
             // deleted for that, and nothing else came in between.
             internal static bool CanGoOn(HierarchyAppliedMessage message, bool isRenewal) => ByScene != null && IsAsFound &&
-                (isRenewal || (message.kind is "create_object" or "reparent_object" or "reorder_sibling" && message.deletedObjectIds.Length == 0)) &&
+                (isRenewal || (message.kind is "create_object" or "reparent_object" or "reorder_sibling" or
+                    "rename_object" or "set_active_state" or "set_object_settings" && message.deletedObjectIds.Length == 0)) &&
                 !message.componentTopologyChanged && !message.replayed && _nativePrimitiveOrigin == null;
 
             internal static void Finish()

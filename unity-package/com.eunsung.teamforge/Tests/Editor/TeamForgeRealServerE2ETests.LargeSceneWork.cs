@@ -119,7 +119,9 @@ namespace EunSung.TeamForge.Tests
                 Note("Making a Material", watch.Elapsed.TotalMilliseconds);
                 yield return Longest("Making a Material, after it", () => !TeamForgeNewAssets.HasUnsent && IsSettled, 30);
 
-                Undo.DestroyObjectImmediate(room);
+                var going = room.GetComponentsInChildren<Transform>(true).Select(one => SharedRow(one.gameObject)?.ObjectId).Where(id => id != null).ToArray();
+                Clock("Destroying " + going.Length + " objects", () => Undo.DestroyObjectImmediate(room));
+                Clock("Looking for 50 that are gone", () => { foreach (var id in going.Take(50)) TeamForgeObjectIdentity.TryResolveGameObject(id, out _); });
                 yield return Longest("Deleting " + (made + 400) + " objects", () => teammate.Rows.Count == existing - 400, 60);
                 yield return Settle();
                 TeamForgeConnectionService.Disconnect();
