@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AShapeMadeWithProBuilderIsTheSameForEveryone()
+        public IEnumerator RealServer_AShapeMadeWithProBuilderIsTheSameForEveryone()
         {
             var type = Type.GetType("UnityEngine.ProBuilder.ProBuilderMesh, Unity.ProBuilder");
             if (type == null) Assert.Ignore("This Project does not have ProBuilder.");

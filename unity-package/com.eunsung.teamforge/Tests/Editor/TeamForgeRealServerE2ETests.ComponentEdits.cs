@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
         // an Editor that joins later with the Scene as it was saved. Joining
         // later is this same Editor again; it is not a check on two PCs.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_InspectorEditsOfASavedObjectReachAnEditorThatJoinsLater()
+        public IEnumerator RealServer_InspectorEditsOfASavedObjectReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -121,7 +121,7 @@ namespace EunSung.TeamForge.Tests
 
         // The same for new objects, and for Components added and removed.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_NewObjectsAndComponentsReachAnEditorThatJoinsLater()
+        public IEnumerator RealServer_NewObjectsAndComponentsReachAnEditorThatJoinsLater()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(TeamForgeComponentEditProbe), typeof(TeamForgeComponentEditOther), typeof(Light))))
             {
@@ -236,10 +236,8 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => (int)rock.GetComponent<MeshCollider>().cookingOptions == 6, "a teammate's value");
                 Assert.That(rock.GetComponent<MeshFilter>().sharedMesh == made && rock.GetComponent<MeshCollider>().sharedMesh == made, Is.True);
 
-                // In place of one that everyone has.
-                var cube = box.GetComponent<MeshFilter>().sharedMesh;
+                // In place of one that everyone has. Unity gives a new one the Mesh of the object.
                 var collider = Undo.AddComponent<MeshCollider>(box);
-                Edit(collider, "m_Mesh", property => property.objectReferenceValue = cube);
                 yield return Until(() => Shared(box, "m_Mesh")?.StartsWith("asset:") == true, "the Mesh everyone has");
                 Undo.IncrementCurrentGroup();
                 Edit(collider, "m_Mesh", property => property.objectReferenceValue = made);
