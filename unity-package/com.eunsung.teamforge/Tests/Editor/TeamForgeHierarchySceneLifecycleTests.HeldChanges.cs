@@ -325,16 +325,20 @@ namespace EunSung.TeamForge.Tests
 
         // The teammate deletes the very object they had selected.
         [Test]
-        public void ANewObjectSurvivesTheDeletionOfTheParentItWaitedFor()
+        [Category("Trial")] public void ANewObjectSurvivesTheDeletionOfTheParentItWaitedFor()
         {
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
             {
                 TeammateSelects(scenario.FirstSceneId, scenario.FirstRootId);
                 var mine = new GameObject("Mine");
                 mine.transform.SetParent(scenario.FirstRoot.transform, false);
+                Undo.ClearAll();
+                Undo.RegisterCreatedObjectUndo(mine, "Create");
                 ScanLocalChanges(scenario);
                 scenario.ReceiveTeammateChange("delete_object", scenario.FirstRootId, null, scenario.FirstRootId, scenario.FirstChildId);
                 TeammateLetsGo(scenario.FirstSceneId, scenario.FirstRootId);
+                // Undoing its creation now would take it from a parent that is gone, and break the Scene in Unity.
+                Undo.PerformUndo();
                 Assert.That(scenario.FirstRoot == null && mine != null, Is.True, TeamForgeHierarchySyncService.Status);
                 AcceptAll(scenario);
                 Assert.That(Kinds(scenario), Is.EqualTo("create_object"));

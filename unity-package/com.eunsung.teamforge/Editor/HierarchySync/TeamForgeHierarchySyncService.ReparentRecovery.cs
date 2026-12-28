@@ -312,7 +312,7 @@ namespace EunSung.TeamForge
             { error = "The native destination no longer has the reviewed sibling position. Preserve local Hierarchy changes before retrying."; return false; }
             using (TeamForgeRemoteApplyScope.Enter())
             {
-                Undo.ClearUndo(target.transform);
+                ClearLocalUndo(target);
                 target.transform.SetParent(parent, false);
                 placement.pose.WritePose(target.transform);
                 SetSiblingIndexOf(target.transform, placement.siblingIndex);
