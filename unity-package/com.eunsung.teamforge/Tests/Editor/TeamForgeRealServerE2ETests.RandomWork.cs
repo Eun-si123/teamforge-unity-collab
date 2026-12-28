@@ -333,7 +333,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session deleted it and this Editor has not heard of that yet, so it comes back as another object.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
+        public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
         {
             using (var live = new SavedSceneSession(() =>
             {

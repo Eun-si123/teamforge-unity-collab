@@ -942,6 +942,9 @@ namespace EunSung.TeamForge
                 {
                     if (isEdited) AssetDatabase.SaveAssetIfDirty(new GUID(AssetDatabase.AssetPathToGUID(path)));
                     File.Copy(path, copy);
+                    // Unity keeps the name in the file too, and does not correct it for a copy.
+                    if (IsWhole(path) && AssetDatabase.LoadMainAssetAtPath(path) is { } main && TeamForgeAssetReference.Of(main) is { } asset)
+                        File.WriteAllText(copy, Named(ReadText(path), asset, copy));
                     AssetDatabase.ImportAsset(copy);
                 }
             });

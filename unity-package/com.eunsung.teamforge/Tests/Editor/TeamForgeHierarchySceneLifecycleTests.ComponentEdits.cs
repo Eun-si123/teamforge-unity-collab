@@ -1042,7 +1042,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ALightTravelsWithTheOtherComponentsUnlessItsRowHasOneAlready()
+        public void ALightTravelsWithTheOtherComponentsUnlessItsRowHasOneAlready()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -1081,7 +1081,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ARemovedLightOrCameraIsSentAndAReplacedOneIsNot()
+        public void ARemovedLightOrCameraIsSentAndAReplacedOneIsNot()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -1104,7 +1104,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ALightATeammateRemovedIsRemovedHereAndNotSentBack()
+        public void ALightATeammateRemovedIsRemovedHereAndNotSentBack()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
