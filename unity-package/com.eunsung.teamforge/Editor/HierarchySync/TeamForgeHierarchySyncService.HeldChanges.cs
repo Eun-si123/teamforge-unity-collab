@@ -63,8 +63,29 @@ namespace EunSung.TeamForge
                 ForgetScan(sceneId);
                 foreach (var key in new List<string>(Missed.Keys))
                     if (SplitKey(key)?.Item1 == sceneId) Missed.Remove(key);
+                // What was dragged away before the Scene was saved is not in its file.
                 foreach (var key in new List<string>(InOtherScene.Keys))
-                    if (SplitKey(key)?.Item1 == sceneId) InOtherScene.Remove(key);
+                    if (SplitKey(key) is { } parts && parts.Item1 == sceneId && (InOtherScene[key] == null ||
+                        (TeamForgeObjectIdentity.TryResolveGameObject(parts.Item2, out var target) && target != InOtherScene[key]))) InOtherScene.Remove(key);
+            }
+
+            internal static List<string> InOtherSceneFrom(string sceneId)
+            {
+                var keys = new List<string>();
+                foreach (var pair in InOtherScene)
+                    if (pair.Value != null && SplitKey(pair.Key)?.Item1 == sceneId) keys.Add(pair.Key);
+                return keys;
+            }
+
+            internal static bool HasUnsent(string sceneId)
+            {
+                bool InScene(string key) => key.StartsWith(sceneId + "\n", StringComparison.Ordinal);
+                foreach (var keys in new[] { Gone, Moves, Groups })
+                    foreach (var key in keys)
+                        if (InScene(key)) return true;
+                foreach (var key in New.Keys)
+                    if (InScene(key)) return true;
+                return false;
             }
 
             // The same Session comes back with the rest.
