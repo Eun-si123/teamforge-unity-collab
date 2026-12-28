@@ -87,6 +87,15 @@ namespace EunSung.TeamForge
             return korean ? "검사 완료" : "Checks complete";
         }
 
+        // Without them, a number of warnings tells nobody what to look at.
+        internal static string ToReview(IEnumerable<TeamForgeDoctorResult> results)
+        {
+            var lines = new StringBuilder();
+            foreach (var result in results)
+                if (result.Level is TeamForgeDoctorLevel.Fail or TeamForgeDoctorLevel.Warning) lines.Append("\n· ").Append(result.Name).Append(": ").Append(result.Message);
+            return lines.ToString();
+        }
+
         public static bool TryAutoFixSafeIssues(out string summary)
         {
             var fixedItems = new List<string>();

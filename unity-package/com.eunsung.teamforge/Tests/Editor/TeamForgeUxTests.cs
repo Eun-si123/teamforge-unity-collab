@@ -956,6 +956,7 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeConnectionState.Connected, true, syncReason: "baseline_outdated");
             Assert.That(result.Message, Does.Contain("baseline_outdated"));
             Assert.That(TeamForgeDoctor.Summary(new[] { result }), Is.EqualTo("Checks complete · 1 warning(s) to review"));
+            Assert.That(TeamForgeDoctor.ToReview(new[] { result }), Is.EqualTo($"\n· {result.Name}: {result.Message}"));
         }
 
         [Test]
