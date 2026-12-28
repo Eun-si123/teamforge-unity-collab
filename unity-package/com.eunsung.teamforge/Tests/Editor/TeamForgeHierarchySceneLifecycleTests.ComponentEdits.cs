@@ -653,7 +653,8 @@ namespace EunSung.TeamForge.Tests
                 EditTracker.Observe(probe);
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "mine" });
                 EditTracker.NoteChanged(probe);
-                ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "2"), Value("items.Array.data[1].name", "text", "theirs"));
+                ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "2"), Value("items.Array.data[1].name", "text", "theirs"),
+                    Value("items.Array.data[1].counts.Array.size", "integer", "0"));
                 Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "theirs", "mine" }));
                 var sent = Sent(scenario.SentOperations.Single());
                 Assert.That(new[] { "items.Array.size=3", "items.Array.data[2].name=mine" }, Is.SubsetOf(sent));
