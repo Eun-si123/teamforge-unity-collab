@@ -169,6 +169,7 @@ namespace EunSung.TeamForge
         {
             var pending = _pendingOperation;
             if (pending == null) return true;
+            if (PendingAfter.Count != 0) return false;
             if (!CanIsolatePendingScene(pending, message)) return false;
             return IndependentPendingObjectEdit(pending, message) &&
                 (message.kind == "set_active_state" || message.kind == "set_object_settings" ||

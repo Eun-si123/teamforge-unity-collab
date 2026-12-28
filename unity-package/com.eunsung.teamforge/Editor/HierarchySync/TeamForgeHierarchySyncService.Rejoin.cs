@@ -144,12 +144,12 @@ namespace EunSung.TeamForge
             }
             if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
                 LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
-            if (_pendingOperation is { Edit: { } edit } && LastShared.SceneIds.Contains(edit.sceneId)) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
-            foreach (var creating in AllPending())
+            foreach (var pending in AllPending())
             {
-                if (creating.Kind != "create_object" || creating.AuthorityBeforeLocalMutation || !LastShared.SceneIds.Contains(creating.SceneId)) continue;
-                LastShared.OwnCreation.Add(Key(creating.SceneId, creating.ObjectId));
-                foreach (var partId in creating.PartIds) LastShared.OwnCreation.Add(Key(creating.SceneId, partId));
+                if (pending.Edit is { } edit && LastShared.SceneIds.Contains(edit.sceneId)) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
+                if (pending.Kind != "create_object" || pending.AuthorityBeforeLocalMutation || !LastShared.SceneIds.Contains(pending.SceneId)) continue;
+                LastShared.OwnCreation.Add(Key(pending.SceneId, pending.ObjectId));
+                foreach (var partId in pending.PartIds) LastShared.OwnCreation.Add(Key(pending.SceneId, partId));
             }
         }
 

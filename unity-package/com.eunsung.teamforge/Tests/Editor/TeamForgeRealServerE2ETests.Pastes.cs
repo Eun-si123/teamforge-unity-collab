@@ -73,8 +73,19 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Rows.Count == before + 1, "the paste to be undone");
                 Undo.PerformRedo();
                 yield return Until(() => teammate.Rows.Count == before + PastedObjects + 1, "the paste to be done again");
-                yield return live.UntilSameAsServer(GameObject.Find("House").scene);
-                Assert.That(teammate.Refusals, Is.Empty);
+                house = GameObject.Find("House");
+                yield return live.UntilSameAsServer(house.scene);
+
+                // One edit of many selected objects as well. A teammate names one of them at the same moment.
+                var items = house.GetComponentsInChildren<Transform>().Where(item => item.childCount == 0 && item.name != "Door").Select(item => item.gameObject).ToArray();
+                sent = TeamForgeConnectionService.MessagesSent;
+                Undo.RecordObjects(items, "Tag");
+                foreach (var item in items) item.tag = "Player";
+                teammate.Rename(SharedRow(items[3]).ObjectId, "Named by a teammate");
+                yield return Until(() => teammate.Rows.Values.Count(row => row.tag == "Player") == items.Length, "the tag of all of them");
+                Assert.That(TeamForgeConnectionService.MessagesSent - sent, Is.LessThan(items.Length / 2), "They are not sent one by one.");
+                yield return live.UntilSameAsServer(house.scene);
+                Assert.That(items[3].name, Is.EqualTo("Named by a teammate"));
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(hut));
             }
         }

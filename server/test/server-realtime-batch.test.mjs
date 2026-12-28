@@ -247,7 +247,7 @@ const create = (index, baseRevision, parentObjectId = "", siblingIndex = 0, over
 test("one frame makes all the objects of a paste, each shared and answered as if sent alone (#1143)", async () => {
   await withServer({}, async url => {
     const editor = await connect(url, { hierarchy: true });
-    assert.equal(editor.ack.realtimeBatchCreations, true);
+    assert.equal(editor.ack.realtimeBatchHierarchy, true);
     const saved = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-1-0";
     editor.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0,
       objects: [{ objectId: saved, name: "Saved", parentObjectId: "", siblingIndex: 0, ...pose }] });
@@ -274,8 +274,19 @@ test("one frame makes all the objects of a paste, each shared and answered as if
     assert.deepEqual(answers.map(message => message.operationId), ["created-10", "created-11", "created-12", "created-13"]);
     assert.deepEqual(answers.map(message => message.reason ?? "applied"), ["applied", "stale_revision", "stale_revision", "applied"]);
 
-    // Everything else in the Hierarchy, and what a Collider belongs to, comes alone.
-    editor.send(batch([create(20, base + 8), { ...create(21, base + 8), kind: "rename_object" }], "mixed"));
+    // What someone changes on many objects at once comes together too. Only the one that a teammate changed is refused.
+    teammate.send({ ...create(1, base + 8), kind: "rename_object", name: "Theirs", requestId: "their-name", operationId: "their-name", userId: "editor-b" });
+    await editor.next(message => message.operationId === "their-name");
+    const edit = (index, kind, fields) => ({ ...create(index, base + 8), requestId: `${kind}-${index}`, operationId: `${kind}-${index}`, kind, ...fields });
+    editor.send(batch([edit(1, "rename_object", { name: "Mine" }), edit(2, "rename_object", { name: "Mine 2" }),
+      edit(4, "set_active_state", { activeState: "inactive" }), edit(5, "set_active_state", { activeState: "inactive" })]));
+    const edits = [];
+    for (let index = 0; index < 4; index += 1)
+      edits.push(await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict"));
+    assert.deepEqual(edits.map(message => message.reason ?? "applied"), ["stale_revision", "applied", "applied", "applied"]);
+
+    // What gives others another place, and what a Collider belongs to, comes alone.
+    editor.send(batch([create(20, base + 8), { ...create(5, base + 8), kind: "delete_object" }], "mixed"));
     assert.equal((await editor.next(forRequest("mixed"))).code, "invalid_realtime_batch");
     editor.send(batch([create(20, base + 8), create(22, base + 8, "", 0, { primitiveTemplate: "unity-cube-v1" })], "shape"));
     assert.equal((await editor.next(forRequest("shape"))).code, "invalid_realtime_batch");

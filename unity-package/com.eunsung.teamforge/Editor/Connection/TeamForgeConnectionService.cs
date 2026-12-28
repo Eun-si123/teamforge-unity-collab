@@ -222,8 +222,8 @@ namespace EunSung.TeamForge
         internal static int MaxLocksPerConnection { get; private set; }
         // 0 from an older server: pace by the Editor's own conservative budget.
         internal static int RealtimeBatchItemsPerRateUnit { get; private set; }
-        // Several new objects can be sent at once, without waiting for each answer.
-        internal static bool CreationBatchesAvailable { get; private set; }
+        // Several new objects, or the same change of several, can be sent at once, without waiting for each answer.
+        internal static bool HierarchyBatchesAvailable { get; private set; }
         internal static int ServerRateLimitPerSecond { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
@@ -889,7 +889,7 @@ namespace EunSung.TeamForge
             _maxAssembledMessageBytes = MessagePartsAvailable ? acknowledgement.maxAssembledMessageBytes : 0;
             _messageParts = MessagePartsAvailable ? new TeamForgeMessagePartAssembler(_maxAssembledMessageBytes) : null;
             RealtimeBatchAvailable = acknowledgement.transformSyncEnabled && acknowledgement.realtimeBatchEnabled;
-            CreationBatchesAvailable = RealtimeBatchAvailable && acknowledgement.hierarchySyncEnabled && acknowledgement.realtimeBatchCreations;
+            HierarchyBatchesAvailable = RealtimeBatchAvailable && acknowledgement.hierarchySyncEnabled && acknowledgement.realtimeBatchHierarchy;
             RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
             RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.rectTransformCreateEnabled;
@@ -1320,7 +1320,7 @@ namespace EunSung.TeamForge
             HierarchyObjectSettingsAvailable = false;
             MessagePartsAvailable = false;
             RealtimeBatchAvailable = false;
-            CreationBatchesAvailable = false;
+            HierarchyBatchesAvailable = false;
             RectTransformLayoutAvailable = false;
             RectTransformCreateAvailable = false;
             LightCreateAvailable = false;
@@ -1778,7 +1778,7 @@ namespace EunSung.TeamForge
         }
 
         // Lock and Transform messages sent inside this scope, one Editor tick of
-        // the Transform service, and the new objects of one paste wait and leave together in `realtime_batch`
+        // the Transform service, and what one paste makes or one edit changes on many objects, wait and leave together in `realtime_batch`
         // frames when the outermost scope ends (#1143). Any other message sends
         // what waits first, so the order on the wire is the order of the calls.
         internal static IDisposable BatchRealtime()
@@ -1825,7 +1825,8 @@ namespace EunSung.TeamForge
 
         internal static bool SendHierarchy(object message, string operation)
         {
-            var isBatched = _realtimeBatchDepth > 0 && CreationBatchesAvailable && message is HierarchyOperationMessage { kind: "create_object" };
+            var isBatched = _realtimeBatchDepth > 0 && HierarchyBatchesAvailable && message is HierarchyOperationMessage operationMessage &&
+                TeamForgeRealtimeBatch.IsBatchableEdit(operationMessage.kind);
             if (message == null || State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null)
                 return false;
             string json;

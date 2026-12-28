@@ -111,11 +111,13 @@ namespace EunSung.TeamForge
             IsGoneHere(sceneId, objectId) && TryFindLoadedScene(sceneId, out _);
         public static bool HasPendingOperation => _pendingOperation != null;
 
-        internal static bool IsOperationPendingFor(string sceneId, string objectId)
+        internal static bool IsOperationPendingFor(string sceneId, string objectId) => PendingFor(sceneId, objectId) != null;
+
+        private static TeamForgePendingHierarchyOperation PendingFor(string sceneId, string objectId)
         {
             foreach (var pending in AllPending())
-                if (pending.SceneId == sceneId && pending.ObjectId == objectId) return true;
-            return false;
+                if (pending.SceneId == sceneId && pending.ObjectId == objectId) return pending;
+            return null;
         }
 
         private static IEnumerable<TeamForgePendingHierarchyOperation> AllPending()
@@ -188,8 +190,7 @@ namespace EunSung.TeamForge
             string sceneId, string objectId, GameObject target, TeamForgeTransformState confirmed)
         {
             if (!_wasConnected || !Authority.HierarchySyncAvailable || !SnapshotReady || IsAwaitingReopenTransform(sceneId) ||
-                (IsOperationPendingFor(sceneId, objectId) &&
-                    (_pendingOperation.Kind != "rename_object" || _renamePending != null)) ||
+                (PendingFor(sceneId, objectId) is { } pending && (pending.Kind != "rename_object" || _renamePending != null)) ||
                 !Authoritative.TryGet(sceneId, objectId, out var shared) ||
                 confirmed == null || !confirmed.ApproximatelyEquals(shared.Transform) ||
                 !TryRenameTarget(shared, out var exact) || exact != target || NameOf(target) == shared.Name ||

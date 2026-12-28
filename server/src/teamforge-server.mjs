@@ -1155,7 +1155,7 @@ export function createTeamForgeServer(options = {}) {
       for (const item of message.messages) {
         if (socket.readyState !== WebSocket.OPEN) break;
         if (!admitRealtimeRequest(socket, state, item)) continue;
-        // The batch was validated to hold only lock, Transform and creation items.
+        // The batch was validated to hold only lock, Transform and Hierarchy items.
         messageHandlers.get(item.type)(socket, state, item, batch);
       }
     });
@@ -1722,7 +1722,7 @@ export function createTeamForgeServer(options = {}) {
       // own message budget instead of a guess that fits every server.
       ...(state.supportsRealtimeBatch ? { realtimeBatchEnabled: true,
         maxRealtimeBatchItems: realtimeBatchItemLimit(config),
-        realtimeBatchCreations: state.supportsHierarchySync === true,
+        realtimeBatchHierarchy: state.supportsHierarchySync === true,
         maxLocksPerConnection: config.maxLocksPerConnection,
         realtimeBatchItemsPerRateUnit: REALTIME_BATCH_ITEMS_PER_RATE_UNIT,
         rateLimitPerSecond: config.rateLimitPerSecond } : {}),
