@@ -244,7 +244,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTest]
         public IEnumerator RealServer_NewUiObjectsReachAnEditorThatJoinsLater()
         {
-            using (var live = new SavedSceneSession(() => new GameObject("World")))
+            using (var live = new SavedSceneSession(() => new GameObject("World"), delayMilliseconds: 60))
             {
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-ui-a");
