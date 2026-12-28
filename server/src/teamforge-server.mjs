@@ -316,6 +316,7 @@ export function createTeamForgeServer(options = {}) {
   delete config.ownedProjectId;
   delete config.ownedSessionId;
   delete config.ownedLegacyStore;
+  delete config.maximumDurableSessions;
   delete config.resumeOwnedStore;
   delete config.generationDescriptorHash;
   delete config.privateSuccessorCut;
@@ -2102,7 +2103,7 @@ export function createTeamForgeServer(options = {}) {
         durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
           authority,coordinator,components:componentCollaboration,ownedLegacyStore:options.ownedLegacyStore === true,
           existingOnly:options.resumeOwnedStore === true, generationDescriptorHash:options.generationDescriptorHash,
-          requireEmptyGeneration:privateSuccessorBlocked});
+          maxSessions:options.maximumDurableSessions, requireEmptyGeneration:privateSuccessorBlocked});
         const activate = await durable.prepareRestore();
         await bindTransport();
         if (stopping) throw stoppingError();

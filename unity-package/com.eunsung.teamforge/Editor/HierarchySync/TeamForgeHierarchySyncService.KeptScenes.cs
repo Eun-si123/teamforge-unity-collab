@@ -53,6 +53,7 @@ namespace EunSung.TeamForge
         {
             public string sceneId;
             public bool isUnrecorded;
+            public bool isAsInFile;
             // Of the Scene's objects: where they start in the list that Unity
             // keeps, and how many of them a Scene file would have.
             public int first;
@@ -154,6 +155,7 @@ namespace EunSung.TeamForge
                 LastShared.Clear();
                 NoteLastShared();
             }
+            else FollowObjectsDraggedOffline();
             var kept = new KeptLastShared { session = LastShared.Session, undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses };
             if (LastShared.OwnDeletion is { } own) (kept.deletingSceneId, kept.deletingObjectId) = own;
             kept.creating.AddRange(LastShared.OwnCreation);
@@ -183,7 +185,8 @@ namespace EunSung.TeamForge
         private static KeptScene CaptureKeptScene(string sceneId, Scene scene, int first, out List<GameObject> objects)
         {
             objects = ObjectsOf(scene, out var saved);
-            var entry = new KeptScene { sceneId = sceneId, isUnrecorded = LastShared.Unrecorded.Contains(sceneId), first = first, saved = saved, structure = StructureOf(objects, saved) };
+            var entry = new KeptScene { sceneId = sceneId, isUnrecorded = LastShared.Unrecorded.Contains(sceneId),
+                isAsInFile = LastShared.AsInFile.Contains(sceneId), first = first, saved = saved, structure = StructureOf(objects, saved) };
             for (var index = 0; index < objects.Count; index++)
             {
                 entry.ids.Add(LastSharedIdOf(sceneId, objects[index]));
@@ -349,6 +352,7 @@ namespace EunSung.TeamForge
 
             LastShared.SceneIds.Add(kept.sceneId);
             if (kept.isUnrecorded) LastShared.Unrecorded.Add(kept.sceneId);
+            if (kept.isAsInFile) LastShared.AsInFile.Add(kept.sceneId);
             foreach (var state in rows.Values) LastShared.Rows[Key(state.SceneId, state.ObjectId)] = state;
             foreach (var row in kept.rows)
             {

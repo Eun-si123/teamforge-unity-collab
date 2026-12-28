@@ -273,10 +273,12 @@ namespace EunSung.TeamForge
                 ReopenedSceneIds.Clear();
                 _pendingOperation = null;
                 PendingAfter.Clear();
+                var failed = !_receivedSnapshot;
                 _receivedSnapshot = false;
                 _scanScheduled = false;
                 _recoveryBlocked = false;
                 TakeReopenedScenes(reopened);
+                if (failed) GoOnAfterFailedConnection();
                 SetStatus(
                     Authority.IsConnected
                         ? "Server does not support Hierarchy Sync."

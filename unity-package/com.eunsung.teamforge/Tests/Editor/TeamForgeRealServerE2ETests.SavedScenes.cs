@@ -303,6 +303,129 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The Scene shows what the teammate did since, so the file stays as it was saved. Its values are
+        // only older, and what this user does in it after that is still an edit.
+        [UnityTest]
+        public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Crate", "Door" }) new GameObject(name);
+            }, delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-older-file");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Door")) != null && teammate.Rows.Count == 2, "the Session");
+                var (crateId, doorId) = (SharedRow(GameObject.Find("Crate")).ObjectId, SharedRow(GameObject.Find("Door")).ObjectId);
+                teammate.SceneId = SharedRow(GameObject.Find("Door")).SceneId;
+
+                yield return live.Drop();
+                Undo.RegisterCreatedObjectUndo(new GameObject("Mine"), "Create");
+                GameObject.Find("Crate").SetActive(false);
+                GameObject.Find("Door").name = "Door of mine";
+                Assert.That(EditorSceneManager.SaveScene(GameObject.Find("Mine").scene), Is.True);
+                yield return live.Connect("ci-older-file");
+                yield return Until(() => teammate.Rows.Count == 3 && teammate.Rows[crateId].activeState == "inactive" && teammate.Rows[doorId].name == "Door of mine" && teammate.IsAnswered,
+                    "what I did to be shared");
+                var mineId = teammate.Rows.Values.Single(row => row.name == "Mine").objectId;
+                teammate.Move(mineId, new Vector3(5f, 0f, 0f));
+                teammate.SetActive(crateId, "active");
+                teammate.Rename(doorId, "Door of theirs");
+                yield return Until(() => GameObject.Find("Crate") != null && GameObject.Find("Door of theirs") != null && GameObject.Find("Mine").transform.localPosition.x == 5f && teammate.IsAnswered,
+                    "what the teammate did");
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                yield return live.LeaveAndReopen();
+                Assert.That(GameObject.Find("Crate"), Is.Null);
+                GameObject.Find("Door of mine").transform.localPosition = new Vector3(3f, 0f, 0f);
+                yield return live.Connect("ci-older-file");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && PositionOf(teammate.Rows[doorId]).x == 3f && teammate.IsAnswered, "what I did in the file to be shared");
+                yield return live.UntilSameAsServer(GameObject.Find("Mine").scene);
+                Assert.That(teammate.Rows[crateId].activeState, Is.EqualTo("active"));
+                Assert.That(teammate.Rows[doorId].name, Is.EqualTo("Door of theirs"));
+                Assert.That(teammate.Rows.Count, Is.EqualTo(3));
+                Assert.That(PositionOf(teammate.Rows[mineId]).x, Is.EqualTo(5f));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Teammates cannot open that Scene, so for them nothing may be deleted.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsDraggedToASceneOfMyOwnWithoutAConnectionStaysForTeammates()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Ground");
+                new GameObject("Moss").transform.SetParent(new GameObject("Rock").transform, false);
+            }, delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-dragged-away");
+                var rock = GameObject.Find("Rock");
+                var home = rock.scene;
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(rock) != null && teammate.Rows.Count == 3, "the Session");
+                var rockId = SharedRow(rock).ObjectId;
+                var groundId = SharedRow(GameObject.Find("Ground")).ObjectId;
+                var own = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+
+                yield return live.Drop();
+                Undo.MoveGameObjectToScene(rock, own, "Move");
+                GameObject.Find("Ground").name = "Ground of mine";
+                yield return live.Connect("ci-dragged-away");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows[groundId].name == "Ground of mine" && teammate.IsAnswered, "the rest to be shared");
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(new[] { "Ground of mine", "Rock", "Moss" }));
+                Assert.That(rock != null && rock.scene == own, Is.True);
+
+                Undo.MoveGameObjectToScene(rock, home, "Move");
+                yield return Until(() => SharedRow(rock)?.ObjectId == rockId && teammate.IsAnswered, "it to be back");
+                yield return live.UntilSameAsServer(home);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(3));
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(own, true);
+            }
+        }
+
+        // The first attempt to come back fails before the shared Scene is here, and then Unity is closed.
+        [UnityTest]
+        public IEnumerator RealServer_WhatWasNotSentIsKeptWhenAConnectionFailsAtItsStart()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-failed-start");
+                var jar = GameObject.Find("Jar");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(jar) != null && teammate.Rows.Count == 1, "the Session");
+                var id = SharedRow(jar).ObjectId;
+                Selection.activeGameObject = jar;
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                yield return live.Drop();
+                Undo.RecordObject(jar.GetComponent<SpriteRenderer>(), "Flip");
+                jar.GetComponent<SpriteRenderer>().flipX = true;
+                Undo.FlushUndoRecordObjects();
+                yield return null;
+                live.BreaksBefore = "hierarchy_snapshot";
+                yield return live.Connect("ci-failed-start");
+                yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to fail");
+                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                live.BreaksBefore = null;
+                Undo.AddComponent<BoxCollider2D>(jar);
+                yield return null;
+                Assert.That(EditorSceneManager.SaveScene(jar.scene), Is.True);
+
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-failed-start");
+                yield return Until(() => teammate.Rows[id].componentEdits?.SelectMany(edit => edit.values).Any(value => value.path == "m_FlipX" && value.value == "1") == true &&
+                    teammate.Rows[id].componentEdits.Any(edit => edit.type.StartsWith("UnityEngine.BoxCollider2D,")) && teammate.IsAnswered, "both changes to be shared");
+                yield return live.UntilSameAsServer(GameObject.Find("Jar").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // The Session has the instance, and the file does not say so.
         [UnityTest]
         public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()

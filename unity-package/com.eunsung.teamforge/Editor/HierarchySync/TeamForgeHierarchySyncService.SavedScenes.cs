@@ -123,9 +123,65 @@ namespace EunSung.TeamForge
             if (!_receivedSnapshot || _recoveryBlocked || PlayEdits.Count != 0 || IsPlayScene || HasUnsentComponents ||
                 !TryGetSceneId(scene, out var sceneId) || ReopenedSceneIds.Contains(sceneId) ||
                 !(TryReadSavedScene(sceneId, scene) is { unsent: true } saved) || !(CaptureSavedScene(sceneId, scene) is { unsent: false } now)) return;
-            if (scene.isDirty) (saved.unsent, saved.edits, saved.inOtherScene) = (false, now.edits, now.inOtherScene);
+            if (scene.isDirty) (saved.unsent, saved.shared, saved.edits, saved.inOtherScene) = (false, OfFile(saved.shared, now.shared), now.edits, now.inOtherScene);
             else saved = now;
             WriteSavedScene(sceneId, scene, () => saved);
+        }
+
+        // What teammates have by now of the objects in the file.
+        private static string OfFile(string saved, string now)
+        {
+            var (then, current) = (JsonUtility.FromJson<KeptLastShared>(saved), JsonUtility.FromJson<KeptLastShared>(now));
+            if (then?.scenes.Count != 1 || current?.scenes.Count != 1) return saved;
+            var (file, open) = (then.scenes[0], current.scenes[0]);
+            var idOf = new Dictionary<string, string>(StringComparer.Ordinal);
+            for (var index = 0; index < open.fileIds.Count; index++)
+                if (open.fileIds[index].Length != 0 && open.ids[index].Length != 0) idOf[open.fileIds[index]] = open.ids[index];
+            // What was made before it was saved got its shared identity only since.
+            for (var index = 0; index < file.fileIds.Count; index++)
+                if (idOf.TryGetValue(file.fileIds[index], out var id)) file.ids[index] = id;
+            var rows = open.rows.FindAll(row => file.ids.Contains(row.shared.objectId));
+            foreach (var row in rows)
+                if (file.rows.Find(old => old.shared.objectId == row.shared.objectId) is { hasLink: true } known) (row.hasLink, row.link) = (true, known.link);
+            (file.rows, file.isUnrecorded) = (rows, open.isUnrecorded);
+            file.broughtBack.Clear();
+            current.scenes[0] = file;
+            return JsonUtility.ToJson(current);
+        }
+
+        // Everything in the file was shared, and teammates can have changed it since. So what the
+        // file has is nothing that this user did, only older than what the Session has.
+        private static void TakeFileAsShared(string sceneId, Scene scene)
+        {
+            LastShared.AsInFile.Add(sceneId);
+            Generated.Invalidate();
+            var inFile = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var target in ObjectsIn(scene))
+            {
+                var key = Key(sceneId, LastSharedIdOf(sceneId, target));
+                if (!LastShared.Rows.TryGetValue(key, out var shared)) continue;
+                inFile.Add(key);
+                var row = shared.Clone();
+                row.Name = NameOf(target);
+                if (!string.IsNullOrEmpty(row.ActiveState)) row.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                if (row.TracksObjectSettings) row.CaptureObjectSettings(target);
+                var parent = target.transform.parent;
+                row.ParentObjectId = parent == null ? string.Empty
+                    : LastSharedIdOf(sceneId, parent.gameObject) is { Length: > 0 } parentId ? parentId : TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(parent.gameObject);
+                row.SiblingIndex = SiblingIndexOf(target.transform);
+                row.Transform = OwnPose(target, row) ?? row.Transform;
+                if (row.Light != null && TeamForgeLightSettings.TryCapture(target, out var light)) row.Light = light;
+                if (row.Camera != null && TeamForgeCameraSettings.TryCapture(target, out var camera)) row.Camera = camera;
+                if (row.Materials != null && TeamForgeRendererMaterials.TryCapture(target, out var materials)) row.Materials = materials;
+                if (row.Rigidbody != null) row.Rigidbody = TeamForgeRigidbodyValues.Read(target) ?? row.Rigidbody;
+                if (row.AudioSource != null) row.AudioSource = TeamForgeAudioSourceValues.Read(target) ?? row.AudioSource;
+                LastShared.Rows[key] = row;
+                // Unpacked, or made into a Prefab, since or before.
+                if (PrefabLinks.ByKey.TryGetValue(key, out var known) && PrefabLinkOf(target) is { } link &&
+                    ((known.Length == 0) != (link.Length == 0) || !known.StartsWith(link.Substring(0, Math.Min(32, link.Length)), StringComparison.Ordinal))) PrefabLinks.ByKey.Remove(key);
+            }
+            foreach (var key in new List<string>(LastShared.Rows.Keys))
+                if (LastShared.Rows[key].SceneId == sceneId && !inFile.Contains(key)) LastShared.Rows.Remove(key);
         }
 
         // Whether the Scene shows other objects than the rows, or shows them in another way.
@@ -170,6 +226,7 @@ namespace EunSung.TeamForge
                 LastShared.Clear();
                 NoteLastShared();
             }
+            else FollowObjectsDraggedOffline();
             try
             {
                 if (!LastShared.SceneIds.Contains(sceneId) || !(CaptureKeptScene(sceneId, scene, 0, out var objects) is { } kept)) return null;
@@ -323,8 +380,9 @@ namespace EunSung.TeamForge
             {
                 foreach (var old in new List<string>(KeptValuesByKey.Keys))
                     if (SplitKey(KeptValuesByKey[old].RowKey)?.Item1 == sceneId) KeptValuesByKey.Remove(old);
-                RestoreKeptScene(shared.scenes[0], new List<GameObject>(), true, true);
+                RestoreKeptScene(shared.scenes[0], new List<GameObject>(), saved.unsent, true);
                 if (!LastShared.SceneIds.Contains(sceneId)) return;
+                if (!saved.unsent) TakeFileAsShared(sceneId, scene);
                 LastShared.FromFile.Add(sceneId);
                 // Perhaps Unity was closed without saving where they were dragged to. What can be
                 // made again is kept as teammates have it.
@@ -363,9 +421,25 @@ namespace EunSung.TeamForge
                 RestoreKeptEdits(key, target);
                 // What is added or removed from here on is an edit, also before there is a connection.
                 if (ComponentEdits.Structure.IsRecorded(key, target) || ComponentEdits.StructureChanged.Contains(target)) continue;
-                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId)) RecordAsInRow(key, row, target);
+                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) && !LastShared.AsInFile.Contains(sceneId)) RecordAsInRow(key, row, target);
                 else ComponentEdits.Structure.Record(key, target);
             }
+        }
+
+        // The connection ended again before its first snapshot. What was not sent is still to be
+        // told from what teammates have.
+        private static void GoOnAfterFailedConnection()
+        {
+            if (LastShared.SceneIds.Count == 0 || IsPlayScene) return;
+            ComponentEdits.AtConnection = null;
+            foreach (var sceneId in new List<string>(LastShared.SceneIds))
+            {
+                if (!TryFindLoadedScene(sceneId, out var scene)) continue;
+                GoOnWithoutConnection(sceneId, scene);
+                ComponentEdits.Kept?.Forget(sceneId);
+            }
+            if (ComponentEdits.Kept?.IsEmpty == true) ComponentEdits.Kept = null;
+            ObserveSelectedComponents();
         }
 
         // The same names can be of another Session by now, whose rows say

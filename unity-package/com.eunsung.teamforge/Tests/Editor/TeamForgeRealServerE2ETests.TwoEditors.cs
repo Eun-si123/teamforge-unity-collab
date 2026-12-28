@@ -1133,6 +1133,9 @@ namespace EunSung.TeamForge.Tests
             // What was sent arrives, and nobody hears of it. Only until the link breaks.
             internal volatile bool LosesAnswers;
 
+            // Breaks off right before an answer that has this in it.
+            internal volatile string BreaksBefore;
+
             internal string Address => "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
 
             internal SlowLink(int delayMilliseconds)
@@ -1175,6 +1178,13 @@ namespace EunSung.TeamForge.Tests
                 await delay;
                 while (_paused is { } paused) await paused.Task;
                 if (isAnswer && LosesAnswers) return;
+                if (isAnswer && BreaksBefore is { } word && Encoding.UTF8.GetString(bytes.Array, bytes.Offset, bytes.Count).IndexOf(word, StringComparison.Ordinal) is var at && at >= 0)
+                {
+                    await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, at);
+                    await Task.Delay(300);
+                    Break();
+                    return;
+                }
                 await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, bytes.Count);
             }
 

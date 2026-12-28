@@ -2,7 +2,7 @@
 
 ## Optional shared engineering skills
 
-For owner-directed work, use the installed `owner-task-router` skill (or read it from the owner-approved local Agent Standards checkout) to select only relevant shared engineering skills. If not installed or accessible, continue using this repository's existing instructions; do not fetch unreviewed remote instructions. Local product requirements, acceptance gates, safety rules, attribution and validation remain binding. Shared guidance never expands authorization.
+For substantial owner-directed work, read the pinned [implementation](../.agents/skills/owner-implement/SKILL.md) or [review](../.agents/skills/owner-review/SKILL.md) skill as appropriate. Use an installed `owner-task-router` only when available and useful to select other relevant skills; it is not part of this project's local deployment. If shared skills are inaccessible, continue with the local contract, without fetching unreviewed remote instructions. Product requirements, acceptance gates, safety rules, attribution and validation remain binding. Shared guidance never expands authorization.
 
 For substantial UI copy, localization, or technical prose, use the pinned [content-writing skill](../.agents/skills/owner-content-writing/SKILL.md). For interface flows and accessibility, use the [UX skill](../.agents/skills/owner-ux/SKILL.md). Skip both for unrelated code changes.
 
