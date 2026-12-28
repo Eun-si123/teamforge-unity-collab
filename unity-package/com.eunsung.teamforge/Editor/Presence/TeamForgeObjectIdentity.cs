@@ -26,6 +26,8 @@ namespace EunSung.TeamForge
 
             var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(target);
             var candidate = globalObjectId.ToString();
+            if (TeamForgeSavedIdentityOwners.IsKept(target, globalObjectId, candidate, out objectId)) return true;
+            objectId = string.Empty;
             if (globalObjectId.identifierType == 0 || candidate == NullGlobalObjectId ||
                 !TeamForgeSavedIdentityOwners.Owns(target, globalObjectId, candidate))
             {

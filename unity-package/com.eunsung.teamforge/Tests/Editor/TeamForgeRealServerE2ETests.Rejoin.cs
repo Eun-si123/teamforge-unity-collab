@@ -261,7 +261,7 @@ namespace EunSung.TeamForge.Tests
 
         // As for one that this Editor never had open: nothing says that its file is older.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatTeammatesMovedStaysWhenTheConnectionEndsAsTheSceneIsOpened()
+        public IEnumerator RealServer_WhatTeammatesMovedStaysWhenTheConnectionEndsAsTheSceneIsOpened()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate")))
             {

@@ -293,8 +293,13 @@ namespace EunSung.TeamForge
         private static void RecordAllComponents()
         {
             ComponentEdits.ToRecord.Clear();
+            RecordComponents(LocalObjectByKey.Keys);
+        }
+
+        private static void RecordComponents(IEnumerable<string> keys)
+        {
             if (!TracksComponentEdits) return;
-            foreach (var key in LocalObjectByKey.Keys) ComponentEdits.ToRecord.Enqueue(key);
+            foreach (var key in keys) ComponentEdits.ToRecord.Enqueue(key);
             // Most Scenes at once, and the rest little by little.
             RecordQueuedComponents(0, EditorApplication.timeSinceStartup + FirstRecordBudgetSeconds);
         }
@@ -511,11 +516,15 @@ namespace EunSung.TeamForge
             // One a script added or removed raises no event.
             var recorded = ComponentEdits.Structure.IsRecorded(key, target);
             if (!recorded && !TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) return;
-            if (!recorded) ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component) ||
-                (state.ComponentEdits != null && Array.Exists(state.ComponentEdits,
-                    shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component))));
+            if (!recorded) RecordAsInRow(key, state, target);
             if (ComponentEdits.Structure.ChangedTypes(key, target).Count != 0) ComponentEdits.StructureChanged.Add(target);
         }
+
+        private static void RecordAsInRow(string key, TeamForgeHierarchyState state, GameObject target) =>
+            ComponentEdits.Structure.Record(key, target, component => IsBuiltByCreation(state, component) || HasWhole(state, component));
+
+        private static bool HasWhole(TeamForgeHierarchyState state, Component component) => state.ComponentEdits != null &&
+            Array.Exists(state.ComponentEdits, shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component));
 
         private static void NoticeComponentEdit(string key, bool warning, string message)
         {
