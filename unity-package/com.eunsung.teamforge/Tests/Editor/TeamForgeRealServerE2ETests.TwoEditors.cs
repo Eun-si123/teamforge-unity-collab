@@ -280,6 +280,43 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A new group that nobody else knows is in what the teammate puts into the object in it.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_AnObjectInANewGroupIsNotPutInsideItself([Values] bool isAway)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Room");
+                new GameObject("Rock").transform.localPosition = Vector3.right;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-new-group");
+                var (room, rock) = (GameObject.Find("Room"), GameObject.Find("Rock"));
+                yield return Until(() => SharedRow(room) != null && SharedRow(rock) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(room).SceneId;
+                var (roomId, rockId) = (SharedRow(room).ObjectId, SharedRow(rock).ObjectId);
+
+                if (isAway) yield return live.Drop();
+                teammate.Reparent(roomId, rockId);
+                if (isAway) yield return Until(() => teammate.IsAnswered, "the teammate's move");
+                var group = new GameObject("Group");
+                group.transform.SetParent(room.transform, false);
+                Undo.RegisterCreatedObjectUndo(group, "Group");
+                Undo.SetTransformParent(rock.transform, group.transform, "Group");
+                if (isAway) yield return live.Connect("ci-new-group");
+                yield return live.UntilSameAsServer(room.scene);
+                Assert.That(room.transform.parent, Is.EqualTo(rock.transform));
+                Assert.That(group.transform.parent, Is.EqualTo(room.transform));
+
+                // And nobody is stuck afterwards.
+                teammate.Rename(roomId, "Hall");
+                rock.name = "Stone";
+                yield return Until(() => room.name == "Hall" && teammate.Rows[rockId].name == "Stone", "both to go on");
+            }
+        }
+
         // The teammate moves an object and deletes the group it is being put in,
         // and selects the Prefab instance another one is being taken out of.
         [UnityTest]

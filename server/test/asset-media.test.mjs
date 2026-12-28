@@ -55,16 +55,20 @@ test("text and shaders have the importer that Unity itself has for them, and nev
   const bytes = Buffer.from("any\0thing");
   const errorOf = (path, importer, settings = "") => validateAssetMedia(media(1, bytes, { path, meta: packed(metaText(1, settings, importer)) }));
   const graph = "  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}\n";
+  const layered = script => `  script: {fileID: 11500000, guid: ${script}, type: 3}\n  textureImporterSettings:\n    alphaSource: 1\n`;
   const input = "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n";
   for (const [path, importer, settings] of [["Assets/a.json", "TextScriptImporter"], ["Assets/a.shader", "ShaderImporter"], ["Assets/a.hlsl", "ShaderIncludeImporter"],
-    ["Assets/a.compute", "ComputeShaderImporter"], ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
+    ["Assets/a.compute", "ComputeShaderImporter"],
+    ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/Hero.aseprite", "ScriptedImporter", layered("ASEGUID")],
+    ["Assets/Hero.psb", "ScriptedImporter", layered("b2a9591990af98743ba3ff7cf1000886")], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
     ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`],
     ...["", " ", " Assets/Editor/a.cs", " Scripts/\uC785\uB825 a.cs", " ./a.cs"].map(place =>
       ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`])]) {
     assert.equal(errorOf(path, importer, settings), null, path);
-    assert.equal(isMediaContent(path, bytes), !path.endsWith(".png"), path);
+    assert.equal(isMediaContent(path, bytes), !/\.(?:png|psb|aseprite)$/.test(path), path);
   }
   for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
+    ["Assets/a.psb", "TextureImporter"], ["Assets/a.psb", "ScriptedImporter", layered("ASEGUID")], ["Assets/a.ase", "ScriptedImporter", graph],
     ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
     ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 2\n`],
@@ -152,12 +156,13 @@ test("what a file begins with has to fit its extension", () => {
   const tga = Buffer.alloc(64);
   tga[2] = 2;
   tga[16] = 32;
-  for (const [name, start] of [["a.png", png(64)], ["a.png", head("\xff\xd8\xff")], ["a.tga", tga], ["a.psd", head("8BPS")], ["a.hdr", head("#?RADIANCE")],
+  for (const [name, start] of [["a.png", png(64)], ["a.png", head("\xff\xd8\xff")], ["a.tga", tga], ["a.psd", head("8BPS")], ["a.psb", head("8BPS\0\x02")], ["a.ase", head("1234\xe0\xa5")], ["a.hdr", head("#?RADIANCE")],
     ["a.wav", head("RIFF\0\0\0\0WAVE")], ["a.aif", head("FORM\0\0\0\0AIFC")], ["a.ogg", head("OggS")], ["a.mp3", head("ID3")], ["a.mp3", head("\0\0\xff\xfb")],
     ["a.fbx", head("Kaydara FBX Binary  ")], ["a.fbx", head("; FBX 7.4.0 project file")], ["a.obj", Buffer.from("# Blender\nv 0 0 0\n")],
     ["a.asset", head(`${"\0".repeat(48)}6000.3.21f1\0`)], ["a.asset", head(`${"\0".repeat(20)}2022.3.1f1\0`)],
     ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!156 &15600000\nTerrainData:\n")],
     ["LightingData.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1120 &112000000\nLightingDataAsset:\n")],
+    ["OcclusionCullingData.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!363 &36300000\nOcclusionCullingData:\n")],
     ["a.asset", head("%YAML 1.1\r\n%TAG !u! tag:unity3d.com,2011:\r\n--- !u!114 &11400000\r\nMonoBehaviour:\r\n")],
     ["a.mp4", head("\0\0\0\x18ftypmp42")], ["a.mov", head("\0\0\0\x08wide")], ["a.webm", head("\x1a\x45\xdf\xa3")], ["a.avi", head("RIFF\0\0\0\0AVI ")],
     ["a.dae", Buffer.from("<?xml version=\"1.0\"?>\n<COLLADA")], ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!612988286 &1\nSpriteAtlasAsset:\n")],
@@ -167,7 +172,8 @@ test("what a file begins with has to fit its extension", () => {
   for (const [name, start] of [["a.png", head("MZ")], ["a.wav", head("RIFF\0\0\0\0AVI ")], ["a.fbx", head("BLENDER")], ["a.obj", head("MZ")], ["a.asset", head("MZ")],
     ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!115 &11500000\nMonoScript:\n")], ["a.ttf", head("PK")], ["a.tga", head("MZ")], ["a.mp3", head("PK")],
     ["a.mp4", head("MZ\0\0\0\0\0\0")], ["a.avi", head("RIFF\0\0\0\0WAVE")], ["a.dae", head("MZ\0")],
-    ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &1\nMonoBehaviour:\n")], ["a.spriteatlas", head("MZ")]])
+    ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &1\nMonoBehaviour:\n")], ["a.spriteatlas", head("MZ")],
+    ["a.psb", head("8BPS\0\x01")], ["a.aseprite", head("\xe0\xa5")]])
     assert.equal(isMediaContent(name, start), false, name);
   assert.deepEqual([mediaChunkBytes(1_048_576, 1_048_576), mediaChunkBytes(131_072, 1_048_576), mediaChunkBytes(16_384, 1_048_576)], [524_288, 96_768, 0]);
 });

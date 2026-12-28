@@ -38,10 +38,10 @@ const isTga = head => head.length > 18 && head[1] <= 1 && [1, 2, 3, 9, 10, 11].i
 const isMp3 = head => startsWith("ID3")(head) || head.some((byte, index) => byte === 0xff && (head[index + 1] & 0xe0) === 0xe0);
 const isSound = head => chunkFile(["RIFF", "RF64"], "WAVE")(head) || chunkFile(["FORM"], "AIFF", "AIFC")(head) || startsWith("OggS", "fLaC")(head);
 
-// Unity's own file of a Terrain, NavMesh, Mesh, texture, baked lighting or, when it is too large
+// Unity's own file of a Terrain, NavMesh, Mesh, texture, baked lighting or occlusion or, when it is too large
 // for an asset file, a ScriptableObject: as text, or binary, where the version of
 // Unity follows a header of one of two lengths.
-const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|1120) &/;
+const DATA_TEXT = /^%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|363|1120) &/;
 const UNITY_VERSION = /^[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0/;
 const isData = head => DATA_TEXT.test(head.toString("latin1", 0, 128)) ||
   (head.length > 64 && [20, 48].some(at => UNITY_VERSION.test(head.toString("latin1", at, at + 32))));
@@ -88,6 +88,9 @@ const KINDS = [
   { path: /\.uxml$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(13804, "0000000000000000e000000000000000", 0)] },
   { path: /\.uss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12385, "0000000000000000e000000000000000", 0)] },
   { path: /\.tss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12388, "0000000000000000e000000000000000", 0)] },
+  // Drawn in layers, for the 2D packages, which make a Prefab of the Sprites in one.
+  { path: /\.ase(?:prite)?$/i, importer: SCRIPTED, isKind: head => startsWith("\xe0\xa5")(head.subarray(4)), settings: [madeBy(11500000, "ASEGUID", 3)] },
+  { path: /\.psb$/i, importer: SCRIPTED, isKind: startsWith("8BPS\0\x02"), settings: [madeBy(11500000, "b2a9591990af98743ba3ff7cf1000886", 3)] },
   { path: /\.vfx$/i, importer: "VisualEffectImporter", isKind: isPlainText },
   { path: ACTIONS, importer: SCRIPTED, isKind: isAny,
     settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), ["  generateWrapperCode: 0", WRITES_CODE]] },

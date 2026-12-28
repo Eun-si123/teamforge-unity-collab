@@ -131,7 +131,7 @@ namespace EunSung.TeamForge
 
         // Those that change as a whole.
         private static readonly HashSet<string> DataTypes = new HashSet<string>(StringComparer.Ordinal)
-            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap", "LightingDataAsset" };
+            { "TerrainData", "NavMeshData", "Mesh", "Texture2D", "Texture2DArray", "Texture3D", "Cubemap", "LightingDataAsset", "OcclusionCullingData" };
 
         // By name: a Project can be without the modules of these.
         private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path)) &&
@@ -922,6 +922,7 @@ namespace EunSung.TeamForge
                 Shared[wanted.File.asset].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
             }
             if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
+            TeamForgeSceneEnvironment.ShowBakedAgain(paths);
             if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
         }
 

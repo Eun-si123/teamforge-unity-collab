@@ -17,6 +17,7 @@ namespace EunSung.TeamForge
         private const string MetaExtension = ".meta";
         private const string Scripted = "ScriptedImporter";
         private const string Video = "VideoClipImporter";
+        private const string Aseprite = "  script: {fileID: 11500000, guid: ASEGUID, type: 3}";
 
         private static class Patterns
         {
@@ -24,9 +25,11 @@ namespace EunSung.TeamForge
             internal static readonly Regex Texture = new Regex(@"\.(?:png|jpe?g|tiff?|psd|exr|hdr|bmp|gif|tga)\z", Options);
             internal static readonly Regex Audio = new Regex(@"\.(?:wav|ogg|aiff?|flac|mp3)\z", Options);
             internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj|dae)\z", Options);
+            // Drawn in layers, for the 2D packages.
+            internal static readonly Regex Layered = new Regex(@"\.(?:ase|aseprite|psb)\z", Options);
             // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
             internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
-            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|1120) &", RegexOptions.CultureInvariant);
+            internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|363|1120) &", RegexOptions.CultureInvariant);
             // A Sprite Atlas, which only names the images in it.
             internal static readonly Regex AtlasText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:612988286|687078895) &", RegexOptions.CultureInvariant);
             internal static readonly Regex UnityVersion = new Regex(@"\A[0-9]{1,5}\.[0-9]{1,3}\.[0-9]{1,3}[a-z][0-9]{1,3}\0", RegexOptions.CultureInvariant);
@@ -64,6 +67,9 @@ namespace EunSung.TeamForge
             { ".uxml", new[] { Scripted, "  script: {fileID: 13804, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".uss", new[] { Scripted, "  script: {fileID: 12385, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".tss", new[] { Scripted, "  script: {fileID: 12388, guid: 0000000000000000e000000000000000, type: 0}" } },
+            { ".aseprite", new[] { Scripted, Aseprite } },
+            { ".ase", new[] { Scripted, Aseprite } },
+            { ".psb", new[] { Scripted, "  script: {fileID: 11500000, guid: b2a9591990af98743ba3ff7cf1000886, type: 3}" } },
             { ".vfx", new[] { "VisualEffectImporter" } },
             { ".cs", new[] { "MonoImporter" } },
             { ".asmdef", new[] { "AssemblyDefinitionImporter" } },
@@ -91,7 +97,7 @@ namespace EunSung.TeamForge
         // Null for any other file.
         private static string ImporterOf(string path) =>
             string.IsNullOrEmpty(path) ? null : Patterns.Texture.IsMatch(path) ? "TextureImporter" : Patterns.Audio.IsMatch(path) ? "AudioImporter"
-                : IsModel(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter"
+                : Patterns.Model.IsMatch(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter"
                 : Patterns.Text.IsMatch(path) ? "TextScriptImporter" : Importers.TryGetValue(ExtensionOf(path), out var importer) ? importer[0] : null;
 
         // Also of a path that is none.
@@ -102,7 +108,8 @@ namespace EunSung.TeamForge
 
         internal static bool IsMedia(string path) => ImporterOf(path) != null;
 
-        internal static bool IsModel(string path) => Patterns.Model.IsMatch(path);
+        // One that a Scene can have instances of.
+        internal static bool IsModel(string path) => Patterns.Model.IsMatch(path) || Patterns.Layered.IsMatch(path);
 
         internal static bool IsData(string path) => Patterns.Data.IsMatch(path);
 
@@ -255,6 +262,10 @@ namespace EunSung.TeamForge
                 case "AssemblyDefinitionImporter":
                 case "AssemblyDefinitionReferenceImporter":
                     return Array.IndexOf(head, (byte)0) < 0;
+                case Scripted when extension == ".psb":
+                    return Starts(head, "8BPS\0\u0002");
+                case Scripted when Patterns.Layered.IsMatch(path):
+                    return Starts(head, "\u00e0\u00a5", 4);
                 case null:
                     return false;
                 // Whatever is in these is only read, by the Project's own scripts or for the graphics card.

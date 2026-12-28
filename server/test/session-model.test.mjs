@@ -55,7 +55,9 @@ function run(seed) {
     }
   }
   function join(editor) {
-    Object.assign(editor, Object.fromEntries(HELLO_CAPABILITIES.map(name => [name, true])), { connectionId: `${editor.userId}-${++count}`,
+    // Older Editors, which are refused more, are in some of the Sessions.
+    const isWhole = seed % 3 !== 0 || editor.userId === "observer";
+    Object.assign(editor, Object.fromEntries(HELLO_CAPABILITIES.map(name => [name, isWhole || name === "supportsHierarchySync" || next(100) < 93])), { connectionId: `${editor.userId}-${++count}`,
       userName: editor.userId, userColor: "#336699", projectId: "project", sessionId: "session", sessionKey });
     deliver(authority.dispatch({ type: "register_presence", connection: editor, requestId: "hello", nowUnixMs: now }).effects);
   }
