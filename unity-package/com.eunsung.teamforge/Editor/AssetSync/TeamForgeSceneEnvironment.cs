@@ -45,7 +45,7 @@ namespace EunSung.TeamForge
         internal static bool Is(Object asset) => asset is RenderSettings || asset is LightmapSettings ||
             asset != null && asset.GetType() == typeof(Object) && !EditorUtility.IsPersistent(asset);
 
-        internal static bool IsReference(string asset) => !TeamForgeProjectSettings.IsReference(asset) &&
+        internal static bool IsReference(string asset) => !TeamForgeProjectSettings.IsReference(asset) && asset != TeamForgeLayerNames.Reference &&
             Array.Exists(LocalFileIds, id => asset.EndsWith(id, StringComparison.Ordinal));
 
         // Null where the active Scene has no file, or a Prefab is open instead.
