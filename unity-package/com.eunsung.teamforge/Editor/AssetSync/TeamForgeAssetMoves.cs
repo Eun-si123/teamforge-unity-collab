@@ -13,8 +13,7 @@ namespace EunSung.TeamForge
     // moved, and the last place that reaches the Coordinator counts. Nothing is
     // written over: where another file has the place, the asset gets a number.
     // Another place can put a script into another assembly, so the user is asked
-    // first, together with new scripts (TeamForgeSharedScripts). Scenes stay where
-    // they are, and so does a whole folder with one in it.
+    // first, together with new scripts (TeamForgeSharedScripts).
     // TeamForgeNewAssets notices the moves and calls this.
     internal static class TeamForgeAssetMoves
     {
@@ -122,9 +121,9 @@ namespace EunSung.TeamForge
 
         internal static void PlaceLater(string guid) => ToPlace.Add(guid);
 
-        // Below Assets, at a place every computer has. The Project Baseline names its Scene by path, so Scenes stay where they are.
+        // Below Assets, at a place every computer has.
         internal static bool IsMovedPath(string path) => TeamForgeNewAssets.IsAssetPath(path) && TeamForgeMediaFiles.IsPortablePath(path) &&
-            !TeamForgeNewAssets.IsScene(path) && (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
+            (TeamForgeNewAssets.IsNewAssetPath(path) || TeamForgeMediaFiles.IsMediaPath(path) || OtherData.IsMatch(path));
 
         private static bool IsSameKind(string path, string other) =>
             string.Equals(Path.GetExtension(path), Path.GetExtension(other), StringComparison.OrdinalIgnoreCase);
@@ -157,9 +156,9 @@ namespace EunSung.TeamForge
             foreach (var place in held)
             {
                 if (AssetDatabase.IsValidFolder(place)) TeamForgeAssetEditService.Notice("move " + place,
-                    $"The new place or name of '{place}' is not shared, because it holds a Scene or another file that TeamForge does not move. Teammates get it with the next Project Baseline.");
+                    $"The new place or name of '{place}' is not shared, because it holds a file that TeamForge does not move. Teammates get it with the next Project Baseline.");
                 else TeamForgeAssetEditService.Notice("move",
-                    $"The new place or name of '{place}' is not shared: Scenes, some other files and names that not every computer takes are not. Teammates get it with the next Project Baseline.");
+                    $"The new place or name of '{place}' is not shared: some kinds of files and names that not every computer takes are not. Teammates get it with the next Project Baseline.");
             }
             if (mine.Count > MaximumAtOnce) TeamForgeAssetEditService.Notice("moves",
                 $"{mine.Count} assets were moved together. Teammates get their new places with the next Project Baseline.");

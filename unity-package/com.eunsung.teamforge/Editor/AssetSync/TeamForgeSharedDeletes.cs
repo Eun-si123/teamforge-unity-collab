@@ -99,8 +99,8 @@ namespace EunSung.TeamForge
             Told.UnionWith(kept.told);
         }
 
-        // Mirrors server/src/asset-deletes.mjs. The Project Baseline names its Scene by path, so no Scene.
-        internal static bool IsDeletedPath(string path) => TeamForgeAssetMoves.IsMovedPath(path);
+        // Mirrors server/src/asset-deletes.mjs. Whoever joins next needs the Scene of the Project Baseline, so no Scene.
+        internal static bool IsDeletedPath(string path) => TeamForgeAssetMoves.IsMovedPath(path) && !TeamForgeNewAssets.IsScene(path);
 
         // By GUID and the path each had, without those that only this Project had.
         internal static void Note(List<(string Guid, string Path)> gone)

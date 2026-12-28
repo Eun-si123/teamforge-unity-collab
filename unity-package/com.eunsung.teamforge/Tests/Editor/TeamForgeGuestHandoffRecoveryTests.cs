@@ -246,6 +246,33 @@ namespace EunSung.TeamForge.Tests
         public void InitialJoinOnlyDiscardsTheScenesCoveredByTheSaveDecision(bool newDirtyScene) =>
             CheckScenesCoveredBySaveDecision(false, newDirtyScene);
 
+        [Test]
+        public void VerifiedReconnectFindsTheSceneUnderItsNewName()
+        {
+            RequireDisposableReconnectProject();
+            var prefix = "Assets/__TeamForgeGuestRenamed_" + Guid.NewGuid().ToString("N");
+            var (path, renamed) = (prefix + ".unity", prefix + " renamed.unity");
+            try
+            {
+                Assert.That(EditorSceneManager.SaveScene(EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single), path), Is.True);
+                var expected = new TeamForgeSceneBaseline { scenePath = path, sceneGuid = AssetDatabase.AssetPathToGUID(path), sha256 = new string('f', 64) };
+                Assert.That(AssetDatabase.MoveAsset(path, renamed), Is.Empty);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, () => true, out var error), Is.True, error);
+                Assert.That(SceneManager.GetActiveScene().path, Is.EqualTo(renamed));
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(renamed);
+                Assert.That(TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, () => true, out error), Is.False);
+                Assert.That(error, Does.Contain(path));
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.DeleteAsset(renamed);
+            }
+        }
+
         private static void CheckScenesCoveredBySaveDecision(bool verifiedReconnect, bool newDirtyScene)
         {
             RequireDisposableReconnectProject();
