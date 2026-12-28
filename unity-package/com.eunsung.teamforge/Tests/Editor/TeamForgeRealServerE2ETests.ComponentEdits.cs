@@ -564,7 +564,7 @@ namespace EunSung.TeamForge.Tests
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
                 $"Waiting: {TeamForgeHierarchySyncService.Waiting}. Assets: {TeamForgeAssetEditService.Pending}. " +
-                (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => row.name))}. " +
+                (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => $"{row.name} {row.objectId.Split('-').Last()} in {row.sceneId.Substring(0, 4)}"))}. " +
                     "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
         }
 

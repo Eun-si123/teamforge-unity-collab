@@ -384,7 +384,7 @@ namespace EunSung.TeamForge
             {
                 if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
                 {
-                    error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally; refusing to fabricate a GlobalObjectId.";
+                    error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally ('{state.Name}'); refusing to fabricate a GlobalObjectId.";
                     return false;
                 }
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable && !state.CanApplyObjectSettings(out error))

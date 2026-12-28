@@ -152,9 +152,9 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.CloseScene(cave, true);
 
                 // A teammate renames both: one is open and not saved, the other is closed.
+                Undo.RecordObject(ground, "Rename");
                 ground.name = "Soil";
-                yield return Until(() => teammate.Rows[groundId].name == "Soil", "my name for it");
-                Assert.That(home.isDirty, Is.True);
+                yield return Until(() => teammate.Rows[groundId].name == "Soil" && home.isDirty, "my name for it");
                 var newHome = live.Folder + "/Main " + homeId.Substring(0, 6) + ".unity";
                 teammate.MoveAssets((homeId, newHome), (caveId, live.Folder + "/Cavern.unity"));
                 yield return Until(() => PlaceOf(homeId) == newHome && PlaceOf(caveId) == live.Folder + "/Cavern.unity", "the teammate's moves");

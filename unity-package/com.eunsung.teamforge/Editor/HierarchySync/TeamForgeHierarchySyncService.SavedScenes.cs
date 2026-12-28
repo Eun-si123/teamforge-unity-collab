@@ -174,19 +174,25 @@ namespace EunSung.TeamForge
         // nothing is known of, everything that the Session has is older.
         private static bool RejoinsWithFile(Scene scene, string sceneId)
         {
-            var isKnown = TryReadSavedScene(sceneId, scene) != null;
-            if (!isKnown && scene.isDirty) return false;
-            var elsewhere = Held.InOtherSceneFrom(sceneId).ConvertAll(key => Authoritative.TryPeekByKey(key, out var row) ? row : null);
-            ForgetJoined(sceneId);
+            if (scene.isDirty && TryReadSavedScene(sceneId, scene) == null) return false;
             TeamForgeConnectionService.Reconnect($"'{scene.name}' has other objects than the shared Scene. They are brought together.");
-            if (_receivedSnapshot) return true;
-            // Before the user goes on in it.
-            if (isKnown) TakeSavedScenes();
-            if (LastShared.SceneIds.Contains(sceneId) || scene.isDirty) return true;
-            LastShared.SceneIds.Add(sceneId);
-            foreach (var row in elsewhere)
-                if (row != null) LastShared.Rows[Key(sceneId, row.ObjectId)] = row.Clone();
             return true;
+        }
+
+        // The connection ended before these were brought up to the shared state, so what is in them
+        // is what their files say. Before the user goes on in them.
+        private static void TakeReopenedScenes(List<string> sceneIds)
+        {
+            if (sceneIds.Count == 0) return;
+            foreach (var sceneId in sceneIds) ForgetJoined(sceneId);
+            TakeSavedScenes();
+            foreach (var sceneId in sceneIds)
+            {
+                if (LastShared.SceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out var scene) || scene.isDirty) continue;
+                LastShared.SceneIds.Add(sceneId);
+                foreach (var key in Held.InOtherSceneFrom(sceneId))
+                    if (Authoritative.TryPeekByKey(key, out var row)) LastShared.Rows[key] = row.Clone();
+            }
         }
 
         // The file is as everyone has the Scene, which it says by itself only now.

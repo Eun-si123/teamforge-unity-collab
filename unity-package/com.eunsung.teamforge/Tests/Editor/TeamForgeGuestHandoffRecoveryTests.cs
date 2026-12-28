@@ -263,7 +263,7 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(renamed);
                 Assert.That(TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, () => true, out error), Is.False);
-                Assert.That(error, Does.Contain(path));
+                Assert.That(error, Does.Contain(prefix));
             }
             finally
             {

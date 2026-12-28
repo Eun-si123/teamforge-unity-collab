@@ -144,7 +144,7 @@ namespace EunSung.TeamForge
                 {
                     if (state.SceneId != sceneId || !authoritativeIds.Contains(state.ObjectId) ||
                         TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) continue;
-                    error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally; open the matching Project baseline and reconnect.";
+                    error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally ('{state.Name}'); open the matching Project baseline and reconnect.";
                     return false;
                 }
             }
