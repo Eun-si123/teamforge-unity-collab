@@ -398,6 +398,8 @@ namespace EunSung.TeamForge
     {
         private readonly Dictionary<string, TeamForgeHierarchyState> _objects =
             new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
+        // By Scene and parent, for what is asked about each change that arrives.
+        private readonly Dictionary<string, HashSet<string>> _children = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         private readonly HashSet<string> _tombstones = new HashSet<string>(StringComparer.Ordinal);
 
         public int Count => _objects.Count;
@@ -436,14 +438,26 @@ namespace EunSung.TeamForge
                 return;
             }
             var key = Key(state.SceneId, state.ObjectId);
+            RemoveObject(key);
             _objects[key] = state.Clone();
+            var parent = Key(state.SceneId, state.ParentObjectId);
+            if (!_children.TryGetValue(parent, out var siblings)) _children[parent] = siblings = new HashSet<string>(StringComparer.Ordinal);
+            siblings.Add(key);
             _tombstones.Remove(key);
+        }
+
+        private void RemoveObject(string key)
+        {
+            if (!_objects.TryGetValue(key, out var state)) return;
+            _objects.Remove(key);
+            var parent = Key(state.SceneId, state.ParentObjectId);
+            if (_children.TryGetValue(parent, out var siblings) && siblings.Remove(key) && siblings.Count == 0) _children.Remove(parent);
         }
 
         public void Remove(string sceneId, string objectId, bool tombstone)
         {
             var key = Key(sceneId, objectId);
-            _objects.Remove(key);
+            RemoveObject(key);
             if (tombstone)
             {
                 _tombstones.Add(key);
@@ -452,8 +466,7 @@ namespace EunSung.TeamForge
 
         public void ReplaceAll(IEnumerable<TeamForgeHierarchyState> states, IEnumerable<TeamForgeHierarchyTombstoneRecord> tombstones)
         {
-            _objects.Clear();
-            _tombstones.Clear();
+            Clear();
             if (states != null)
             {
                 foreach (var state in states)
@@ -470,7 +483,7 @@ namespace EunSung.TeamForge
                         continue;
                     }
                     var key = Key(tombstone.sceneId, tombstone.objectId);
-                    _objects.Remove(key);
+                    RemoveObject(key);
                     _tombstones.Add(key);
                 }
             }
@@ -510,20 +523,15 @@ namespace EunSung.TeamForge
             }
         }
 
-        internal int ChildCount(string sceneId, string parentObjectId)
-        {
-            var count = 0;
-            foreach (var state in _objects.Values)
-                if (state.SceneId == sceneId && state.ParentObjectId == parentObjectId) count++;
-            return count;
-        }
+        internal int ChildCount(string sceneId, string parentObjectId) =>
+            _children.TryGetValue(Key(sceneId, parentObjectId), out var siblings) ? siblings.Count : 0;
 
         // Not copies: only to look at.
         internal List<TeamForgeHierarchyState> PeekChildren(string sceneId, string parentObjectId)
         {
             var children = new List<TeamForgeHierarchyState>();
-            foreach (var state in _objects.Values)
-                if (state.SceneId == sceneId && state.ParentObjectId == parentObjectId) children.Add(state);
+            if (!_children.TryGetValue(Key(sceneId, parentObjectId), out var siblings)) return children;
+            foreach (var key in siblings) children.Add(_objects[key]);
             children.Sort((left, right) => left.SiblingIndex.CompareTo(right.SiblingIndex));
             return children;
         }
@@ -541,6 +549,7 @@ namespace EunSung.TeamForge
         public void Clear()
         {
             _objects.Clear();
+            _children.Clear();
             _tombstones.Clear();
         }
 

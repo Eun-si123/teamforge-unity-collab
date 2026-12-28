@@ -1651,8 +1651,7 @@ namespace EunSung.TeamForge.Tests
                 var body = scenario.FirstRoot.AddComponent<Rigidbody>();
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
                 // A first snapshot: nothing is known about the object yet.
-                var rows = (IDictionary)Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(scenario.Registry);
-                rows.Clear();
+                scenario.Registry.Clear();
                 InvokeHierarchy("ApplySharedComponentValues", state, scenario.FirstRoot, true);
                 scenario.Registry.Upsert(state);
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out _), Is.False);
@@ -6093,8 +6092,8 @@ namespace EunSung.TeamForge.Tests
                         TeamForgeSharedEditorStateScope.SetSingleSelection(null);
 
                     Registry = (TeamForgeHierarchyRegistry)Field(hierarchy, "Authoritative").GetValue(null);
-                    SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(Registry));
-                    SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_tombstones").GetValue(Registry));
+                    foreach (var name in new[] { "_objects", "_children", "_tombstones" })
+                        SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), name).GetValue(Registry));
                     foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "KeptValuesByKey", "ReportedMissingAssets", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
                         SaveAndClear(Field(hierarchy, name).GetValue(null));
 
