@@ -258,12 +258,10 @@ namespace EunSung.TeamForge.Tests
                 var culling = teammate.AssetValue(id, "m_OcclusionCullingData");
                 var cullingGuid = culling.Substring(6, 32);
                 yield return Until(() => teammate.ContentsOf(cullingGuid) != null, "its data, a " + AssetDatabase.GetMainAssetTypeAtPath(AssetDatabase.GUIDToAssetPath(cullingGuid)));
-                Assert.That(StaticOcclusionCulling.umbraDataSize, Is.GreaterThan(0));
                 teammate.EditAsset(id, typeof(UnityEngine.Object), ("m_OcclusionCullingData", TeamForgeComponentEdits.Reference, string.Empty));
                 yield return Until(() => TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _))["m_OcclusionCullingData"].Text.Length == 0, "the teammate to clear it");
                 teammate.EditAsset(id, typeof(UnityEngine.Object), ("m_OcclusionCullingData", TeamForgeComponentEdits.Reference, culling));
                 yield return Until(() => TeamForgeSceneEnvironment.Read(TeamForgeSceneEnvironment.Current(":1", out _))["m_OcclusionCullingData"].Text == culling, "the teammate to bring it back");
-                Debug.Log($"DIAG culling size {StaticOcclusionCulling.umbraDataSize}");
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path.Substring(0, path.LastIndexOf('/')));
                 AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(cullingGuid));

@@ -285,8 +285,10 @@ namespace EunSung.TeamForge
                     ReopenedSceneIds.Remove(sceneId);
                     continue;
                 }
-                if (!ReconcileReopenedScene(scene, sceneId, out var error))
+                var error = string.Empty;
+                if (HasUnsentWorkInFile(sceneId) || !ReconcileReopenedScene(scene, sceneId, out error))
                 {
+                    if (RejoinsWithFile(scene, sceneId)) return false;
                     PauseHierarchyRecovery($"Reopened Scene '{scene.name}' could not be brought up to the shared Hierarchy: {error}");
                     TeamForgeDiagnostics.Warning($"Reopened Scene '{scene.name}' was not reconciled: {error}");
                     RaiseChanged();

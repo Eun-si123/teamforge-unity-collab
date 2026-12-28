@@ -29,6 +29,10 @@ namespace EunSung.TeamForge
             public string sessionId;
             public string shared;
             public string edits;
+            // Not everything in the file was shared when it was saved.
+            public bool unsent;
+            // Rows whose object was in another Scene by then.
+            public List<string> inOtherScene = new List<string>();
         }
 
         // Until Unity has opened the Scene it starts with.
@@ -65,9 +69,6 @@ namespace EunSung.TeamForge
         // Null when nothing is known of what the Session has.
         private static SavedScene CaptureSavedScene(string sceneId, Scene scene)
         {
-            // Teammates keep what was dragged from here to a Scene of its own.
-            foreach (var pair in Held.InOtherScene)
-                if (pair.Value != null && SplitKey(pair.Key)?.Item1 == sceneId) return null;
             if (_receivedSnapshot)
             {
                 LastShared.Clear();
@@ -92,8 +93,11 @@ namespace EunSung.TeamForge
                     foreach (var pair in LocalObjectByKey)
                         if (pair.Value != null && pair.Value.scene == scene) KeepObject(edits, pair.Key, pair.Value);
                 }
+                var inOtherScene = Held.InOtherSceneFrom(sceneId);
                 return new SavedScene
                 {
+                    unsent = inOtherScene.Count != 0 || Held.HasUnsent(sceneId) || _pendingOperation?.SceneId == sceneId,
+                    inOtherScene = inOtherScene,
                     hash = HashOfScene(scene),
                     projectId = TeamForgeConnectionService.Settings.ProjectId,
                     sessionId = TeamForgeConnectionService.Settings.SessionId,
@@ -129,13 +133,49 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void TakeSavedScene(string sceneId, Scene scene)
+        private static SavedScene ReadSavedScene(string sceneId, Scene scene)
         {
             var path = SavedScenePath(sceneId);
             var settings = TeamForgeConnectionService.Settings;
-            if (!File.Exists(path) || !(JsonUtility.FromJson<SavedScene>(File.ReadAllText(path)) is { } saved) ||
-                saved.projectId != settings.ProjectId || saved.sessionId != settings.SessionId ||
-                saved.hash != HashOfScene(scene)) return;
+            return File.Exists(path) && JsonUtility.FromJson<SavedScene>(File.ReadAllText(path)) is { } saved &&
+                saved.projectId == settings.ProjectId && saved.sessionId == settings.SessionId &&
+                saved.hash == HashOfScene(scene) ? saved : null;
+        }
+
+        // A Scene that was opened again while connected.
+        private static bool HasUnsentWorkInFile(string sceneId)
+        {
+            if (Held.InOtherSceneFrom(sceneId).Count != 0) return true;
+            try
+            {
+                return TryFindLoadedScene(sceneId, out var scene) && ReadSavedScene(sceneId, scene)?.unsent == true;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
+            {
+                return false;
+            }
+        }
+
+        // Its file has work that is not shared yet. Joining again merges both,
+        // as it does for a Scene that was closed without a connection.
+        private static bool RejoinsWithFile(Scene scene, string sceneId)
+        {
+            try
+            {
+                if (ReadSavedScene(sceneId, scene) == null) return false;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
+            {
+                return false;
+            }
+            ForgetJoined(sceneId);
+            TeamForgeConnectionService.Reconnect($"'{scene.name}' has work of yours that was not shared before it was closed. It is brought together with the shared Scene.");
+            return true;
+        }
+
+        private static void TakeSavedScene(string sceneId, Scene scene)
+        {
+            if (!(ReadSavedScene(sceneId, scene) is { } saved)) return;
             var session = SessionOfSettings();
             if (LastShared.Session != session)
             {
@@ -154,6 +194,10 @@ namespace EunSung.TeamForge
                 RestoreKeptScene(shared.scenes[0], new List<GameObject>(), true, true);
                 if (!LastShared.SceneIds.Contains(sceneId)) return;
                 LastShared.FromFile.Add(sceneId);
+                // Where it was dragged to was not saved, so this user did not
+                // mean to delete it.
+                foreach (var key in saved.inOtherScene)
+                    if (!Held.InOtherScene.TryGetValue(key, out var elsewhere) || elsewhere == null) LastShared.Rows.Remove(key);
                 if (shared.deletingSceneId.Length != 0) LastShared.OwnDeletion = (shared.deletingSceneId, shared.deletingObjectId);
                 var poses = TeamForgeTransformSyncService.UndecidedPoses;
                 poses.AddRange(shared.undecidedPoses);
@@ -214,10 +258,15 @@ namespace EunSung.TeamForge
                     SessionState.SetString(JoinedScenesKey, SessionState.GetString(JoinedScenesKey, string.Empty) + sceneId + "\n");
         }
 
-        private static void NoteOpenedFromFile(string sceneId)
+        private static void ForgetJoined(string sceneId)
         {
             if (HasJoined(sceneId))
                 SessionState.SetString(JoinedScenesKey, SessionState.GetString(JoinedScenesKey, string.Empty).Replace(sceneId + "\n", string.Empty));
+        }
+
+        private static void NoteOpenedFromFile(string sceneId)
+        {
+            ForgetJoined(sceneId);
             TakeSavedScenes();
         }
     }

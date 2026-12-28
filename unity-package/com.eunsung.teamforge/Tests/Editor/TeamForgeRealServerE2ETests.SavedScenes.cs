@@ -6,6 +6,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
@@ -15,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
+        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -75,7 +76,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate has its parent selected, so it waited here.
         [UnityTest]
-        public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
+        [Category("Trial")] public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Group")))
             {
@@ -106,9 +107,69 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The other Scene stays open and connected all the time.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground")))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-waited-in-cave");
+                var home = GameObject.Find("Ground").scene;
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                var shelf = new GameObject("Shelf");
+                SceneManager.MoveGameObjectToScene(shelf, cave);
+                foreach (var name in new[] { "Jar", "Rock" }) new GameObject(name).transform.SetParent(shelf.transform, false);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                var rock = GameObject.Find("Shelf/Rock");
+                yield return Until(() => SharedRow(rock) != null, "the second Scene to be shared");
+                var (caveId, shelfId, rockId) = (SharedRow(shelf).SceneId, SharedRow(shelf).ObjectId, SharedRow(rock).ObjectId);
+                teammate.SceneId = caveId;
+                teammate.Select(shelfId);
+                yield return Until(() => teammate.IsAnswered, "the teammate's selection");
+
+                // Neither can leave or enter what the teammate has selected.
+                Undo.SetTransformParent(rock.transform, null, "Move");
+                Undo.MoveGameObjectToScene(rock, home, "Move");
+                var leaf = new GameObject("Leaf");
+                leaf.transform.SetParent(shelf.transform, false);
+                Undo.RegisterCreatedObjectUndo(leaf, "Create");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Rows.ContainsKey(rockId), Is.True);
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
+                teammate.Deselect(shelfId);
+                teammate.Rename(shelfId, "Rack");
+                yield return Until(() => teammate.IsAnswered, "the teammate's name for it");
+
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                yield return Until(() => !teammate.Rows.ContainsKey(rockId) && teammate.Rows.Values.Any(row => row.name == "Leaf" && row.sceneId == caveId),
+                    "what waited to be shared");
+                yield return live.UntilSameAsServer(cave);
+                yield return live.UntilSameAsServer(home);
+                Assert.That(GameObject.Find("Rack/Jar"), Is.Not.Null);
+                Assert.That(teammate.Rows.Values.Count(row => row.name == "Rock"), Is.EqualTo(1));
+                Assert.That(rock != null && rock.scene == home, Is.True);
+
+                // The file still says that they wait.
+                Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene to be back");
+                yield return live.UntilSameAsServer(cave);
+                yield return live.UntilSameAsServer(home);
+                foreach (var name in new[] { "Leaf", "Rock", "Jar" }) Assert.That(teammate.Rows.Values.Count(row => row.name == name), Is.EqualTo(1), name);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
         // Such as version control. What was known is of the file before that.
         [UnityTest]
-        public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()
+        [Category("Trial")] public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate")))
             {
