@@ -199,6 +199,23 @@ namespace EunSung.TeamForge.Tests
                     if (!isSaved) yield return live.Leave();
                 }
                 Assert.That(RenderSettings.fogDensity, Is.EqualTo(0.5f));
+
+                // Another Scene is open when the connection is back, and a teammate changed one of the two meanwhile.
+                yield return live.Leave();
+                RenderSettings.fogDensity = 0.125f;
+                RenderSettings.fogStartDistance = 7f;
+                EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
+                for (var end = EditorApplication.timeSinceStartup + 0.6; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(EditorSceneManager.SaveScene(SceneManager.GetActiveScene()), Is.True);
+                Assert.That(EditorSceneManager.SaveScene(EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single), $"{live.Folder}/Cave.unity"), Is.True);
+                teammate.EditAsset(id, typeof(RenderSettings), ("m_FogDensity", Number, "0.75"));
+                yield return Until(() => teammate.IsAnswered, "the teammate's fog");
+                yield return live.Connect("ci-saved-environment");
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the Session again");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                yield return Until(() => RenderSettings.fogDensity == 0.75f && teammate.AssetValue(id, "m_LinearFogStart") == "7", "the work of both");
+                Assert.That(teammate.AssetValue(id, "m_FogDensity"), Is.EqualTo("0.75"));
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }

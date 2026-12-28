@@ -35,6 +35,8 @@ namespace EunSung.TeamForge
             internal string Gone;
             // Sizes of lists with which the Coordinator did not take the last edit.
             internal Values OutdatedSizes;
+            // Of an Environment as Unity was closed.
+            internal string SceneHash;
         }
 
         private sealed class Sent
@@ -115,6 +117,7 @@ namespace EunSung.TeamForge
             public bool isKnown;
             public bool isMade;
             public string gone;
+            public string sceneHash;
             public List<TeamForgeComponentValueDto> shared = new List<TeamForgeComponentValueDto>();
         }
 
@@ -142,6 +145,7 @@ namespace EunSung.TeamForge
                     break;
                 }
                 for (var index = 0; index < SceneManager.sceneCount; index++) ForgetUnsavedEnvironment(SceneManager.GetSceneAt(index));
+                foreach (var pair in Entries) if (TeamForgeSceneEnvironment.IsReference(pair.Key)) pair.Value.SceneHash ??= HashOfScene(pair.Key);
                 var kept = Keep(true);
                 Directory.CreateDirectory(Path.GetDirectoryName(KeptFile));
                 File.WriteAllText(KeptFile, JsonUtility.ToJson(kept));
@@ -179,7 +183,7 @@ namespace EunSung.TeamForge
             {
                 if (pair.Value.Shared == null && !pair.Value.Changed) continue;
                 var entry = new KeptEntry { reference = pair.Key, changed = pair.Value.Changed, isKnown = pair.Value.Shared != null,
-                    isMade = pair.Value.IsMade, gone = pair.Value.Gone };
+                    isMade = pair.Value.IsMade, gone = pair.Value.Gone, sceneHash = pair.Value.SceneHash };
                 if (entry.isKnown) foreach (var value in pair.Value.Shared)
                     entry.shared.Add(new TeamForgeComponentValueDto { path = value.Key, kind = value.Value.Kind, value = value.Value.Text });
                 kept.entries.Add(entry);
@@ -205,7 +209,7 @@ namespace EunSung.TeamForge
                 foreach (var value in entry.shared) values[value.path] = new TeamForgePropertyValue(value.kind, value.value);
                 // The asset is found when it is needed.
                 Entries[entry.reference] = new Entry { Shared = entry.isKnown ? values : null, Changed = entry.changed, IsMade = entry.isMade,
-                    Gone = string.IsNullOrEmpty(entry.gone) ? null : entry.gone };
+                    Gone = string.IsNullOrEmpty(entry.gone) ? null : entry.gone, SceneHash = string.IsNullOrEmpty(entry.sceneHash) ? null : entry.sceneHash };
                 _anyChanged |= entry.changed;
             }
         }
@@ -361,14 +365,28 @@ namespace EunSung.TeamForge
                 OfScene[localFileId] = (environment, reference);
                 if (environment == null) return;
                 // Before scripts were compiled, or its Scene was saved and closed, it was the same one.
-                if (Entries.TryGetValue(reference, out var known) && known.Asset == null) known.Asset = environment;
+                Entries.TryGetValue(reference, out var known);
+                if (known != null && known.Asset == null && (known.SceneHash == null || known.SceneHash == HashOfScene(reference)))
+                {
+                    known.Asset = environment;
+                    known.SceneHash = null;
+                    _anyChanged |= known.Changed;
+                }
                 else if (known == null || known.Asset != environment)
                     Entries[reference] = new Entry { Asset = environment, Shared = TeamForgeAssetEdits.Read(environment) };
-                if (_connection.Length != 0 && Environments.TryGetValue(reference, out var changed)) Apply(changed, false);
+                if (_connection.Length != 0 && Environments.TryGetValue(reference, out var changed)) Apply(changed, true);
             }
             if (environment == null || !Entries.TryGetValue(reference, out var entry) || entry.Changed || entry.Shared == null ||
                 _inFlight?.Reference == reference) return;
             NoteDifference(reference, entry);
+        }
+
+        // When it is another one after Unity was closed, someone replaced the file, and that is nobody's edit.
+        private static string HashOfScene(string reference)
+        {
+            var path = AssetDatabase.GUIDToAssetPath(reference.Substring(0, 32));
+            if (path.Length == 0 || !File.Exists(path)) return string.Empty;
+            using (var file = File.OpenRead(path)) return TeamForgeMediaFiles.Sha256Of(file);
         }
 
         // One closed without saving has what its file says when it is opened again.
@@ -448,6 +466,8 @@ namespace EunSung.TeamForge
             foreach (var pair in Entries)
             {
                 if (!pair.Value.Changed || (made && !pair.Value.IsMade)) continue;
+                // The values are in its Scene, so they go once that is open again.
+                if (pair.Value.Asset == null && TeamForgeSceneEnvironment.IsReference(pair.Key)) continue;
                 pair.Value.Changed = false;
                 if (TrySend(pair.Key, pair.Value)) return true;
             }
@@ -580,6 +600,7 @@ namespace EunSung.TeamForge
                 if (snapshot == null || snapshot.more) return;
                 _unanswered = null;
                 _ready = true;
+                TeamForgeNewAssets.ForgetUnanswered();
                 if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start();
                 ObserveSelected();
                 return;

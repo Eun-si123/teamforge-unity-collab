@@ -227,6 +227,13 @@ namespace EunSung.TeamForge
             Notices.Clear();
         }
 
+        // All that the Session has came. From now on the same file is news again, as when a teammate brings back what both deleted.
+        internal static void ForgetUnanswered()
+        {
+            Unanswered.Clear();
+            TakenBack.Clear();
+        }
+
         // What teammates have comes again with the next snapshot.
         internal static void Lost()
         {
@@ -882,7 +889,7 @@ namespace EunSung.TeamForge
             if (ToGet.TryGetValue(file.asset, out var before)) TeamForgeSharedScripts.Taken.Remove(VersionOf(before));
             _isReleaseDue |= ToGet.Remove(file.asset);
             var isMine = Unanswered.Remove(file.asset, out var sent) && sent == hash;
-            var isTakenBack = TakenBack.Remove(file.asset, out var deleted) && deleted == hash && !TeamForgeNewAssets.IsHere(file.asset);
+            var isTakenBack = !TeamForgeAssetEditService.IsReady && TakenBack.Remove(file.asset, out var deleted) && deleted == hash && !TeamForgeNewAssets.IsHere(file.asset);
             if (isMine || isTakenBack)
             {
                 // It arrived, and what I did to it after that is still to be sent.

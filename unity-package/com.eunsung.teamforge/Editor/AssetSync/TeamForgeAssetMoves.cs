@@ -67,6 +67,9 @@ namespace EunSung.TeamForge
             _requestId = null;
         }
 
+        // All that the Session has came.
+        internal static void ForgetUnanswered() => Unanswered.Clear();
+
         private static void Queue(List<TeamForgeAssetMoveDto> moves)
         {
             foreach (var move in moves)
@@ -175,7 +178,7 @@ namespace EunSung.TeamForge
                 foreach (var place in held) isHeld |= path.StartsWith(place + "/", StringComparison.Ordinal);
                 if (!isHeld) ToSend.Add(guid);
                 // Or whoever joins next would get it back to where it was.
-                else if (Paths.ContainsKey(guid) || IsInFlight(guid)) ToForget.Add(guid);
+                else if (Paths.ContainsKey(guid) || IsInFlight(guid) || Unanswered.ContainsKey(guid)) ToForget.Add(guid);
             }
         }
 
@@ -269,7 +272,6 @@ namespace EunSung.TeamForge
             if (type == "asset_moves_snapshot")
             {
                 foreach (var move in TeamForgeProtocol.Deserialize<AssetMovesSnapshotMessage>(json)?.moves ?? Array.Empty<TeamForgeAssetMoveDto>()) Receive(move, true);
-                Unanswered.Clear();
                 return;
             }
             var applied = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);
