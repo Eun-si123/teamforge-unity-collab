@@ -188,16 +188,17 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   // transform_snapshot: maxSnapshotBytes for older Editors, the assembled
   // budget when every Editor takes parts. At 512, the 513th different object
   // anyone moved in a long Session was refused (#1143).
-  maxRetainedTransforms: 8_192,
+  maxRetainedTransforms: 16_384,
   // Hierarchy objects and tombstones are bounded by snapshot bytes as well;
-  // these counts only stop a Session from growing without limit. A Scene of a
+  // these counts only stop a Session from growing without limit. It holds all
+  // Scenes that are shared, and one level of a game can have ten thousand. A Scene of a
   // few thousand GameObjects fits once Editors exchange snapshots in parts
   // (#1143); older Editors stay within the single-message budget.
-  maxHierarchyObjects: 8_192,
+  maxHierarchyObjects: 16_384,
   maxHierarchyTombstones: 16_384,
   maxHierarchySnapshotBytes: 1_048_576,
-  // 8,192 objects take about 4 MiB before anyone changed a Component on them.
-  maxHierarchyAssembledBytes: 8 * 1_048_576,
+  // 16,384 objects take about 8 MiB before anyone changed a Component on them.
+  maxHierarchyAssembledBytes: MAX_HIERARCHY_ASSEMBLED_BYTES,
   maxHierarchyDepth: 256,
   maxHierarchyNameLength: 128,
   // One Editor's multi-object selection: a lock per selected object. A

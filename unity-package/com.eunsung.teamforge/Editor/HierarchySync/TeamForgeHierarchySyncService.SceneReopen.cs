@@ -112,7 +112,7 @@ namespace EunSung.TeamForge
             ClosedInspectorFlags.Remove(sceneId);
             if (_recoveryBlocked || !AuthoritativeSceneIds.Contains(sceneId) || scene.isDirty ||
                 ReopenedSceneIds.Contains(sceneId) || EditorSceneManager.IsPreviewScene(scene) ||
-                ClosedInspectorFlags.Count >= 4 || LocalObjectByKey.Count > 8192 ||
+                ClosedInspectorFlags.Count >= 4 || LocalObjectByKey.Count > 16384 ||
                 !(TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                   TeamForgeConnectionService.HierarchyObjectSettingsAvailable)) return;
 
