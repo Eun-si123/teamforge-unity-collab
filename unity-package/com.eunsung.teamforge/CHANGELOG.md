@@ -13,6 +13,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- When you put an object in a new group while a teammate puts what the group is in into that object, both of you go on: the object stays where the teammate has it. Before, your Editor could not take the shared Scene any more, not even after joining again. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Mesh or another object that a tool made and that is only in your Scene stays in the Component that uses it. Before, sharing that Component took it out of your own Scene. Teammates still do not get it. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Prefab instance that you unpack and pack again at once with Undo is an instance for your teammates too. Before, they could be left with an empty object. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Shapes made with the ProBuilder package are shared: teammates see one that you make and every point you pull, and nobody gets what another person has selected of it. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
