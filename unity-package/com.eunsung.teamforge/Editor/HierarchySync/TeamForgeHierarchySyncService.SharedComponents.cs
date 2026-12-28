@@ -225,6 +225,7 @@ namespace EunSung.TeamForge
         {
             // A serialized write can invoke OnValidate, which may remove its target.
             if (component == null) return;
+            if (TeamForgeProBuilder.Is(component)) TeamForgeProBuilder.MakeMesh(component);
             Undo.ClearUndo(component);
             var scene = component.gameObject.scene;
             if (scene.IsValid() && scene.isLoaded) EditorSceneManager.MarkSceneDirty(scene);
