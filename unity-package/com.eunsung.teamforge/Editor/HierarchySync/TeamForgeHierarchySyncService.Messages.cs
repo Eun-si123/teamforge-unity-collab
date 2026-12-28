@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
                 TeamForgeTransformSyncService.HoldOwnedPlaySnapshotPose(protectedPlayRow, snapshot.serverRevision);
             Dictionary<string, GameObject> gone = null;
             var rows = !firstSnapshot ? WithoutHeldChanges(states, out gone) : LastShared.Plan != null ? LastShared.Plan.RowsFor(states) : states;
+            if (firstSnapshot) RenewInOtherScenes(rows);
             if (!ApplyAuthoritativeSnapshot(rows, deleted, firstSnapshot, out var applyError))
             {
                 RejectSnapshot(applyError);
@@ -278,8 +279,7 @@ namespace EunSung.TeamForge
                      MarkReparentForReview(_pendingOperation, "The Coordinator returned a historical reparent receipt.") ||
                      MarkSiblingForReview(_pendingOperation, "The Coordinator returned a historical sibling receipt.")))
                 {
-                    PendingByRequestId.Remove(_pendingOperation.RequestId);
-                    _pendingOperation = null;
+                    FinishPending();
                 }
                 return;
             }
@@ -476,8 +476,7 @@ namespace EunSung.TeamForge
                 if (_renamePending?.OperationId == completed.OperationId) _renamePending = null;
                 if (_reparentPending?.OperationId == completed.OperationId) _reparentPending = null;
                 if (_siblingPending?.OperationId == completed.OperationId) _siblingPending = null;
-                PendingByRequestId.Remove(_pendingOperation.RequestId);
-                _pendingOperation = null;
+                FinishPending();
                 _primitiveOperationJson = null;
                 TeamForgeTransformSyncService.CompleteHierarchyReconciliation(
                     completed.SceneId,
@@ -503,8 +502,7 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrWhiteSpace(message.operationId) && message.operationId == _pendingOperation.OperationId))
             {
                 var rejected = _pendingOperation;
-                PendingByRequestId.Remove(rejected.RequestId);
-                _pendingOperation = null;
+                FinishPending();
                 if (SendsAgain(rejected, message)) return;
                 if (MarkRenameForReview(rejected, "The Coordinator rejected the rename (" + message.reason + ").") ||
                     MarkReparentForReview(rejected, "The Coordinator rejected the reparent (" + message.reason + ").") ||
@@ -556,6 +554,8 @@ namespace EunSung.TeamForge
                 RaiseChanged();
                 return true;
             }
+            // Or closed its Scene, which is compared with the shared one when it is opened again.
+            if (!_recoveryBlocked && !rejected.AuthorityBeforeLocalMutation && !IsReviewed(rejected) && !TryFindLoadedScene(rejected.SceneId, out _)) return true;
             // Or a teammate selected something just before, and it waits for that.
             var taken = IsSelectedByTeammate(message.reason);
             // Only when there was something newer to see, or it would go on forever.
@@ -641,10 +641,8 @@ namespace EunSung.TeamForge
             if (PendingByRequestId.TryGetValue(message.requestId, out var pending))
             {
                 PendingByRequestId.Remove(message.requestId);
-                if (_pendingOperation?.RequestId == message.requestId)
-                {
-                    _pendingOperation = null;
-                }
+                if (_pendingOperation == pending) FinishPending();
+                else ForgetPending(pending);
                 _conflictCount += 1;
                 if (MarkRenameForReview(pending, "The Coordinator rejected the rename (" + message.code + ").") ||
                     MarkReparentForReview(pending, "The Coordinator rejected the reparent (" + message.code + ").") ||

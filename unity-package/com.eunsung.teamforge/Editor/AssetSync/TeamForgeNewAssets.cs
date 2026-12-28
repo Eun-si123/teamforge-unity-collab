@@ -431,7 +431,8 @@ namespace EunSung.TeamForge
                 var changed = new HashSet<string>(imported, StringComparer.Ordinal);
                 changed.UnionWith(moved);
                 Note(changed, deleted);
-                TeamForgeHierarchySyncService.NotePrefabsChanged();
+                TeamForgeHierarchySyncService.NoteAssetsChanged(deleted.Length != 0 || new List<string>(changed).Exists(
+                    path => IsScene(path) || AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(GameObject)));
             }
         }
 

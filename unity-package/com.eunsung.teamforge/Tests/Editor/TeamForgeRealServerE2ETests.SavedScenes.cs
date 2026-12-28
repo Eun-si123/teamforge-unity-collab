@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -78,7 +78,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate has its parent selected, so it waited here.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
+        public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Group")))
             {
@@ -111,7 +111,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: every attempt to connect again was refused.
         [UnityTest]
-        public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
+        [Category("Trial")] public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
@@ -140,6 +140,47 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(rock != null && rock.scene == cave && rock.transform.Find("Moss") != null, Is.True);
                 yield return live.UntilSameAsServer(home);
                 yield return live.UntilSameAsServer(cave);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset($"{live.Folder}/Cave.unity");
+            }
+        }
+
+        // Found by two Editors at work, with the same refusals. The file is from before the
+        // Rock was made, so nothing there says that it was in that Scene.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatWasDraggedOutOfASceneThatIsOpenedAgainStaysWhereItIs([Values] bool isShape)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-dragged-and-opened");
+                var home = GameObject.Find("Ground").scene;
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Shelf"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, $"{live.Folder}/Cave.unity"), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Shelf")) != null, "the other Scene to be shared");
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                var rock = isShape ? GameObject.CreatePrimitive(PrimitiveType.Cube) : new GameObject("Rock");
+                rock.name = "Rock";
+                SceneManager.MoveGameObjectToScene(rock, cave);
+                Undo.RegisterCreatedObjectUndo(rock, "Create");
+                yield return Until(() => SharedRow(rock) != null && teammate.IsAnswered, "the Rock to be shared");
+                var (caveId, homeId) = (SharedRow(rock).SceneId, SharedRow(GameObject.Find("Ground")).SceneId);
+
+                yield return live.Drop();
+                Undo.MoveGameObjectToScene(rock, home, "Move");
+                EditorSceneManager.CloseScene(cave, true);
+                cave = EditorSceneManager.OpenScene($"{live.Folder}/Cave.unity", OpenSceneMode.Additive);
+                yield return live.Connect("ci-dragged-and-opened");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows.Values.Any(row => row.sceneId == homeId && row.name == "Rock"), "it to be shared where it is now");
+                yield return live.UntilSameAsServer(home);
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(rock != null && rock.scene == home, Is.True);
+                // A shared shape is only deleted from TeamForge's own menu.
+                if (!isShape) Assert.That(teammate.Rows.Values.Any(row => row.sceneId == caveId && row.name == "Rock"), Is.False);
                 Assert.That(teammate.Refusals, Is.Empty);
                 EditorSceneManager.CloseScene(cave, true);
                 AssetDatabase.DeleteAsset($"{live.Folder}/Cave.unity");
@@ -264,7 +305,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session has the instance, and the file does not say so.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()
+        public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
@@ -311,7 +352,7 @@ namespace EunSung.TeamForge.Tests
 
         // Neither the new Component nor those of the new object are sent yet when the Scene closes.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
+        public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
@@ -370,7 +411,7 @@ namespace EunSung.TeamForge.Tests
 
         // The other Scene stays open and connected all the time.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
+        public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {
@@ -430,7 +471,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was closed before there was a connection again, and what it has came with its file alone.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {

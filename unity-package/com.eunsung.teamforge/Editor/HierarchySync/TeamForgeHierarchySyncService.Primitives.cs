@@ -514,8 +514,7 @@ namespace EunSung.TeamForge
                 _primitiveSentAt = EditorApplication.timeSinceStartup;
                 return;
             }
-            PendingByRequestId.Remove(_pendingOperation.RequestId);
-            _pendingOperation = null;
+            FinishPending();
             _primitiveOperationJson = null;
             PauseHierarchyRecovery("The shared primitive request outcome is unconfirmed. Reconnect to load the authoritative Scene.");
         }

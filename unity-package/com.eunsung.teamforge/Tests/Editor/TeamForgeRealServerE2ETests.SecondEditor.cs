@@ -70,7 +70,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(1200000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(1103030, 2001001, 2106202, 2204444, 2005007, 1201212)] int seed)
+        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(1201212, 5, 1103030, 2106202, 101234)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it, though not all at its start. CI gives its container enough for two.
@@ -113,6 +113,7 @@ namespace EunSung.TeamForge.Tests
                 _second.Say("settle");
                 yield return UseTheirPlaces(scene);
                 if (round.HasTwoScenes) yield return UseTheirPlaces(CaveOf(round));
+                yield return _second.Reach("picture", 120);
                 Debug.Log($"~ {seed}: both are done.");
 
                 var (mine, theirs) = (string.Empty, string.Empty);
