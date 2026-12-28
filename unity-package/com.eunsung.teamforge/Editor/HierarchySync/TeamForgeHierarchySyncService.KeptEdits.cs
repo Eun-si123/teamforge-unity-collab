@@ -99,8 +99,9 @@ namespace EunSung.TeamForge
             var tracker = ComponentEdits.Tracker;
             var components = new HashSet<Component>(tracker.Changed);
             components.UnionWith(tracker.WithRefusedValues);
-            foreach (var component in components)
+            foreach (var held in components)
             {
+                var component = TeamForgeComponentEditTracker.Living(held);
                 if (component == null || (only.IsValid() && component.gameObject.scene != only) || !TryFindSharedRow(component.gameObject, out var state)) continue;
                 TeamForgeComponentProperties.Place(component, out var index, out var count);
                 var differences = tracker.Differences(component);

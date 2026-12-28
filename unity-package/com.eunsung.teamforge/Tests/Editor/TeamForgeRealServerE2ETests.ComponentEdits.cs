@@ -40,7 +40,10 @@ namespace EunSung.TeamForge.Tests
                 Edit(lamp.GetComponent<TeamForgeComponentEditProbe>(), "target", property => property.objectReferenceValue = door);
                 yield return Until(() => SharedRow(lamp)?.ComponentEdits != null, "the Server to confirm the script's values");
                 Edit(lamp.GetComponent<Light>(), "m_Intensity", property => property.floatValue = 3.25f);
-                yield return Until(() => Mathf.Approximately(SharedRow(lamp)?.Light?.Intensity ?? 0f, 3.25f), "the Server to confirm the Light");
+                // Also what only a Light has.
+                Edit(lamp.GetComponent<Light>(), "m_CullingMask", property => property.intValue = 5);
+                yield return Until(() => SharedRow(lamp) is { } lit && HasShared(lit.SceneId, lit.ObjectId, "m_Intensity", "3.25") &&
+                    Array.Exists(lit.ComponentEdits, edit => edit.type.StartsWith("UnityEngine.Light,") && Array.Exists(edit.values, value => value.path == "m_CullingMask")), "the Server to confirm the Light");
                 // Without a selection, as a script or an Editor tool does.
                 Selection.activeObject = null;
                 Edit(door.GetComponent<MeshRenderer>(), "m_SortingOrder", property => property.intValue = 12);
@@ -110,7 +113,7 @@ namespace EunSung.TeamForge.Tests
 
                 yield return live.Connect("ci-inspector-b");
                 yield return Until(() => probe.speed == 7.5f && probe.target == door && probe.title == "during Play Mode" &&
-                    Mathf.Approximately(lamp.GetComponent<Light>().intensity, 3.25f) &&
+                    Mathf.Approximately(lamp.GetComponent<Light>().intensity, 3.25f) && lamp.GetComponent<Light>().cullingMask == 5 &&
                     door.GetComponent<MeshRenderer>().sortingOrder == 12, "the shared values to arrive");
             }
         }
@@ -131,9 +134,8 @@ namespace EunSung.TeamForge.Tests
                 var crateRow = SharedRow(crate);
                 Undo.AddComponent<TeamForgeComponentEditProbe>(crate).title = "added";
                 yield return Until(() => HasShared(crateRow.SceneId, crateRow.ObjectId, "title", "added"), "the added Component");
-                Assert.That(SharedRow(crate).Light, Is.Not.Null);
                 Undo.DestroyObjectImmediate(crate.GetComponent<Light>());
-                yield return Until(() => SharedRow(crate).Light == null, "the removed Light");
+                yield return Until(() => Array.Exists(SharedRow(crate).ComponentEdits, TeamForgeComponentEdits.IsRemoval), "the removed Light");
                 Undo.DestroyObjectImmediate(crate.GetComponent<TeamForgeComponentEditOther>());
                 yield return Until(() => Array.FindAll(SharedRow(crate).ComponentEdits, TeamForgeComponentEdits.IsRemoval).Length == 2, "the removed Component");
 

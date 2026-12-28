@@ -27,11 +27,11 @@ namespace EunSung.TeamForge
             // teammate can add and remove.
             internal ITeamForgeComponentValues Absent;
 
-            // A Rigidbody or an Audio Source goes with the other Components, which leave
-            // nothing of it out and take several. Only one that an earlier version put
-            // into the row stays there.
+            // All but Materials go with the other Components, which leave nothing of one
+            // out and take several. Only one that an earlier version put into the row
+            // stays there.
             internal bool IsFor(TeamForgeHierarchyState shared) => EditAvailable() &&
-                (Absent == null || !TeamForgeConnectionService.ComponentEditsAvailable || (shared != null && OnRow(shared) != null));
+                (this == MaterialsType || !TeamForgeConnectionService.ComponentEditsAvailable || (shared != null && OnRow(shared) != null));
         }
 
         private static readonly ComponentValueType MaterialsType = new ComponentValueType
@@ -45,6 +45,12 @@ namespace EunSung.TeamForge
         // state and are cleared between tests.
         private static class ComponentValueTypes
         {
+            internal static readonly ComponentValueType Light = new ComponentValueType { Kind = "set_light", OnRow = row => row.Light,
+                Read = target => TeamForgeLightSettings.TryCapture(target, out var values) ? values : null,
+                EditAvailable = () => TeamForgeConnectionService.LightEditAvailable };
+            internal static readonly ComponentValueType Camera = new ComponentValueType { Kind = "set_camera", OnRow = row => row.Camera,
+                Read = target => TeamForgeCameraSettings.TryCapture(target, out var values) ? values : null,
+                EditAvailable = () => TeamForgeConnectionService.CameraAvailable };
             internal static readonly ComponentValueType Rigidbody = new ComponentValueType { Kind = "set_rigidbody", OnRow = row => row.Rigidbody, AnyRow = true,
                 Read = TeamForgeRigidbodyValues.Read, Absent = TeamForgeRigidbodyValues.Absent,
                 EditAvailable = () => TeamForgeConnectionService.RigidbodyAvailable };
@@ -55,12 +61,8 @@ namespace EunSung.TeamForge
             // In the order a scan sends them.
             internal static readonly ComponentValueType[] All =
             {
-                new ComponentValueType { Kind = "set_light", OnRow = row => row.Light,
-                    Read = target => TeamForgeLightSettings.TryCapture(target, out var values) ? values : null,
-                    EditAvailable = () => TeamForgeConnectionService.LightEditAvailable },
-                new ComponentValueType { Kind = "set_camera", OnRow = row => row.Camera,
-                    Read = target => TeamForgeCameraSettings.TryCapture(target, out var values) ? values : null,
-                    EditAvailable = () => TeamForgeConnectionService.CameraAvailable },
+                Light,
+                Camera,
                 MaterialsType,
                 Rigidbody,
                 AudioSource,
@@ -80,11 +82,12 @@ namespace EunSung.TeamForge
         // need one capability for both.
         private static void CaptureComponentValues(TeamForgeHierarchyState state, GameObject gameObject, TeamForgeHierarchyState shared)
         {
+            var isInRow = !TeamForgeConnectionService.ComponentEditsAvailable || shared?.Light != null;
             if ((TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)
                     ? TeamForgeConnectionService.LightCreateAvailable
-                    : TeamForgeConnectionService.LightEditAvailable) &&
+                    : TeamForgeConnectionService.LightEditAvailable) && isInRow &&
                 TeamForgeLightSettings.TryCapture(gameObject, out var light)) state.Light = light;
-            if (TeamForgeConnectionService.CameraAvailable &&
+            if (ComponentValueTypes.Camera.IsFor(shared) &&
                 TeamForgeCameraSettings.TryCapture(gameObject, out var camera)) state.Camera = camera;
             if (TeamForgeConnectionService.RendererMaterialsAvailable &&
                 TeamForgeRendererMaterials.TryCapture(gameObject, out var materials)) state.Materials = materials;
