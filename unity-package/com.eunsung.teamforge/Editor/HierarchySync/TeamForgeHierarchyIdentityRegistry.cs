@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -21,6 +22,9 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, string> LogicalByGlobal;
         private const string RetiredKey = "TeamForge.HierarchyIds.Retired";
         private static readonly Dictionary<string, string> RetiredByGlobal = LoadRetired();
+        // What Unity does not find by the identity that it has, which it looks through all open Scenes
+        // for: a new object, until its Scene is saved.
+        private static readonly Dictionary<EntityId, string> NotInFile = new Dictionary<EntityId, string>();
         // Since the file was read or written.
         private static bool _aliasesChanged;
         private static readonly HashSet<string> SessionCanonicalLogicalIds = new HashSet<string>(StringComparer.Ordinal);
@@ -43,6 +47,8 @@ namespace EunSung.TeamForge
             AssemblyReloadEvents.beforeAssemblyReload += Persist;
             AssemblyReloadEvents.beforeAssemblyReload += KeepRetired;
             EditorApplication.quitting += Persist;
+            EditorSceneManager.sceneSaved += _ => NotInFile.Clear();
+            EditorSceneManager.sceneOpened += (_, __) => NotInFile.Clear();
         }
 
         public static bool IsLogicalId(string objectId)
@@ -183,6 +189,13 @@ namespace EunSung.TeamForge
         public static bool BindLogical(string logicalId, GameObject target)
         {
             return BindLogicalCore(logicalId, target, true);
+        }
+
+        // One that was only just made.
+        internal static void BindNew(string logicalId, GameObject target)
+        {
+            if (TeamForgeObjectIdentity.TryGetFileObjectId(target, out var globalObjectId)) NotInFile[target.GetEntityId()] = globalObjectId;
+            BindLogical(logicalId, target);
         }
 
         // After a reload that forgot whose it is. The Session has to name it
@@ -327,6 +340,7 @@ namespace EunSung.TeamForge
         public static void RefreshAndPersist(bool afterEdit = false)
         {
             var sessionIdentityChanged = false;
+            if (!afterEdit) NotInFile.Clear();
             foreach (var pair in new List<KeyValuePair<string, EntityId>>(EntityIdByLogical))
             {
                 var target = Resources.EntityIdToObject(pair.Value) as GameObject;
@@ -352,6 +366,7 @@ namespace EunSung.TeamForge
                 return;
             }
             TeamForgeSavedIdentityOwners.SceneSaved(scene);
+            NotInFile.Clear();
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())
             {
@@ -387,8 +402,9 @@ namespace EunSung.TeamForge
             // An object created into a saved Scene can expose a provisional
             // file ID before Unity writes it. Only a currently resolving alias
             // may become the fallback after save/reopen.
-            if (TeamForgeObjectIdentity.IsKnownGone(globalObjectId)) return false;
-            var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
+            if (NotInFile.TryGetValue(target.GetEntityId(), out var missing) && missing == globalObjectId) return false;
+            var resolved = TeamForgeObjectIdentity.IsKnownGone(globalObjectId) ? null : GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
+            if (resolved == null) NotInFile[target.GetEntityId()] = globalObjectId;
             var resolvedOwner = resolved as GameObject ?? (resolved as Component)?.gameObject;
             if (resolvedOwner != target) return false;
 
