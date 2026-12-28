@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_AFileATeammateDeletedStaysUntilTheUserDecides()
+        [Category("Trial")] public IEnumerator RealServer_AFileATeammateDeletedStaysUntilTheUserDecides()
         {
             string folder = null;
             using (var live = new SavedSceneSession(() =>

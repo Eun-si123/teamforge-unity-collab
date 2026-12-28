@@ -53,7 +53,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void WritingAPosePlacesAUiObjectByItsLayoutAndMakesAPlainOneUi()
+        public void WritingAPosePlacesAUiObjectByItsLayoutAndMakesAPlainOneUi()
         {
             var canvas = new GameObject("Canvas", typeof(RectTransform));
             var button = new GameObject("Button", typeof(RectTransform));

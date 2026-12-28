@@ -517,7 +517,9 @@ namespace EunSung.TeamForge.Tests
                 var place = target.transform.parent == null ? target.transform.GetSiblingIndex() : PlaceOf(target.transform);
                 if (target.name != row.name || parent != row.parentObjectId || place != row.siblingIndex)
                     return $"'{target.name}' at {place} is '{row.name}' at {row.siblingIndex}, or has another parent";
-                if (Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
+                // What a layout group places is not shared.
+                var isPlaced = target.transform is RectTransform rect && rect.drivenByObject != null;
+                if (!isPlaced && Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
                     return $"'{target.name}' is at {target.transform.localPosition}, not {PositionOf(row)}";
                 if (!row.hasComponentEdits) continue;
                 foreach (var edit in row.componentEdits)
