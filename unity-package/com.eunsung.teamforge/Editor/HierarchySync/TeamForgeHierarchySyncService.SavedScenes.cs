@@ -205,6 +205,7 @@ namespace EunSung.TeamForge
             {
                 if (LastShared.SceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out var scene) || scene.isDirty) continue;
                 LastShared.SceneIds.Add(sceneId);
+                LastShared.Unrecorded.Add(sceneId);
                 foreach (var key in Held.InOtherSceneFrom(sceneId))
                     if (Authoritative.TryPeekByKey(key, out var row)) LastShared.Rows[key] = row.Clone();
             }
@@ -274,6 +275,13 @@ namespace EunSung.TeamForge
         private static void ForgetSavedScenesOfAnotherSession(List<TeamForgeHierarchyState> states,
             TeamForgeHierarchyTombstoneRecord[] tombstones, long revision)
         {
+            // Of an earlier Session with this name, which had come further.
+            foreach (var row in LastShared.Rows.Values)
+                if (row.HierarchyRevision > revision)
+                {
+                    TeamForgeSavedIdentityOwners.ForgetReused();
+                    break;
+                }
             if (LastShared.FromFile.Count == 0) return;
             var now = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             foreach (var state in states) now[Key(state.SceneId, state.ObjectId)] = state;
@@ -286,6 +294,7 @@ namespace EunSung.TeamForge
                     (!now.TryGetValue(pair.Key, out var state) || state.CreatedRevision != pair.Value.CreatedRevision ||
                      state.HierarchyRevision < pair.Value.HierarchyRevision || revision < pair.Value.HierarchyRevision)) others.Add(pair.Value.SceneId);
             if (others.Count == 0) return;
+            TeamForgeSavedIdentityOwners.ForgetReused();
             foreach (var sceneId in others) ForgetLastShared(sceneId);
             var session = ComponentEdits.Session;
             ComponentEdits.Clear();

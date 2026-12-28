@@ -260,6 +260,11 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Assert.That(TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, () => true, out var error), Is.True, error);
                 Assert.That(SceneManager.GetActiveScene().path, Is.EqualTo(renamed));
+                // And who joins with the code from before, while the file itself is the same.
+                expected.sha256 = TeamForgeBaselineFingerprint.HashBytes(File.ReadAllBytes(TeamForgeBaselineFingerprint.ResolveProjectScenePath(renamed)));
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Assert.That(TeamForgeBaselineFingerprint.TryValidateLocalScene(expected, true, out error), Is.True, error);
+                Assert.That(SceneManager.GetActiveScene().path, Is.EqualTo(renamed));
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(renamed);
                 Assert.That(TeamForgeVerifiedGuestReconnect.TryPrepareSavedReconnectScene(expected, true, () => true, out error), Is.False);

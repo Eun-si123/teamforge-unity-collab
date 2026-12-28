@@ -136,10 +136,17 @@ function writeJson(response, statusCode, body) {
   response.end(payload);
 }
 
+// For a client that does not read its refusal.
+const REFUSAL_TIMEOUT_MS = 5000;
+
 function rejectUpgrade(socket, statusCode, reason) {
   const body = JSON.stringify({ error: reason });
+  // Node leaves the socket to whoever took the upgrade: without this, a client
+  // that is gone by now would end the whole process.
+  socket.on("error", () => socket.destroy());
   // Closed before all of it is sent, the client sees a server that is not there.
   socket.once("finish", () => socket.destroy());
+  socket.setTimeout(REFUSAL_TIMEOUT_MS, () => socket.destroy());
   socket.end(
     `HTTP/1.1 ${statusCode} ${reason}\r\n` +
       "Connection: close\r\n" +

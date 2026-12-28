@@ -138,6 +138,28 @@ Transform:
             Assert.That(merged.Text, Is.EqualTo(With(mine + theirs)));
         }
 
+        // By its place alone, what the teammate changed would go to another entry.
+        [TestCase("2 0 1 0 3 0", "1 7 2 0 3 0")]
+        [TestCase("2 0 3 0 4 0", "1 0 2 0 3 7")]
+        [TestCase("1 0 2 0 3 7", "2 0 3 0 4 0")]
+        public void EntriesThatChangedPlacesAreNotMixed(string mine, string theirs)
+        {
+            string With(string entries)
+            {
+                var values = entries.Split(' ');
+                var text = "%YAML 1.1\n--- !u!114 &1\nMonoBehaviour:\n  m_Name: A\n  waves:\n";
+                for (var index = 0; index < values.Length; index += 2) text += $"  - enemy: {values[index]}\n    boss: {values[index + 1]}\n";
+                return text + "  speed: 1\n";
+            }
+            var merged = TeamForgeYamlMerge.Merge(With("1 0 2 0 3 0"), With(mine).Replace("speed: 1", "speed: 5"), With(theirs));
+            Assert.That(merged.HasOverlap, Is.True);
+            Assert.That(merged.Text, Is.EqualTo(With(theirs).Replace("speed: 1", "speed: 5")));
+            // Each another one, where it was.
+            merged = TeamForgeYamlMerge.Merge(With("1 0 2 0 3 0"), With("1 5 2 0 3 0"), With("1 0 2 0 3 7"));
+            Assert.That(merged.HasOverlap, Is.False);
+            Assert.That(merged.Text, Is.EqualTo(With("1 5 2 0 3 7")));
+        }
+
         // Only the place in the list says which one it is.
         [Test]
         public void KeysOfACurveThatBothAddedAreNotMixed()

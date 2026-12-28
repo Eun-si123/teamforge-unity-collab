@@ -387,7 +387,7 @@ namespace EunSung.TeamForge.Tests
 
 #if TEAMFORGE_TERRAIN
         [UnityTest]
-        public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth()
+        public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
         {
             string path = null, layer = null;
             byte[] theirs = null;
@@ -428,9 +428,20 @@ namespace EunSung.TeamForge.Tests
 
                 // Theirs is shared while mine is not saved yet.
                 Raise(3, 4);
-                teammate.MakeMedia(guid, path, theirs, TeamForgeMediaFiles.ReadMeta(path), TeamForgeMediaFiles.Read(path).Hash);
+                teammate.MakeMedia(guid, path, theirs, TeamForgeMediaFiles.ReadMeta(path),
+                    wasTheSameBefore ? TeamForgeMediaFiles.Read(path).Hash : TeamForgeNewAssets.HashOf("another"));
                 for (var end = EditorApplication.timeSinceStartup + 2.5; EditorApplication.timeSinceStartup < end;) yield return null;
                 AssetDatabase.SaveAssets();
+                if (!wasTheSameBefore)
+                {
+                    // Nobody can tell what else was different here.
+                    var copy = path.Insert(path.LastIndexOf('.'), " (mine)");
+                    yield return Until(() => HeightAt(20, 21) > 0.2f && AssetDatabase.LoadAssetAtPath<TerrainData>(copy) != null, "both versions");
+                    Assert.That(AssetDatabase.LoadAssetAtPath<TerrainData>(copy).GetHeights(3, 4, 1, 1)[0, 0], Is.GreaterThan(0.4f));
+                    Assert.That(HeightAt(3, 4), Is.Zero);
+                    foreach (var place in new[] { path, copy, layer }) AssetDatabase.DeleteAsset(place);
+                    yield break;
+                }
                 yield return Until(() => HeightAt(20, 21) > 0.2f && HeightAt(3, 4) > 0.4f && HasMine(), "the work of both");
                 Assert.That(File.Exists(path.Insert(path.LastIndexOf('.'), " (mine)")), Is.False, "Nothing of mine is missing.");
 
