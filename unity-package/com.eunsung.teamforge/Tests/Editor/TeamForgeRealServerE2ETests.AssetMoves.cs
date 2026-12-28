@@ -59,6 +59,7 @@ namespace EunSung.TeamForge.Tests
                 // What a teammate changed at the same moment is no conflict with that.
                 teammate.MakeAsset(clipId, SharedPlaceOf(clipGuid), TeammatesClip().Replace("m_SampleRate: 60", "m_SampleRate: 48"), TeamForgeNewAssets.HashOf(TeammatesClip()));
                 yield return Until(() => AssetDatabase.LoadAssetAtPath<AnimationClip>(PlaceOf(clipGuid)).frameRate == 48f, "the teammate's change");
+                Assert.That(File.ReadAllText(PlaceOf(clipGuid)).Replace("\r\n", "\n"), Does.Contain("\n  m_Name: Run\n"), "The text was from before the new name.");
                 Assert.That(File.Exists(newFolder + "/Run (mine).anim"), Is.False);
                 SetRate(clipGuid, 30f);
                 yield return Until(() => TeammatesClip().Contains("m_SampleRate: 30") && !TeamForgeNewAssets.HasUnsent, "the changed clip");
@@ -122,6 +123,24 @@ namespace EunSung.TeamForge.Tests
             clip.frameRate = rate;
             EditorUtility.SetDirty(clip);
             AssetDatabase.SaveAssets();
+        }
+
+        [TestCase("Walk", "Run", ExpectedResult = "Run")]
+        [TestCase("Walk", "Run (1)", ExpectedResult = "Run (1)")]
+        [TestCase("Walk", "\uAC77\uAE30", ExpectedResult = "\"\\uAC77\\uAE30\"")]
+        [TestCase("\"\\uAC77\\uAE30\"", "Walk", ExpectedResult = "Walk")]
+        [TestCase("'a: b'", "Walk", ExpectedResult = "Walk")]
+        [TestCase("\"goes", "Walk", ExpectedResult = "\"goes")]
+        public string AFileGetsItsOwnNameInTextFromBeforeIt(string written, string name)
+        {
+            const string Other = "--- !u!206 &11\nBlendTree:\n  m_Name: Walk\n";
+            string TextOf(string main) => $"%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n{Other}--- !u!91 &9100000\nAnimatorController:\n  m_Name: {main}\n  m_SerializedVersion: 5\n";
+            var text = TeamForgeNewAssets.Named(TextOf(written), "0123456789abcdef0123456789abcdef:9100000", $"Assets/{name}.controller");
+            Assert.That(text, Does.Contain(Other));
+            var start = text.LastIndexOf("m_Name: ", StringComparison.Ordinal) + 8;
+            var now = text.Substring(start, text.IndexOf('\n', start) - start);
+            Assert.That(text, Is.EqualTo(TextOf(now)));
+            return now;
         }
 
         // The Coordinator checks the same.
