@@ -131,7 +131,7 @@ namespace EunSung.TeamForge.Tests
         {
             using (var live = new SavedSceneSession(() =>
             {
-                foreach (var name in new[] { "Left", "Right", "Sign", "Stone" }) new GameObject(name);
+                foreach (var name in new[] { "Left", "Right", "Sign", "Stone", "Vase" }) new GameObject(name);
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -141,8 +141,10 @@ namespace EunSung.TeamForge.Tests
                 var right = GameObject.Find("Right");
                 var sign = GameObject.Find("Sign");
                 var stone = GameObject.Find("Stone");
-                yield return Until(() => SharedRow(stone) != null && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                var vase = GameObject.Find("Vase");
+                yield return Until(() => SharedRow(stone) != null && teammate.Rows.Count == 5, "the saved Scene to be shared");
                 teammate.SceneId = SharedRow(left).SceneId;
+                var vaseId = SharedRow(vase).ObjectId;
                 var leftId = SharedRow(left).ObjectId;
                 var rightId = SharedRow(right).ObjectId;
                 var signId = SharedRow(sign).ObjectId;
@@ -157,14 +159,20 @@ namespace EunSung.TeamForge.Tests
                 teammate.Reparent(rightId, leftId);
                 teammate.Create("Apple", basketId);
                 teammate.Move(stoneId, new Vector3(1f, 0f, 0f));
+                teammate.Move(vaseId, new Vector3(2f, 0f, 0f));
                 sign.name = "My sign";
                 Undo.SetTransformParent(left.transform, right.transform, "Move");
                 Undo.DestroyObjectImmediate(basket);
                 stone.transform.localPosition = new Vector3(0f, 0f, 9f);
+                vase.transform.localPosition = new Vector3(0f, 0f, 8f);
                 yield return Until(() => teammate.IsAnswered, "the teammate's edits");
 
                 yield return live.Connect("ci-drop-b");
-                yield return Until(() => TeamForgeTransformSyncService.SnapshotConflictCount == 1, "the question about the Stone");
+                yield return Until(() => TeamForgeTransformSyncService.SnapshotConflictCount == 2, "the questions about the Stone and the Vase");
+                // Whoever puts it somewhere else decides that.
+                Undo.SetTransformParent(vase.transform, sign.transform, "Move");
+                yield return Until(() => teammate.Rows[vaseId].parentObjectId == signId && TeamForgeTransformSyncService.SnapshotConflictCount == 1, "the Vase to be shared");
+                Assert.That(teammate.Rows[vaseId].localPosition.z, Is.EqualTo(8f));
                 Assert.That(stone.transform.localPosition, Is.EqualTo(new Vector3(0f, 0f, 9f)));
                 Selection.activeGameObject = stone;
                 Assert.That(TeamForgeTransformSyncService.UseSharedTransformForActiveSelection(out var message), Is.True, message);
@@ -176,7 +184,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(basket == null && GameObject.Find("Basket") == null, Is.True);
                 Assert.That(GameObject.Find("Apple").transform.parent, Is.Null);
                 Assert.That(stone.transform.localPosition, Is.EqualTo(new Vector3(1f, 0f, 0f)));
-                Assert.That(teammate.Rows.Count, Is.EqualTo(5));
+                Assert.That(vase.transform.localPosition, Is.EqualTo(new Vector3(0f, 0f, 8f)));
+                Assert.That(teammate.Rows.Count, Is.EqualTo(6));
             }
         }
 
@@ -251,7 +260,8 @@ namespace EunSung.TeamForge.Tests
                 IEnumerator Open()
                 {
                     EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
-                    yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene to be read again");
+                    // It can join once more for that, when the file was written down in the middle of a change.
+                    yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0 && TeamForgeHierarchySyncService.SnapshotReady, "the Scene to be read again");
                 }
 
                 // Left without saving.

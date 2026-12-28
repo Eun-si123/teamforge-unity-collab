@@ -19,6 +19,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- When you and a teammate both moved an object while you had no connection, and one of you then puts it into another object, it is where it was put, and there is nothing left to decide. Before, "Use shared Transform" could put it back to an older position on your PC only. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - An object that you make and save while a deletion of yours still waits for a teammate is a new object for everyone. Unity can give it the file identity of the deleted one, and then teammates saw that one change into it, with some of its old values. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When a teammate deletes a Prefab instance, what you had just put in one of its parts stays, and is placed next to where the instance was. Before, sharing stopped if that part had just come with a changed Prefab. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When two people change the same Prefab, Animator Controller, Timeline or other text asset before either has the other's version, everyone gets the work of both, object by object and value by value. Before, only the version that was saved first stayed, and the other was a copy beside it. That copy is still made when both changed the same value, or when the two changes cannot go together, such as deleting an object that the other changed. Animation clips are not put together yet. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
