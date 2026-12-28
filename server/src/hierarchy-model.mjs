@@ -1113,7 +1113,7 @@ const changesLength = edits => Array.isArray(edits) &&
 // Transform. Otherwise a long paste kept a teammate from creating or moving
 // anything until it ended. A shared primitive's Collider is checked where that
 // transaction is prepared.
-function hasSeenWhatItEdits(session, message, key, own) {
+function hasSeenWhatItEdits(session, message, key, ownRevisions) {
   const seen = message.baseRevision;
   if (seen === session.revision) return true;
   const target = session.hierarchyObjects.get(key);
@@ -1121,9 +1121,12 @@ function hasSeenWhatItEdits(session, message, key, own) {
   // list that someone made longer or shorter stand for that list as it was.
   if (componentValueOfKind(message.kind)?.combine)
     return seen < session.revision && !(target?.hierarchyRevision > seen && changesLength(message.componentEdits));
-  if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
+  if (seen > session.revision) return false;
+  // Moving one of several out of a list gives those behind it another place. What a teammate did to that
+  // list before was news to the first of them already, and its name is not what a move changes.
+  if (target?.hierarchyRevision > seen && !(message.kind === "reparent_object" && ownRevisions?.has(target.hierarchyRevision))) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
-  if (!hasSeenChildrenItEdits(session, message, seen, target, own)) return false;
+  if (!hasSeenChildrenItEdits(session, message, seen, target, ownRevisions)) return false;
   return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
 }
 

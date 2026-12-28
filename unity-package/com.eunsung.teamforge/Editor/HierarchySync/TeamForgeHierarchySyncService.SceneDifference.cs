@@ -458,6 +458,8 @@ namespace EunSung.TeamForge
                             if (PrefabLinks.Settled.Add(part)) _scanScheduled = true;
                             continue;
                         }
+                        if (_sent != 0 && (!ValidateEditableTarget(_objects, currentState, true, out _) ||
+                            ParentLockedByOther(_sceneId, currentState.ParentObjectId))) return true;
                         if (RejectUnsafeParentEdit(_objects, currentState,
                             "Reparent was blocked by another editor's parent lock. Wait for the lock to be released."))
                         {
@@ -470,11 +472,10 @@ namespace EunSung.TeamForge
                             moved = moved.Clone();
                             moved.Transform = OwnPose(target, previousState);
                         }
-                        SendOperation(CreateOperation("reparent_object", moved, previousState));
-                        return true;
+                        if (!SendWithMore(CreateOperation("reparent_object", moved, previousState))) return true;
                     }
                 }
-                return false;
+                return _sent != 0;
             }
 
             // Only independent edits may pass a held move. A later scan
