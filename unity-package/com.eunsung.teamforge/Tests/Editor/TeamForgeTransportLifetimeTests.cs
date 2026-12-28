@@ -57,7 +57,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase("401 Unauthorized", true)]
         [TestCase("503 Service Unavailable", false)]
-        [Category("Trial")] public async Task ARefusalIsNotTakenForAHostThatIsNotThere(string status, bool unauthorized)
+        public async Task ARefusalIsNotTakenForAHostThatIsNotThere(string status, bool unauthorized)
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();

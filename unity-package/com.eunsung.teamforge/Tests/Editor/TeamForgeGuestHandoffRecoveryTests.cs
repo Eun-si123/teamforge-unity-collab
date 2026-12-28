@@ -247,7 +247,7 @@ namespace EunSung.TeamForge.Tests
             CheckScenesCoveredBySaveDecision(false, newDirtyScene);
 
         [Test]
-        [Category("Trial")] public void VerifiedReconnectFindsTheSceneUnderItsNewName()
+        public void VerifiedReconnectFindsTheSceneUnderItsNewName()
         {
             RequireDisposableReconnectProject();
             var prefix = "Assets/__TeamForgeGuestRenamed_" + Guid.NewGuid().ToString("N");

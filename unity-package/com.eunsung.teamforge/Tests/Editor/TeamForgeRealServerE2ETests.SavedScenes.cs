@@ -109,7 +109,7 @@ namespace EunSung.TeamForge.Tests
 
         // The other Scene stays open and connected all the time.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
+        public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {

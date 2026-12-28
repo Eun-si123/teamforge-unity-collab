@@ -46,7 +46,7 @@ namespace EunSung.TeamForge.Tests
         private static void Raise(TerrainData terrain, int x, int y, float height) => terrain.SetHeights(x, y, new[,] { { height } });
 
         [Test]
-        [Category("Trial")] public void WhatTwoPeoplePaintedAtOtherPlacesIsAllThere()
+        public void WhatTwoPeoplePaintedAtOtherPlacesIsAllThere()
         {
             var (before, mine, theirs) = (NewTerrain(_grass, _sand), NewTerrain(_grass, _sand), NewTerrain(_grass, _sand));
             Raise(mine, 3, 4, 0.5f);
@@ -80,7 +80,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void TheSamePointStaysAsItWasSharedFirst()
+        public void TheSamePointStaysAsItWasSharedFirst()
         {
             var (before, mine, theirs) = (NewTerrain(_grass), NewTerrain(_grass), NewTerrain(_grass));
             Raise(mine, 3, 4, 0.5f);
@@ -94,7 +94,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ALayerThatOnePersonAddedComesWithWhatItIsPaintedOn()
+        public void ALayerThatOnePersonAddedComesWithWhatItIsPaintedOn()
         {
             var (before, mine, theirs) = (NewTerrain(_grass), NewTerrain(_grass, _sand), NewTerrain(_grass));
             mine.SetAlphamaps(2, 3, new[,,] { { { 0f, 1f } } });
@@ -106,7 +106,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AnotherResolutionOrOrderCannotBeMerged()
+        public void AnotherResolutionOrOrderCannotBeMerged()
         {
             var (before, mine) = (NewTerrain(_grass), NewTerrain(_grass));
             var finer = NewTerrain(_grass);

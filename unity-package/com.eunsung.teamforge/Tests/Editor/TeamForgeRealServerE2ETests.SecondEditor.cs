@@ -54,7 +54,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(100005, 101402, 200011, 100301, 100402, 200402, 200503, 104107)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(100005, 101402, 200011, 100301, 100402, 200402, 200503, 104107)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it, though not all at its start. CI gives its container enough for two.

@@ -387,7 +387,7 @@ namespace EunSung.TeamForge.Tests
 
 #if TEAMFORGE_TERRAIN
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth()
+        public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth()
         {
             string path = null, layer = null;
             byte[] theirs = null;

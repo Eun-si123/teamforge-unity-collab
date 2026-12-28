@@ -634,7 +634,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: the part was not shared yet, so what is in it was missed, and sharing stopped.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
+        public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
