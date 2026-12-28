@@ -572,5 +572,7 @@ namespace EunSung.TeamForge
         public long BaseRevision { get; }
         // The objects that a placed Prefab instance brings along.
         internal string[] PartIds { get; set; } = Array.Empty<string>();
+        // What it changes about an object that everyone has.
+        internal HierarchyOperationMessage Edit { get; set; }
     }
 }

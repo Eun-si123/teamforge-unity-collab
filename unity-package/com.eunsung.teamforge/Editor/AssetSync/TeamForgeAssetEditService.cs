@@ -360,7 +360,8 @@ namespace EunSung.TeamForge
             string reference = null;
             var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(localFileId, out reference);
             OfScene.TryGetValue(localFileId, out var before);
-            if (environment != before.Asset || reference != before.Reference)
+            if (environment != before.Asset || reference != before.Reference ||
+                (environment != null && Entries.TryGetValue(reference, out var restored) && restored.Asset == null))
             {
                 OfScene[localFileId] = (environment, reference);
                 if (environment == null) return;

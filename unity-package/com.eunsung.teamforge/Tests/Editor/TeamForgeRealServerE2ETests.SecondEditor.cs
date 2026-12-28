@@ -524,7 +524,7 @@ namespace EunSung.TeamForge.Tests
                         foreach (var item in AllIn(SceneManager.GetActiveScene()).Take(3)) item.name += " in Play Mode";
                         yield return null;
                         EditorApplication.ExitPlaymode();
-                        while (EditorApplication.isPlayingOrWillChangePlaymode) yield return null;
+                        while (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode) yield return null;
                     }
                     scene = SceneManager.GetSceneByPath(round.scene);
                 }
@@ -635,6 +635,14 @@ namespace EunSung.TeamForge.Tests
             "m_ConstrainProportionsScale",
         };
 
+        private static bool IsInAnotherScene(UnityEngine.Object component, UnityEngine.Object other)
+        {
+            var (here, there) = (SceneOf(component), SceneOf(other));
+            return here.IsValid() && there.IsValid() && here != there;
+        }
+
+        private static Scene SceneOf(UnityEngine.Object item) => item is Component part ? part.gameObject.scene : item is GameObject target ? target.scene : default;
+
         private static string ValuesOf(UnityEngine.Object component)
         {
             if (component == null) return "missing";
@@ -676,7 +684,8 @@ namespace EunSung.TeamForge.Tests
                             shown = value.stringValue;
                             break;
                         case SerializedPropertyType.ObjectReference:
-                            shown = value.objectReferenceValue is { } other && other != null ? $"{other.GetType().Name} '{other.name}' {AssetDatabase.GetAssetPath(other)}" : "none";
+                            // No file of a Scene can refer to an object in another Scene.
+                            shown = value.objectReferenceValue is { } other && other != null && !IsInAnotherScene(component, other) ? $"{other.GetType().Name} '{other.name}' {AssetDatabase.GetAssetPath(other)}" : "none";
                             break;
                         default:
                             enter = true;
@@ -791,6 +800,8 @@ namespace EunSung.TeamForge.Tests
                     _process.WaitForExit(10000);
                 }
                 _process?.Dispose();
+                // Unity can still call what was taken from its update just now.
+                _process = null;
             }
         }
     }

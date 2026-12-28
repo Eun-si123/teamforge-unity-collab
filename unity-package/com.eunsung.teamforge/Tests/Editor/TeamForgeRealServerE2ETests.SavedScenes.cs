@@ -296,7 +296,7 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.CloseScene(cave, true);
                 File.WriteAllText(record, asItWasSaved);
                 cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
-                Undo.DestroyObjectImmediate(cave.GetRootGameObjects().First(root => root.name == "Tower").transform.Find("Top").gameObject);
+                Undo.DestroyObjectImmediate(cave.GetRootGameObjects().First(PrefabUtility.IsAnyPrefabInstanceRoot).transform.Find("Top").gameObject);
                 Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
 
                 yield return live.Connect("ci-taken-out");

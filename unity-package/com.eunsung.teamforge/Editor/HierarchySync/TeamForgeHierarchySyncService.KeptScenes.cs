@@ -42,6 +42,7 @@ namespace EunSung.TeamForge
             public string deletingObjectId = string.Empty;
             // Made here, and nobody answered yet.
             public List<string> creating = new List<string>();
+            public List<HierarchyOperationMessage> changing = new List<HierarchyOperationMessage>();
             public List<string> undecidedPoses = new List<string>();
             public List<KeptScene> scenes = new List<KeptScene>();
             public List<KeptElsewhere> elsewhere = new List<KeptElsewhere>();
@@ -156,6 +157,7 @@ namespace EunSung.TeamForge
             var kept = new KeptLastShared { session = LastShared.Session, undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses };
             if (LastShared.OwnDeletion is { } own) (kept.deletingSceneId, kept.deletingObjectId) = own;
             kept.creating.AddRange(LastShared.OwnCreation);
+            kept.changing.AddRange(LastShared.OwnEdits.Values);
             var references = new List<GameObject>();
             foreach (var sceneId in LastShared.SceneIds)
             {
@@ -267,6 +269,7 @@ namespace EunSung.TeamForge
             foreach (var scene in kept.scenes) RestoreKeptScene(scene, references, compiled);
             if (LastShared.SceneIds.Contains(kept.deletingSceneId)) LastShared.OwnDeletion = (kept.deletingSceneId, kept.deletingObjectId);
             LastShared.OwnCreation.UnionWith(kept.creating);
+            foreach (var edit in kept.changing) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
             if (compiled) TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
             else
             {

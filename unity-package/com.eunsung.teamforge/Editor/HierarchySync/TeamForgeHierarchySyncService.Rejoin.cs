@@ -36,6 +36,8 @@ namespace EunSung.TeamForge
             // And what it was creating, with every part of an instance. The Session can have
             // it, and what of that is not here any more was deleted here.
             internal static readonly HashSet<string> OwnCreation = new HashSet<string>(StringComparer.Ordinal);
+            // And what it was changing, by object. Where the Session has just that, it is no teammate's.
+            internal static readonly Dictionary<string, HierarchyOperationMessage> OwnEdits = new Dictionary<string, HierarchyOperationMessage>(StringComparer.Ordinal);
             // Its undo came before the answer: these are new objects now.
             internal static readonly HashSet<GameObject> BroughtBack = new HashSet<GameObject>();
             // Taken out of what a teammate deleted, not moved by this user.
@@ -51,6 +53,7 @@ namespace EunSung.TeamForge
                 Plan = null;
                 OwnDeletion = null;
                 OwnCreation.Clear();
+                OwnEdits.Clear();
             }
         }
 
@@ -141,6 +144,7 @@ namespace EunSung.TeamForge
             }
             if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
                 LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
+            if (_pendingOperation is { Edit: { } edit } && LastShared.SceneIds.Contains(edit.sceneId)) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
             if (_pendingOperation is { Kind: "create_object", AuthorityBeforeLocalMutation: false } creating && LastShared.SceneIds.Contains(creating.SceneId))
             {
                 LastShared.OwnCreation.Add(Key(creating.SceneId, creating.ObjectId));
@@ -183,6 +187,8 @@ namespace EunSung.TeamForge
             LastShared.FromFile.Remove(sceneId);
             LastShared.Unrecorded.Remove(sceneId);
             LastShared.OwnCreation.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
+            foreach (var key in new List<string>(LastShared.OwnEdits.Keys))
+                if (LastShared.OwnEdits[key].sceneId == sceneId) LastShared.OwnEdits.Remove(key);
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);
@@ -193,7 +199,11 @@ namespace EunSung.TeamForge
             var plan = LastShared.Plan;
             var shared = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             foreach (var state in states)
-                if (state.SceneId == sceneId) shared.Add(state.ObjectId, state);
+            {
+                if (state.SceneId != sceneId) continue;
+                shared.Add(state.ObjectId, state);
+                NoteArrived(state);
+            }
 
             var local = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             var idOf = new Dictionary<GameObject, string>();
@@ -248,6 +258,36 @@ namespace EunSung.TeamForge
             plan.SceneIds.Add(sceneId);
             error = string.Empty;
             return true;
+        }
+
+        // My last change got there and its answer did not. What I did after it is newer.
+        private static void NoteArrived(TeamForgeHierarchyState state)
+        {
+            var key = Key(state.SceneId, state.ObjectId);
+            if (!LastShared.OwnEdits.TryGetValue(key, out var edit) || !LastShared.Rows.TryGetValue(key, out var before)) return;
+            var row = before.Clone();
+            switch (edit.kind)
+            {
+                case "rename_object" when state.Name == edit.name:
+                    row.Name = state.Name;
+                    break;
+                case "set_active_state" when state.ActiveState == edit.activeState:
+                    row.ActiveState = state.ActiveState;
+                    break;
+                case "set_object_settings" when state.TracksObjectSettings:
+                    if (state.Tag == edit.tag) row.Tag = state.Tag;
+                    if (state.Layer == edit.layer) row.Layer = state.Layer;
+                    if (state.StaticFlags == edit.staticFlags) row.StaticFlags = state.StaticFlags;
+                    break;
+                case "reparent_object" when state.ParentObjectId == edit.parentObjectId:
+                    row.ParentObjectId = state.ParentObjectId;
+                    row.SiblingIndex = state.SiblingIndex;
+                    row.Transform = state.Transform;
+                    break;
+                default:
+                    return;
+            }
+            LastShared.Rows[key] = row;
         }
 
         private static Dictionary<string, List<string>> SiblingOrders(IEnumerable<TeamForgeHierarchyState> states)

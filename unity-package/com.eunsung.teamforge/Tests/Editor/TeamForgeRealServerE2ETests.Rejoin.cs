@@ -180,6 +180,49 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Only this Editor changed it, twice. The Session has the first one, and nobody said so here.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsChangedAgainAfterItsAnswerWasLostIsShared()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Rock", "Shelf", "Crate" }) new GameObject(name);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-changed-twice");
+                yield return Until(() => SharedRow(GameObject.Find("Crate")) != null && TeamForgeAssetEditService.IsReady, "the saved Scene to be shared");
+                var rock = GameObject.Find("Rock");
+                var id = SharedRow(rock).ObjectId;
+                var (shelf, crate) = (GameObject.Find("Shelf").transform, GameObject.Find("Crate").transform);
+                var (shelfId, crateId) = (SharedRow(shelf.gameObject).ObjectId, SharedRow(crate.gameObject).ObjectId);
+                IEnumerator Twice(string what, Action first, Func<bool> hasFirst, Action second, Func<bool> hasSecond)
+                {
+                    live.LosesAnswers = true;
+                    first();
+                    Undo.FlushUndoRecordObjects();
+                    yield return Until(hasFirst, "the first " + what);
+                    yield return live.Drop();
+                    live.LosesAnswers = false;
+                    second();
+                    Undo.FlushUndoRecordObjects();
+                    yield return live.Connect("ci-changed-twice");
+                    yield return Until(hasSecond, "the second " + what);
+                    yield return live.UntilSameAsServer(rock.scene);
+                    for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                }
+
+                yield return Twice("name", () => rock.name = "Stone", () => teammate.Rows[id].name == "Stone", () => rock.name = "Boulder", () => teammate.Rows[id].name == "Boulder");
+                Assert.That(rock.name, Is.EqualTo("Boulder"));
+                yield return Twice("parent", () => Undo.SetTransformParent(rock.transform, shelf, "Put"), () => teammate.Rows[id].parentObjectId == shelfId,
+                    () => Undo.SetTransformParent(rock.transform, crate, "Put"), () => teammate.Rows[id].parentObjectId == crateId);
+                yield return Twice("tag", () => rock.tag = "Player", () => teammate.Rows[id].tag == "Player", () => rock.tag = "Finish", () => teammate.Rows[id].tag == "Finish");
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+
         // Delete and then Undo, as everyone does. The objects are saved in the
         // Scene, which still knows them by the identity that was deleted.
         // Someone looks into another Scene for a while. With the packaged Host,
