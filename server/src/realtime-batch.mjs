@@ -19,10 +19,10 @@ export const REALTIME_BATCH_ITEM_TYPES = Object.freeze(new Set(["lock_request", 
 // what changed on many selected objects, so that each object does not wait for
 // the answer to the one before it. A built-in shape comes alone, since its
 // Collider has to be answered with it. So does what was reviewed after a
-// connection was lost, and what gives other objects another place.
+// connection was lost, and a deletion or another order of what stays in a list.
 const isBatchedHierarchyEdit = ({ type, kind, primitiveTemplate, expectedHierarchyRevision }) => type === "hierarchy_operation" &&
   !primitiveTemplate && expectedHierarchyRevision === undefined &&
-  typeof kind === "string" && (kind === "create_object" || kind === "rename_object" || kind.startsWith("set_"));
+  typeof kind === "string" && (kind === "create_object" || kind === "reparent_object" || kind === "rename_object" || kind.startsWith("set_"));
 
 // Every batched item still counts toward the message rate limit, at one unit
 // per started group of this many items. A frame of up to sixteen items costs

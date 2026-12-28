@@ -299,11 +299,57 @@ test("one frame makes all the objects of a paste, each shared and answered as if
       reasons.push((await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict")).reason ?? "applied");
     assert.deepEqual(reasons, ["parent_locked_by_other_user", "stale_revision", "stale_revision", "applied", "stale_revision", "applied", "applied"]);
 
-    // What gives others another place, and what a Collider belongs to, comes alone.
+    // What changes a list in another way, and what a Collider belongs to, comes alone.
     editor.send(batch([create(20, base + 8), { ...create(5, base + 8), kind: "delete_object" }], "mixed"));
     assert.equal((await editor.next(forRequest("mixed"))).code, "invalid_realtime_batch");
     editor.send(batch([create(20, base + 8), create(22, base + 8, "", 0, { primitiveTemplate: "unity-cube-v1" })], "shape"));
     assert.equal((await editor.next(forRequest("shape"))).code, "invalid_realtime_batch");
+    editor.socket.close();
+    teammate.socket.close();
+  });
+});
+
+test("one frame moves several objects out of one list into another (#1143)", async () => {
+  await withServer({}, async url => {
+    const editor = await connect(url, { hierarchy: true });
+    editor.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0, objects: [] });
+    let seen = (await editor.next(message => message.type === "hierarchy_seed_accepted")).serverRevision;
+    const teammate = await connect(url, { userId: "editor-b", hierarchy: true });
+    await teammate.next(message => message.type === "hierarchy_snapshot");
+    const reasons = async count => {
+      const all = [];
+      for (let index = 0; index < count; index += 1) {
+        const answer = await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict");
+        seen = Math.max(seen, answer.serverRevision);
+        all.push(answer.reason ?? "applied");
+      }
+      return all;
+    };
+    editor.send(batch([1, 2, 3, 4, 5].map(index => create(index, seen, "", index - 1))));
+    await reasons(5);
+
+    let sent = 0;
+    const move = (index, siblingIndex, parentObjectId, baseRevision = seen) => ({ ...create(index, baseRevision, parentObjectId, siblingIndex),
+      kind: "reparent_object", requestId: `moved-${sent}`, operationId: `moved-${sent++}` });
+    // Each gives the ones behind it in the old list another place.
+    editor.send(batch([move(2, 0, madeId(1)), move(3, 1, madeId(1)), move(5, 2, madeId(1))]));
+    assert.deepEqual(await reasons(3), ["applied", "applied", "applied"]);
+
+    // A teammate has another one there now, which is news to all of them. What is behind the first is refused too.
+    teammate.send({ ...move(4, 0, madeId(1)), userId: "editor-b" });
+    const before = seen;
+    await reasons(1);
+    editor.send(batch([move(2, 0, "", before), move(3, 1, "", before)]));
+    assert.deepEqual(await reasons(2), ["stale_revision", "stale_revision"]);
+    editor.send(batch([move(2, 0, ""), move(3, 1, "")]));
+    assert.deepEqual(await reasons(2), ["applied", "applied"]);
+
+    // A place that only its own move changed does not hide a name that a teammate gave it. Two cannot be in each other.
+    teammate.send({ ...create(1, seen), kind: "rename_object", name: "Theirs", requestId: "name", operationId: "name", userId: "editor-b" });
+    const known = seen;
+    await reasons(1);
+    editor.send(batch([move(3, 0, madeId(5), known), { ...create(1, known), kind: "rename_object", name: "Mine", requestId: "mine", operationId: "mine" }, move(5, 0, madeId(3), known)]));
+    assert.deepEqual(await reasons(3), ["applied", "stale_revision", "stale_revision"]);
     editor.socket.close();
     teammate.socket.close();
   });
