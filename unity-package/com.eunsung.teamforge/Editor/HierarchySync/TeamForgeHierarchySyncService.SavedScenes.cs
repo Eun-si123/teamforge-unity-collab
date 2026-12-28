@@ -43,7 +43,11 @@ namespace EunSung.TeamForge
 
         private static string SavedScenePath(string sceneId) => SavedScenesFolder + "/" + sceneId + ".json";
 
-        private static string HashOfScene(Scene scene)
+        // Unity's own is much faster, and this is only about files on this computer.
+        private static string HashOfScene(Scene scene) => Hash128.Compute(File.ReadAllBytes(scene.path)).ToString();
+
+        // One that an earlier version wrote down.
+        private static string OldHashOfScene(Scene scene)
         {
             using (var file = File.OpenRead(scene.path))
             using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(file));
@@ -310,7 +314,7 @@ namespace EunSung.TeamForge
             var settings = TeamForgeConnectionService.Settings;
             return File.Exists(path) && JsonUtility.FromJson<SavedScene>(File.ReadAllText(path)) is { } saved &&
                 saved.projectId == settings.ProjectId && saved.sessionId == settings.SessionId &&
-                saved.hash == HashOfScene(scene) ? saved : null;
+                saved.hash == (saved.hash.Length == 32 ? HashOfScene(scene) : OldHashOfScene(scene)) ? saved : null;
         }
 
         private static SavedScene TryReadSavedScene(string sceneId, Scene scene)

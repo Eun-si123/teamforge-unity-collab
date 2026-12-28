@@ -85,14 +85,15 @@ namespace EunSung.TeamForge
 
         // For each identity that no object has, Unity looks through everything that is open. For all
         // deleted objects of a Session that takes long, so this looks for them once. It holds until it
-        // is disposed: for a loop that makes no objects.
-        internal static GoneIdentities LookForAll(IEnumerable<string> objectIds)
+        // is disposed: for a loop that makes no objects. A new object has an identity that Unity does
+        // not know before its Scene is saved, which `isOfNew` looks for too.
+        internal static GoneIdentities LookForAll(IEnumerable<string> objectIds, bool isOfNew = false)
         {
             var (names, ids) = (new List<string>(), new List<GlobalObjectId>());
             foreach (var objectId in objectIds)
             {
                 if (!(TeamForgeHierarchyIdentityRegistry.SavedIdOf(objectId) is { } saved) || !GlobalObjectId.TryParse(saved, out var id) || id.identifierType == 0 ||
-                    TeamForgeSavedIdentityOwners.TryFindOwner(id, saved, out _)) continue;
+                    (!isOfNew && TeamForgeSavedIdentityOwners.TryFindOwner(id, saved, out _))) continue;
                 names.Add(saved);
                 ids.Add(id);
             }
@@ -104,6 +105,8 @@ namespace EunSung.TeamForge
             for (var index = 0; index < found.Length; index++) if (found[index] == null) _gone.Add(names[index]);
             return before;
         }
+
+        internal static bool IsKnownGone(string objectId) => _gone != null && _gone.Contains(objectId);
 
         private static HashSet<string> _gone;
 
@@ -119,7 +122,7 @@ namespace EunSung.TeamForge
             if (TeamForgeSavedIdentityOwners.TryFindOwner(globalObjectId, objectId, out gameObject) && gameObject.scene.isLoaded &&
                 TryGetFileObjectId(gameObject, out var current) && current == objectId) return true;
             gameObject = null;
-            if (_gone != null && _gone.Contains(objectId)) return false;
+            if (IsKnownGone(objectId)) return false;
             var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(globalObjectId);
             gameObject = resolved as GameObject;
             if (gameObject == null && resolved is Component component)
