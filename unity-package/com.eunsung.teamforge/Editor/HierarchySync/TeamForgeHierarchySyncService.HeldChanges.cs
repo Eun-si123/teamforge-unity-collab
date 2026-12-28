@@ -627,11 +627,21 @@ namespace EunSung.TeamForge
                     if (deleted.Contains(target.gameObject)) top = target;
                 return top;
             }
-            foreach (var parent in deleted)
-                foreach (var child in SharedChildrenOf(parent.transform, parent.scene))
+            var parents = new Stack<Transform>();
+            foreach (var target in deleted) parents.Push(target.transform);
+            while (parents.Count != 0)
+            {
+                var parent = parents.Pop();
+                foreach (var child in SharedChildrenOf(parent, parent.gameObject.scene))
                 {
                     var target = child.gameObject;
-                    if (deleted.Contains(target) || HasPrefabDefinedPlacement(target)) continue;
+                    if (deleted.Contains(target)) continue;
+                    if (HasPrefabDefinedPlacement(target))
+                    {
+                        // It goes with its instance, but not what was put in it.
+                        parents.Push(child);
+                        continue;
+                    }
                     TryGetSceneId(target.scene, out var sceneId);
                     var top = TopDeletedAbove(child);
                     var place = top.parent;
@@ -659,6 +669,7 @@ namespace EunSung.TeamForge
                     if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(child);
                     EditorSceneManager.MarkSceneDirty(target.scene);
                 }
+            }
         }
 
         // Undoing the creation of an object takes everything in it along, and
