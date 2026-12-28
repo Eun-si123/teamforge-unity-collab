@@ -17,7 +17,7 @@ namespace EunSung.TeamForge
         private const string MetaExtension = ".meta";
         private const string Scripted = "ScriptedImporter";
         private const string Video = "VideoClipImporter";
-        private const string Aseprite = "  script: {fileID: 11500000, guid: ASEGUID, type: 3}";
+        private const string Aseprite = "  script: {fileID: 11500000, guid: 62a9f0aa5b59740cfbadc7e5f9823bb0, type: 3}";
 
         private static class Patterns
         {

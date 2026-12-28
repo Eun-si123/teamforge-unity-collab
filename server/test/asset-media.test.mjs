@@ -59,7 +59,7 @@ test("text and shaders have the importer that Unity itself has for them, and nev
   const input = "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n";
   for (const [path, importer, settings] of [["Assets/a.json", "TextScriptImporter"], ["Assets/a.shader", "ShaderImporter"], ["Assets/a.hlsl", "ShaderIncludeImporter"],
     ["Assets/a.compute", "ComputeShaderImporter"],
-    ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/Hero.aseprite", "ScriptedImporter", layered("ASEGUID")],
+    ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/Hero.aseprite", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")],
     ["Assets/Hero.psb", "ScriptedImporter", layered("b2a9591990af98743ba3ff7cf1000886")], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
     ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`],
     ...["", " ", " Assets/Editor/a.cs", " Scripts/\uC785\uB825 a.cs", " ./a.cs"].map(place =>
@@ -68,7 +68,7 @@ test("text and shaders have the importer that Unity itself has for them, and nev
     assert.equal(isMediaContent(path, bytes), !/\.(?:png|psb|aseprite)$/.test(path), path);
   }
   for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
-    ["Assets/a.psb", "TextureImporter"], ["Assets/a.psb", "ScriptedImporter", layered("ASEGUID")], ["Assets/a.ase", "ScriptedImporter", graph],
+    ["Assets/a.psb", "TextureImporter"], ["Assets/a.psb", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")], ["Assets/a.ase", "ScriptedImporter", graph],
     ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
     ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 2\n`],
