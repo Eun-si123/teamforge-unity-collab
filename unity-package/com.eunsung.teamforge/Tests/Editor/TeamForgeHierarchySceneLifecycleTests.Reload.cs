@@ -196,13 +196,13 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // The Session was never told about this Rigidbody, which is no edit.
+        // The Session was never told about this Rigidbody, which is no edit. So it is in one
+        // where Components have no edits of their own.
         [Test]
         public void AValueTheSessionDoesNotKnowIsNoEditAfterCompiling()
         {
             using (new NegotiatedCapability("RigidbodyAvailable"))
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
-            using (new ComponentEditScope())
             using (new KnownSession())
             {
                 var root = scenario.FirstRoot;

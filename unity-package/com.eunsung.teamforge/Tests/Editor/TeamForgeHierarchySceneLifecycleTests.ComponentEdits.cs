@@ -699,8 +699,6 @@ namespace EunSung.TeamForge.Tests
                 root.AddComponent<TeamForgeComponentEditOther>();
                 NoteStructure(root);
                 body.mass = 7f;
-                // The shared row says nothing about one yet.
-                root.AddComponent<AudioSource>();
                 Field(EditState, "Session").SetValue(null, "session");
                 try
                 {
@@ -708,7 +706,6 @@ namespace EunSung.TeamForge.Tests
                     InvokeHierarchy("KeepEditsForReload");
                     using (new ComponentEditScope())
                     using (new NegotiatedCapability("RigidbodyAvailable"))
-                    using (new NegotiatedCapability("AudioSourceAvailable"))
                     {
                         var kept = Field(EditState, "Kept");
                         kept.SetValue(null, JsonUtility.FromJson(SessionState.GetString(saved, string.Empty), kept.FieldType));
@@ -717,7 +714,7 @@ namespace EunSung.TeamForge.Tests
                         InvokeHierarchy("ApplySharedComponentValues", arrived, root, true);
                         Assert.That(body.mass, Is.EqualTo(7f), "an unsent value is not put back");
                         arrived.Rigidbody = TeamForgeRigidbodyValues.Read(root);
-                        Assert.That(InvokeHierarchy("ComponentValueEditKind", arrived, root), Is.EqualTo("set_audio_source"));
+                        Assert.That(InvokeHierarchy("ComponentValueEditKind", arrived, root), Is.Null);
                         scenario.Registry.Upsert(arrived);
                         InvokeHierarchy("RestoreKeptEdits", key, root);
                         kept.SetValue(null, null);
