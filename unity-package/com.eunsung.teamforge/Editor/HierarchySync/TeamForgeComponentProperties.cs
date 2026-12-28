@@ -232,6 +232,9 @@ namespace EunSung.TeamForge
 
         // "", "asset:<GUID>:<file id>", "object:<shared id>" or
         // "component:<shared id>|<index>|<type>".
+        // A reference to something that is gone.
+        internal const string Missing = "missing";
+
         private static string ReferenceTo(SerializedProperty property, GameObject owner, Func<GameObject, string> sharedIdOf, out bool isLocal)
         {
             isLocal = false;
@@ -239,7 +242,7 @@ namespace EunSung.TeamForge
             if (value == null)
             {
                 isLocal = TeamForgeAssetReference.IsMissing(property);
-                return isLocal ? "missing" : string.Empty;
+                return isLocal ? Missing : string.Empty;
             }
             if (EditorUtility.IsPersistent(value))
             {
