@@ -48,7 +48,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(4104, 6202, 7001, 4004, 4007, 4105, 4204, 4205, 5001, 5002, 5204, 6001, 6007, 6104, 6204, 7002)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(4205, 4004, 4105, 5, 1001, 4008, 4010, 4110, 4111, 4210, 4211, 5010, 6010, 6110, 6210, 7010, 204, 1210)] int seed)
         {
             GameObject tower = null;
             var folder = string.Empty;
@@ -153,6 +153,8 @@ namespace EunSung.TeamForge.Tests
             if (away > 0) yield return connect();
         }
 
+        // Without what 2D physics has: Unity allows it and that of 3D on one object only when
+        // two people add them at once, and then both can only keep their own.
         private static readonly string[] AddedTypes =
         {
             "UnityEngine.BoxCollider, UnityEngine.PhysicsModule", "UnityEngine.CapsuleCollider, UnityEngine.PhysicsModule", "UnityEngine.Rigidbody, UnityEngine.PhysicsModule",
@@ -162,7 +164,7 @@ namespace EunSung.TeamForge.Tests
             "UnityEngine.Animator, UnityEngine.AnimationModule", "UnityEngine.ParticleSystem, UnityEngine.ParticleSystemModule", "UnityEngine.Canvas, UnityEngine.UIModule",
             "UnityEngine.CanvasGroup, UnityEngine.UIModule", "UnityEngine.UI.Image, UnityEngine.UI", "UnityEngine.UI.Button, UnityEngine.UI", "UnityEngine.UI.VerticalLayoutGroup, UnityEngine.UI",
             "UnityEngine.SpriteRenderer, UnityEngine.CoreModule", "UnityEngine.TrailRenderer, UnityEngine.CoreModule", "UnityEngine.SkinnedMeshRenderer, UnityEngine.CoreModule",
-            "UnityEngine.Rigidbody2D, UnityEngine.Physics2DModule", "UnityEngine.PolygonCollider2D, UnityEngine.Physics2DModule", "UnityEngine.CharacterController, UnityEngine.PhysicsModule",
+            "UnityEngine.Grid, UnityEngine.GridModule", "UnityEngine.Rendering.SortingGroup, UnityEngine.CoreModule",
             "UnityEngine.TextMesh, UnityEngine.TextRenderingModule", "UnityEngine.WindZone, UnityEngine.WindModule", "UnityEngine.Playables.PlayableDirector, UnityEngine.DirectorModule",
             "UnityEngine.AI.NavMeshAgent, UnityEngine.AIModule", "UnityEngine.Video.VideoPlayer, UnityEngine.VideoModule", "UnityEngine.UI.Text, UnityEngine.UI",
             "UnityEngine.UI.ScrollRect, UnityEngine.UI", "UnityEngine.EventSystems.EventTrigger, UnityEngine.UI", "UnityEngine.ConfigurableJoint, UnityEngine.PhysicsModule",

@@ -246,9 +246,10 @@ namespace EunSung.TeamForge
             // An answer on its way can be this very move. One to another parent takes the pose along.
             if (HasPendingTransformForObject(shared.SceneId, shared.ObjectId) || TargetFor(shared.SceneId, shared.ObjectId) is { } busy && TargetFor(target) != busy ||
                 TeamForgeHierarchySyncService.IsReconciliationPendingFor(shared.SceneId, shared.ObjectId, target)) return false;
-            var pose = OwnPose(target, shared.Transform);
+            var before = TeamForgeHierarchySyncService.SharedPoseFor(shared, target);
+            var pose = OwnPose(target, before);
             // What needs a decision keeps its draft.
-            if (shared.Transform.ApproximatelyEquals(pose) || ProtectedConflictKeys.Contains(key) ||
+            if (before.ApproximatelyEquals(pose) || ProtectedConflictKeys.Contains(key) ||
                 RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId) || HasRecoveryReview(shared.SceneId, shared.ObjectId)) return true;
             if (TargetFor(target) is { } tracked)
             {
@@ -257,13 +258,13 @@ namespace EunSung.TeamForge
                     if (!_syncBlocked && _lastObservedState != null && _lastObservedState.ApproximatelyEquals(pose) &&
                         !(RecoveryShared.TryGetValue(key, out var reviewed) && reviewed.PreservedReviewEdit != null))
                     {
-                        _lastObservedState = shared.Transform.Clone();
-                        _lastConfirmedState = shared.Transform.Clone();
-                        _stateAtLockRequest = shared.Transform.Clone();
+                        _lastObservedState = before.Clone();
+                        _lastConfirmedState = before.Clone();
+                        _stateAtLockRequest = before.Clone();
                     }
             }
             // Tracking said why a selected one is not shared.
-            else if (isTooLarge || !Selection.Contains(target)) KeptPoses.Waiting[key] = (target, shared.Transform.Clone());
+            else if (isTooLarge || !Selection.Contains(target)) KeptPoses.Waiting[key] = (target, before);
             return true;
         }
 

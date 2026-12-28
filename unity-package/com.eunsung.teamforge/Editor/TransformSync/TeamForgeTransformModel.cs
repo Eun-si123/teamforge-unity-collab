@@ -177,6 +177,15 @@ namespace EunSung.TeamForge
             AnchoredPosition.Equals(other.AnchoredPosition) && AnchorMin.Equals(other.AnchorMin) &&
             AnchorMax.Equals(other.AnchorMax) && Pivot.Equals(other.Pivot) && SizeDelta.Equals(other.SizeDelta);
 
+        internal TeamForgeTransformState WithNewLayout()
+        {
+            var pose = Clone();
+            var middle = new Vector2(0.5f, 0.5f);
+            (pose.HasRectLayout, pose.AnchoredPosition, pose.AnchorMin, pose.AnchorMax, pose.Pivot, pose.SizeDelta) =
+                (true, LocalPosition, middle, middle, middle, new Vector2(100f, 100f));
+            return pose;
+        }
+
         public TeamForgeTransformState Clone()
         {
             return (TeamForgeTransformState)MemberwiseClone();
