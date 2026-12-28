@@ -209,7 +209,7 @@ namespace EunSung.TeamForge
             _nextCheck = EditorApplication.timeSinceStartup + CheckSeconds;
             var offers = new List<Offer>();
             foreach (var file in Deleted.Values)
-                if (!KeptHere.Contains(file.asset) && TeamForgeNewAssets.IsHere(file.asset) && AssetDatabase.GUIDToAssetPath(file.asset) is var path && IsDeletedPath(path))
+                if (!KeptHere.Contains(file.asset) && TeamForgeNewAssets.IsHere(file.asset) && !IsOnItsWay(file.asset) && AssetDatabase.GUIDToAssetPath(file.asset) is var path && IsDeletedPath(path))
                     offers.Add(new Offer { Asset = file.asset, Path = path, By = file.by ?? string.Empty });
             offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
             if (IsSame(offers)) return;
@@ -220,6 +220,9 @@ namespace EunSung.TeamForge
             if (!isAnyNew) return;
             TeamForgeTeammateNews.Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
         }
+
+        // Changed here since. Once that is shared, everyone has the file again.
+        private static bool IsOnItsWay(string guid) => TeamForgeNewAssets.IsOnItsWay(guid) || TeamForgeMediaAssets.IsOnItsWay(guid);
 
         internal static string Summary(IReadOnlyList<Offer> offers, bool isKorean)
         {
@@ -245,7 +248,7 @@ namespace EunSung.TeamForge
             var paths = new List<string>();
             var held = new List<string>();
             foreach (var offer in offers)
-                if (Deleted.ContainsKey(offer.Asset) && AssetDatabase.GUIDToAssetPath(offer.Asset) == offer.Path && TeamForgeNewAssets.IsHere(offer.Asset))
+                if (Deleted.ContainsKey(offer.Asset) && AssetDatabase.GUIDToAssetPath(offer.Asset) == offer.Path && TeamForgeNewAssets.IsHere(offer.Asset) && !IsOnItsWay(offer.Asset))
                     (HasUnsavedChanges(offer.Asset, offer.Path) ? held : paths).Add(offer.Path);
             var failed = new List<string>();
             if (paths.Count != 0 && isToTrash) AssetDatabase.MoveAssetsToTrash(paths.ToArray(), failed);

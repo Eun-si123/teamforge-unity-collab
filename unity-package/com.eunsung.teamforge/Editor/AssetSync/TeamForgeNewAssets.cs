@@ -290,6 +290,9 @@ namespace EunSung.TeamForge
 
         internal static bool IsFollowing => _known != null;
 
+        internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) || 
+            new List<(string Guid, string Text)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
+
         internal static bool IsOnlyHere(string guid) => OnlyHere.Contains(guid);
 
         // What this user had, next to a teammate's version of it.
