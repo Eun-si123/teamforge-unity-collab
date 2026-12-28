@@ -754,7 +754,7 @@ namespace EunSung.TeamForge
             try
             {
                 var results = TeamForgeDoctor.Run();
-                _doctorSummary = TeamForgeDoctor.Summary(results, UseKorean()) + TeamForgeDoctor.ToReview(results);
+                _doctorSummary = TeamForgeDoctor.Summary(results, UseKorean()) + TeamForgeDoctor.ToReview(results, UseKorean());
             }
             catch (Exception exception)
             {
