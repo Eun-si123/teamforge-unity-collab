@@ -256,14 +256,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AFolderWithASceneInItIsNotMovedByHalf()
+        public void AFolderWithAnUnknownFileInItIsNotMovedByHalf()
         {
             using (var folder = new MovesFolder())
             {
                 var red = folder.Material("Red");
                 var path = AssetDatabase.GUIDToAssetPath(red);
-                var scene = folder.Path + "/Run.unity";
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
+                var unknown = folder.Path + "/Run.xyz";
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, unknown }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.xyz" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.Empty);
                 TeamForgeAssetMoves.Note(new[] { folder.Path, path }, new[] { "Assets/Before", "Assets/Before/Red.mat" });
@@ -279,7 +279,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(MovesField<List<string>>("ToSend"), Is.EqualTo(new[] { red }));
 
                 // Whoever joins later must not get the shared place back into a folder that is not shared.
-                TeamForgeAssetMoves.Note(new[] { folder.Path, path, scene }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.unity" });
+                TeamForgeAssetMoves.Note(new[] { folder.Path, path, unknown }, new[] { "Assets/Before", "Assets/Before/Red.mat", "Assets/Before/Run.xyz" });
                 Assert.That(MovesField<List<string>>("ToSend"), Is.Empty);
                 Assert.That(MovesField<List<string>>("ToForget"), Is.EqualTo(new[] { red }));
             }
