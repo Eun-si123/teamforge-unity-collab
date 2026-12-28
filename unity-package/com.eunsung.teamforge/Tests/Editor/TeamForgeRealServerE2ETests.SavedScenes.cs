@@ -153,6 +153,14 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(GameObject.Find("Rack/Jar"), Is.Not.Null);
                 Assert.That(teammate.Rows.Values.Count(row => row.name == "Rock"), Is.EqualTo(1));
                 Assert.That(rock != null && rock.scene == home, Is.True);
+
+                // The file still says that they wait.
+                Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene to be back");
+                yield return live.UntilSameAsServer(cave);
+                yield return live.UntilSameAsServer(home);
+                foreach (var name in new[] { "Leaf", "Rock", "Jar" }) Assert.That(teammate.Rows.Values.Count(row => row.name == name), Is.EqualTo(1), name);
                 Assert.That(teammate.Refusals, Is.Empty);
                 EditorSceneManager.CloseScene(cave, true);
                 AssetDatabase.DeleteAsset(cavePath);
