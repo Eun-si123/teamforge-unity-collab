@@ -66,8 +66,8 @@ namespace EunSung.TeamForge.Tests
                 teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
                 teammate.Create("Theirs", string.Empty);
                 yield return Until(() => teammate.Rows.Count == before + PastedObjects + 1, "the whole house");
-                Assert.That(TeamForgeConnectionService.MessagesSent - sent, Is.LessThan(PastedObjects), "Its objects are not sent one by one.");
                 yield return live.UntilSameAsServer(house.scene);
+                Assert.That(TeamForgeConnectionService.MessagesSent - sent, Is.LessThan(PastedObjects), "Its objects and their Components are not sent one by one.");
 
                 Undo.PerformUndo();
                 yield return Until(() => teammate.Rows.Count == before + 1, "the paste to be undone");

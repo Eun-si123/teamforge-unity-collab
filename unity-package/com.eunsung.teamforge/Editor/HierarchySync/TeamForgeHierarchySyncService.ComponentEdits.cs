@@ -13,6 +13,9 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         private const int MaximumEditsInFlight = 8;
+        // To a server that takes those of many objects together, as after a paste.
+        private const int MaximumEditsAtOnce = 16;
+        private const int MaximumBatchedEditsInFlight = 64;
         private const double EditIntervalSeconds = 0.05;
         private const double SameObjectIntervalSeconds = 0.1;
         private const double RetrySeconds = 0.5;
@@ -327,8 +330,15 @@ namespace EunSung.TeamForge
 
         private static void SendComponentEdits(double now)
         {
+            var (atOnce, inFlight) = TeamForgeConnectionService.HierarchyBatchesAvailable
+                ? (MaximumEditsAtOnce, MaximumBatchedEditsInFlight) : (1, MaximumEditsInFlight);
             if ((ComponentEdits.Tracker.Changed.Count == 0 && ComponentEdits.StructureChanged.Count == 0) || now < ComponentEdits.NextSend ||
-                ComponentEdits.InFlight.Count >= MaximumEditsInFlight) return;
+                ComponentEdits.InFlight.Count >= inFlight) return;
+            using (TeamForgeConnectionService.BatchRealtime()) SendComponentEdits(now, atOnce, inFlight);
+        }
+
+        private static void SendComponentEdits(double now, int atOnce, int inFlight)
+        {
             var end = EditorApplication.timeSinceStartup + TickBudgetSeconds;
             var targets = new List<GameObject>();
             foreach (var target in ComponentEdits.StructureChanged) targets.Add(TeamForgeComponentEditTracker.Living(target) ?? target);
@@ -360,7 +370,7 @@ namespace EunSung.TeamForge
                         $"Your change to '{state.Name}' is shared when {held.ownerDisplayName} is done with it.");
                     continue;
                 }
-                if (SendComponentEditsOf(target, state, key, now)) return;
+                if (SendComponentEditsOf(target, state, key, now) && (--atOnce == 0 || ComponentEdits.InFlight.Count >= inFlight)) return;
                 if (EditorApplication.timeSinceStartup >= end) return;
             }
         }
