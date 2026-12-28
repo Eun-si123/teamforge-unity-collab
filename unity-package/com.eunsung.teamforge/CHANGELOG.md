@@ -16,6 +16,7 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- When two people paint the same Terrain before either has the other's version, everyone gets the work of both: heights, painted Layers, grass, holes and trees are put together point by point. Before, only the version that was saved first stayed, and the other was a copy beside it. That copy is still made when both painted the same point, or when one of them chose another resolution. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Scene that you rename or move, alone or with its folder, moves in your teammates' Projects too, also when they have it open with changes. Before, neither the Scene nor anything else in that folder did, and a Guest who renamed the shared Scene could not reconnect. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When a Scene is open beside another and you close and open it again, what waited in it for a teammate is still shared, and an object that you dragged from it to the other Scene is there once. Before, sharing could pause until you joined again. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - What you bake the occlusion culling of a Scene to is in your teammates' Scenes too, and lights that you bake again show there at once. Before, the first was not shared, and the second needed the Scene to be opened again. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

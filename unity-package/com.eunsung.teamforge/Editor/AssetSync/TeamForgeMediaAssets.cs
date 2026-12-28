@@ -44,6 +44,8 @@ namespace EunSung.TeamForge
             internal string Here;
             // Sent or received in this Session. One that was only read when it began can be another than everyone has.
             internal bool IsInStep;
+            // Its contents are kept, to tell later what was painted on it since.
+            internal bool HasBase;
         }
 
         private sealed class Sent
@@ -69,6 +71,8 @@ namespace EunSung.TeamForge
             internal MemoryStream Seen;
             // The one here whose changes are in a copy already, if it had any.
             internal string SafeStamp;
+            // What was painted on the one here, for when this one is in its place.
+            internal TeamForgeTerrainMerge.Work Painted;
             internal int Tries;
             internal bool IsCode => TeamForgeMediaFiles.IsCode(File.path, Meta);
         }
@@ -112,7 +116,7 @@ namespace EunSung.TeamForge
         private static readonly List<string> ToTakeBack = new List<string>();
         private static readonly Dictionary<string, Wanted> ToGet = new Dictionary<string, Wanted>(StringComparer.Ordinal);
         private static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
-        private static Task<List<(string Guid, string Path, TeamForgeMediaFiles.Version Version)>> _reading;
+        private static Task<List<(string Guid, string Path, TeamForgeMediaFiles.Version Version, bool HasBase)>> _reading;
         private static Task<bool> _check;
         private static Wanted _checked;
         private static Sent _sent;
@@ -235,6 +239,7 @@ namespace EunSung.TeamForge
             public bool hasScripts;
             public List<string> taken = new List<string>();
             public List<string> inStep = new List<string>();
+            public List<string> withBase = new List<string>();
             public List<string> toTakeBack = new List<string>();
             public List<string> shared = new List<string>();
             public List<string> hashes = new List<string>();
@@ -259,6 +264,7 @@ namespace EunSung.TeamForge
                 kept.hashes.Add(pair.Value.Hash);
                 kept.here.Add(pair.Value.Here);
                 if (pair.Value.IsInStep) kept.inStep.Add(pair.Key);
+                if (pair.Value.HasBase) kept.withBase.Add(pair.Key);
             }
             kept.stamped.AddRange(Stamps.Keys);
             kept.stamps.AddRange(Stamps.Values);
@@ -283,6 +289,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.shared.Count; index++)
                 Shared[kept.shared[index]] = new SharedFile { Hash = kept.hashes[index], Here = kept.here[index] };
             foreach (var guid in kept.inStep) Shared[guid].IsInStep = true;
+            foreach (var guid in kept.withBase) Shared[guid].HasBase = true;
             ToTakeBack.AddRange(kept.toTakeBack);
             for (var index = 0; index < kept.stamped.Count; index++) Stamps[kept.stamped[index]] = kept.stamps[index];
             InSession.UnionWith(kept.inSession);
@@ -432,7 +439,7 @@ namespace EunSung.TeamForge
                 if (!_reading.IsCompleted) return;
                 var done = _reading;
                 _reading = null;
-                if (done.Status == TaskStatus.RanToCompletion) foreach (var file in done.Result) NoteRead(file.Guid, file.Path, file.Version);
+                if (done.Status == TaskStatus.RanToCompletion) foreach (var file in done.Result) NoteRead(file.Guid, file.Path, file.Version, file.HasBase);
             }
             if (now >= _nextRead)
             {
@@ -440,7 +447,7 @@ namespace EunSung.TeamForge
                 ToRead.InsertRange(0, ToReadLater);
                 ToReadLater.Clear();
             }
-            var files = new List<(string Guid, string Path)>();
+            var files = new List<(string Guid, string Path, bool KeepsBase)>();
             for (long bytes = 0; ToRead.Count != 0 && files.Count < FilesReadAtOnce && bytes < BytesReadAtOnce;)
             {
                 var guid = ToRead[0];
@@ -456,15 +463,44 @@ namespace EunSung.TeamForge
                 var size = new FileInfo(path).Length;
                 // One this large cannot be shared, nor what replaces it told from it.
                 if (!Changed.Contains(guid) && !ToGet.ContainsKey(guid) && size > TeamForgeConnectionService.MaxAssetMediaFileBytes) continue;
-                files.Add((guid, path));
+                files.Add((guid, path, !Changed.Contains(guid) && !ToGet.ContainsKey(guid) && TypeNameOf(path) == TeamForgeTerrainMerge.TypeName));
                 bytes += size;
             }
             if (files.Count == 0) return;
             var project = Directory.GetCurrentDirectory();
-            _reading = Task.Run(() => files.ConvertAll(file => (file.Guid, file.Path, TeamForgeMediaFiles.Read(Path.Combine(project, file.Path)))));
+            _reading = Task.Run(() => files.ConvertAll(file =>
+            {
+                var path = Path.Combine(project, file.Path);
+                var version = TeamForgeMediaFiles.Read(path);
+                return (file.Guid, file.Path, version, version != null && file.KeepsBase &&
+                    TryKeepBase(Path.Combine(project, BaseOf(file.Guid)), path) && TeamForgeMediaFiles.StampOf(path) == version.Stamp);
+            }));
         }
 
-        private static void NoteRead(string guid, string path, TeamForgeMediaFiles.Version version)
+        // The version of a Terrain that this Project and the Session last had in common.
+        private static string BaseOf(string guid) => Folder + "/base-" + guid;
+
+        private static bool TryKeepBase(string kept, string path)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(kept));
+                File.Copy(path, kept, true);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        // After it was sent or received, and before anyone paints on it again.
+        private static void KeepBase(string guid, string path, string stamp)
+        {
+            Shared[guid].HasBase = TypeNameOf(path) == TeamForgeTerrainMerge.TypeName && TeamForgeMediaFiles.StampOf(path) == stamp && TryKeepBase(BaseOf(guid), path);
+        }
+
+        private static void NoteRead(string guid, string path, TeamForgeMediaFiles.Version version, bool hasBase)
         {
             if (version == null)
             {
@@ -485,7 +521,7 @@ namespace EunSung.TeamForge
             }
             else if (!isChanged)
             {
-                if (!Shared.ContainsKey(guid) && !Unknown.Contains(guid)) Shared[guid] = new SharedFile { Hash = version.Hash, Here = version.Hash };
+                if (!Shared.ContainsKey(guid) && !Unknown.Contains(guid)) Shared[guid] = new SharedFile { Hash = version.Hash, Here = version.Hash, HasBase = hasBase };
             }
             else if (Shared.TryGetValue(guid, out var shared) && shared.Here == version.Hash)
             {
@@ -767,6 +803,7 @@ namespace EunSung.TeamForge
         {
             var (guid, path) = (_sent.Guid, _sent.Path);
             Shared[guid] = new SharedFile { Hash = _sent.Version.Hash, Here = _sent.Version.Hash, IsInStep = true };
+            if (TeamForgeNewAssets.IsHere(guid)) KeepBase(guid, AssetDatabase.GUIDToAssetPath(guid), _sent.Version.Stamp);
             _sent = null;
             InSession.Add(guid);
             Fresh.Remove(guid);
@@ -925,7 +962,12 @@ namespace EunSung.TeamForge
                 var path = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
                 Stamps[wanted.File.asset] = TeamForgeMediaFiles.StampOf(path);
                 Shared[wanted.File.asset].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
+                KeepBase(wanted.File.asset, path, Stamps[wanted.File.asset]);
             }
+            // Saved like any other change, so that everyone gets the work of both.
+            foreach (var wanted in written)
+                if (wanted.Painted != null && AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GUIDToAssetPath(wanted.File.asset)) is { } theirs &&
+                    TeamForgeTerrainMerge.Apply(wanted.Painted, theirs)) AssetDatabase.SaveAssetIfDirty(theirs);
             if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeSceneEnvironment.ShowBakedAgain(paths);
             if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
@@ -999,13 +1041,18 @@ namespace EunSung.TeamForge
             // A class is found by the name of its file, which changes with it. Its folder stays as it is here.
             var renamed = here.Substring(0, here.LastIndexOf('/')) + place.Substring(place.LastIndexOf('/'));
             if (isCode && here != renamed && !IsPlaceTaken(renamed) && TeamForgeAssetMoves.MoveHere(file.asset, here, renamed).Length == 0) here = renamed;
-            if (wanted.SafeStamp != own.Stamp && IsChangedHere(wanted)) TeamForgeNewAssets.KeepCopy(here, copy =>
+            if (wanted.SafeStamp != own.Stamp && IsChangedHere(wanted))
             {
-                // As text: two scripts with the same class would not compile.
-                if (!isCode) File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
-                File.Copy(here, copy);
-                AssetDatabase.ImportAsset(copy);
-            }, isCode ? ".txt" : string.Empty);
+                wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase
+                    ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
+                if (wanted.Painted == null || wanted.Painted.HasOverlap) TeamForgeNewAssets.KeepCopy(here, copy =>
+                {
+                    // As text: two scripts with the same class would not compile.
+                    if (!isCode) File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
+                    File.Copy(here, copy);
+                    AssetDatabase.ImportAsset(copy);
+                }, isCode ? ".txt" : string.Empty);
+            }
             wanted.SafeStamp = own.Stamp;
             if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
             if (own.Meta != wanted.Meta) File.WriteAllText(here + ".meta", wanted.Meta);
